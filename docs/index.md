@@ -20,6 +20,9 @@ Build the Monkey-themed static HTML site locally at any time with
   and library split/merge workflows
 - [Text & Font Rendering](fonts.md) — PCB Stroke/TrueType/Barcode flattening
   plus Schematic Paint IR Skia/HarfBuzz/GDI+ text and bundled fallback fonts
+- [Known Limitations & Release Boundaries](known_limitations.md) — format
+  support matrix, API/variant/OutJob boundaries, headless Linux notes, and
+  Python/platform coverage
 
 ## 2. Domain Guides
 

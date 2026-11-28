@@ -421,37 +421,21 @@
   }
 
   .monkey-art {
-    display: inline-block;
-    margin: 0 auto;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--mk-accent);
-    font-family: 'Cascadia Mono', 'Consolas', monospace;
-    font-size: 10pt;
-    font-variant-ligatures: none;
-    font-weight: 400;
-    letter-spacing: 0;
-    line-height: 1.05;
-    text-align: left;
-    text-shadow: var(--mk-glow);
-    white-space: pre;
+    display: none;
   }
 
   .monkey-art-svg {
-    display: none;
+    display: block;
     width: 11.5rem;
+    max-width: 100%;
     height: auto;
     margin: 0 auto;
     color: var(--mk-accent);
-  }
-
-  :root[data-theme="light"] .monkey-art {
-    display: none;
+    filter: drop-shadow(0 0 8px color-mix(in srgb, var(--mk-accent) 45%, transparent));
   }
 
   :root[data-theme="light"] .monkey-art-svg {
-    display: block;
+    filter: none;
   }
 
   .monkey-caption {
@@ -1879,6 +1863,23 @@
 
   .mk-status-list dd[data-state="error"] {
     color: var(--mk-error);
+  }
+
+  .mk-page-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-top: 3rem;
+    padding-top: 0.9rem;
+    border-top: 1px solid var(--mk-border);
+    color: var(--mk-text-dim);
+    font-family: var(--mk-mono);
+    font-size: 0.78rem;
+  }
+
+  .mk-page-footer-sep {
+    opacity: 0.55;
   }
 
   @media (max-width: 760px) {

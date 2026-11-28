@@ -357,6 +357,10 @@ def _build_sidebar(
         )
     if (docs_dir / "fonts.md").is_file():
         getting_started.append(NavLink("Text & Font Rendering", "guides/fonts.html"))
+    if (docs_dir / "known_limitations.md").is_file():
+        getting_started.append(
+            NavLink("Known Limitations", "guides/known_limitations.html")
+        )
 
     pcb_links = [
         NavLink("PcbDoc", "guides/pcbdoc.html"),

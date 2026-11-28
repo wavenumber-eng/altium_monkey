@@ -2,10 +2,34 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import html
+import os
+import subprocess
 from dataclasses import dataclass
+from functools import lru_cache
 
 from ._markdown import TocEntry
+
+
+@lru_cache(maxsize=1)
+def _default_build_stamp() -> str:
+    now = datetime.now(timezone.utc).strftime("%Y.%m.%d %H:%M UTC")
+    sha = os.environ.get("GITHUB_SHA", "").strip()[:7]
+    if not sha:
+        try:
+            proc = subprocess.run(
+                ["git", "rev-parse", "--short", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            if proc.returncode == 0:
+                sha = proc.stdout.strip()[:7]
+        except OSError:
+            sha = ""
+    return f"{now} ({sha})" if sha else now
 
 
 MONKEY_ASCII_ART = """          ▓▓▓▓▓▓▓▓▓▓
@@ -109,6 +133,7 @@ def render_page(
     body_html: str,
     toc: tuple[TocEntry, ...] = (),
     codename: str = "",
+    built_at: str | None = None,
 ) -> str:
     prefix = relative_prefix(page_rel_path)
     top_items = (
@@ -194,6 +219,14 @@ def render_page(
         if codename
         else f"v{html.escape(version)}"
     )
+    build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
+    footer_html = (
+        '<footer class="mk-page-footer">'
+        f"<span>altium-monkey {version_badge}</span>"
+        f'<span class="mk-page-footer-sep">&middot;</span>'
+        f"<span>Docs updated {build_stamp}</span>"
+        "</footer>"
+    )
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en" data-theme="amber" data-font="stroke">\n'
@@ -236,7 +269,7 @@ def render_page(
         '<div class="mk-backdrop" id="mk-backdrop" hidden></div>\n'
         f'<div class="mk-shell"{no_toc_attr}>\n'
         f'  <aside class="mk-sidebar" id="mk-sidebar" aria-label="Documentation navigation">{"".join(sidebar_parts)}</aside>\n'
-        f'  <main class="mk-document">{inline_toc_html}{body_html}</main>\n'
+        f'  <main class="mk-document">{inline_toc_html}{body_html}{footer_html}</main>\n'
         f"  {toc_html}\n"
         "</div>\n"
         f'<script src="{html.escape(prefix, quote=True)}assets/search-index.js"></script>\n'
