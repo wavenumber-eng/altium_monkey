@@ -2,18 +2,30 @@
 Parse PCB pad primitive records.
 """
 
-import html
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING, TypedDict, cast
+from dataclasses import dataclass
+from typing import (
+    TYPE_CHECKING,
+    ClassVar,
+    Literal,
+    Mapping,
+    NamedTuple,
+    TypedDict,
+    TypeVar,
+    cast,
+)
 
+from .altium_pcb_subrecord import (
+    pcb_primitive_reader_template,
+    read_pcb_subrecord,
+    template_filled,
+)
 from .altium_pcb_enums import PadShape
 from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_pcb_pad_state import AltiumPadTShape
+from .altium_pcb_text_codec import decode_pcb_ansi, encode_pcb_pascal
 from .altium_pcb_mask_paste_rules import (
-    get_pad_mask_expansion_iu,
-    get_pad_paste_expansion_iu,
     has_pad_paste_opening,
     is_pad_solder_mask_only,
     should_force_pad_copper_render,
@@ -24,6 +36,7 @@ from .altium_pcb_hole_tolerance import (
     hole_tolerance_mils_from_internal,
 )
 from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
     MAX_INDEXED_ITEMS_PER_RECORD,
     PcbGraphicalObject,
     PcbLayer,
@@ -32,13 +45,136 @@ from .altium_record_types import (
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import PcbLayerRegistry, PcbPrimitiveLayerState
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
 
 
 _MIL_TO_MM = 0.0254
+# The exact types a state signature keeps as they are; ``_freeze`` takes them
+# without a call, as a pad's state holds thousands of them.
+_FROZEN_ATOMS = frozenset({type(None), bool, int, float, str, bytes})
+
+
+@dataclass(frozen=True)
+class PcbPadPasteSettings:
+    """A pad's paste settings in its main-block extension: the flag byte
+    +185 and the percentage at +186. Altium 26.10.1.6's pad reader reads the
+    extension from +176 and applies them (the Pads6 record notes)."""
+
+    flags: int
+    # The percentage's IEEE 754 bits (+186); see ``percent``.
+    percent_bits: int
+
+    # ENABLED is saved; without it the paste is on.
+    ENABLED_SAVED: ClassVar[int] = 0x01
+    # The paste is on (PasteMaskEnabled).
+    ENABLED: ClassVar[int] = 0x02
+    # The expansion is a percentage (PasteMaskUsePercent).
+    USE_PERCENT: ClassVar[int] = 0x04
+    # A through-hole pad in Manual mode opens Top Paste, Bottom Paste.
+    TOP: ClassVar[int] = 0x08
+    BOTTOM: ClassVar[int] = 0x10
+
+    @property
+    def enabled(self) -> bool:
+        """ENABLED where ENABLED_SAVED is set, else on."""
+        return not self.flags & self.ENABLED_SAVED or bool(self.flags & self.ENABLED)
+
+    @property
+    def use_percent(self) -> bool:
+        return bool(self.flags & self.USE_PERCENT)
+
+    @property
+    def percent(self) -> float:
+        return struct.unpack("<d", struct.pack("<Q", self.percent_bits))[0]
+
+    @property
+    def percent_is_zero(self) -> bool:
+        """A zero percentage, of either sign: no bits but the sign."""
+        return self.percent_bits & ~(1 << 63) == 0
+
+    def opens(self, side: Literal["top", "bottom"]) -> bool:
+        """Whether the pad's own flag opens paste on a side; Altium takes a
+        side's paste from it only in Manual paste mode."""
+        return bool(self.flags & (self.TOP if side == "top" else self.BOTTOM))
+
+
 _MASK_EXPANSION_MODE_MANUAL = 2
 
 log = logging.getLogger(__name__)
+
+
+_PAD_THERMAL_PROFILE_LENGTH = 30
+
+
+class PcbPadThermalProfile(NamedTuple):
+    """
+    One saved per-layer thermal relief profile of a pad (Altium's
+    ``THERMALPROFILE*`` properties), as ADDevelop's component JSON export
+    names its fields. Lengths are internal units.
+    """
+
+    layer: int
+    """Saved legacy layer id (``THERMALPROFILELAYER``)."""
+    defined_type: int
+    """``1`` is "User type profile"; Altium drops a ``0`` entry."""
+    connect_style: int
+    """``0`` Relief, ``1`` Direct, ``2`` NoConnect."""
+    air_gap_width: int
+    conductor_width: int
+    rotation: int
+    """``0`` is "45 Angle", ``1`` "90 Angle"."""
+    entries: int
+    expansion: int
+    unreported_tail: bytes
+    """Bytes +23..+29, which the component JSON export does not report."""
+
+
+def decode_pcb_thermal_profile(entry: bytes) -> PcbPadThermalProfile:
+    """Decode one 30-byte thermal relief profile entry (pads and vias)."""
+    layer, defined_type, connect_style, air_gap, conductor = struct.unpack_from(
+        "<IBBii", entry, 0
+    )
+    rotation, entries, expansion = struct.unpack_from("<BIi", entry, 14)
+    return PcbPadThermalProfile(
+        layer=layer,
+        defined_type=defined_type,
+        connect_style=connect_style,
+        air_gap_width=air_gap,
+        conductor_width=conductor,
+        rotation=rotation,
+        entries=entries,
+        expansion=expansion,
+        unreported_tail=bytes(entry[23:]),
+    )
+
+
+_FullStackRow = tuple[int, int, int, int, int, int]
+_Lane = TypeVar("_Lane")
+
+
+def _swap_outer_copper_lanes(lanes: list[_Lane]) -> None:
+    """Exchange the Top and Bottom entries of a 32-lane copper array."""
+    if len(lanes) > _PAD_BOTTOM_COPPER_LANE:
+        top, bottom = _PAD_TOP_COPPER_LANE, _PAD_BOTTOM_COPPER_LANE
+        lanes[top], lanes[bottom] = lanes[bottom], lanes[top]
+
+
+def _full_stack_row_saved_layer(row: _FullStackRow) -> int:
+    """
+    A full-stack row's layer: its code and mode flags are the low and high
+    halves of a saved V7 layer id.
+    """
+    return ((int(row[1]) & 0xFFFF) << 16) | (int(row[0]) & 0xFFFF)
+
+
+def _full_stack_row_on_layer(row: _FullStackRow, saved_layer: int) -> _FullStackRow:
+    code = saved_layer & 0xFFFF
+    signed_code = code - 0x10000 if code & 0x8000 else code
+    return (signed_code, (saved_layer >> 16) & 0xFFFF, row[2], row[3], row[4], row[5])
+
+
+def _full_stack_row_with_body(row: _FullStackRow, body: _FullStackRow) -> _FullStackRow:
+    """`row`'s layer with `body`'s shape, size and corner."""
+    return (row[0], row[1], body[2], body[3], body[4], body[5])
 
 
 class _PadSvgGeometryState(TypedDict):
@@ -72,10 +208,23 @@ _ALT_SHAPE_OVERRIDE = {
 _PAD_HOLE_POSITIVE_TOLERANCE_OFFSET = 162
 _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET = 166
 _PAD_SUBRECORD5_EXTENDED_START = 61
+# SubRecord 5 bytes through the hole size (offset 45..48).
+_PAD_SUBRECORD5_REQUIRED_BYTES = 49
+_PAD_SUBRECORD5_READER_TEMPLATE = pcb_primitive_reader_template(
+    _PAD_SUBRECORD5_REQUIRED_BYTES
+)
 _PAD_SUBRECORD5_MODERN_LENGTH = 202
 _PAD_ASSY_TESTPOINT_TOP_OFFSET = 118
 _PAD_ASSY_TESTPOINT_BOTTOM_OFFSET = 119
+# Main SubRecord 5 +120: the pad saves a separate bottom solder mask
+# expansion, the dword at +121 (the Pads6 record notes, "Separate bottom
+# solder-mask expansion").
+_PAD_SEPARATE_BOTTOM_SOLDER_OFFSET = 120
+_PAD_BOTTOM_SOLDER_EXPANSION_OFFSET = 121
+_PAD_SOLDERMASK_FROM_HOLE_EDGE_OFFSET = 125
 _PAD_FLAGS1_SELECTED = 0x01
+# Set for an unlocked pad, clear for a locked one.
+_PAD_FLAGS1_UNLOCKED = 0x04
 _PAD_FLAGS1_USER_ROUTED = 0x08
 _PAD_FLAGS1_TENT_TOP = 0x20
 _PAD_FLAGS1_TENT_BOTTOM = 0x40
@@ -91,6 +240,13 @@ _PAD_SUBRECORD6_TABLE_START = _PAD_SUBRECORD6_MAP_END + 8
 _PAD_SUBRECORD6_KNOWN_ENTRY_BYTES = 15
 _PAD_FULL_STACK_BASE_LAYER_CODE = 4
 _PAD_FULL_STACK_BASE_MODE_FLAGS = 0x0180
+# Copper lanes in legacy copper-layer order: Top, Mid1..Mid30, Bottom.
+_PAD_TOP_COPPER_LANE = 0
+_PAD_BOTTOM_COPPER_LANE = 31
+_SIDED_LAYER_TOKEN_FLIP = {
+    PcbLayer.TOP.name: PcbLayer.BOTTOM.name,
+    PcbLayer.BOTTOM.name: PcbLayer.TOP.name,
+}
 _PAD_FULL_STACK_DEFAULT_CORNER_PERCENT = 50
 _PAD_ALT_SHAPE_ROUNDED_RECTANGLE = 9
 _PAD_SUBRECORD6_SEQUENCE_FIELDS = (
@@ -109,33 +265,40 @@ _PAD_SUBRECORD6_SCALAR_FIELDS = (
 )
 
 
-def _svg_side_expansion_iu(
-    pad: object,
-    ctx: "PcbSvgRenderContext",
-    layer: PcbLayer,
-) -> int:
-    if getattr(ctx.options, "footprint_rule_mask_expansion_zero", False):
-        if layer.is_solder_mask():
-            if (
-                bool(getattr(pad, "_has_mask_expansion", False))
-                and int(getattr(pad, "soldermask_expansion_mode", 0) or 0)
-                == _MASK_EXPANSION_MODE_MANUAL
-            ):
-                return int(getattr(pad, "soldermask_expansion_manual", 0) or 0)
-            return 0
-        if layer.is_paste_mask():
-            if (
-                bool(getattr(pad, "_has_mask_expansion", False))
-                and int(getattr(pad, "pastemask_expansion_mode", 0) or 0)
-                == _MASK_EXPANSION_MODE_MANUAL
-            ):
-                return int(getattr(pad, "pastemask_expansion_manual", 0) or 0)
-            return 0
-    if layer.is_solder_mask():
-        return get_pad_mask_expansion_iu(pad)
-    if layer.is_paste_mask():
-        return get_pad_paste_expansion_iu(pad)
-    return 0
+def _inner_lane_index(layer: PcbLayer) -> int:
+    """The SubRecord 6 inner lane of a mid layer, or -1 for Mid1.
+
+    The 29 lanes are Mid2 to Mid30; Mid1 is SubRecord 5's middle body.
+    """
+    return int(layer.value) - 3
+
+
+def _read_hole_edge_flag(content: bytes) -> bool:
+    """Main SubRecord 5 byte 125, low bit; false when the record ends before it."""
+    offset = _PAD_SOLDERMASK_FROM_HOLE_EDGE_OFFSET
+    return len(content) > offset and (content[offset] & 0x01) != 0
+
+
+def _write_hole_edge_flag(ext_data: bytearray, flag: bool) -> None:
+    offset = _PAD_SOLDERMASK_FROM_HOLE_EDGE_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
+    if len(ext_data) > offset:
+        ext_data[offset] = (ext_data[offset] & ~0x01) | int(bool(flag))
+
+
+def _write_separate_bottom_solder(
+    ext_data: bytearray, separate: bool, expansion: int
+) -> None:
+    """Main SubRecord 5 +120 and the dword at +121, as Altium saves them:
+    +120 = 1 and the expansion when set. A cleared flag leaves the
+    dword as read, which Altium then ignores."""
+    flag = _PAD_SEPARATE_BOTTOM_SOLDER_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
+    value = _PAD_BOTTOM_SOLDER_EXPANSION_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
+    if len(ext_data) < value + 4:
+        return
+    if (ext_data[flag] > 0) != bool(separate):
+        ext_data[flag] = int(bool(separate))
+    if separate:
+        struct.pack_into("<i", ext_data, value, int(expansion))
 
 
 class AltiumPcbPad(PcbGraphicalObject):
@@ -158,8 +321,8 @@ class AltiumPcbPad(PcbGraphicalObject):
         shape: Pad shape (1=CIRCLE, 2=RECT, 3=OCTAGONAL)
         rotation: Rotation angle (degrees)
         layer: Layer (74=MULTI_LAYER for through-hole, 1=TOP, 32=BOTTOM for SMT)
-        component_index: Links to component (uint16, 0xFFFF=unlinked)
-        net_index: Links to net (uint16, 0xFFFF=unlinked)
+        component_index: Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
+        net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
         is_plated: True if through-hole is plated
         top_width: Top layer width (internal units)
         top_height: Top layer height (internal units)
@@ -183,6 +346,10 @@ class AltiumPcbPad(PcbGraphicalObject):
         self.shape: int = PadShape.CIRCLE
         self.rotation: float = 0.0  # Degrees
         self.is_plated: bool = False
+        # The plated byte as saved. Altium reads any byte above 0 as plated, and files
+        # save bytes other than 1; the writer keeps a saved nonzero byte while the pad
+        # stays plated.
+        self._stored_plated_byte: int = 0
 
         # Layer-specific geometry
         self.top_width: int = 0
@@ -202,6 +369,11 @@ class AltiumPcbPad(PcbGraphicalObject):
         self.is_test_fab_bottom: bool = False
         self.is_assy_test_point_top: bool = False
         self.is_assy_test_point_bottom: bool = False
+        # A Manual solder-mask expansion measured from the hole edge.
+        self.soldermask_expansion_from_hole_edge: bool = False
+        # Main SubRecord 5 +120 and +121 (`soldermask_expansion_bottom`).
+        self.soldermask_expansion_separate_bottom: bool = False
+        self.soldermask_expansion_bottom_saved: int = 0
         self.pad_mode: int = 0  # 0=simple, 1=top-mid-bot, 2=full stack
 
         # Mask expansion (SubRecord 5 extended data, offset 85+)
@@ -277,7 +449,9 @@ class AltiumPcbPad(PcbGraphicalObject):
 
         # Shared header fields (same layout as Track/Fill/Arc)
         self._flags: int = 0
-        self.polygon_index: int = 0xFFFF  # Offset 5-6: always 0xFFFF for pads
+        self.polygon_index: int = (
+            PCB_UNLINKED_INDEX  # Offset 5-6: always PCB_UNLINKED_INDEX for pads
+        )
         self.union_index: int = 0xFFFFFFFF  # Offset 9-12: 0xFFFFFFFF=none
         self.pad_user_union_index: int = 0  # SubRecord 5 offset 106
         self.user_routed: bool = True  # flags1 bit3 (0x08)
@@ -442,6 +616,183 @@ class AltiumPcbPad(PcbGraphicalObject):
         self._has_hole_tolerances = True
 
     @property
+    def paste_settings(self) -> PcbPadPasteSettings | None:
+        """
+        The paste settings of the main block's extension, read as
+        Altium's pad reader reads it: present with the extension byte +171 set
+        and a block longer than 176 bytes; the declared length at +172 is
+        clamped to the block and at most 18 bytes from +176 are read over
+        zeros. ``None`` for a pad that saves no extension.
+        """
+        base = _PAD_SUBRECORD5_EXTENDED_START
+        tail = self._subrecord5_extended_data
+        main_length = base + len(tail)
+        if main_length <= 176 or tail[171 - base] == 0:
+            return None
+        declared = struct.unpack_from("<I", tail, 172 - base)[0]
+        length = min(declared, main_length - 176, 18)
+        record = bytes(tail[176 - base : 176 - base + length]).ljust(18, bytes(1))
+        return PcbPadPasteSettings(
+            flags=record[9], percent_bits=struct.unpack_from("<Q", record, 10)[0]
+        )
+
+    @property
+    def thermal_profiles(self) -> list[PcbPadThermalProfile] | None:
+        """
+        The pad's per-layer thermal relief profiles, in saved order.
+
+        They follow the main block's extension (present byte +171,
+        ``uint32`` length at +172 and ``uint32`` entry count at +176): a
+        ``uint32`` stride after the extension, then the entries. Altium writes
+        a 26-byte extension and 30-byte entries, so its block is ``206 + 30 *
+        count`` bytes. An empty list when the block saves no entry; ``None``
+        when the declared table does not frame or its stride is not the
+        30-byte form these fields are read from (older saves use 24-byte
+        entries, as in multiboard Kame_PDB).
+        """
+        offsets = self._thermal_profile_entry_offsets()
+        if offsets is None:
+            return None
+        tail = self._subrecord5_extended_data
+        return [
+            decode_pcb_thermal_profile(tail[at : at + _PAD_THERMAL_PROFILE_LENGTH])
+            for at in offsets
+        ]
+
+    def _thermal_profile_entry_offsets(self) -> list[int] | None:
+        """
+        Offsets of the saved thermal relief entries in the SubRecord 5 tail,
+        or ``None`` when the declared table does not frame (see
+        `thermal_profiles`).
+        """
+        base = _PAD_SUBRECORD5_EXTENDED_START
+        tail = self._subrecord5_extended_data
+        main_length = base + len(tail)
+        if main_length < 180 or tail[171 - base] == 0:
+            return []
+        extension, count = struct.unpack_from("<II", tail, 172 - base)
+        stride_at = 176 + extension
+        if count == 0:
+            return [] if main_length <= stride_at + 4 else None
+        if main_length < stride_at + 4:
+            return None
+        stride = struct.unpack_from("<I", tail, stride_at - base)[0]
+        start = stride_at + 4
+        if (
+            stride != _PAD_THERMAL_PROFILE_LENGTH
+            or main_length != start + count * stride
+        ):
+            return None
+        return list(range(start - base, start - base + count * stride, stride))
+
+    def _mirror_to_opposite_side(
+        self,
+        layer_flip_map: Mapping[int, int],
+        v7_layer_flip_map: Mapping[int, int],
+    ) -> None:
+        """
+        Move this pad's sided state to the other board side, as a component
+        flipped to the other side mirrors its library pad.
+
+        The caller transforms position, rotation and the pad's own layer.
+        Altium's component flip and pad layer-pair swap do this natively:
+
+        - A Multi-Layer pad exchanges its Top and Bottom bodies; named Mid
+          bodies keep their layer (Mid1..Mid4 removed lands stay on both
+          sides). Per-layer lanes (alternate
+          shape, corner radius,
+          copper offset, removed land) exchange Top and Bottom likewise.
+        - Copper offsets and the slot angle are pad-relative, so the mirror
+          negates the offset Y and the slot angle.
+        - Testpoint and tenting flags move to the opposite side;
+          mask and paste expansions are not sided.
+        - Full-stack table rows and thermal relief profiles follow their
+          layer's pair.
+        """
+        if self.layer == PcbLayer.MULTI_LAYER.value:
+            self.top_width, self.bot_width = self.bot_width, self.top_width
+            self.top_height, self.bot_height = self.bot_height, self.top_height
+            self.top_shape, self.bot_shape = self.bot_shape, self.top_shape
+            self.width, self.height = self.top_width, self.top_height
+        for lanes in (
+            self.alt_shape,
+            self.corner_radius,
+            self.hole_offset_x,
+            self.hole_offset_y,
+        ):
+            _swap_outer_copper_lanes(lanes)
+        _swap_outer_copper_lanes(self._removed_copper_layer_values)
+        self.hole_offset_y = [-int(value) for value in self.hole_offset_y]
+        self.slot_rotation = -float(self.slot_rotation) if self.slot_rotation else 0.0
+        # A pad placed directly on a paste, solder mask or mechanical layer
+        # keeps its one body's exact corner on its Top slot on either side
+        # (`_exact_corner_layer_token`); a copper pad's moves with its side.
+        try:
+            own_layer: PcbLayer | None = PcbLayer(self.layer)
+        except ValueError:
+            own_layer = None
+        on_artwork_layer = own_layer is not None and (
+            own_layer.is_paste_mask()
+            or own_layer.is_solder_mask()
+            or own_layer.is_mechanical()
+        )
+        if not on_artwork_layer:
+            exact = self.exact_corner_radius_percent_by_layer
+            self.exact_corner_radius_percent_by_layer = {
+                _SIDED_LAYER_TOKEN_FLIP.get(token, token): value
+                for token, value in exact.items()
+            }
+        self.is_tenting_top, self.is_tenting_bottom = (
+            self.is_tenting_bottom,
+            self.is_tenting_top,
+        )
+        self.is_test_fab_top, self.is_test_fab_bottom = (
+            self.is_test_fab_bottom,
+            self.is_test_fab_top,
+        )
+        self.is_assy_test_point_top, self.is_assy_test_point_bottom = (
+            self.is_assy_test_point_bottom,
+            self.is_assy_test_point_top,
+        )
+        self._mirror_full_stack_rows(v7_layer_flip_map)
+        self._mirror_thermal_profile_layers(layer_flip_map)
+
+    def _mirror_full_stack_rows(self, v7_layer_flip_map: Mapping[int, int]) -> None:
+        """
+        Move each full-stack row's body to its layer's pair, keeping the saved
+        row order. The base alias row is not sided and stays as saved (a
+        library saves a 60 mil alias beside 24 mil Top and Bottom rows).
+        """
+        entries = list(self.full_stack_layer_entries)
+        if not entries:
+            return
+        saved_ids = [_full_stack_row_saved_layer(entry) for entry in entries]
+        row_of_layer = {saved: index for index, saved in enumerate(saved_ids)}
+        mirrored = list(entries)
+        for index, saved in enumerate(saved_ids):
+            partner = v7_layer_flip_map.get(saved)
+            if partner is None or partner == saved:
+                continue
+            partner_row = row_of_layer.get(partner)
+            if partner_row is None:
+                mirrored[index] = _full_stack_row_on_layer(entries[index], partner)
+            else:
+                mirrored[index] = _full_stack_row_with_body(
+                    entries[index], entries[partner_row]
+                )
+        self.full_stack_layer_entries = mirrored
+
+    def _mirror_thermal_profile_layers(self, layer_flip_map: Mapping[int, int]) -> None:
+        offsets = self._thermal_profile_entry_offsets()
+        if not offsets:
+            return
+        tail = bytearray(self._subrecord5_extended_data)
+        for at in offsets:
+            layer = struct.unpack_from("<I", tail, at)[0]
+            struct.pack_into("<I", tail, at, layer_flip_map.get(layer, layer))
+        self._subrecord5_extended_data = bytes(tail)
+
+    @property
     def hole_positive_tolerance_mils(self) -> float | None:
         """
         Upper drill-hole tolerance in mils, or ``None`` when unset/N/A.
@@ -542,26 +893,17 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
         Parse SubRecord 1: Designator.
         """
-        if len(data) < offset + 4:
-            raise ValueError("Data too short for SubRecord 1")
-
-        subrecord_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-
-        if len(data) < offset + subrecord_len:
-            raise ValueError(f"SubRecord 1 truncated: expected {subrecord_len} bytes")
-
-        content = data[offset : offset + subrecord_len]
+        # A subrecord cut by the stream end is read from the bytes present
+        # (altium_pcb_subrecord); the same rule holds for every pad subrecord.
+        content, end, _ = read_pcb_subrecord(data, offset)
 
         # Parse Pascal string: first byte is length
         if len(content) >= 1:
             str_len = content[0]
             if str_len > 0 and len(content) >= str_len + 1:
-                self.designator = content[1 : 1 + str_len].decode(
-                    "utf-8", errors="replace"
-                )
+                self.designator = decode_pcb_ansi(content[1 : 1 + str_len])
 
-        return 4 + subrecord_len
+        return end - offset
 
     def _parse_and_store_subrecord(
         self, data: bytes, offset: int, subrecord_num: int
@@ -569,16 +911,11 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
         Parse and store a SubRecord's raw data for round-trip compatibility.
         """
-        if len(data) < offset + 4:
+        if offset >= len(data):
             return 0  # End of data
 
-        subrecord_len = struct.unpack("<I", data[offset : offset + 4])[0]
-
-        if len(data) < offset + 4 + subrecord_len:
-            return 0  # Truncated
-
         # Store the content (not including the length prefix)
-        content = data[offset + 4 : offset + 4 + subrecord_len]
+        content, end, _ = read_pcb_subrecord(data, offset)
 
         if subrecord_num == 2:
             self._subrecord2_data = content
@@ -587,7 +924,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         elif subrecord_num == 4:
             self._subrecord4_data = content
 
-        return 4 + subrecord_len
+        return end - offset
 
     def _skip_subrecord(self, data: bytes, offset: int) -> int:
         """
@@ -603,22 +940,17 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
         Parse SubRecord 5: SizeAndShape (main geometry).
         """
-        if len(data) < offset + 4:
-            raise ValueError("Data too short for SubRecord 5")
+        start = offset
+        content, end, _ = read_pcb_subrecord(data, offset)
 
-        subrecord_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-
-        if len(data) < offset + subrecord_len:
-            raise ValueError(f"SubRecord 5 truncated: expected {subrecord_len} bytes")
-
-        content = data[offset : offset + subrecord_len]
-
-        if len(content) < 110:
-            log.warning(
-                f"SubRecord 5 shorter than expected: {len(content)} bytes (expected >=110)"
-            )
-
+        # Payloads of 49 to 109 bytes are older generations: the fields past
+        # the end keep their defaults. A shorter payload, or one cut
+        # by the stream end, reads its missing bytes through the hole size
+        # from Altium's reader template: an omitted link index is unlinked and
+        # the rest is zero (probe PY_RECORDS-035,
+        # run 20260928T184700-reader-probes-pcblib: a 45-byte SubRecord 5
+        # loads, plated False and round shapes).
+        content = template_filled(content, _PAD_SUBRECORD5_READER_TEMPLATE)
         pos = 0
 
         # Layer (offset 0)
@@ -636,31 +968,39 @@ class AltiumPcbPad(PcbGraphicalObject):
         flags2 = (self._flags >> 8) & 0xFF  # High byte (offset 2)
         self._flags1_bit0 = flags1 & _PAD_FLAGS1_SELECTED
         self.user_routed = (flags1 & _PAD_FLAGS1_USER_ROUTED) != 0
+        # A locked pad clears bit 0x04.
+        self.is_locked = (flags1 & _PAD_FLAGS1_UNLOCKED) == 0
         self.is_tenting_top = (flags1 & _PAD_FLAGS1_TENT_TOP) != 0
         self.is_tenting_bottom = (flags1 & _PAD_FLAGS1_TENT_BOTTOM) != 0
         self.is_test_fab_top = (flags1 & _PAD_FLAGS1_FAB_TESTPOINT_TOP) != 0
         self.is_test_fab_bottom = (flags2 & _PAD_FLAGS2_FAB_TESTPOINT_BOTTOM) != 0
         self.is_assy_test_point_top = False
         self.is_assy_test_point_bottom = False
+        self.soldermask_expansion_from_hole_edge = False
+        # Main SubRecord 5 +120 and +121: whether the pad saves a separate
+        # bottom solder mask expansion, and that expansion
+        # (`soldermask_expansion_bottom`).
+        self.soldermask_expansion_separate_bottom = False
+        self.soldermask_expansion_bottom_saved = 0
         pos += 2
 
         # Net index (offset 3-4)
         self.net_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.net_index == 0xFFFF:
+        if self.net_index == PCB_UNLINKED_INDEX:
             self.net_index = None
         pos += 2
 
-        # Polygon index (offset 5-6: always 0xFFFF for pads, shared header field)
+        # Polygon index (offset 5-6: always PCB_UNLINKED_INDEX for pads, shared header field)
         self.polygon_index = (
             struct.unpack("<H", content[pos : pos + 2])[0]
             if pos + 2 <= len(content)
-            else 0xFFFF
+            else PCB_UNLINKED_INDEX
         )
         pos += 2
 
         # Component index (offset 7-8) - key linkage
         self.component_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.component_index == 0xFFFF:
+        if self.component_index == PCB_UNLINKED_INDEX:
             self.component_index = None
         pos += 2
 
@@ -722,6 +1062,7 @@ class AltiumPcbPad(PcbGraphicalObject):
 
         # Plated (offset 60)
         if pos < len(content):
+            self._stored_plated_byte = content[pos]
             self.is_plated = content[pos] != 0
             pos += 1
 
@@ -821,6 +1162,18 @@ class AltiumPcbPad(PcbGraphicalObject):
                 content[_PAD_ASSY_TESTPOINT_BOTTOM_OFFSET]
                 & _PAD_ASSY_TESTPOINT_BYTE_MASK
             ) != 0
+        self.soldermask_expansion_from_hole_edge = _read_hole_edge_flag(content)
+        if len(content) >= _PAD_BOTTOM_SOLDER_EXPANSION_OFFSET + 4:
+            self.soldermask_expansion_separate_bottom = (
+                content[_PAD_SEPARATE_BOTTOM_SOLDER_OFFSET] > 0
+            )
+            self.soldermask_expansion_bottom_saved = struct.unpack(
+                "<i",
+                content[
+                    _PAD_BOTTOM_SOLDER_EXPANSION_OFFSET : _PAD_BOTTOM_SOLDER_EXPANSION_OFFSET
+                    + 4
+                ],
+            )[0]
 
         if len(content) >= _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET + 4:
             self._hole_positive_tolerance = struct.unpack(
@@ -853,7 +1206,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         self.height = self.top_height
         self.shape = self.top_shape
 
-        return 4 + subrecord_len
+        return end - start
 
     def _parse_subrecord_size_and_shape_by_layer(self, data: bytes, offset: int) -> int:
         """
@@ -862,14 +1215,9 @@ class AltiumPcbPad(PcbGraphicalObject):
         Known lengths: 596, 628, 651 bytes.
         When >= 596 bytes, contains per-layer sizes, shapes, hole info, and corner radii.
         """
-        if len(data) < offset + 4:
-            return 0
-
-        subrecord_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        if len(data) < offset + 4 + subrecord_len:
-            return 0
-
-        content = data[offset + 4 : offset + 4 + subrecord_len]
+        start = offset
+        content, end, _ = read_pcb_subrecord(data, offset)
+        subrecord_len = len(content)
         self._subrecord6_data = content  # Store raw for round-trip
 
         if subrecord_len >= 596:
@@ -957,7 +1305,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         self._subrecord6_full_stack_signature = self._full_stack_state_signature()
         self._subrecord6_signature = self._subrecord6_state_signature()
 
-        return 4 + subrecord_len
+        return end - start
 
     def _parse_subrecord6_tail(self, content: bytes) -> None:
         """Parse the removed-land map and bounded full-stack tail."""
@@ -995,8 +1343,6 @@ class AltiumPcbPad(PcbGraphicalObject):
         self._subrecord6_entry_count = count
         self._subrecord6_entry_stride = stride
         remaining = length - _PAD_SUBRECORD6_TABLE_START
-        if count > MAX_INDEXED_ITEMS_PER_RECORD:
-            return
         if count == 0:
             self._subrecord6_residual_data = content[_PAD_SUBRECORD6_TABLE_START:]
             self._subrecord6_tail_framing_valid = True
@@ -1055,10 +1401,10 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
 
         def _freeze(value: object) -> object:
-            if isinstance(value, list):
-                return tuple(_freeze(v) for v in value)
-            if isinstance(value, tuple):
-                return tuple(_freeze(v) for v in value)
+            if isinstance(value, list | tuple):
+                return tuple(
+                    v if type(v) in _FROZEN_ATOMS else _freeze(v) for v in value
+                )
             return value
 
         return (
@@ -1073,12 +1419,15 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
 
         def _freeze(value: object) -> object:
-            if isinstance(value, list):
-                return tuple(_freeze(v) for v in value)
-            if isinstance(value, tuple):
-                return tuple(_freeze(v) for v in value)
+            if isinstance(value, list | tuple):
+                return tuple(
+                    v if type(v) in _FROZEN_ATOMS else _freeze(v) for v in value
+                )
             if isinstance(value, dict):
-                return tuple((k, _freeze(v)) for k, v in sorted(value.items()))
+                return tuple(
+                    (k, v if type(v) in _FROZEN_ATOMS else _freeze(v))
+                    for k, v in sorted(value.items())
+                )
             if isinstance(value, bytearray):
                 return bytes(value)
             return value
@@ -1095,6 +1444,12 @@ class AltiumPcbPad(PcbGraphicalObject):
                 continue
             items.append((key, _freeze(value)))
         return tuple(items)
+
+    def _plated_byte(self) -> int:
+        """The SubRecord 5 plated byte: the saved byte while it still says plated."""
+        if not self.is_plated:
+            return 0
+        return self._stored_plated_byte or 1
 
     def _subrecord5_extended_state_signature(self) -> tuple:
         """
@@ -1127,10 +1482,24 @@ class AltiumPcbPad(PcbGraphicalObject):
             0 if self.layer_v7_save_id is None else int(self.layer_v7_save_id),
             bool(self.is_assy_test_point_top),
             bool(self.is_assy_test_point_bottom),
+            bool(self.soldermask_expansion_from_hole_edge),
+            bool(self.soldermask_expansion_separate_bottom),
+            int(self.soldermask_expansion_bottom_saved),
             bool(self._has_hole_tolerances),
             int(self._hole_positive_tolerance),
             int(self._hole_negative_tolerance),
         )
+
+    def _mask_fields_need_modern_record(self, extended_length: int) -> bool:
+        """The from-hole-edge flag (+125) and a separate bottom solder mask
+        expansion (+120, +121) sit inside the modern main record, whose hole
+        tolerances then default to unset."""
+        end = 0
+        if self.soldermask_expansion_from_hole_edge:
+            end = _PAD_SOLDERMASK_FROM_HOLE_EDGE_OFFSET + 1
+        if self.soldermask_expansion_separate_bottom:
+            end = max(end, _PAD_BOTTOM_SOLDER_EXPANSION_OFFSET + 4)
+        return extended_length < end - _PAD_SUBRECORD5_EXTENDED_START
 
     def _pack_flags(self) -> int:
         """
@@ -1146,6 +1515,7 @@ class AltiumPcbPad(PcbGraphicalObject):
             return flag_byte & (~mask & 0xFF)
 
         flags1 = _set(flags1, _PAD_FLAGS1_USER_ROUTED, bool(self.user_routed))
+        flags1 = _set(flags1, _PAD_FLAGS1_UNLOCKED, not bool(self.is_locked))
         flags1 = _set(flags1, _PAD_FLAGS1_TENT_TOP, bool(self.is_tenting_top))
         flags1 = _set(flags1, _PAD_FLAGS1_TENT_BOTTOM, bool(self.is_tenting_bottom))
         flags1 = _set(flags1, _PAD_FLAGS1_FAB_TESTPOINT_TOP, bool(self.is_test_fab_top))
@@ -1189,7 +1559,15 @@ class AltiumPcbPad(PcbGraphicalObject):
                 min_len,
                 _PAD_ASSY_TESTPOINT_BOTTOM_OFFSET - _PAD_SUBRECORD5_EXTENDED_START + 1,
             )
-        if self._has_hole_tolerances:
+        self._has_hole_tolerances |= self._mask_fields_need_modern_record(len(ext_data))
+        tolerances_end = (
+            _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET + 4 - _PAD_SUBRECORD5_EXTENDED_START
+        )
+        # A saved record that already holds the tolerances keeps its length:
+        # its extension block (+171) frames the bytes after it, and an older
+        # save's shorter block (18 bytes, a 194-byte record) would read as a
+        # broken thermal relief table if padded to the modern 202.
+        if self._has_hole_tolerances and len(ext_data) < tolerances_end:
             min_len = max(
                 min_len,
                 _PAD_SUBRECORD5_MODERN_LENGTH - _PAD_SUBRECORD5_EXTENDED_START,
@@ -1247,6 +1625,12 @@ class AltiumPcbPad(PcbGraphicalObject):
             ext_data[bottom_offset] = (
                 ext_data[bottom_offset] & ~_PAD_ASSY_TESTPOINT_BYTE_MASK
             ) | int(bool(self.is_assy_test_point_bottom))
+        _write_hole_edge_flag(ext_data, self.soldermask_expansion_from_hole_edge)
+        _write_separate_bottom_solder(
+            ext_data,
+            self.soldermask_expansion_separate_bottom,
+            self.soldermask_expansion_bottom_saved,
+        )
         if self._has_hole_tolerances:
             pos_ext_offset = (
                 _PAD_HOLE_POSITIVE_TOLERANCE_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
@@ -1723,10 +2107,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         record.append(0x02)
 
         # SubRecord 1: Designator (Pascal string)
-        designator_bytes = self.designator.encode("utf-8")
-        subrecord1_content = bytearray()
-        subrecord1_content.append(len(designator_bytes))
-        subrecord1_content.extend(designator_bytes)
+        subrecord1_content = bytearray(encode_pcb_pascal(self.designator))
         record.extend(struct.pack("<I", len(subrecord1_content)))
         record.extend(subrecord1_content)
 
@@ -1762,14 +2143,16 @@ class AltiumPcbPad(PcbGraphicalObject):
         subrecord5_content.extend(struct.pack("<H", packed_flags))
 
         # Offset 3-4: Net index
-        net = 0xFFFF if self.net_index is None else self.net_index
+        net = PCB_UNLINKED_INDEX if self.net_index is None else self.net_index
         subrecord5_content.extend(struct.pack("<H", net))
 
-        # Offset 5-6: Polygon index (always 0xFFFF for pads)
+        # Offset 5-6: Polygon index (always PCB_UNLINKED_INDEX for pads)
         subrecord5_content.extend(struct.pack("<H", self.polygon_index))
 
         # Offset 7-8: Component index
-        comp = 0xFFFF if self.component_index is None else self.component_index
+        comp = (
+            PCB_UNLINKED_INDEX if self.component_index is None else self.component_index
+        )
         subrecord5_content.extend(struct.pack("<H", comp))
 
         # Offset 9-12: Union index (0xFFFFFFFF=none)
@@ -1799,7 +2182,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         subrecord5_content.extend(struct.pack("<d", self.rotation))
 
         # Offset 60: Plated (1 byte)
-        subrecord5_content.append(1 if self.is_plated else 0)
+        subrecord5_content.append(self._plated_byte())
 
         # Append any extended data captured during parsing (for round-trip)
         ext_data = self._build_subrecord5_extended_data()
@@ -1899,7 +2282,7 @@ class AltiumPcbPad(PcbGraphicalObject):
                 SubRecord 5 stores the base shape (often ROUND even for rounded rect pads).
                 SubRecord 6 alt_shape overrides this per-layer (e.g. value 9 = RoundedRect).
         """
-        if self.alt_shape and len(self.alt_shape) > 0:
+        if self._alt_shapes_apply() and self.alt_shape:
             override = _ALT_SHAPE_OVERRIDE.get(self.alt_shape[0])
             if override is not None:
                 return override
@@ -2049,6 +2432,21 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
         cx_iu, cy_iu = self.hole_center_internal_units(layer)
         return (self._from_internal_units(cx_iu), self._from_internal_units(cy_iu))
+
+    @property
+    def soldermask_expansion_bottom(self) -> int:
+        """The bottom side's solder mask expansion, internal units: the
+        separate bottom expansion the pad saves at main SubRecord 5 +121 when
+        its +120 flag is set, else the top's (``soldermask_expansion_manual``).
+        Altium 26.10.1.6's pad reader takes the bottom expansion from +121
+        when +120 is above 0, and from
+        +90 otherwise: 4.0 mm pads open 4.1 mm on Top Solder (Manual 0.05 mm)
+        and 4.2032 mm on Bottom Solder (4 mil at +121)."""
+
+        # A pad built without reading a record (authored, copied) saves none.
+        if getattr(self, "soldermask_expansion_separate_bottom", False):
+            return int(getattr(self, "soldermask_expansion_bottom_saved", 0))
+        return int(self.soldermask_expansion_manual)
 
     @property
     def is_through_hole(self) -> bool:
@@ -2212,6 +2610,31 @@ class AltiumPcbPad(PcbGraphicalObject):
         """
         return should_force_pad_copper_render(self, layer)
 
+    def _local_stack_layer_size(self, layer: PcbLayer) -> tuple[int, int] | None:
+        if layer == PcbLayer.TOP:
+            return int(self.top_width), int(self.top_height)
+        if layer == PcbLayer.BOTTOM:
+            return int(self.bot_width), int(self.bot_height)
+        if layer.is_copper() and 2 <= layer.value <= 31:
+            return int(self.mid_width), int(self.mid_height)
+        return None
+
+    def _inner_copper_layer_size(self, layer: PcbLayer) -> tuple[int, int]:
+        idx = _inner_lane_index(layer)
+        inner_x = (
+            self.inner_size_x[idx]
+            if 0 <= idx < len(self.inner_size_x) and idx < len(self.inner_size_y)
+            else 0
+        )
+        inner_y = (
+            self.inner_size_y[idx]
+            if 0 <= idx < len(self.inner_size_x) and idx < len(self.inner_size_y)
+            else 0
+        )
+        w = int(inner_x or self.mid_width or self.top_width or self.width)
+        h = int(inner_y or self.mid_height or self.top_height or self.height)
+        return w, h
+
     def _layer_size(self, layer: PcbLayer) -> tuple[int, int]:
         """
         Get pad width/height (internal units) for a specific layer.
@@ -2229,39 +2652,25 @@ class AltiumPcbPad(PcbGraphicalObject):
         ):
             layer = self._side_base_layer(layer)
 
+        if self.pad_mode == 1:
+            # A local stack's top, middle and bottom bodies apply as saved; a
+            # body of 0 x 0 has no copper on its layers (Altium's AT long bus
+            # and Eurocard templates save holeless pads of 40 mil top and
+            # bottom and a 0 x 0 middle, and draw nothing on the inner layers).
+            local = self._local_stack_layer_size(layer)
+            if local is not None:
+                return local
+
         if layer == PcbLayer.TOP:
-            w = int(self.top_width or self.width)
-            h = int(self.top_height or self.height)
-            return w, h
-
+            return int(self.top_width or self.width), int(self.top_height or self.height)
         if layer == PcbLayer.BOTTOM:
-            w = int(self.bot_width or self.top_width or self.width)
-            h = int(self.bot_height or self.top_height or self.height)
-            return w, h
-
+            return (
+                int(self.bot_width or self.top_width or self.width),
+                int(self.bot_height or self.top_height or self.height),
+            )
         if layer.is_copper() and 2 <= layer.value <= 31:
-            idx = layer.value - 2
-            if idx < len(self.inner_size_x) and idx < len(self.inner_size_y):
-                w = int(
-                    self.inner_size_x[idx]
-                    or self.mid_width
-                    or self.top_width
-                    or self.width
-                )
-                h = int(
-                    self.inner_size_y[idx]
-                    or self.mid_height
-                    or self.top_height
-                    or self.height
-                )
-                return w, h
-            w = int(self.mid_width or self.top_width or self.width)
-            h = int(self.mid_height or self.top_height or self.height)
-            return w, h
-
-        w = int(self.top_width or self.width)
-        h = int(self.top_height or self.height)
-        return w, h
+            return self._inner_copper_layer_size(layer)
+        return int(self.top_width or self.width), int(self.top_height or self.height)
 
     def _layer_shape_body_layer(self, layer: PcbLayer) -> PcbLayer:
         if layer in (
@@ -2273,11 +2682,21 @@ class AltiumPcbPad(PcbGraphicalObject):
             return self._side_base_layer(layer)
         return layer
 
+    def _alt_shapes_apply(self) -> bool:
+        """
+        Whether Altium uses the SubRecord 6 alternate-shape lanes (its
+        OverrideWithV6_6Shapes).
+
+        A local-stack pad uses them only when SubRecord 6 carries the
+        full-stack table; a simple pad uses them with or without it.
+        """
+        return self.pad_mode != 1 or bool(self.full_stack_layer_entries)
+
     def _layer_alt_shape_override(self, layer: PcbLayer) -> int | None:
         layer = self._layer_shape_body_layer(layer)
 
         layer_idx = layer.value - 1
-        if 0 <= layer_idx < len(self.alt_shape):
+        if self._alt_shapes_apply() and 0 <= layer_idx < len(self.alt_shape):
             override = _ALT_SHAPE_OVERRIDE.get(self.alt_shape[layer_idx])
             if override is not None:
                 return int(override)
@@ -2289,8 +2708,8 @@ class AltiumPcbPad(PcbGraphicalObject):
         if layer == PcbLayer.BOTTOM:
             return int(self.bot_shape)
         if layer.is_copper() and 2 <= layer.value <= 31:
-            idx = layer.value - 2
-            if idx < len(self.inner_shape):
+            idx = _inner_lane_index(layer)
+            if 0 <= idx < len(self.inner_shape):
                 inner_shape = int(self.inner_shape[idx])
                 if inner_shape != 0:
                     return inner_shape
@@ -2305,42 +2724,6 @@ class AltiumPcbPad(PcbGraphicalObject):
         if override is not None:
             return override
         return self._layer_raw_tshape(layer)
-
-    def _resolve_layer_svg_shape(
-        self,
-        layer: PcbLayer,
-        *,
-        width_iu: int,
-        height_iu: int,
-    ) -> tuple[str | None, int]:
-        override = self._layer_alt_shape_override(layer)
-        if override is not None:
-            if override == int(PadShape.ROUNDED_RECTANGLE):
-                return (_PAD_SVG_SHAPE_ROUNDED_RECTANGLE, 0)
-            if override == int(PadShape.RECTANGLE):
-                return (_PAD_SVG_SHAPE_RECTANGLE, 0)
-            if override == int(PadShape.OCTAGONAL):
-                return (_PAD_SVG_SHAPE_OCTAGONAL, 0)
-            return (None, 0)
-
-        raw_shape = self._layer_raw_tshape(layer)
-        try:
-            tshape = AltiumPadTShape(raw_shape)
-        except ValueError:
-            return (None, 0)
-
-        if tshape == AltiumPadTShape.eRectangular:
-            return (_PAD_SVG_SHAPE_RECTANGLE, 0)
-        if tshape == AltiumPadTShape.eOctagonal:
-            return (_PAD_SVG_SHAPE_OCTAGONAL, 0)
-        if tshape == AltiumPadTShape.eRounded:
-            if int(width_iu) == int(height_iu):
-                return (_PAD_SVG_SHAPE_CIRCLE, 0)
-            return (_PAD_SVG_SHAPE_ROUNDED_RECTANGLE, _LEGACY_ROUNDED_CORNER_PERCENT)
-        if tshape == AltiumPadTShape.eRoundedRectangular:
-            return (_PAD_SVG_SHAPE_ROUNDED_RECTANGLE, _LEGACY_ROUNDED_CORNER_PERCENT)
-
-        return (None, 0)
 
     def _layer_corner_radius_mils(
         self,
@@ -2416,431 +2799,6 @@ class AltiumPcbPad(PcbGraphicalObject):
             ry = x_local * sin_a + y_local * cos_a
             points.append((cx + rx, cy + ry))
         return points
-
-    def _hole_knockout_svg_elements(
-        self,
-        ctx: "PcbSvgRenderContext",
-        layer: PcbLayer,
-        *,
-        include_metadata: bool = True,
-        hole_color: str = "#FFFFFF",
-        hole_opacity: float = 1.0,
-        hole_outline: bool = False,
-        hole_outline_width_mm: float = 0.10,
-    ) -> list[str]:
-        """
-        Render pad drill knockout geometry (circle or slotted obround).
-        """
-        if self.hole_size <= 0 or not layer.is_copper():
-            return []
-
-        hole_diameter_mm = max(self.hole_size_mils * _MIL_TO_MM, 0.0)
-        if hole_diameter_mm <= 0.0:
-            return []
-
-        hole_shape_code = int(self.hole_shape or 0)
-        slot_size_mils = self._from_internal_units(int(self.slot_size or 0))
-        slot_length_mm = max(slot_size_mils * _MIL_TO_MM, hole_diameter_mm)
-        is_slot = hole_shape_code == 2 and slot_length_mm > hole_diameter_mm + 1e-9
-        hole_kind = "slot" if is_slot else "round"
-        hole_plating = "plated" if bool(self.is_plated) else "non-plated"
-        hole_render = "stroke" if (hole_outline or is_slot) else "fill"
-
-        hole_cx_mils, hole_cy_mils = self.hole_center_mils(layer)
-        cx = ctx.x_to_svg(hole_cx_mils)
-        cy = ctx.y_to_svg(hole_cy_mils)
-        hole_attrs: list[str] = []
-        if include_metadata:
-            hole_attrs.extend(
-                [
-                    'data-primitive="pad-hole"',
-                    f'data-hole-kind="{hole_kind}"',
-                    f'data-hole-plating="{hole_plating}"',
-                    f'data-hole-render="{hole_render}"',
-                    'data-hole-owner="pad"',
-                ]
-            )
-            if self.designator:
-                escaped_designator = html.escape(self.designator)
-                hole_attrs.append(f'data-pad-designator="{escaped_designator}"')
-                hole_attrs.append(f'data-pad-number="{escaped_designator}"')
-            hole_attrs.extend(ctx.layer_metadata_attrs(layer.value))
-            hole_attrs.extend(
-                ctx.relationship_metadata_attrs(
-                    net_index=self.net_index,
-                    component_index=self.component_index,
-                )
-            )
-            hole_id_attr = ctx.primitive_id_attr(
-                "pad",
-                self,
-                layer_id=layer.value,
-                role="hole",
-            )
-            if hole_id_attr:
-                hole_attrs.append(hole_id_attr)
-        attr_suffix = f" {' '.join(hole_attrs)}" if hole_attrs else ""
-        opacity = max(0.0, min(1.0, float(hole_opacity)))
-        fill_opacity_attr = (
-            f' fill-opacity="{ctx.fmt(opacity)}"' if opacity < 1.0 else ""
-        )
-        stroke_opacity_attr = (
-            f' stroke-opacity="{ctx.fmt(opacity)}"' if opacity < 1.0 else ""
-        )
-        color = html.escape(hole_color)
-        outline_w = max(0.01, min(float(hole_outline_width_mm), hole_diameter_mm))
-
-        # Match IPC-2581 slot semantics: obround knockout driven by
-        # hole_shape=slot and slot_size > hole_size.
-        if is_slot:
-            rotation_deg = -(
-                float(self.slot_rotation or 0.0) + float(self.rotation or 0.0)
-            )
-            if hole_outline:
-                x = cx - slot_length_mm * 0.5
-                y = cy - hole_diameter_mm * 0.5
-                attrs = [
-                    f'x="{ctx.fmt(x)}"',
-                    f'y="{ctx.fmt(y)}"',
-                    f'width="{ctx.fmt(slot_length_mm)}"',
-                    f'height="{ctx.fmt(hole_diameter_mm)}"',
-                    f'rx="{ctx.fmt(hole_diameter_mm * 0.5)}"',
-                    f'ry="{ctx.fmt(hole_diameter_mm * 0.5)}"',
-                    'fill="none"',
-                    f'stroke="{color}"',
-                    f'stroke-width="{ctx.fmt(outline_w)}"',
-                ]
-                if opacity < 1.0:
-                    attrs.append(f'stroke-opacity="{ctx.fmt(opacity)}"')
-                if abs(rotation_deg) > 1e-9:
-                    attrs.append(
-                        f'transform="rotate({ctx.fmt(rotation_deg)} '
-                        f'{ctx.fmt(cx)} {ctx.fmt(cy)})"'
-                    )
-                if hole_attrs:
-                    attrs.extend(hole_attrs)
-                return [f"<rect {' '.join(attrs)}/>"]
-
-            half_straight_mm = (slot_length_mm - hole_diameter_mm) * 0.5
-            angle = math.radians(rotation_deg)
-            dx = half_straight_mm * math.cos(angle)
-            dy = half_straight_mm * math.sin(angle)
-            x1 = cx - dx
-            y1 = cy - dy
-            x2 = cx + dx
-            y2 = cy + dy
-            return [
-                (
-                    f'<path d="M {ctx.fmt(x1)} {ctx.fmt(y1)} '
-                    f'L {ctx.fmt(x2)} {ctx.fmt(y2)}" '
-                    f'stroke="{color}" stroke-width="{ctx.fmt(hole_diameter_mm)}" '
-                    f'stroke-linecap="round" fill="none"{stroke_opacity_attr}{attr_suffix}/>'
-                )
-            ]
-
-        hole_radius_mm = hole_diameter_mm * 0.5
-        if hole_outline:
-            return [
-                (
-                    f'<circle cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-                    f'r="{ctx.fmt(hole_radius_mm)}" fill="none" stroke="{color}" '
-                    f'stroke-width="{ctx.fmt(outline_w)}"{stroke_opacity_attr}{attr_suffix}/>'
-                )
-            ]
-        return [
-            (
-                f'<circle cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-                f'r="{ctx.fmt(hole_radius_mm)}" fill="{color}"{fill_opacity_attr}{attr_suffix}/>'
-            )
-        ]
-
-    def _resolve_svg_target_layer(
-        self,
-        for_layer: PcbLayer | None,
-    ) -> tuple[PcbLayer, PcbLayer | None] | None:
-        source_layer = self._source_layer()
-        layer = for_layer
-        if layer is None:
-            if source_layer is None:
-                return None
-            layer = source_layer
-        return layer, source_layer
-
-    def _custom_shape_svg_elements(
-        self,
-        ctx: "PcbSvgRenderContext",
-        *,
-        layer: PcbLayer,
-        stroke: str | None,
-        include_metadata: bool,
-        render_holes: bool,
-    ) -> list[str] | None:
-        custom_layer_shape = None
-        if self.custom_shape is not None:
-            try:
-                custom_layer_shape = self.custom_shape.get_layer_shape(int(layer.value))
-            except Exception:
-                custom_layer_shape = None
-        if custom_layer_shape is None:
-            return None
-
-        if render_holes and self.hole_size > 0 and layer.is_copper():
-            return self._hole_knockout_svg_elements(
-                ctx,
-                layer,
-                include_metadata=include_metadata,
-                hole_color=stroke or ctx.layer_color(layer),
-            )
-        return []
-
-    def _pad_svg_geometry_state(
-        self,
-        ctx: "PcbSvgRenderContext",
-        *,
-        layer: PcbLayer,
-        source_layer: PcbLayer | None,
-    ) -> _PadSvgGeometryState | None:
-        use_side_expansion = False
-        geometry_layer = layer
-        expansion_iu = 0
-        if layer.is_solder_mask() or layer.is_paste_mask():
-            if self.is_through_hole or source_layer in {
-                PcbLayer.TOP,
-                PcbLayer.BOTTOM,
-                PcbLayer.MULTI_LAYER,
-            }:
-                use_side_expansion = True
-                geometry_layer = self._side_base_layer(layer)
-                expansion_iu = _svg_side_expansion_iu(self, ctx, layer)
-
-        base_width_iu, base_height_iu = self._layer_size(geometry_layer)
-        width_iu = base_width_iu + 2 * expansion_iu
-        height_iu = base_height_iu + 2 * expansion_iu
-        if width_iu <= 0 or height_iu <= 0:
-            return None
-
-        base_width_mils = self._from_internal_units(base_width_iu)
-        base_height_mils = self._from_internal_units(base_height_iu)
-        width_mils = self._from_internal_units(width_iu)
-        height_mils = self._from_internal_units(height_iu)
-        width_mm = width_mils * _MIL_TO_MM
-        height_mm = height_mils * _MIL_TO_MM
-        pad_cx_mils, pad_cy_mils = self.pad_center_mils(geometry_layer)
-        shape, corner_radius_default_percent = self._resolve_layer_svg_shape(
-            geometry_layer,
-            width_iu=base_width_iu,
-            height_iu=base_height_iu,
-        )
-        if shape is None:
-            return None
-
-        return {
-            "use_side_expansion": use_side_expansion,
-            "geometry_layer": geometry_layer,
-            "expansion_iu": expansion_iu,
-            "base_width_mils": base_width_mils,
-            "base_height_mils": base_height_mils,
-            "width_mm": width_mm,
-            "height_mm": height_mm,
-            "cx": ctx.x_to_svg(pad_cx_mils),
-            "cy": ctx.y_to_svg(pad_cy_mils),
-            "half_w": width_mm / 2.0,
-            "half_h": height_mm / 2.0,
-            "shape": shape,
-            "corner_radius_default_percent": corner_radius_default_percent,
-            "rotation": -float(self.rotation or 0.0),
-        }
-
-    def _pad_svg_metadata_attrs(
-        self,
-        ctx: "PcbSvgRenderContext",
-        *,
-        layer: PcbLayer,
-        include_metadata: bool,
-    ) -> list[str]:
-        if not include_metadata:
-            return []
-
-        meta_attrs = ['data-primitive="pad"']
-        meta_attrs.extend(ctx.layer_metadata_attrs(layer.value))
-        if self.designator:
-            escaped_designator = html.escape(self.designator)
-            meta_attrs.append(f'data-pad-designator="{escaped_designator}"')
-            meta_attrs.append(f'data-pad-number="{escaped_designator}"')
-        meta_attrs.extend(
-            ctx.relationship_metadata_attrs(
-                net_index=self.net_index,
-                component_index=self.component_index,
-            )
-        )
-        element_id_attr = ctx.primitive_id_attr(
-            "pad",
-            self,
-            layer_id=layer.value,
-            role="main",
-        )
-        if element_id_attr:
-            meta_attrs.append(element_id_attr)
-        return meta_attrs
-
-    def _build_pad_svg_elements(
-        self,
-        ctx: "PcbSvgRenderContext",
-        *,
-        color: str,
-        meta_attrs: list[str],
-        geometry: _PadSvgGeometryState,
-    ) -> list[str]:
-        cx = geometry["cx"]
-        cy = geometry["cy"]
-        half_w = geometry["half_w"]
-        half_h = geometry["half_h"]
-        width_mm = geometry["width_mm"]
-        height_mm = geometry["height_mm"]
-        shape = geometry["shape"]
-        rotation = geometry["rotation"]
-        geometry_layer = geometry["geometry_layer"]
-        base_width_mils = geometry["base_width_mils"]
-        base_height_mils = geometry["base_height_mils"]
-        use_side_expansion = geometry["use_side_expansion"]
-        expansion_iu = geometry["expansion_iu"]
-        corner_radius_default_percent = geometry["corner_radius_default_percent"]
-
-        if shape == _PAD_SVG_SHAPE_CIRCLE:
-            transform = ""
-            if abs(rotation) > 1e-9:
-                transform = f' transform="rotate({ctx.fmt(rotation)} {ctx.fmt(cx)} {ctx.fmt(cy)})"'
-            if abs(width_mm - height_mm) > 1e-9:
-                radius_mm = min(width_mm, height_mm) * 0.5
-                return [
-                    f'<rect x="{ctx.fmt(cx - half_w)}" y="{ctx.fmt(cy - half_h)}" '
-                    f'width="{ctx.fmt(width_mm)}" height="{ctx.fmt(height_mm)}" '
-                    f'rx="{ctx.fmt(radius_mm)}" ry="{ctx.fmt(radius_mm)}" '
-                    f'fill="{html.escape(color)}"{transform} {" ".join(meta_attrs)}/>'
-                ]
-            return [
-                f'<ellipse cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-                f'rx="{ctx.fmt(half_w)}" ry="{ctx.fmt(half_h)}" '
-                f'fill="{html.escape(color)}"{transform} {" ".join(meta_attrs)}/>'
-            ]
-
-        if shape == _PAD_SVG_SHAPE_RECTANGLE:
-            transform = ""
-            if abs(rotation) > 1e-9:
-                transform = f' transform="rotate({ctx.fmt(rotation)} {ctx.fmt(cx)} {ctx.fmt(cy)})"'
-            return [
-                f'<rect x="{ctx.fmt(cx - half_w)}" y="{ctx.fmt(cy - half_h)}" '
-                f'width="{ctx.fmt(width_mm)}" height="{ctx.fmt(height_mm)}" '
-                f'fill="{html.escape(color)}"{transform} {" ".join(meta_attrs)}/>'
-            ]
-
-        if shape == _PAD_SVG_SHAPE_OCTAGONAL:
-            points = self._octagon_points(cx, cy, half_w, half_h, rotation)
-            point_str = " ".join(f"{ctx.fmt(px)},{ctx.fmt(py)}" for px, py in points)
-            return [
-                f'<polygon points="{point_str}" fill="{html.escape(color)}" {" ".join(meta_attrs)}/>'
-            ]
-
-        if shape == _PAD_SVG_SHAPE_ROUNDED_RECTANGLE:
-            radius_mils = self._layer_corner_radius_mils(
-                geometry_layer,
-                base_width_mils,
-                base_height_mils,
-                default_percent=corner_radius_default_percent,
-            )
-            if use_side_expansion and expansion_iu != 0:
-                radius_mils = max(
-                    radius_mils + self._from_internal_units(expansion_iu), 0.0
-                )
-            radius_mm = max(radius_mils * _MIL_TO_MM, 0.0)
-            transform = ""
-            if abs(rotation) > 1e-9:
-                transform = f' transform="rotate({ctx.fmt(rotation)} {ctx.fmt(cx)} {ctx.fmt(cy)})"'
-            return [
-                f'<rect x="{ctx.fmt(cx - half_w)}" y="{ctx.fmt(cy - half_h)}" '
-                f'width="{ctx.fmt(width_mm)}" height="{ctx.fmt(height_mm)}" '
-                f'rx="{ctx.fmt(radius_mm)}" ry="{ctx.fmt(radius_mm)}" '
-                f'fill="{html.escape(color)}"{transform} {" ".join(meta_attrs)}/>'
-            ]
-
-        return [
-            f'<ellipse cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-            f'rx="{ctx.fmt(half_w)}" ry="{ctx.fmt(half_h)}" '
-            f'fill="{html.escape(color)}" {" ".join(meta_attrs)}/>'
-        ]
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | None = None,
-        render_holes: bool = True,
-    ) -> list[str]:
-        """
-        Render pad geometry to SVG for a specific layer context.
-
-        Args:
-            ctx: PCB SVG render context.
-            stroke: Optional fill/stroke color override.
-            include_metadata: Include data-* metadata attributes.
-            for_layer: Target render layer.
-        """
-        if ctx is None:
-            return []
-
-        layer_info = self._resolve_svg_target_layer(for_layer)
-        if layer_info is None:
-            return []
-        layer, source_layer = layer_info
-
-        if not self._should_render_on_layer(
-            layer
-        ) and not self._should_force_svg_copper_render(layer):
-            return []
-
-        custom_shape_elements = self._custom_shape_svg_elements(
-            ctx,
-            layer=layer,
-            stroke=stroke,
-            include_metadata=include_metadata,
-            render_holes=render_holes,
-        )
-        if custom_shape_elements is not None:
-            return custom_shape_elements
-
-        geometry = self._pad_svg_geometry_state(
-            ctx,
-            layer=layer,
-            source_layer=source_layer,
-        )
-        if geometry is None:
-            return []
-
-        color = stroke or ctx.layer_color(layer)
-        meta_attrs = self._pad_svg_metadata_attrs(
-            ctx,
-            layer=layer,
-            include_metadata=include_metadata,
-        )
-        elements = self._build_pad_svg_elements(
-            ctx,
-            color=color,
-            meta_attrs=meta_attrs,
-            geometry=geometry,
-        )
-
-        if render_holes and layer.is_copper():
-            elements.extend(
-                self._hole_knockout_svg_elements(
-                    ctx,
-                    layer,
-                    include_metadata=include_metadata,
-                )
-            )
-
-        return elements
 
     def __repr__(self) -> str:
         pad_type = "TH" if self.is_through_hole else "SMT"

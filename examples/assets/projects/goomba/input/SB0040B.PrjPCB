@@ -392,16 +392,11 @@ OutputName18=Telesis Netlist
 OutputDocumentPath18=
 OutputVariantName18=
 OutputDefault18=0
-OutputType19=WireListNetlist
-OutputName19=WireList Netlist
+OutputType19=PADSNetlist
+OutputName19=PADS ASCII Netlist
 OutputDocumentPath19=
 OutputVariantName19=
 OutputDefault19=0
-OutputType20=PADSNetlist
-OutputName20=PADS ASCII Netlist
-OutputDocumentPath20=
-OutputVariantName20=
-OutputDefault20=0
 
 [OutputGroup2]
 Name=Simulator Outputs

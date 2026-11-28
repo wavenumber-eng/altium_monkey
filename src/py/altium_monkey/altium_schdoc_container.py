@@ -1,114 +1,134 @@
-"""Strict private helpers for SchDoc container framing and ownership."""
+"""Private helpers for reading and writing the SchDoc container."""
 
 from __future__ import annotations
 
+import struct
 from dataclasses import dataclass
+from typing import cast
 
 from .altium_serializer import Fields, _read_param_boolean
-from .altium_sch_image_payload import (
-    SchEmbeddedImagePayloadError,
-    _validate_schdoc_embedded_image_payload,
-)
 from .altium_sch_auxiliary_codec import (
     SchAuxiliaryEntry,
-    SchAuxiliaryReadLimits,
     SchAuxiliaryStreamError,
     _decode_managed_auxiliary_stream,
     _first_managed_storage_entries,
 )
 from .altium_schlib_container import (
     SchLibContainerError,
-    _SchLibBudget,
-    _SchLibReadLimits,
+    _BinaryFieldReader,
+    _SchJsonLimits,
     _casefold_value,
-    _parse_i32,
+    _instruction,
+    _is_file_kind_header,
     _parse_instruction_stream,
-    _read_record_frame,
+    _read_int,
+    _require_distinct_storage_names,
     _snapshot_container,
 )
+from .altium_utilities import SchematicRecord
 
 SCHDOC_V5_HEADER = "Protel for Windows - Schematic Capture Binary File Version 5.0"
-_MODELED_ROOT_STREAMS = (
-    "FileHeader",
-    "Additional",
-    "Storage",
-    "ObjectDefinitions",
-    "HarnessConnectionPointConnector",
-)
-_ADDITIONAL_RECORD_IDS = frozenset({138, 215, 216, 217, 218, 220, 221, 225})
-_OBJECT_DEFINITION_RECORD_IDS = frozenset({7, 13, 129})
+
+# The objects Altium ignores: records the FileHeader and
+# Additional loops count against Weight but neither import nor add to a
+# warehouse.
+SCHDOC_IGNORED_RECORD_CODES = frozenset({220, 221, 222, 223, 240, 241})
 
 SchDocContainerError = SchLibContainerError
-_SchDocBudget = _SchLibBudget
-_SchDocReadLimits = _SchLibReadLimits
 
 
 @dataclass(frozen=True, slots=True)
 class _SchDocWarehouse:
+    """
+    One warehouse stream as Altium's importer document V5 reads it: the header
+    record, the Weight records the importer reads, and the records after them,
+    which it never reads.
+    """
+
     header: dict[str, object]
     records: tuple[dict[str, object], ...]
     stored_weight: int | None
+    unread: tuple[dict[str, object], ...] = ()
 
     @property
     def weight_is_stale(self) -> bool:
         if self.stored_weight is None:
-            return bool(self.records)
-        return self.stored_weight != len(self.records)
+            return bool(self.records or self.unread)
+        return self.stored_weight != len(self.records) + len(self.unread)
 
 
-def _parse_warehouse(
-    data: bytes,
-    stream: str,
-    budget: _SchDocBudget,
-    *,
-    weight_required: bool,
-) -> _SchDocWarehouse:
-    framed = _parse_instruction_stream(
-        data,
-        stream,
-        budget,
-        allow_equal_duplicates=True,
-        allow_terminal_nul_padding=True,
-        always_unique_fields=frozenset({"weight"}),
+def _parse_warehouse(data: bytes, stream: str) -> _SchDocWarehouse:
+    """
+    Read one SchDoc warehouse stream (FileHeader, Additional or
+    ObjectDefinitions) as Altium's base warehouse reader,
+    Altium's additional warehouse reader and Altium's custom warehouse import read it.
+
+    Each reads the first record's RECORD (Altium's instruction import), HEADER (Altium's
+    string import) and Weight (Altium's integer import: int.TryParse, else 0), then
+    loops ``for (i < Weight)`` over the records that follow: a negative Weight reads
+    none, and records after the Weight records are never read. Records are framed by
+    Altium's record reader (`_parse_instruction_stream`), so a record cut by the stream
+    end is read with stale bytes and an empty stream reads as an empty header.
+    """
+    framed = _parse_instruction_stream(data, stream)
+    header = _warehouse_header(framed[0] if framed else SchematicRecord(), stream)
+    stored = _casefold_value(header, "Weight")
+    weight = _read_int(stored)
+    count = max(weight, 0)
+    return _SchDocWarehouse(
+        header,
+        tuple(framed[1 : 1 + count]),
+        None if stored is None else weight,
+        tuple(framed[1 + count :]),
     )
-    if not framed or framed[0].get("__BINARY_RECORD__"):
-        raise SchDocContainerError(
-            "malformed",
-            f"{stream} must begin with an ASCII contextual header",
-            stream=stream,
-        )
-    header = framed[0]
-    instruction = _casefold_value(header, "RECORD")
-    if (
-        instruction is not None
-        and _parse_i32(instruction, "RECORD", stream=stream) != 0
-    ):
-        raise SchDocContainerError(
-            "malformed", f"{stream} header RECORD must be zero", stream=stream
-        )
-    if _casefold_value(header, "HEADER") != SCHDOC_V5_HEADER:
-        raise SchDocContainerError(
-            "unsupported", f"{stream} is not the SchDoc V5 profile", stream=stream
-        )
-    records = tuple(framed[1:])
-    weight = _parse_header_weight(header, stream)
-    if weight is None and (weight_required or records):
-        raise SchDocContainerError(
-            "malformed", f"{stream} is missing Weight", stream=stream
-        )
-    return _SchDocWarehouse(header, records, weight)
 
 
-def _parse_header_weight(header: dict[str, object], stream: str) -> int | None:
-    value = _casefold_value(header, "Weight")
-    if value is None:
-        return None
-    weight = _parse_i32(value, "Weight", stream=stream)
-    if weight < 0:
+def _warehouse_header(record: dict[str, object], stream: str) -> dict[str, object]:
+    """
+    The fields the importer reads from a warehouse's first record. A binary
+    (mode 1) record is read in binary through the same Import_* calls
+    (`_binary_warehouse_header`); for a text record RECORD goes through
+    the byte read, whose Convert.ToByte refuses an integer outside 0 to 255.
+    """
+    if record.get("__BINARY_RECORD__"):
+        return _binary_warehouse_header(cast(bytes, record["__BINARY_DATA__"]), stream)
+    _instruction(_casefold_value(record, "RECORD"), stream)
+    return record
+
+
+def _binary_warehouse_header(payload: bytes, stream: str) -> dict[str, object]:
+    """
+    A binary warehouse header as Altium's schematic reader reads it in binary mode:
+    the RECORD byte, HEADER as a length byte and ANSI bytes (Altium's string read), and
+    Weight as an int32 (the integer read); the FileHeader then reads MinorVersion
+    (int32) and UniqueID (Altium's string read). A read past the record throws
+    (Altium's binary field read). Probe run
+    20260928T192143-reader-probes-sch: p_fh_header_binary_named and
+    p_fh_header_binary40 opened with every Weight record loaded.
+    """
+    reader = _BinaryFieldReader(payload, stream)
+    fields: dict[str, object] = {"RECORD": str(reader.take(1)[0])}
+    fields["HEADER"] = reader.pascal_string()
+    fields["Weight"] = str(struct.unpack("<i", reader.take(4))[0])
+    if stream.casefold() == "fileheader":
+        fields["MinorVersion"] = str(struct.unpack("<i", reader.take(4))[0])
+        fields["UniqueID"] = reader.pascal_string()
+    return fields
+
+
+def _require_schdoc_file_kind(header: dict[str, object]) -> None:
+    """
+    Refuse a file whose FileHeader HEADER does not name a V5 SchDoc.
+    Altium's file kind from file name lookup compares it with
+    StringComparison.OrdinalIgnoreCase and loads nothing from a file it does
+    not identify. Additional and ObjectDefinitions headers are never compared.
+    """
+    if not _is_file_kind_header(header, SCHDOC_V5_HEADER):
         raise SchDocContainerError(
-            "malformed", f"{stream} Weight is negative", stream=stream
+            "unsupported",
+            "FileHeader HEADER is not the SchDoc V5 file kind",
+            stream="FileHeader",
         )
-    return weight
 
 
 def _header_value(header: dict[str, object], field: str) -> object | None:
@@ -133,152 +153,74 @@ def _root_stream(streams: dict[str, bytes], name: str) -> bytes | None:
     return streams[path] if path is not None else None
 
 
-def _validate_modeled_root_paths(
+def _validate_root_entry_names(
     streams: dict[str, bytes], storages: tuple[str, ...]
 ) -> None:
-    modeled = {name.casefold() for name in _MODELED_ROOT_STREAMS}
-    for storage in storages:
-        if "/" not in storage and storage.casefold() in modeled:
-            raise SchDocContainerError(
-                "malformed",
-                f"modeled SchDoc path {storage} must be a stream, not a storage",
-            )
-    for name in _MODELED_ROOT_STREAMS:
-        _root_stream(streams, name)
+    """
+    Refuse root entries whose names OpenMcdf treats as one.
 
-
-def _validate_fileheader_records(records: tuple[dict[str, object], ...]) -> None:
-    sheet_positions = [
-        index
-        for index, record in enumerate(records)
-        if _record_id(record, "FileHeader", index) == 31
-    ]
-    if sheet_positions != [0]:
+    Opening the FileHeader loads the root storage's children, and OpenMcdf
+    CompoundFile.DoLoadChildren inserts each into an RbTree ordered by
+    DirectoryEntry.CompareTo (name length, then char.ToUpperInvariant); RbTree.Insert
+    throws for two names that compare equal. A root storage that shares a modeled
+    stream's name is otherwise ignored: Altium's additional warehouse reader and the
+    extended warehouse reader catch StartStream's failure and Altium's custom warehouse
+    import checks StreamExists first.
+    """
+    names = tuple(path for path in (*streams, *storages) if "/" not in path)
+    try:
+        _require_distinct_storage_names(names)
+    except SchLibContainerError as exc:
         raise SchDocContainerError(
-            "malformed",
-            "FileHeader must contain exactly one Sheet as its first object",
-            stream="FileHeader",
-        )
+            "duplicate", "root entry names collide case-insensitively"
+        ) from exc
 
 
-def _validate_stream_record_families(
-    fileheader: tuple[dict[str, object], ...],
-    additional: tuple[dict[str, object], ...],
-    definitions: tuple[dict[str, object], ...],
-) -> None:
-    for index, record in enumerate(fileheader):
-        record_id = _record_id(record, "FileHeader", index)
-        if record_id in _ADDITIONAL_RECORD_IDS or record_id == 129:
-            raise SchDocContainerError(
-                "malformed",
-                f"FileHeader RECORD {record_id} belongs to another warehouse",
-                stream="FileHeader",
-                record_index=index,
-            )
-    _validate_allowed_record_ids(additional, "Additional", _ADDITIONAL_RECORD_IDS)
-    _validate_allowed_record_ids(
-        definitions, "ObjectDefinitions", _OBJECT_DEFINITION_RECORD_IDS
-    )
-
-
-def _validate_allowed_record_ids(
-    records: tuple[dict[str, object], ...],
-    stream: str,
-    allowed: frozenset[int],
-) -> None:
-    for index, record in enumerate(records):
-        record_id = _record_id(record, stream, index)
-        if record_id not in allowed:
-            raise SchDocContainerError(
-                "malformed",
-                f"{stream} does not allow RECORD {record_id}",
-                stream=stream,
-                record_index=index,
-            )
-
-
-def _record_id(record: dict[str, object], stream: str, index: int) -> int:
+def _record_code(record: dict[str, object], stream: str) -> int:
+    """
+    The object code Altium's importer document V5 reads from a record:
+    Altium's instruction import of RECORD (the byte read: int.TryParse, else 0, and
+    Convert.ToByte refuses an integer outside 0 to 255), and for 254 the
+    extended code its extended instruction import of RECORDEX (the integer read).
+    """
     if record.get("__BINARY_RECORD__"):
+        # Not modeled: Altium imports a binary object record from binary
+        # fields in Altium's per-record import order (probe run
+        # 20260928T192143-reader-probes-sch: p_fh_binary_line and
+        # p_fh_binary_pin_doclayout opened). Monkey has no binary reader for
+        # SchDoc object records and refuses them.
         raise SchDocContainerError(
             "unsupported",
-            f"{stream} does not allow binary object records",
+            f"{stream} binary object records are not supported",
             stream=stream,
-            record_index=index,
         )
-    value = record.get("RECORD")
-    if value is None:
-        raise SchDocContainerError(
-            "malformed",
-            "object record is missing RECORD",
-            stream=stream,
-            record_index=index,
-        )
-    try:
-        return _parse_i32(value, "RECORD", stream=stream)
-    except SchDocContainerError as exc:
-        if exc.record_index is None:
-            exc.record_index = index
-        raise
+    code = _instruction(_casefold_value(record, "RECORD"), stream)
+    if code == 254:
+        return _read_int(_casefold_value(record, "RECORDEX"))
+    return code
 
 
-def _record_owner_index(
-    record: dict[str, object],
-    stream: str,
-    index: int,
-    *,
-    default: int = 0,
-) -> int:
-    value = _casefold_value(record, "OwnerIndex")
-    if value is None:
-        return default
-    try:
-        return _parse_i32(value, "OwnerIndex", stream=stream)
-    except SchDocContainerError as exc:
-        if exc.record_index is None:
-            exc.record_index = index
-        raise
+def _record_owner_index(record: dict[str, object]) -> int:
+    """OwnerIndex as Altium's file format reader imports it: the integer read
+    (int.TryParse, else 0)."""
+    return _read_int(_casefold_value(record, "OwnerIndex"))
 
 
 def _record_uses_additional_owner(record: dict[str, object]) -> bool:
     return _read_param_boolean(record, Fields.OWNER_INDEX_ADDITIONAL_LIST)
 
 
-def _preflight_storage_header(
-    data: bytes,
-    budget: _SchDocBudget,
-) -> None:
-    mode, payload, _, _, record_offset = _read_record_frame(
-        data, 0, "Storage", budget.limits
-    )
-    if mode != 0:
-        raise SchDocContainerError(
-            "malformed", "Storage must begin with an ASCII header", stream="Storage"
-        )
-    semantic_payload = payload[:-1] if payload else b""
-    if semantic_payload.startswith(b"|"):
-        semantic_payload = semantic_payload[1:]
-    header_pairs = (
-        semantic_payload.count(b"|") + (0 if semantic_payload.endswith(b"|") else 1)
-        if semantic_payload
-        else 0
-    )
-    budget.consume_record("Storage", 1)
-    budget.consume_field_pairs("Storage", header_pairs, header_pairs)
-
-
-def _parse_storage(
-    data: bytes | None,
-    budget: _SchDocBudget,
-) -> tuple[SchAuxiliaryEntry, ...]:
+def _parse_storage(data: bytes | None) -> tuple[SchAuxiliaryEntry, ...]:
+    """
+    The Storage stream's embedded objects as
+    Altium's extended warehouse reader reads them. No image content
+    refuses the document: Altium's image cache catches every decode
+    failure and the IMAGE loads without a picture.
+    """
     if data is None:
         return ()
-    _preflight_storage_header(data, budget)
     try:
-        result = _decode_managed_auxiliary_stream(
-            data,
-            expected_header="Icon storage",
-            limits=_auxiliary_limits(budget),
-        )
+        result = _decode_managed_auxiliary_stream(data, expected_header="Icon storage")
     except SchAuxiliaryStreamError as exc:
         raise SchDocContainerError(
             exc.kind,
@@ -286,32 +228,12 @@ def _parse_storage(
             stream="Storage",
             byte_offset=exc.offset,
         ) from exc
-    selected_entries = result.entries
-    budget.consume_stream("Storage", len(selected_entries), 0)
-    budget.consume_decompressed(
-        "Storage", tuple(len(entry.data) for entry in selected_entries)
-    )
-    for index, entry in enumerate(selected_entries, start=1):
-        try:
-            _validate_schdoc_embedded_image_payload(entry.data)
-        except SchEmbeddedImagePayloadError as exc:
-            raise SchDocContainerError(
-                "malformed",
-                str(exc),
-                stream="Storage",
-                record_index=index,
-            ) from exc
-    return _first_managed_storage_entries(selected_entries)
+    return _first_managed_storage_entries(result.entries)
 
 
-def _storage_weight_is_stale(data: bytes, budget: _SchDocBudget) -> bool:
-    _preflight_storage_header(data, budget)
+def _storage_weight_is_stale(data: bytes) -> bool:
     try:
-        result = _decode_managed_auxiliary_stream(
-            data,
-            expected_header="Icon storage",
-            limits=_auxiliary_limits(budget),
-        )
+        result = _decode_managed_auxiliary_stream(data, expected_header="Icon storage")
     except SchAuxiliaryStreamError as exc:
         raise SchDocContainerError(
             exc.kind,
@@ -334,40 +256,22 @@ def _storage_weight_is_stale(data: bytes, budget: _SchDocBudget) -> bool:
     )
 
 
-def _auxiliary_limits(budget: _SchDocBudget) -> SchAuxiliaryReadLimits:
-    limits = budget.limits
-    return SchAuxiliaryReadLimits(
-        max_stream_bytes=limits.max_stream_bytes,
-        max_records_per_stream=min(
-            limits.max_records_per_stream, budget.remaining_records
-        ),
-        max_record_bytes=limits.max_record_bytes,
-        max_compressed_blob_bytes=limits.max_stream_bytes,
-        max_decompressed_blob_bytes=min(
-            limits.max_decompressed_blob_bytes,
-            budget.remaining_decompressed_bytes,
-        ),
-        max_total_decompressed_blob_bytes=budget.remaining_decompressed_bytes,
-    )
-
-
 __all__ = [
+    "SCHDOC_IGNORED_RECORD_CODES",
     "SCHDOC_V5_HEADER",
     "SchDocContainerError",
-    "_SchDocBudget",
-    "_SchDocReadLimits",
+    "_SchJsonLimits",
     "_SchDocWarehouse",
-    "_parse_storage",
-    "_storage_weight_is_stale",
-    "_validate_modeled_root_paths",
-    "_parse_warehouse",
     "_header_value",
-    "_record_id",
+    "_parse_storage",
+    "_parse_warehouse",
+    "_record_code",
     "_record_owner_index",
     "_record_uses_additional_owner",
+    "_require_schdoc_file_kind",
     "_root_stream",
     "_root_stream_path",
     "_snapshot_container",
-    "_validate_fileheader_records",
-    "_validate_stream_record_families",
+    "_storage_weight_is_stale",
+    "_validate_root_entry_names",
 ]

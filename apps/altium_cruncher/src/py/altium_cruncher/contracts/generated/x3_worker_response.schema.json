@@ -1,0 +1,388 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.x3.worker_response.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ReadyResponse"
+    },
+    {
+      "$ref": "#/$defs/SceneResponse"
+    },
+    {
+      "$ref": "#/$defs/ClosedResponse"
+    },
+    {
+      "$ref": "#/$defs/ShutdownResponse"
+    },
+    {
+      "$ref": "#/$defs/ErrorResponse"
+    },
+    {
+      "$ref": "#/$defs/ProjectResponse"
+    }
+  ],
+  "description": "A worker response echoes protocol and request identity. Failed work preserves the last completed document state.",
+  "$defs": {
+    "ReadyResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "ready"
+        },
+        "process_id": {
+          "$ref": "#/$defs/ProcessId"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "schdoc_paint_ir"
+              },
+              {
+                "type": "string",
+                "const": "prjpcb_metadata"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "process_id",
+        "capabilities"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SceneResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "scene"
+        },
+        "document_id": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/Revision",
+          "description": "Completed revision. Open commits 1; each successful reload increments it."
+        },
+        "paint_ir_json": {
+          "type": "string",
+          "description": "Unmodified Monkey SchPaintIR JSON. Decode through Monkey's public contract, not an X3 scene model."
+        },
+        "svg": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id",
+        "revision",
+        "paint_ir_json",
+        "svg"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ClosedResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "closed"
+        },
+        "document_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ShutdownResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "shutdown"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ErrorResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "error"
+        },
+        "code": {
+          "$ref": "#/$defs/WorkerErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "code",
+        "message"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectResponse": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "project"
+        },
+        "name": {
+          "type": "string"
+        },
+        "documents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RawProjectDocument"
+          }
+        },
+        "parameters": {
+          "$ref": "#/$defs/RecordString"
+        },
+        "current_variant": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Variant"
+          }
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "name",
+        "documents",
+        "parameters",
+        "current_variant",
+        "variants"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProcessId": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "Revision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "WorkerErrorCode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "handshake_required"
+        },
+        {
+          "type": "string",
+          "const": "document_already_open"
+        },
+        {
+          "type": "string",
+          "const": "document_not_open"
+        },
+        {
+          "type": "string",
+          "const": "open_failed"
+        },
+        {
+          "type": "string",
+          "const": "render_failed"
+        }
+      ]
+    },
+    "RawProjectDocument": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "unique_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "unique_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "string"
+      }
+    },
+    "Variant": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "unique_id": {
+          "type": "string"
+        },
+        "allow_fabrication": {
+          "type": "boolean"
+        },
+        "dnp": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "variations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordString"
+          },
+          "description": "Authored component variation rows from Monkey, including alternate-part fields."
+        },
+        "parameters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordString"
+          }
+        },
+        "param_variations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RecordString"
+          }
+        },
+        "parameter_overrides": {
+          "$ref": "#/$defs/RecordRecordString"
+        }
+      },
+      "required": [
+        "name",
+        "unique_id",
+        "allow_fabrication",
+        "dnp",
+        "variations",
+        "parameters",
+        "param_variations",
+        "parameter_overrides"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordRecordString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/RecordString"
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/worker.tsp. Do not edit."
+}

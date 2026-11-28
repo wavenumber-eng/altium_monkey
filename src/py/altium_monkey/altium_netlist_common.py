@@ -23,7 +23,7 @@ def _natural_sort_key(s: str) -> list:
 
 
 def _altium_net_sort_key(s: str) -> list:
-    """Sort key matching Altium's wire-list net ordering."""
+    """Sort key for Altium net-name ordering."""
 
     result = []
     i = 0
@@ -77,11 +77,6 @@ def _unique_nonempty_strings(values: list[str] | tuple[str, ...]) -> list[str]:
             seen.add(clean)
             result.append(clean)
     return result
-
-
-CHAR_REPLACEMENTS = {
-    "Ω": "O",
-}
 
 
 POWER_PIN_NAMES = frozenset(
@@ -184,16 +179,6 @@ class _CreateNetFn(Protocol):
     ) -> Net: ...
 
 
-def _normalize_text(text: str, strict: bool = True) -> str:
-    """Normalize text for wire-list output."""
-
-    if not strict:
-        return text
-    for char, replacement in CHAR_REPLACEMENTS.items():
-        text = text.replace(char, replacement)
-    return text
-
-
 def _evaluate_altium_expression(
     expr: str,
     params: dict[str, str],
@@ -253,7 +238,7 @@ def _resolve_component_display_value(
     *,
     component_description: str = "",
 ) -> str:
-    """Resolve component display value for wire-list output."""
+    """Resolve the compiled component display value."""
 
     comment = comp.comment
     if not comment:
@@ -554,7 +539,6 @@ __all__ = [
     "_emit_bridge_roots",
     "_emit_named_roots",
     "_emit_port_named_nets",
-    "_normalize_text",
     "_pin_electrical_to_pintype",
     "_points_connected",
     "_resolve_component_display_value",

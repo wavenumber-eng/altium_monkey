@@ -1,8 +1,7 @@
 """Schematic record model for SchRecordType.PIN."""
 
 import math
-import re
-import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from dataclasses import dataclass
 from struct import pack
 from typing import TYPE_CHECKING, Any
@@ -24,40 +23,112 @@ from .altium_sch_enums import (
     StdLogicState,
     SymbolLineWidth,
 )
+from .altium_common_enums import _byte_enum_or_raw_int, _named_byte_enum_value
 from .altium_record_types import (
+    saved_byte_enum,
     MAX_INDEXED_ITEMS_PER_RECORD,
     CoordPoint,
     SchPrimitive,
     SchRecordType,
     color_to_hex,
     parse_bool,
-    rgb_to_win32_color,
 )
-from .altium_sch_compact_acp import decode_compact_acp, encode_compact_acp
-from .altium_sch_svg_renderer import (
-    PIN_LINE_WIDTH,
-    SchSvgRenderContext,
-    _format_intermediate_svg_number,
-    exact_intermediate_svg_numbers,
-    render_text_with_overline,
-    svg_ellipse,
-    svg_group,
-    svg_line,
-    svg_path,
-    svg_polygon,
-    svg_rect,
-    svg_text_or_poly,
-    using_exact_intermediate_svg_numbers,
-)
+from .altium_sch_compact_acp import decode_compact_acp
+from .altium_text_codec import encode_altium_ansi_best_fit
+from ._sch_paint_source_context import _PaintSourceContext
+from ._sch_native_text import _format_pin_rotation_number
 from .altium_serializer import (
+    try_parse_dotnet_integer,
     AltiumSerializer,
     read_dynamic_string_field,
     write_dynamic_string_field,
 )
-from .altium_text_metrics import measure_text_width
+from .altium_text_metrics import (
+    _measure_managed_gdi_typographic_bounds,
+    measure_text_width,
+)
 from .altium_ttf_metrics import get_font_factor
 
 _SVG_NUMBER_PATTERN = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def _rotate_managed_text_baseline(
+    baseline_x: float,
+    baseline_y: float,
+    baseline_step: float,
+    rotation: float,
+) -> tuple[float, float]:
+    """Apply RotateLocAroundPoint in the same operation order as managed code."""
+    point_x = baseline_x
+    point_y = baseline_y - baseline_step
+    if rotation == 0.0:
+        return (point_x, point_y)
+    angle = math.radians(math.fmod(rotation, 360.0))
+    cosine = math.cos(angle)
+    sine = math.sin(angle)
+    return (
+        cosine * (point_x - baseline_x) - sine * (point_y - baseline_y) + baseline_x,
+        sine * (point_x - baseline_x) + cosine * (point_y - baseline_y) + baseline_y,
+    )
+
+
+def _managed_pin_text_alignment(
+    role: str,
+    orientation: Rotation90,
+    text_is_rotated: bool,
+) -> tuple[float, bool]:
+    """Return Altium's text alignment's horizontal factor and Bottom flag."""
+    orientation_is_vertical = orientation in (Rotation90.DEG_90, Rotation90.DEG_270)
+    relative = text_is_rotated ^ orientation_is_vertical
+    if role == "name":
+        horizontal_factor = (
+            0.5
+            if relative
+            else float(orientation in (Rotation90.DEG_0, Rotation90.DEG_90))
+        )
+        bottom = not (
+            relative and orientation in (Rotation90.DEG_90, Rotation90.DEG_180)
+        )
+        return (horizontal_factor, bottom)
+    bottom = not relative or orientation in (Rotation90.DEG_90, Rotation90.DEG_180)
+    right = not (relative and not orientation_is_vertical) and (
+        relative or orientation in (Rotation90.DEG_180, Rotation90.DEG_270)
+    )
+    return (float(right), bottom)
+
+
+def _managed_aligned_rotated_anchor(
+    ideal_x: float,
+    ideal_y: float,
+    *,
+    width: float,
+    height: float,
+    horizontal_factor: float,
+    bottom: bool,
+    rotation: float,
+) -> tuple[float, float]:
+    """Reconstruct the integer source anchor and apply managed alignment/rotation."""
+    offset_x = -width * horizontal_factor
+    offset_y = -height if bottom else 0.0
+    rotated_offset_x, rotated_offset_y = _rotate_managed_text_baseline(
+        0.0,
+        0.0,
+        -offset_y,
+        rotation,
+    )
+    if offset_x:
+        angle = math.radians(math.fmod(rotation, 360.0))
+        rotated_offset_x += math.cos(angle) * offset_x
+        rotated_offset_y += math.sin(angle) * offset_x
+    origin_x = round((ideal_x - rotated_offset_x) * 100_000.0) / 100_000.0
+    origin_y = round((ideal_y - rotated_offset_y) * 100_000.0) / 100_000.0
+    angle = math.radians(math.fmod(rotation, 360.0))
+    cosine = math.cos(angle)
+    sine = math.sin(angle)
+    return (
+        cosine * offset_x - sine * offset_y + origin_x,
+        sine * offset_x + cosine * offset_y + origin_y,
+    )
 
 
 def _get_case_insensitive(
@@ -92,9 +163,14 @@ def _get_case_insensitive(
 def _coerce_case_insensitive_int(value: object | None, default: int = 0) -> int:
     if value is None:
         return default
-    if not isinstance(value, int | float | str):
+    if isinstance(value, int | float):
+        return int(value)
+    if not isinstance(value, str):
         return default
-    return int(value)
+    # Altium's pin import reads text through int.TryParse; text it
+    # rejects reads 0 (Altium's integer, short-integer and byte reads).
+    parsed = try_parse_dotnet_integer(value, -(1 << 63), (1 << 63) - 1)
+    return 0 if parsed is None else parsed
 
 
 class _FoldedRecordView:
@@ -205,6 +281,9 @@ def _checked_i16(value: int, field: str) -> int:
     return value
 
 
+_INT32_MAX = (1 << 31) - 1
+
+
 def _checked_i32(value: int, field: str) -> int:
     if not -(1 << 31) <= value < (1 << 31):
         raise ValueError(f"{field} must fit a signed 32-bit field")
@@ -298,8 +377,30 @@ def _validate_pin_text_numeric_fields(view: _FoldedRecordView) -> None:
             _checked_unsigned(present, 0x7FFF_FFFF, field)
 
 
+_BINARY_STRING_UNITS = 254
+
+
+def _first_utf16_units(value: str, count: int) -> str:
+    """The first ``count`` UTF-16 units of ``value``, as .NET ``text[..count]``."""
+    # codec: UTF-16 code units; a cut pair leaves a lone surrogate, as in .NET
+    units = value.encode("utf-16-le", "surrogatepass")
+    if len(units) <= count * 2:
+        return value
+    # codec: the kept UTF-16 units back to text, a lone surrogate included
+    return units[: count * 2].decode("utf-16-le", "surrogatepass")
+
+
 def _append_pascal_cp1252(data: bytearray, value: str, field: str) -> None:
-    encoded = encode_compact_acp(value)
+    """
+    Write a binary pin string as Altium's dynamic-string writer does.
+
+    In binary mode it keeps the first 254 UTF-16 units and writes their
+    Windows-1252 best-fit bytes after a one-byte length
+    (Altium's string writer); PinWideText keeps the full text.
+    """
+    encoded = encode_altium_ansi_best_fit(
+        _first_utf16_units(value, _BINARY_STRING_UNITS)
+    )
     if len(encoded) > 0xFF:
         raise ValueError(f"{field} must contain at most 255 encoded bytes")
     data.append(len(encoded))
@@ -338,15 +439,6 @@ class _BinaryPinCursor:
     def read_pascal_cp1252(self, field: str) -> str:
         size = self.read_u8(f"{field}.length")
         return decode_compact_acp(self.take(size, field))
-
-
-def _normalize_native_pin_text(text: str, *, native_svg_export: bool) -> str:
-    """
-    Match native SVG's spaced-minus normalization without rewriting lone '-' pins.
-    """
-    if not native_svg_export or "-" not in text:
-        return text
-    return re.sub(r"(?<=\s)-(?=\s|$)", "\u2212", text)
 
 
 # =============================================================================
@@ -517,7 +609,7 @@ def calculate_designator_text_alignment(
         alignment = TEXT_ALIGN_BOTTOM
 
     # Second clause: Apply Right based on complex conditions
-    # ((flag && !IsRotationVertical(orient)) ? NoUpdateCp
+    # ((flag && !vertical(orient)) ? NoUpdateCp
     #  : ((flag || (orient != eRotate0 && orient != eRotate90)) ? Right : NoUpdateCp))
     if is_perpendicular and not pin_is_vertical:
         # Perpendicular text on horizontal pin: NoUpdateCp (no Right)
@@ -624,6 +716,90 @@ class _PinTextRenderSpec:
     margin: float
     rotated: bool
     settings: PinTextSettings | None
+
+
+def _managed_pin_text_width(
+    ctx: _PaintSourceContext,
+    text: str,
+    *,
+    font_id: int,
+    font_name: str,
+    font_size_px: float,
+    bold: bool,
+    italic: bool,
+) -> float:
+    width, _ = _managed_pin_text_bounds(
+        ctx,
+        text,
+        font_id=font_id,
+        font_name=font_name,
+        font_size_px=font_size_px,
+        bold=bold,
+        italic=italic,
+    )
+    return width
+
+
+def _pin_system_font_id(ctx: _PaintSourceContext) -> int:
+    return ctx._painter_system_font_id()
+
+
+def _managed_pin_text_bounds(
+    ctx: _PaintSourceContext,
+    text: str,
+    *,
+    font_id: int,
+    font_name: str,
+    font_size_px: float,
+    bold: bool,
+    italic: bool,
+) -> tuple[float, float]:
+    source_size = 10.0
+    if ctx.font_manager is not None:
+        font_spec = ctx.font_manager.get_font_info(font_id)
+        if font_spec is not None:
+            source_size = float(font_spec.get("size", source_size) or source_size)
+    return _measure_managed_gdi_typographic_bounds(
+        text,
+        font_size_px,
+        font_name,
+        bold=bold,
+        italic=italic,
+        source_size=source_size,
+        coordinate_scale=100_000,
+    )
+
+
+def _pin_text_width(
+    ctx: _PaintSourceContext,
+    text: str,
+    *,
+    font_id: int,
+    font_name: str,
+    font_size_px: float,
+    bold: bool,
+    italic: bool,
+    use_altium_algorithm: bool = True,
+) -> float:
+    """Measure pin text through the selected legacy or Paint IR path."""
+    if ctx._paint_ir_staging:
+        return _managed_pin_text_width(
+            ctx,
+            text,
+            font_id=font_id,
+            font_name=font_name,
+            font_size_px=font_size_px,
+            bold=bold,
+            italic=italic,
+        )
+    return measure_text_width(
+        text,
+        font_size_px,
+        font_name,
+        bold=bold,
+        italic=italic,
+        use_altium_algorithm=use_altium_algorithm,
+    )
 
 
 def _pin_text_settings_state(
@@ -765,16 +941,35 @@ def _parse_pin_visibility_flags(
 
 def _parse_pin_symbol_fields(
     record: dict[str, Any],
-) -> tuple[IeeeSymbol, IeeeSymbol, IeeeSymbol, IeeeSymbol, SymbolLineWidth]:
+) -> tuple[
+    IeeeSymbol | int,
+    IeeeSymbol | int,
+    IeeeSymbol | int,
+    IeeeSymbol | int,
+    SymbolLineWidth,
+]:
     symbol_line_width = SymbolLineWidth.ZERO
     symbol_lw = record.get("SymBol_LineWidth", 0)
     if symbol_lw is not None:
-        symbol_line_width = SymbolLineWidth(int(symbol_lw))
+        symbol_line_width = saved_byte_enum(
+            SymbolLineWidth,
+            int(symbol_lw),
+            "SymBol_LineWidth",
+            SymbolLineWidth.SMALL,
+        )
     return (
-        IeeeSymbol(int(record.get("SymBol_Inner", 0))),
-        IeeeSymbol(int(record.get("SymBol_Outer", 0))),
-        IeeeSymbol(int(record.get("SymBol_InnerEdge", 0))),
-        IeeeSymbol(int(record.get("SymBol_OuterEdge", 0))),
+        _byte_enum_or_raw_int(
+            IeeeSymbol, int(record.get("SymBol_Inner", 0)), "SymBol_Inner"
+        ),
+        _byte_enum_or_raw_int(
+            IeeeSymbol, int(record.get("SymBol_Outer", 0)), "SymBol_Outer"
+        ),
+        _byte_enum_or_raw_int(
+            IeeeSymbol, int(record.get("SymBol_InnerEdge", 0)), "SymBol_InnerEdge"
+        ),
+        _byte_enum_or_raw_int(
+            IeeeSymbol, int(record.get("SymBol_OuterEdge", 0)), "SymBol_OuterEdge"
+        ),
         symbol_line_width,
     )
 
@@ -1036,6 +1231,8 @@ class AltiumSchPin(SchPrimitive):
         swap_id_part: str = "",
         swap_id_sequence: str = "",
         default_value: str = "",
+        defined_functions: Sequence[str] | None = None,
+        selected_functions: Sequence[str] | None = None,
         # IEEE symbols
         symbol_inner: IeeeSymbol | int = IeeeSymbol.NONE,
         symbol_outer: IeeeSymbol | int = IeeeSymbol.NONE,
@@ -1143,7 +1340,7 @@ class AltiumSchPin(SchPrimitive):
             electrical_type,
             is_user_mode=is_user_mode,
         )
-        self.formal_type: StdLogicState = StdLogicState.FORCING_UNKNOWN
+        self.formal_type: StdLogicState | int = StdLogicState.FORCING_UNKNOWN
         self.default_value = default_value
 
         # Visibility flags
@@ -1198,6 +1395,8 @@ class AltiumSchPin(SchPrimitive):
         self.owner_part_id: int | None = _resolve_owner_part_id(
             owner_part_id, designator
         )
+        # False only for a parsed ASCII pin that stores no OwnerPartId field.
+        self._owner_part_id_stored = True
         self.owner_part_display_mode = owner_part_display_mode
 
         # Text customization (used by PinTextData stream)
@@ -1205,9 +1404,20 @@ class AltiumSchPin(SchPrimitive):
         self.name_settings = PinTextSettings()
         self.designator_settings = PinTextSettings()
 
-        # Multi-function pin support
-        self.defined_functions: list[str] = []
-        self.selected_functions: list[str] = []
+        # Multi-function pin support (Altium accepts arbitrary strings without
+        # rejecting characters; guard only against bare str/bytes iteration).
+        if defined_functions:
+            if isinstance(defined_functions, (str, bytes)):
+                raise TypeError("defined_functions must be a sequence of strings")
+            self.defined_functions: list[str] = [str(v) for v in defined_functions]
+        else:
+            self.defined_functions = []
+        if selected_functions:
+            if isinstance(selected_functions, (str, bytes)):
+                raise TypeError("selected_functions must be a sequence of strings")
+            self.selected_functions: list[str] = [str(v) for v in selected_functions]
+        else:
+            self.selected_functions = []
         self.hide_name_as_function: bool = False
         self.symbolic_name: str = ""
         self.show_symbolic_name_as_function: bool = False
@@ -1217,6 +1427,9 @@ class AltiumSchPin(SchPrimitive):
 
         # Raw binary data
         self._raw_binary: bytes | None = None
+        self._source_pascal_bytes: dict[str, bytes] = {}
+        # Pin attribute -> value read from a stored PinWideText entry.
+        self._wide_text_read: dict[str, str] = {}
         self._font_manager: "FontIDManager | None" = None
 
         # === Custom styling ===
@@ -1530,7 +1743,9 @@ class AltiumSchPin(SchPrimitive):
         self.electrical = _import_pin_electrical(view.get_int("Electrical", 0))
 
         # FormalType native JSON field
-        self.formal_type = StdLogicState(view.get_int("FormalType", 0))
+        self.formal_type = _byte_enum_or_raw_int(
+            StdLogicState, view.get_int("FormalType", 0), "FormalType"
+        )
 
         pin_conglomerate = view.get_int("PinConglomerate", 0)
         (
@@ -1539,7 +1754,7 @@ class AltiumSchPin(SchPrimitive):
             self.show_designator,
             self.is_not_accessible,
         ) = _parse_pin_visibility_flags(view, pin_conglomerate)
-        # ImportPin intentionally clears the persisted conglomerate lock bit.
+        # Altium's pin import intentionally clears the persisted conglomerate lock bit.
         self.graphically_locked = False
 
         # Color
@@ -1643,6 +1858,7 @@ class AltiumSchPin(SchPrimitive):
                 self._designator_margin_mils,
             ) = _cache_pin_text_margin(self.designator_settings)
         self.owner_part_id = view.get_int("OwnerPartId", -1)
+        self._owner_part_id_stored = view.has("OwnerPartId")
         self.owner_part_display_mode = view.get_int("OwnerPartDisplayMode", 0)
         self._capture_primitive_source_state()
         self._capture_pin_text_source_state()
@@ -1652,16 +1868,38 @@ class AltiumSchPin(SchPrimitive):
     def _parse_alternate_pin_functions(
         view: _FoldedRecordView, count_field: str, item_prefix: str
     ) -> list[str]:
-        count = _checked_i32(view.get_int(count_field, 0), count_field)
-        if count < 0:
+        # Altium's alternate pin functions import reads the count with Altium's
+        # ASCII-only integer import (the ASCII-only integer read, then the integer
+        # read's int.TryParse: 0 for text that is not an Int32) and adds one function
+        # per count, so a count of 0 or less adds none.
+        count = view.get_int(count_field, 0)
+        if not 0 < count <= _INT32_MAX:
             return []
-        if count > MAX_INDEXED_ITEMS_PER_RECORD:
-            raise ValueError(
-                f"{count_field} exceeds {MAX_INDEXED_ITEMS_PER_RECORD} entries"
-            )
         return [
             view.get_str(f"{item_prefix}{index}", "") for index in range(1, count + 1)
         ]
+
+    def _read_binary_pascal(self, cursor: "_BinaryPinCursor", field: str) -> str:
+        start = cursor.offset
+        value = cursor.read_pascal_cp1252(field)
+        self._source_pascal_bytes[field] = cursor.data[start : cursor.offset]
+        return value
+
+    def _append_binary_pascal(
+        self, data: bytearray, value: str, source: str, field: str
+    ) -> None:
+        """
+        Write one binary pin string; an unchanged value keeps its stored bytes.
+
+        A value read from PinWideText replaces the binary text on read
+        (Altium's pins wide text update), so it can differ from
+        the stored binary bytes while unchanged.
+        """
+        stored = self._source_pascal_bytes.get(field)
+        if stored is not None and value == source:
+            data.extend(stored)
+            return
+        _append_pascal_cp1252(data, value, field)
 
     def _parse_binary(self, binary_data: bytes) -> None:
         """
@@ -1688,16 +1926,26 @@ class AltiumSchPin(SchPrimitive):
 
         # Bytes 8-11: Symbol decorations (4 bytes)
         # Order from Altium: InnerEdge, OuterEdge, Inside, Outside
-        self.symbol_inner_edge = IeeeSymbol(cursor.read_u8("SymbolInnerEdge"))
-        self.symbol_outer_edge = IeeeSymbol(cursor.read_u8("SymbolOuterEdge"))
-        self.symbol_inner = IeeeSymbol(cursor.read_u8("SymbolInner"))
-        self.symbol_outer = IeeeSymbol(cursor.read_u8("SymbolOuter"))
+        self.symbol_inner_edge = _byte_enum_or_raw_int(
+            IeeeSymbol, cursor.read_u8("SymbolInnerEdge"), "SymbolInnerEdge"
+        )
+        self.symbol_outer_edge = _byte_enum_or_raw_int(
+            IeeeSymbol, cursor.read_u8("SymbolOuterEdge"), "SymbolOuterEdge"
+        )
+        self.symbol_inner = _byte_enum_or_raw_int(
+            IeeeSymbol, cursor.read_u8("SymbolInner"), "SymbolInner"
+        )
+        self.symbol_outer = _byte_enum_or_raw_int(
+            IeeeSymbol, cursor.read_u8("SymbolOuter"), "SymbolOuter"
+        )
 
         # Description (Pascal string)
-        self.description = cursor.read_pascal_cp1252("Description")
+        self.description = self._read_binary_pascal(cursor, "Description")
 
         # FormalType (was incorrectly skipped as "unknown byte 0x01")
-        self.formal_type = StdLogicState(cursor.read_u8("FormalType"))
+        self.formal_type = _byte_enum_or_raw_int(
+            StdLogicState, cursor.read_u8("FormalType"), "FormalType"
+        )
 
         # Electrical type byte
         self.electrical = _import_pin_electrical(cursor.read_u8("Electrical"))
@@ -1728,22 +1976,27 @@ class AltiumSchPin(SchPrimitive):
 
         # Name (Pascal string)
         # Use cp1252 (Windows-1252) as Altium is a Windows application
-        self.name = cursor.read_pascal_cp1252("Name")
+        self.name = self._read_binary_pascal(cursor, "Name")
 
         # Designator (Pascal string)
-        self.designator = cursor.read_pascal_cp1252("Designator")
+        self.designator = self._read_binary_pascal(cursor, "Designator")
 
         # SwapIdPin (Pascal string)
-        self.swap_id_pin = cursor.read_pascal_cp1252("SwapIdPin")
+        self.swap_id_pin = self._read_binary_pascal(cursor, "SwapIdPin")
 
         # SwapIDPart (Pascal string) - format: "{part}|&|{sequence}"
-        self.swap_id_part_and_pin = cursor.read_pascal_cp1252("SwapIDPart")
+        self.swap_id_part_and_pin = self._read_binary_pascal(cursor, "SwapIDPart")
 
         # DefaultValue (Pascal string)
-        self.default_value = cursor.read_pascal_cp1252("DefaultValue")
+        self.default_value = self._read_binary_pascal(cursor, "DefaultValue")
 
         # Store cursor position for potential extended data parsing
         self._parsed_cursor = cursor.offset
+        self._source_formal_type = self.formal_type
+        self._source_symbol_inner_edge = self.symbol_inner_edge
+        self._source_symbol_outer_edge = self.symbol_outer_edge
+        self._source_symbol_inner = self.symbol_inner
+        self._source_symbol_outer = self.symbol_outer
 
     def serialize_to_record(self) -> dict[str, Any]:
         """
@@ -1753,6 +2006,8 @@ class AltiumSchPin(SchPrimitive):
         - Binary format (SchLib): dictionary with __BINARY_DATA__
         - Text format (SchDoc): dictionary with key-value pairs
         """
+        self._validate_authored_byte_enums()
+
         # Use text format if source was text (e.g., SchDoc files)
         if not getattr(self, "_source_is_binary", True):
             return self._serialize_text()
@@ -1764,6 +2019,38 @@ class AltiumSchPin(SchPrimitive):
             "__BINARY_RECORD__": True,
             "__BINARY_DATA__": binary_data,
         }
+
+    def _validate_authored_byte_enums(self) -> None:
+        for enum_type, value, source, field in (
+            (StdLogicState, self.formal_type, self._source_formal_type, "FormalType"),
+            (
+                IeeeSymbol,
+                self.symbol_inner_edge,
+                self._source_symbol_inner_edge,
+                "SymBol_InnerEdge",
+            ),
+            (
+                IeeeSymbol,
+                self.symbol_outer_edge,
+                self._source_symbol_outer_edge,
+                "SymBol_OuterEdge",
+            ),
+            (
+                IeeeSymbol,
+                self.symbol_inner,
+                self._source_symbol_inner,
+                "SymBol_Inner",
+            ),
+            (
+                IeeeSymbol,
+                self.symbol_outer,
+                self._source_symbol_outer,
+                "SymBol_Outer",
+            ),
+        ):
+            if self._raw_record is not None and value == source:
+                continue
+            _named_byte_enum_value(enum_type, value, field)
 
     def _serialize_text(self) -> dict[str, Any]:
         """
@@ -1941,8 +2228,8 @@ class AltiumSchPin(SchPrimitive):
         self._serialize_pin_param_int(
             record,
             "FormalType",
-            self.formal_type.value,
-            self._source_formal_type.value,
+            int(self.formal_type),
+            int(self._source_formal_type),
         )
         self._serialize_pin_param_int(
             record,
@@ -2106,23 +2393,23 @@ class AltiumSchPin(SchPrimitive):
         for field, value, source in (
             (
                 "SymBol_InnerEdge",
-                self.symbol_inner_edge.value,
-                self._source_symbol_inner_edge.value,
+                int(self.symbol_inner_edge),
+                int(self._source_symbol_inner_edge),
             ),
             (
                 "SymBol_OuterEdge",
-                self.symbol_outer_edge.value,
-                self._source_symbol_outer_edge.value,
+                int(self.symbol_outer_edge),
+                int(self._source_symbol_outer_edge),
             ),
             (
                 "SymBol_Inner",
-                self.symbol_inner.value,
-                self._source_symbol_inner.value,
+                int(self.symbol_inner),
+                int(self._source_symbol_inner),
             ),
             (
                 "SymBol_Outer",
-                self.symbol_outer.value,
-                self._source_symbol_outer.value,
+                int(self.symbol_outer),
+                int(self._source_symbol_outer),
             ),
             (
                 "SymBol_LineWidth",
@@ -2408,16 +2695,18 @@ class AltiumSchPin(SchPrimitive):
         data.append(_checked_unsigned(display_mode, 0xFF, "OwnerPartDisplayMode"))
 
         # Bytes 8-11: Symbol decorations (4 bytes)
-        data.append(self.symbol_inner_edge.value)
-        data.append(self.symbol_outer_edge.value)
-        data.append(self.symbol_inner.value)
-        data.append(self.symbol_outer.value)
+        data.append(int(self.symbol_inner_edge))
+        data.append(int(self.symbol_outer_edge))
+        data.append(int(self.symbol_inner))
+        data.append(int(self.symbol_outer))
 
         # Description (Pascal string)
-        _append_pascal_cp1252(data, self.description, "Description")
+        self._append_binary_pascal(
+            data, self.description, self._source_description, "Description"
+        )
 
         # FormalType enum value
-        data.append(self.formal_type.value)
+        data.append(int(self.formal_type))
 
         # Electrical type
         data.append(self.electrical.value)
@@ -2466,19 +2755,30 @@ class AltiumSchPin(SchPrimitive):
         data.extend(pack("<I", _checked_unsigned(self.color, 0xFFFF_FFFF, "Color")))
 
         # Name (Pascal string)
-        _append_pascal_cp1252(data, self.name, "Name")
+        self._append_binary_pascal(data, self.name, self._source_name, "Name")
 
         # Designator (Pascal string)
-        _append_pascal_cp1252(data, self.designator, "Designator")
+        self._append_binary_pascal(
+            data, self.designator, self._source_designator, "Designator"
+        )
 
         # SwapIdPin (Pascal string)
-        _append_pascal_cp1252(data, self.swap_id_pin, "SwapIdPin")
+        self._append_binary_pascal(
+            data, self.swap_id_pin, self._source_swap_id_pin, "SwapIdPin"
+        )
 
         # SwapIDPart (Pascal string) - format: "{part}|&|{sequence}"
-        _append_pascal_cp1252(data, self.swap_id_part_and_pin, "SwapIDPart")
+        self._append_binary_pascal(
+            data,
+            self.swap_id_part_and_pin,
+            self._source_swap_id_part_and_pin,
+            "SwapIDPart",
+        )
 
         # DefaultValue (Pascal string)
-        _append_pascal_cp1252(data, self.default_value, "DefaultValue")
+        self._append_binary_pascal(
+            data, self.default_value, self._source_default_value, "DefaultValue"
+        )
 
         return bytes(data)
 
@@ -2543,9 +2843,9 @@ class AltiumSchPin(SchPrimitive):
         are present, the pin name text must be pushed further from body_end to
         avoid overlapping the symbol graphics.
 
-        This implements the same logic as Altium's DrawSymbols() which calculates
+        This implements the same logic as Altium's symbol drawing which calculates
         innerBounds by drawing symbols and getting their bounding box, then passes
-        innerBounds to CalculatePinNamePosition().
+        innerBounds to Altium's pin name position calculation.
 
         Note: Large symbols (SCHMITT, PULSE, etc.) can be assigned to either
         inner or inner_edge positions. Either way they push text by their width.
@@ -2630,963 +2930,7 @@ class AltiumSchPin(SchPrimitive):
             return offset + 0.5
         return offset
 
-    @staticmethod
-    def _render_pin_text(
-        ctx: SchSvgRenderContext,
-        x: float,
-        y: float,
-        text: str,
-        *,
-        font_size: float,
-        font_family: str,
-        fill: str,
-        transform: str | None = None,
-        font_weight: str | None = None,
-        font_style: str | None = None,
-        poly_target_advance: float | None = None,
-    ) -> str:
-        """
-        Dispatch pin text to SVG text or polygon text by render options.
-        """
-        return svg_text_or_poly(
-            ctx,
-            x,
-            y,
-            text,
-            font_size=font_size,
-            font_family=font_family,
-            fill=fill,
-            transform=transform,
-            font_weight=font_weight,
-            font_style=font_style,
-            poly_target_advance=poly_target_advance,
-        )
-
-    @staticmethod
-    def _parse_svg_rotation(transform: str | None) -> float:
-        if not transform:
-            return 0.0
-        match = re.search(rf"rotate\(\s*({_SVG_NUMBER_PATTERN})", transform)
-        return float(match.group(1)) if match else 0.0
-
-    @staticmethod
-    def _parse_svg_numeric(value: str | None, *, default: float = 0.0) -> float:
-        if value is None:
-            return default
-        text = str(value).strip()
-        if text.endswith("px"):
-            text = text[:-2]
-        return float(text) if text else default
-
-    @staticmethod
-    def _parse_svg_color(value: str | None) -> int | None:
-        if not value or value == "none":
-            return None
-        color_text = str(value).strip()
-        if not color_text.startswith("#") or len(color_text) != 7:
-            return None
-        return rgb_to_win32_color(
-            int(color_text[1:3], 16),
-            int(color_text[3:5], 16),
-            int(color_text[5:7], 16),
-        )
-
-    @classmethod
-    def _parse_svg_arc_path(cls, d: str | None) -> dict[str, float] | None:
-        if not d:
-            return None
-        match = re.fullmatch(
-            r"\s*M\s*"
-            rf"({_SVG_NUMBER_PATTERN})\s*,\s*({_SVG_NUMBER_PATTERN})\s*"
-            r"A\s*"
-            rf"({_SVG_NUMBER_PATTERN})\s*,\s*({_SVG_NUMBER_PATTERN})\s+"
-            rf"({_SVG_NUMBER_PATTERN})\s+"
-            r"([01])\s*,\s*([01])\s+"
-            rf"({_SVG_NUMBER_PATTERN})\s*,\s*({_SVG_NUMBER_PATTERN})\s*",
-            str(d),
-        )
-        if not match:
-            return None
-        return {
-            "x1": float(match.group(1)),
-            "y1": float(match.group(2)),
-            "rx": float(match.group(3)),
-            "ry": float(match.group(4)),
-            "rotation": float(match.group(5)),
-            "large_arc": float(match.group(6)),
-            "sweep": float(match.group(7)),
-            "x2": float(match.group(8)),
-            "y2": float(match.group(9)),
-        }
-
-    @classmethod
-    def _pen_from_svg(
-        cls,
-        stroke: str | None,
-        stroke_width: str | None,
-        *,
-        units_per_px: int,
-    ) -> dict[str, Any] | None:
-        from .altium_sch_geometry_oracle import _geometry_item_length, make_pen
-
-        color_raw = cls._parse_svg_color(stroke)
-        if color_raw is None:
-            return None
-        stroke_width_px = cls._parse_svg_numeric(stroke_width, default=0.0)
-        if stroke_width_px <= 0.500001:
-            return make_pen(color_raw, width=0)
-        return make_pen(
-            color_raw,
-            width=_geometry_item_length(stroke_width_px, units_per_px=units_per_px),
-        )
-
-    def _svg_elements_to_geometry_operations(
-        self,
-        elements: list[str],
-        ctx: SchSvgRenderContext,
-        *,
-        units_per_px: int = 64,
-    ) -> list[Any]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryOpKind,
-            _geometry_item_length,
-            make_font_payload,
-            make_rounded_rectangle_operation,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-        from .altium_svg_arc_helpers import svg_circle_arc_center_for_flags
-
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-        effective_orientation = self._get_effective_orientation(ctx)
-        wrapped = "<root>" + "".join(elements) + "</root>"
-        root = ET.fromstring(wrapped)
-        ordered_operations: list[tuple[int, int, SchGeometryOp]] = []
-        visible_text_roles: list[str] = []
-        if getattr(ctx, "show_pin_names", True) and self.show_name and self.name:
-            visible_text_roles.append("name")
-        if (
-            getattr(ctx, "show_pin_designators", True)
-            and self.show_designator
-            and self.designator
-        ):
-            visible_text_roles.append("designator")
-        hot_spot_coord = self.get_hot_spot()
-        pin_segment_masked = ctx.is_segment_fully_under_compile_mask(
-            self.location.x,
-            self.location.y,
-            hot_spot_coord.x,
-            hot_spot_coord.y,
-        )
-        text_slot = 0
-        op_index = 0
-        body_line_emitted = False
-
-        def resolve_text_role_font(role: str) -> tuple[str, float, bool, bool] | None:
-            if role == "name":
-                name_settings = self.name_settings
-                is_custom_font = (
-                    name_settings is not None
-                    and name_settings.font_mode == PinItemMode.CUSTOM
-                    and name_settings.font_id is not None
-                )
-                if (
-                    is_custom_font
-                    and name_settings is not None
-                    and name_settings.font_id is not None
-                ):
-                    font_id = name_settings.font_id
-                    font_name, _, is_bold, is_italic, _ = ctx.get_font_info(font_id)
-                    font_size_px = ctx.get_font_size_for_width(font_id)
-                else:
-                    font_name, font_size_px, is_bold, is_italic, _ = (
-                        ctx.get_system_font_info()
-                    )
-                return (font_name, font_size_px, is_bold, is_italic)
-
-            if role == "designator":
-                designator_settings = self.designator_settings
-                is_custom_font = (
-                    designator_settings is not None
-                    and designator_settings.font_mode == PinItemMode.CUSTOM
-                    and designator_settings.font_id is not None
-                )
-                if (
-                    is_custom_font
-                    and designator_settings is not None
-                    and designator_settings.font_id is not None
-                ):
-                    font_id = designator_settings.font_id
-                    font_name, _, is_bold, is_italic, _ = ctx.get_font_info(font_id)
-                    font_size_px = ctx.get_font_size_for_width(font_id)
-                else:
-                    font_name, font_size_px, is_bold, is_italic, _ = (
-                        ctx.get_system_font_info()
-                    )
-                return (font_name, font_size_px, is_bold, is_italic)
-
-            return None
-
-        def text_role_is_rotated(role: str) -> bool:
-            if role == "name":
-                settings = self.name_settings
-            elif role == "designator":
-                settings = self.designator_settings
-            else:
-                return False
-
-            if effective_orientation in (Rotation90.DEG_90, Rotation90.DEG_270):
-                return self._vertical_pin_text_is_rotated(settings)
-            elif (
-                effective_orientation in (Rotation90.DEG_0, Rotation90.DEG_180)
-                and settings is not None
-                and settings.position_mode == PinItemMode.CUSTOM
-                and settings.rotation == Rotation90.DEG_90
-            ):
-                return True
-
-            return False
-
-        def role_font_baseline_step(font_size_px: float) -> float:
-            if ctx.options.truncate_font_size_for_baseline:
-                return float(int(font_size_px))
-            return float(font_size_px)
-
-        def role_font_half_baseline_step(font_size_px: float) -> float:
-            if ctx.options.truncate_font_size_for_baseline:
-                return float(int(font_size_px / 2.0))
-            return float(font_size_px) / 2.0
-
-        def resolve_text_role_baseline_step(
-            role: str,
-            *,
-            rotation: float,
-            font_size_px: float,
-            baseline_y: float,
-            font_family: str,
-        ) -> tuple[float, bool]:
-            role_rotated = text_role_is_rotated(role)
-
-            if role == "name" and not role_rotated:
-                if effective_orientation == Rotation90.DEG_90:
-                    return role_font_baseline_step(font_size_px), True
-                if effective_orientation == Rotation90.DEG_270:
-                    if (
-                        self.name_settings is not None
-                        and self.name_settings.position_mode == PinItemMode.CUSTOM
-                        and self.name_settings.rotation == Rotation90.DEG_90
-                    ):
-                        baseline_fraction = baseline_y - math.floor(baseline_y)
-                        return float(int(font_size_px) - 1) + baseline_fraction, True
-                    return role_font_half_baseline_step(font_size_px), True
-
-            if role == "designator" and not role_rotated:
-                if effective_orientation == Rotation90.DEG_90:
-                    if self._designator_margin_mils is None:
-                        return role_font_baseline_step(font_size_px), True
-                    return float(int(font_size_px)), True
-                if effective_orientation == Rotation90.DEG_270:
-                    return role_font_baseline_step(font_size_px), True
-
-            if (
-                role == "designator"
-                and abs(rotation) > 1e-9
-                and not ctx.options.truncate_font_size_for_baseline
-                and self.orientation in (Rotation90.DEG_0, Rotation90.DEG_180)
-            ):
-                if (
-                    self.designator_settings is not None
-                    and self.designator_settings.position_mode == PinItemMode.CUSTOM
-                    and self.designator_settings.rotation == Rotation90.DEG_90
-                    and self.orientation == Rotation90.DEG_180
-                ):
-                    return float(int(font_size_px)), True
-                return float(font_size_px), True
-
-            baseline_step = float(int(font_size_px))
-            if abs(rotation) <= 1e-9:
-                baseline_fraction = baseline_y - math.floor(baseline_y)
-                if font_family != "arial":
-                    baseline_step -= baseline_fraction
-                elif role == "name":
-                    point_size_estimate = int(
-                        round(font_size_px / get_font_factor("Arial"))
-                    )
-                    if abs(baseline_fraction - 0.5) <= 1e-9:
-                        if point_size_estimate == 12:
-                            baseline_step -= 0.5
-                        elif pin_segment_masked:
-                            baseline_step += 0.5
-                    else:
-                        if point_size_estimate in {5, 9} and not pin_segment_masked:
-                            baseline_step -= 0.5
-                        elif point_size_estimate == 13:
-                            baseline_step += 0.5
-            return baseline_step, False
-
-        def append_operation(op: SchGeometryOp, *, priority: int) -> None:
-            nonlocal op_index
-            if (
-                ordered_operations
-                and op.kind_str() == "gotLines"
-                and ordered_operations[-1][0] == priority
-                and ordered_operations[-1][2].kind_str() == "gotLines"
-            ):
-                previous_priority, previous_index, previous_op = ordered_operations[-1]
-                previous_pen = previous_op.payload.get("pen")
-                current_pen = op.payload.get("pen")
-                previous_points = previous_op.payload.get("points") or []
-                current_points = op.payload.get("points") or []
-                if (
-                    previous_pen == current_pen
-                    and previous_points
-                    and current_points
-                    and abs(float(previous_points[-1][0]) - float(current_points[0][0]))
-                    <= 1e-6
-                    and abs(float(previous_points[-1][1]) - float(current_points[0][1]))
-                    <= 1e-6
-                ):
-                    merged_points = [
-                        [float(point[0]), float(point[1])] for point in previous_points
-                    ] + [
-                        [float(point[0]), float(point[1])]
-                        for point in current_points[1:]
-                    ]
-                    ordered_operations[-1] = (
-                        previous_priority,
-                        previous_index,
-                        SchGeometryOp.lines(merged_points, pen=current_pen),
-                    )
-                    return
-            ordered_operations.append((priority, op_index, op))
-            op_index += 1
-
-        def group_priority(group_role: str | None, *, default: int = 2) -> int:
-            if group_role == "inner_symbol_group_high":
-                return 4
-            if group_role == "inner_symbol_group_normal":
-                return 2
-            if group_role == "inner_symbol":
-                return 1
-            return default
-
-        def line_points_from_svg_element(svg_element: ET.Element) -> list[list[float]]:
-            x1, y1 = svg_coord_to_geometry(
-                self._parse_svg_numeric(svg_element.get("x1")),
-                self._parse_svg_numeric(svg_element.get("y1")),
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-            x2, y2 = svg_coord_to_geometry(
-                self._parse_svg_numeric(svg_element.get("x2")),
-                self._parse_svg_numeric(svg_element.get("y2")),
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-            return [[x1, y1], [x2, y2]]
-
-        def reorder_trailing_analog_symbol_lines() -> None:
-            if len(ordered_operations) < 2:
-                return
-
-            candidates = ordered_operations[-2:]
-            if not all(isinstance(entry[2], SchGeometryOp) for entry in candidates):
-                return
-
-            def is_symbol_line(entry: tuple[int, int, SchGeometryOp]) -> bool:
-                op = entry[2]
-                if op.kind != SchGeometryOpKind.LINES:
-                    return False
-                points = op.payload.get("points")
-                pen = op.payload.get("pen")
-                return (
-                    isinstance(points, list)
-                    and len(points) == 2
-                    and isinstance(pen, dict)
-                    and float(pen.get("width", 0)) == 0.0
-                )
-
-            if not all(is_symbol_line(entry) for entry in candidates):
-                return
-
-            def analog_line_sort_key(
-                entry: tuple[int, int, SchGeometryOp],
-            ) -> tuple[float, int]:
-                op = entry[2]
-                points = op.payload["points"]
-                x, y = float(points[0][0]), float(points[0][1])
-                if effective_orientation == Rotation90.DEG_180:
-                    return (x, entry[1])
-                if effective_orientation == Rotation90.DEG_90:
-                    return (y, entry[1])
-                if effective_orientation == Rotation90.DEG_270:
-                    return (-y, entry[1])
-                return (-x, entry[1])
-
-            reordered = sorted(candidates, key=analog_line_sort_key)
-            ordered_operations[-2:] = [
-                (candidates[i][0], candidates[i][1], reordered[i][2])
-                for i in range(len(candidates))
-            ]
-
-        def append_geometry_from_element(
-            element: ET.Element, *, group_role: str | None = None
-        ) -> None:
-            nonlocal text_slot, body_line_emitted
-            tag = element.tag.split("}", 1)[-1]
-
-            def append_text_geometry(
-                *,
-                text_value: str,
-                baseline_x: float,
-                baseline_y: float,
-                font_name_attr: str,
-                font_size_attr: float,
-                font_weight_attr: str | None,
-                font_style_attr: str | None,
-                fill_attr: str | None,
-                transform_attr: str | None,
-            ) -> None:
-                nonlocal text_slot
-                rotation = self._parse_svg_rotation(transform_attr)
-                text_role = (
-                    visible_text_roles[text_slot]
-                    if text_slot < len(visible_text_roles)
-                    else ""
-                )
-                text_slot += 1
-                resolved_font = resolve_text_role_font(text_role)
-                if resolved_font is not None:
-                    font_name, font_size_px, font_is_bold, font_is_italic = (
-                        resolved_font
-                    )
-                else:
-                    font_name = font_name_attr
-                    font_size_px = font_size_attr
-                    font_is_bold = str(font_weight_attr or "").lower() == "bold"
-                    font_is_italic = str(font_style_attr or "").lower() == "italic"
-                font_family = font_name_attr.strip().lower()
-                baseline_step, _ = resolve_text_role_baseline_step(
-                    text_role,
-                    rotation=rotation,
-                    font_size_px=font_size_px,
-                    baseline_y=baseline_y,
-                    font_family=font_family,
-                )
-                if (
-                    text_role == "name"
-                    and self._name_margin_mils is None
-                    and (
-                        self.symbol_inner == IeeeSymbol.PULSE
-                        or self.symbol_inner_edge == IeeeSymbol.PULSE
-                    )
-                ):
-                    baseline_step += 0.5
-                theta = math.radians(rotation)
-                geometry_x_px = baseline_x + baseline_step * math.sin(theta)
-                geometry_y_px = baseline_y - baseline_step * math.cos(theta)
-                geometry_x, geometry_y = svg_coord_to_geometry(
-                    geometry_x_px,
-                    geometry_y_px,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                fill_raw = self._parse_svg_color(fill_attr) or 0
-                append_operation(
-                    SchGeometryOp.string(
-                        x=geometry_x,
-                        y=geometry_y,
-                        text=text_value,
-                        font=make_font_payload(
-                            name=font_name,
-                            size_px=font_size_px,
-                            units_per_px=units_per_px,
-                            rotation=rotation,
-                            underline=False,
-                            italic=font_is_italic,
-                            bold=font_is_bold,
-                            strikeout=False,
-                        ),
-                        brush=make_solid_brush(fill_raw),
-                    ),
-                    priority=4 if group_role == "inner_symbol_group_high" else 3,
-                )
-
-            if tag == "g":
-                child_group_role = group_role
-                group_id = str(element.get("id", "") or "")
-                if group_id.endswith("_PinInnerSymbol") and (
-                    self.symbol_inner != IeeeSymbol.NONE
-                    or self.symbol_inner_edge != IeeeSymbol.NONE
-                ):
-                    has_inner_body_symbol = (
-                        self.symbol_inner_edge != IeeeSymbol.NONE
-                        or self.symbol_inner != IeeeSymbol.NONE
-                    )
-                    inner_symbol_priority = 4 if has_inner_body_symbol else 2
-                    grouped_role = (
-                        "inner_symbol_group_high"
-                        if inner_symbol_priority == 4
-                        else "inner_symbol_group_normal"
-                    )
-                    append_operation(
-                        SchGeometryOp.begin_group(group_id),
-                        priority=inner_symbol_priority,
-                    )
-                    grouped_polyline: list[list[float]] = []
-                    grouped_pen: dict[str, Any] | None = None
-                    for child in element:
-                        child_tag = child.tag.split("}", 1)[-1]
-                        if child_tag != "line":
-                            if grouped_polyline:
-                                append_operation(
-                                    SchGeometryOp.lines(
-                                        grouped_polyline, pen=grouped_pen
-                                    ),
-                                    priority=inner_symbol_priority,
-                                )
-                                grouped_polyline = []
-                                grouped_pen = None
-                            append_geometry_from_element(
-                                child,
-                                group_role=grouped_role,
-                            )
-                            continue
-                        points = line_points_from_svg_element(child)
-                        pen = self._pen_from_svg(
-                            child.get("stroke"),
-                            child.get("stroke-width"),
-                            units_per_px=units_per_px,
-                        )
-                        if (
-                            grouped_polyline
-                            and grouped_pen == pen
-                            and abs(grouped_polyline[-1][0] - points[0][0]) <= 1e-6
-                            and abs(grouped_polyline[-1][1] - points[0][1]) <= 1e-6
-                        ):
-                            grouped_polyline.append(points[1])
-                        else:
-                            if grouped_polyline:
-                                append_operation(
-                                    SchGeometryOp.lines(
-                                        grouped_polyline, pen=grouped_pen
-                                    ),
-                                    priority=inner_symbol_priority,
-                                )
-                            grouped_polyline = [points[0], points[1]]
-                            grouped_pen = pen
-                    if grouped_polyline:
-                        append_operation(
-                            SchGeometryOp.lines(grouped_polyline, pen=grouped_pen),
-                            priority=inner_symbol_priority,
-                        )
-                    append_operation(
-                        SchGeometryOp.end_group(),
-                        priority=inner_symbol_priority,
-                    )
-                    return
-                if group_id.endswith("_PinInnerSymbol") and any(
-                    child.tag.split("}", 1)[-1] == "path" for child in element
-                ):
-                    line_children = [
-                        child
-                        for child in element
-                        if child.tag.split("}", 1)[-1] == "line"
-                    ]
-
-                    def analog_symbol_line_sort_key(child: ET.Element) -> float:
-                        if effective_orientation == Rotation90.DEG_180:
-                            return self._parse_svg_numeric(child.get("x1"))
-                        if effective_orientation == Rotation90.DEG_90:
-                            return self._parse_svg_numeric(child.get("y1"))
-                        if effective_orientation == Rotation90.DEG_270:
-                            return -self._parse_svg_numeric(child.get("y1"))
-                        return -self._parse_svg_numeric(child.get("x1"))
-
-                    for child in sorted(line_children, key=analog_symbol_line_sort_key):
-                        points = line_points_from_svg_element(child)
-                        append_operation(
-                            SchGeometryOp.lines(
-                                points,
-                                pen=self._pen_from_svg(
-                                    child.get("stroke"),
-                                    child.get("stroke-width"),
-                                    units_per_px=units_per_px,
-                                ),
-                            ),
-                            priority=2,
-                        )
-                    for child in element:
-                        if child.tag.split("}", 1)[-1] != "path":
-                            continue
-                        append_geometry_from_element(
-                            child,
-                            group_role="inner_symbol_group_normal",
-                        )
-                    return
-                if group_id.endswith("_PinInnerSymbol"):
-                    child_group_role = "inner_symbol"
-                for child in element:
-                    append_geometry_from_element(child, group_role=child_group_role)
-                return
-
-            if tag == "line":
-                pen = self._pen_from_svg(
-                    element.get("stroke"),
-                    element.get("stroke-width"),
-                    units_per_px=units_per_px,
-                )
-                (x1, y1), (x2, y2) = line_points_from_svg_element(element)
-                priority = group_priority(group_role)
-                if group_role is None and not body_line_emitted:
-                    priority = 0
-                    body_line_emitted = True
-                append_operation(
-                    SchGeometryOp.lines(
-                        [[x1, y1], [x2, y2]],
-                        pen=pen,
-                    ),
-                    priority=priority,
-                )
-                return
-
-            if tag == "polygon":
-                point_pairs: list[list[float]] = []
-                for point_text in str(element.get("points", "")).split():
-                    if "," not in point_text:
-                        continue
-                    px_text, py_text = point_text.split(",", 1)
-                    gx, gy = svg_coord_to_geometry(
-                        self._parse_svg_numeric(px_text),
-                        self._parse_svg_numeric(py_text),
-                        sheet_height_px=sheet_height_px,
-                        units_per_px=units_per_px,
-                    )
-                    point_pairs.append([gx, gy])
-                if not point_pairs:
-                    return
-
-                fill_raw = self._parse_svg_color(element.get("fill"))
-                brush = make_solid_brush(fill_raw) if fill_raw is not None else None
-                pen = self._pen_from_svg(
-                    element.get("stroke"),
-                    element.get("stroke-width"),
-                    units_per_px=units_per_px,
-                )
-                append_operation(
-                    SchGeometryOp.polygons(
-                        [point_pairs],
-                        brush=brush,
-                        pen=pen,
-                    ),
-                    priority=group_priority(group_role),
-                )
-                return
-
-            if tag == "rect":
-                x = self._parse_svg_numeric(element.get("x"))
-                y = self._parse_svg_numeric(element.get("y"))
-                width = self._parse_svg_numeric(element.get("width"))
-                height = self._parse_svg_numeric(element.get("height"))
-                rx = self._parse_svg_numeric(element.get("rx"))
-                ry = self._parse_svg_numeric(element.get("ry"))
-                fill_raw = self._parse_svg_color(element.get("fill"))
-                brush = make_solid_brush(fill_raw) if fill_raw is not None else None
-                pen = self._pen_from_svg(
-                    element.get("stroke"),
-                    element.get("stroke-width"),
-                    units_per_px=units_per_px,
-                )
-                append_operation(
-                    make_rounded_rectangle_operation(
-                        x1_px=x,
-                        y1_px=y,
-                        x2_px=x + width,
-                        y2_px=y + height,
-                        sheet_height_px=sheet_height_px,
-                        units_per_px=units_per_px,
-                        corner_x_radius_px=rx,
-                        corner_y_radius_px=ry,
-                        brush=brush,
-                        pen=pen,
-                    ),
-                    priority=group_priority(group_role),
-                )
-                return
-
-            if tag == "ellipse":
-                center_x, center_y = svg_coord_to_geometry(
-                    self._parse_svg_numeric(element.get("cx")),
-                    self._parse_svg_numeric(element.get("cy")),
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                radius_x = self._parse_svg_numeric(element.get("rx"))
-                radius_y = self._parse_svg_numeric(element.get("ry"))
-                pen = self._pen_from_svg(
-                    element.get("stroke"),
-                    element.get("stroke-width"),
-                    units_per_px=units_per_px,
-                )
-                if effective_orientation == Rotation90.DEG_180:
-                    start_angle = 0.0
-                    end_angle = -360.0
-                elif effective_orientation == Rotation90.DEG_270:
-                    start_angle = -270.0
-                    end_angle = -630.0
-                else:
-                    start_angle = -90.0
-                    end_angle = -450.0
-                append_operation(
-                    SchGeometryOp.arc(
-                        center_x=center_x,
-                        center_y=center_y,
-                        width=_geometry_item_length(
-                            radius_x * 2.0, units_per_px=units_per_px
-                        ),
-                        height=_geometry_item_length(
-                            radius_y * 2.0, units_per_px=units_per_px
-                        ),
-                        start_angle=start_angle,
-                        end_angle=end_angle,
-                        pen=pen,
-                    ),
-                    priority=group_priority(group_role),
-                )
-                return
-
-            if tag == "path":
-                if (
-                    str(element.get("data-text-source", "")).strip().lower()
-                    == "polytext"
-                ):
-                    append_text_geometry(
-                        text_value=str(element.get("data-text-value", "") or ""),
-                        baseline_x=self._parse_svg_numeric(
-                            element.get("data-text-anchor-x")
-                        ),
-                        baseline_y=self._parse_svg_numeric(
-                            element.get("data-text-anchor-y")
-                        ),
-                        font_name_attr=str(
-                            element.get("data-text-font-family", "") or ""
-                        ),
-                        font_size_attr=self._parse_svg_numeric(
-                            element.get("data-text-font-size")
-                        ),
-                        font_weight_attr=element.get("font-weight"),
-                        font_style_attr=element.get("font-style"),
-                        fill_attr=element.get("fill"),
-                        transform_attr=element.get("transform"),
-                    )
-                    return
-                arc_spec = self._parse_svg_arc_path(element.get("d"))
-                if arc_spec is None:
-                    raise ValueError(
-                        f"Unsupported pin SVG path for geometry conversion: {element.get('d')}"
-                    )
-                if abs(arc_spec["rotation"]) > 1e-9:
-                    raise ValueError(
-                        f"Unsupported rotated pin SVG arc for geometry conversion: {element.get('d')}"
-                    )
-                if group_role is None:
-                    reorder_trailing_analog_symbol_lines()
-                center_x_px, center_y_px = svg_circle_arc_center_for_flags(
-                    arc_spec["x1"],
-                    arc_spec["y1"],
-                    arc_spec["x2"],
-                    arc_spec["y2"],
-                    arc_spec["rx"],
-                    int(arc_spec["large_arc"]),
-                    int(arc_spec["sweep"]),
-                )
-                center_x, center_y = svg_coord_to_geometry(
-                    center_x_px,
-                    center_y_px,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                raw_start_angle = math.degrees(
-                    math.atan2(
-                        arc_spec["y1"] - center_y_px, arc_spec["x1"] - center_x_px
-                    )
-                )
-                raw_end_angle = math.degrees(
-                    math.atan2(
-                        arc_spec["y2"] - center_y_px, arc_spec["x2"] - center_x_px
-                    )
-                )
-                if int(arc_spec["sweep"]) == 1:
-                    start_angle = raw_end_angle
-                    end_angle = raw_start_angle
-                    if end_angle >= start_angle:
-                        end_angle -= 360.0
-                else:
-                    start_angle = raw_start_angle
-                    end_angle = raw_end_angle
-                    if end_angle <= start_angle:
-                        end_angle += 360.0
-                # Pin SVG path arcs are only used for ANALOG_SIGNAL_IN semicircles.
-                # GeometryMaker serializes equivalent vertical semicircles differently
-                # for 90-degree vs 270-degree pin orientations, so preserve that
-                # branch explicitly instead of relying on atan2 normalization alone.
-                if abs(arc_spec["x1"] - arc_spec["x2"]) <= 1e-6:
-                    if effective_orientation == Rotation90.DEG_90:
-                        start_angle = -90.0
-                        end_angle = -270.0
-                    elif effective_orientation == Rotation90.DEG_270:
-                        start_angle = -450.0
-                        end_angle = -270.0
-                elif abs(arc_spec["y1"] - arc_spec["y2"]) <= 1e-6:
-                    start_angle = 0.0
-                    end_angle = -180.0
-                pen = self._pen_from_svg(
-                    element.get("stroke"),
-                    element.get("stroke-width"),
-                    units_per_px=units_per_px,
-                )
-                append_operation(
-                    SchGeometryOp.arc(
-                        center_x=center_x,
-                        center_y=center_y,
-                        width=_geometry_item_length(
-                            arc_spec["rx"] * 2.0, units_per_px=units_per_px
-                        ),
-                        height=_geometry_item_length(
-                            arc_spec["ry"] * 2.0, units_per_px=units_per_px
-                        ),
-                        start_angle=start_angle,
-                        end_angle=end_angle,
-                        pen=pen,
-                    ),
-                    priority=group_priority(group_role),
-                )
-                return
-
-            if tag != "text":
-                raise ValueError(
-                    f"Unsupported pin SVG primitive for geometry conversion: {tag}"
-                )
-
-            append_text_geometry(
-                text_value=element.text or "",
-                baseline_x=self._parse_svg_numeric(element.get("x")),
-                baseline_y=self._parse_svg_numeric(element.get("y")),
-                font_name_attr=str(element.get("font-family", "")),
-                font_size_attr=self._parse_svg_numeric(element.get("font-size")),
-                font_weight_attr=element.get("font-weight"),
-                font_style_attr=element.get("font-style"),
-                fill_attr=element.get("fill"),
-                transform_attr=element.get("transform"),
-            )
-
-        for child in root:
-            append_geometry_from_element(child)
-
-        return [
-            op
-            for _, _, op in sorted(
-                ordered_operations, key=lambda item: (item[0], item[1])
-            )
-        ]
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> Any:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        if self.is_hidden and not ctx.show_pins:
-            return None if wrap_record else []
-
-        with exact_intermediate_svg_numbers():
-            elements = self.to_svg(ctx)
-        operations = self._svg_elements_to_geometry_operations(
-            elements, ctx, units_per_px=units_per_px
-        )
-        if not wrap_record:
-            return operations
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="pin",
-            object_id="ePin",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
-    def to_svg(self, ctx: SchSvgRenderContext | None = None) -> list[str]:
-        """Render pin to SVG elements."""
-        if ctx is None:
-            ctx = SchSvgRenderContext()
-
-        if self.is_hidden and not ctx.show_pins:
-            return []
-
-        elements: list[str] = []
-        body_end, hot_spot_coord, hot_spot = self._get_svg_endpoints(ctx)
-        stroke = self._resolve_pin_stroke(ctx)
-        self._append_pin_line(elements, body_end, hot_spot, hot_spot_coord, stroke, ctx)
-
-        outer_ieee_symbol_elements, inner_ieee_symbol_elements = (
-            self._render_ieee_symbols(
-                body_end,
-                hot_spot,
-                stroke,
-                ctx,
-            )
-        )
-        defer_ieee_symbols_until_after_text = (
-            self._inner_symbol_group_renders_after_text()
-        )
-        elements.extend(outer_ieee_symbol_elements)
-
-        if ctx.show_pin_direction and self.symbol_outer == IeeeSymbol.NONE:
-            elements.extend(self._render_electrical_glyph(body_end, stroke, ctx))
-
-        if not defer_ieee_symbols_until_after_text:
-            elements.extend(inner_ieee_symbol_elements)
-
-        elements.extend(self._render_pin_name_svg(body_end, stroke, ctx))
-        elements.extend(self._render_pin_designator_svg(body_end, stroke, ctx))
-
-        if defer_ieee_symbols_until_after_text:
-            elements.extend(inner_ieee_symbol_elements)
-
-        self._append_pin_hot_spot_junctions(elements, hot_spot_coord, hot_spot, ctx)
-        return elements
-
-    def _get_svg_endpoints(
-        self,
-        ctx: SchSvgRenderContext,
-    ) -> tuple[tuple[float, float], CoordPoint, tuple[float, float]]:
-        """Return transformed body and hot-spot coordinates."""
-        body_end = ctx.transform_coord_precise(self.location)
-        hot_spot_coord = self.get_hot_spot()
-        hot_spot = ctx.transform_coord_precise(hot_spot_coord)
-        if using_exact_intermediate_svg_numbers():
-            return body_end, hot_spot_coord, hot_spot
-        return (
-            (round(body_end[0], 3), round(body_end[1], 3)),
-            hot_spot_coord,
-            (round(hot_spot[0], 3), round(hot_spot[1], 3)),
-        )
-
-    def _resolve_pin_stroke(self, ctx: SchSvgRenderContext) -> str:
+    def _resolve_pin_stroke(self, ctx: _PaintSourceContext) -> str:
         """Resolve the pin line color, including component overrides."""
         if ctx.pin_color_override is not None:
             return color_to_hex(ctx.pin_color_override)
@@ -3594,85 +2938,9 @@ class AltiumSchPin(SchPrimitive):
             return color_to_hex(self.color)
         return ctx.default_stroke
 
-    def _append_pin_line(
-        self,
-        elements: list[str],
-        body_end: tuple[float, float],
-        hot_spot: tuple[float, float],
-        hot_spot_coord: CoordPoint,
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> None:
-        """Append the main pin line to the SVG output."""
-        stroke_width = PIN_LINE_WIDTH * ctx.get_stroke_scale()
-        pin_line_stroke = ctx.apply_compile_mask_color(
-            stroke,
-            ctx.is_segment_fully_under_compile_mask(
-                self.location.x,
-                self.location.y,
-                hot_spot_coord.x,
-                hot_spot_coord.y,
-            ),
-        )
-        elements.append(
-            svg_line(
-                body_end[0],
-                body_end[1],
-                hot_spot[0],
-                hot_spot[1],
-                stroke=pin_line_stroke,
-                stroke_width=stroke_width,
-            )
-        )
-
-    def _append_pin_hot_spot_junctions(
-        self,
-        elements: list[str],
-        hot_spot_coord: CoordPoint,
-        hot_spot: tuple[float, float],
-        ctx: SchSvgRenderContext,
-    ) -> None:
-        """Append junction markers at the pin hot spot when needed."""
-        from .altium_sch_svg_renderer import SchJunctionZOrder
-
-        if (hot_spot_coord.x, hot_spot_coord.y) not in ctx.connection_points:
-            return
-
-        junction_size = 4
-        junction_r = 2
-        junction_color = ctx.options.junction_color_override or "#000000"
-        rx = hot_spot[0] - junction_size / 2
-        ry = hot_spot[1] - junction_size / 2
-        junction_elements = [
-            f'<rect x = "{rx}" y="{ry}" width="{junction_size}" height="{junction_size}" '
-            f'rx="{junction_r}" ry="{junction_r}" fill="{junction_color}" fill-opacity="1"/>',
-            f'<rect x = "{rx}" y="{ry}" width="{junction_size}" height="{junction_size}" '
-            f'stroke="{junction_color}" stroke-width="0.5px" vector-effect="non-scaling-stroke" '
-            f'rx="{junction_r}" ry="{junction_r}"/>',
-        ]
-        if ctx.options.junction_z_order == SchJunctionZOrder.ALWAYS_ON_TOP:
-            ctx.deferred_junctions.extend(junction_elements)
-        else:
-            elements.extend(junction_elements)
-
-    def _render_pin_name_svg(
-        self,
-        body_end: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> list[str]:
-        """Render the pin name text."""
-        spec = self._resolve_pin_name_render_spec(ctx, stroke)
-        if spec is None:
-            return []
-        name_x, name_y, name_transform = self._calculate_pin_name_position(
-            body_end, ctx, spec
-        )
-        return self._render_pin_name_text(ctx, spec, name_x, name_y, name_transform)
-
     def _resolve_pin_name_render_spec(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         stroke: str,
     ) -> _PinTextRenderSpec | None:
         """Resolve font, color, width, margin, and rotation for the pin name."""
@@ -3697,6 +2965,7 @@ class AltiumSchPin(SchPrimitive):
         else:
             font_name, font_size_px, is_bold, is_italic, _ = ctx.get_system_font_info()
             line_height = 10.0
+            font_id = _pin_system_font_id(ctx)
 
         font_size = ctx.get_baseline_font_size(font_size_px)
         font_weight = "bold" if is_bold else None
@@ -3704,26 +2973,26 @@ class AltiumSchPin(SchPrimitive):
         if (
             name_settings
             and name_settings.font_mode == PinItemMode.CUSTOM
-            and name_settings.color != 0
+            # Altium uses the custom color, including black, in custom mode.
+            and (name_settings.color != 0 or ctx._paint_ir_staging)
         ):
             fill = color_to_hex(name_settings.color)
         else:
             fill = stroke
 
-        display_name = _normalize_native_pin_text(
-            self.name,
-            native_svg_export=getattr(ctx, "native_svg_export", False),
-        )
-        from .altium_sch_geometry_oracle import split_overline_text
+        display_name = self.name
+        from ._sch_native_text import split_overline_text
 
         clean_name, _ = split_overline_text(
             display_name,
             single_slash_negation=ctx.options.single_slash_negation,
         )
-        text_width = measure_text_width(
+        text_width = _pin_text_width(
+            ctx,
             clean_name,
-            font_size_px,
-            font_name,
+            font_id=font_id,
+            font_name=font_name,
+            font_size_px=font_size_px,
             bold=is_bold,
             italic=is_italic,
             use_altium_algorithm=False,
@@ -3764,7 +3033,7 @@ class AltiumSchPin(SchPrimitive):
     def _is_name_text_rotated(
         self,
         effective_orient: Rotation90,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
     ) -> bool:
         """Return whether the pin name should render rotated."""
         if ctx.schlib_mode and not ctx.pin_text_follows_orientation:
@@ -3781,7 +3050,7 @@ class AltiumSchPin(SchPrimitive):
     def _calculate_pin_name_position(
         self,
         body_end: tuple[float, float],
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         spec: _PinTextRenderSpec,
     ) -> tuple[float, float, str | None]:
         """Calculate the pin-name anchor and optional rotation transform."""
@@ -3790,23 +3059,19 @@ class AltiumSchPin(SchPrimitive):
         horizontal_centering_offset = int((spec.font_size_px - 1) / 2)
         centering_offset = int(spec.font_size_px / 2)
         y_correction = self._calculate_pin_name_y_correction(body_end, spec)
-        if ctx.options.truncate_font_size_for_baseline:
-            perpendicular_baseline_offset = int(spec.font_size_px)
-            perpendicular_baseline_half_offset = int(spec.font_size_px / 2)
-        else:
-            perpendicular_baseline_offset = spec.font_size_px
-            perpendicular_baseline_half_offset = spec.font_size_px / 2.0
+        perpendicular_baseline_offset = spec.font_size_px
+        perpendicular_baseline_half_offset = spec.font_size_px / 2.0
 
         if effective_orient == Rotation90.DEG_0:
-            return self._calculate_pin_name_position_right(
+            result = self._calculate_pin_name_position_right(
                 body_end,
                 spec,
                 horizontal_centering_offset,
                 y_correction,
                 name_inner_bounds_shift,
             )
-        if effective_orient == Rotation90.DEG_90:
-            return self._calculate_pin_name_position_up(
+        elif effective_orient == Rotation90.DEG_90:
+            result = self._calculate_pin_name_position_up(
                 body_end,
                 ctx,
                 spec,
@@ -3815,22 +3080,66 @@ class AltiumSchPin(SchPrimitive):
                 perpendicular_baseline_offset,
                 name_inner_bounds_shift,
             )
-        if effective_orient == Rotation90.DEG_180:
-            return self._calculate_pin_name_position_left(
+        elif effective_orient == Rotation90.DEG_180:
+            result = self._calculate_pin_name_position_left(
                 body_end,
                 spec,
                 horizontal_centering_offset,
                 y_correction,
                 name_inner_bounds_shift,
             )
-        return self._calculate_pin_name_position_down(
+        else:
+            result = self._calculate_pin_name_position_down(
+                body_end,
+                ctx,
+                spec,
+                horizontal_centering_offset,
+                centering_offset,
+                perpendicular_baseline_half_offset,
+                name_inner_bounds_shift,
+            )
+        managed_y = self._managed_schlib_horizontal_name_baseline(
             body_end,
             ctx,
             spec,
-            horizontal_centering_offset,
-            centering_offset,
-            perpendicular_baseline_half_offset,
-            name_inner_bounds_shift,
+            effective_orient,
+        )
+        return result if managed_y is None else (result[0], managed_y, result[2])
+
+    def _managed_schlib_horizontal_name_baseline(
+        self,
+        body_end: tuple[float, float],
+        ctx: _PaintSourceContext,
+        spec: _PinTextRenderSpec,
+        effective_orient: Rotation90,
+    ) -> float | None:
+        """Stage the plain horizontal SchLib name through Altium's pin name staging."""
+        if not (
+            ctx._paint_ir_staging
+            and ctx.schlib_mode
+            and not spec.rotated
+            and effective_orient in (Rotation90.DEG_0, Rotation90.DEG_180)
+            and self._managed_name_uses_plain_pin_bounds()
+        ):
+            return None
+        point_size = round(
+            spec.font_size_px
+            / get_font_factor(spec.font_family, spec.is_bold, spec.is_italic)
+        )
+        return body_end[1] - point_size / 2.0 + int(spec.font_size_px)
+
+    def _managed_name_uses_plain_pin_bounds(self) -> bool:
+        settings = self.name_settings
+        return (
+            self.symbol_inner == IeeeSymbol.NONE
+            and self.symbol_inner_edge == IeeeSymbol.NONE
+            and (
+                settings is None
+                or (
+                    not settings.position_vertical_margin
+                    and not settings.position_vertical_margin_frac
+                )
+            )
         )
 
     def _calculate_pin_name_y_correction(
@@ -3876,8 +3185,8 @@ class AltiumSchPin(SchPrimitive):
                 name_x,
                 name_y,
                 "rotate(-90 "
-                f"{_format_intermediate_svg_number(name_x, digits=4)} "
-                f"{_format_intermediate_svg_number(name_y, digits=4)})",
+                f"{_format_pin_rotation_number(name_x, digits=4)} "
+                f"{_format_pin_rotation_number(name_y, digits=4)})",
             )
         name_x = body_end[0] - spec.margin - spec.text_width - inner_bounds_offset
         name_y = (
@@ -3891,7 +3200,7 @@ class AltiumSchPin(SchPrimitive):
     def _calculate_pin_name_position_up(
         self,
         body_end: tuple[float, float],
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         spec: _PinTextRenderSpec,
         horizontal_centering_offset: int,
         centering_offset: int,
@@ -3900,6 +3209,7 @@ class AltiumSchPin(SchPrimitive):
     ) -> tuple[float, float, str | None]:
         """Position the name for an up-pointing pin."""
         use_native_90_tuning = ctx.rotation == 0 and not ctx.mirror
+        vertical_margin = self._paint_ir_vertical_name_margin(ctx, spec)
         if spec.rotated:
             if use_native_90_tuning:
                 name_x = (
@@ -3909,19 +3219,35 @@ class AltiumSchPin(SchPrimitive):
             else:
                 name_x = body_end[0] + centering_offset
                 name_y = body_end[1] + spec.text_width + spec.margin
+            name_x -= vertical_margin
             return (
                 name_x,
                 name_y,
                 "rotate(-90 "
-                f"{_format_intermediate_svg_number(name_x, digits=4)} "
-                f"{_format_intermediate_svg_number(name_y, digits=4)})",
+                f"{_format_pin_rotation_number(name_x, digits=4)} "
+                f"{_format_pin_rotation_number(name_y, digits=4)})",
             )
 
-        name_x = body_end[0] - spec.text_width / 2
+        name_x = body_end[0] - spec.text_width / 2 - vertical_margin
         name_y = body_end[1] + perpendicular_baseline_offset + spec.margin
         if use_native_90_tuning:
             name_y += 2 if self._name_margin_mils is not None else -3
         return (name_x, name_y, None)
+
+    def _paint_ir_vertical_name_margin(
+        self, ctx: _PaintSourceContext, spec: _PinTextRenderSpec
+    ) -> float:
+        settings = spec.settings
+        if (
+            not getattr(ctx, "_paint_ir_staging", False)
+            or settings is None
+            or settings.position_mode != PinItemMode.CUSTOM
+        ):
+            return 0.0
+        # Source whole/fraction units follow the schematic 10 mil coordinate.
+        whole = settings.position_vertical_margin or 0
+        fraction = settings.position_vertical_margin_frac or 0
+        return (whole + fraction / 100_000.0) * ctx.scale
 
     def _calculate_pin_name_position_left(
         self,
@@ -3947,8 +3273,8 @@ class AltiumSchPin(SchPrimitive):
                 name_x,
                 name_y,
                 "rotate(-90 "
-                f"{_format_intermediate_svg_number(name_x, digits=4)} "
-                f"{_format_intermediate_svg_number(name_y, digits=4)})",
+                f"{_format_pin_rotation_number(name_x, digits=4)} "
+                f"{_format_pin_rotation_number(name_y, digits=4)})",
             )
 
         name_x = body_end[0] + spec.margin + inner_bounds_offset
@@ -3963,7 +3289,7 @@ class AltiumSchPin(SchPrimitive):
     def _calculate_pin_name_position_down(
         self,
         body_end: tuple[float, float],
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         spec: _PinTextRenderSpec,
         horizontal_centering_offset: int,
         centering_offset: int,
@@ -3985,22 +3311,11 @@ class AltiumSchPin(SchPrimitive):
                 name_x,
                 name_y,
                 "rotate(-90 "
-                f"{_format_intermediate_svg_number(name_x, digits=4)} "
-                f"{_format_intermediate_svg_number(name_y, digits=4)})",
+                f"{_format_pin_rotation_number(name_x, digits=4)} "
+                f"{_format_pin_rotation_number(name_y, digits=4)})",
             )
 
-        use_float_half_height = (
-            ctx.options.truncate_font_size_for_baseline
-            and spec.settings is not None
-            and spec.settings.position_mode == PinItemMode.CUSTOM
-            and spec.settings.rotation == Rotation90.DEG_90
-            and spec.settings.rotation_anchor == PinTextAnchor.PIN
-        )
-        vertical_half_offset = (
-            spec.font_size_px / 2.0
-            if use_float_half_height
-            else perpendicular_baseline_half_offset
-        )
+        vertical_half_offset = perpendicular_baseline_half_offset
         name_x = body_end[0] - spec.text_width / 2
         if self._name_margin_mils is None:
             name_y = body_end[1] - vertical_half_offset
@@ -4008,158 +3323,9 @@ class AltiumSchPin(SchPrimitive):
             name_y = body_end[1] - (vertical_half_offset + spec.margin)
         return (name_x, name_y, None)
 
-    def _render_pin_name_text(
-        self,
-        ctx: SchSvgRenderContext,
-        spec: _PinTextRenderSpec,
-        name_x: float,
-        name_y: float,
-        name_transform: str | None,
-    ) -> list[str]:
-        """Render the pin name, including overbar handling."""
-        elements: list[str] = []
-        if name_transform and "\\" in spec.display_text:
-            elements.append(
-                self._render_pin_text(
-                    ctx,
-                    name_x,
-                    name_y,
-                    spec.clean_text,
-                    font_size=spec.font_size,
-                    font_family=spec.font_family,
-                    fill=spec.fill,
-                    transform=name_transform,
-                    font_weight=spec.font_weight,
-                    font_style=spec.font_style,
-                    poly_target_advance=spec.text_width,
-                )
-            )
-            _, overline_elements = render_text_with_overline(
-                spec.display_text,
-                name_x,
-                name_y,
-                spec.font_size_px,
-                spec.font_family,
-                fill=spec.fill,
-                stroke_color=spec.fill,
-                single_slash_negation=ctx.options.single_slash_negation,
-            )
-            for line in overline_elements:
-                if "transform=" not in line:
-                    line = line.replace("/>", f' transform="{name_transform}"/>')
-                elements.append(line)
-            return elements
-
-        if "\\" in spec.display_text:
-            overline_baseline_y = name_y
-            if abs(name_y - (math.floor(name_y) + 0.5)) <= 1e-9:
-                overline_baseline_y = float(math.floor(name_y + 0.5))
-            _, overline_elements = render_text_with_overline(
-                spec.display_text,
-                name_x,
-                overline_baseline_y,
-                spec.font_size_px,
-                spec.font_family,
-                fill=spec.fill,
-                stroke_color=spec.fill,
-                single_slash_negation=ctx.options.single_slash_negation,
-            )
-            elements.extend(overline_elements)
-            elements.append(
-                self._render_pin_text(
-                    ctx,
-                    name_x,
-                    name_y,
-                    spec.clean_text,
-                    font_size=spec.font_size,
-                    font_family=spec.font_family,
-                    fill=spec.fill,
-                    font_weight=spec.font_weight,
-                    font_style=spec.font_style,
-                    poly_target_advance=spec.text_width,
-                )
-            )
-            return elements
-
-        elements.append(
-            self._render_pin_text(
-                ctx,
-                name_x,
-                name_y,
-                spec.clean_text,
-                font_size=spec.font_size,
-                font_family=spec.font_family,
-                fill=spec.fill,
-                transform=name_transform,
-                font_weight=spec.font_weight,
-                font_style=spec.font_style,
-                poly_target_advance=spec.text_width,
-            )
-        )
-        return elements
-
-    def _render_pin_designator_svg(
-        self,
-        body_end: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> list[str]:
-        """Render the pin designator text."""
-        spec = self._resolve_pin_designator_render_spec(ctx, stroke)
-        if spec is None:
-            return []
-
-        effective_orient = self._get_effective_orientation(ctx)
-        baseline_offset = self._get_designator_baseline_offset(ctx, spec.font_size_px)
-        descent_offset = self._get_designator_descent_offset(spec)
-        pin_is_vertical = effective_orient in (Rotation90.DEG_90, Rotation90.DEG_270)
-        is_perpendicular = spec.rotated != pin_is_vertical
-        base_x, base_y = self._get_pin_designator_anchor(
-            body_end, effective_orient, spec.margin
-        )
-        if is_perpendicular:
-            if pin_is_vertical:
-                base_x -= DESIGNATOR_PERPENDICULAR_OFFSET
-            else:
-                base_y -= DESIGNATOR_PERPENDICULAR_OFFSET
-
-        desig_x, desig_y, desig_transform = self._calculate_pin_designator_position(
-            effective_orient,
-            spec,
-            base_x,
-            base_y,
-            baseline_offset,
-            descent_offset,
-        )
-        desig_x, desig_transform = (
-            self._apply_pin_designator_rotated_component_adjustments(
-                effective_orient,
-                spec,
-                desig_x,
-                desig_y,
-                desig_transform,
-                descent_offset,
-            )
-        )
-        return [
-            self._render_pin_text(
-                ctx,
-                desig_x,
-                desig_y,
-                self.designator,
-                font_size=spec.font_size,
-                font_family=spec.font_family,
-                fill=spec.fill,
-                transform=desig_transform,
-                font_weight=spec.font_weight,
-                font_style=spec.font_style,
-                poly_target_advance=spec.text_width,
-            )
-        ]
-
     def _resolve_pin_designator_render_spec(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         stroke: str,
     ) -> _PinTextRenderSpec | None:
         """Resolve font, color, width, margin, and rotation for the designator."""
@@ -4182,21 +3348,25 @@ class AltiumSchPin(SchPrimitive):
             font_size_px = ctx.get_font_size_for_width(font_id)
         else:
             font_name, font_size_px, is_bold, is_italic, _ = ctx.get_system_font_info()
+            font_id = _pin_system_font_id(ctx)
 
         font_size = ctx.get_baseline_font_size(font_size_px)
         font_weight = "bold" if is_bold else None
         font_style = "italic" if is_italic else None
-        text_width = measure_text_width(
+        text_width = _pin_text_width(
+            ctx,
             self.designator,
-            font_size_px,
-            font_name,
+            font_id=font_id,
+            font_name=font_name,
+            font_size_px=font_size_px,
             bold=is_bold,
             italic=is_italic,
         )
         if (
             designator_settings
             and designator_settings.font_mode == PinItemMode.CUSTOM
-            and designator_settings.color != 0
+            # Altium uses the custom color, including black, in custom mode.
+            and (designator_settings.color != 0 or ctx._paint_ir_staging)
         ):
             fill = color_to_hex(designator_settings.color)
         else:
@@ -4223,7 +3393,7 @@ class AltiumSchPin(SchPrimitive):
             settings=designator_settings,
         )
 
-    def _is_designator_text_rotated(self, ctx: SchSvgRenderContext) -> bool:
+    def _is_designator_text_rotated(self, ctx: _PaintSourceContext) -> bool:
         """Return whether the pin designator should render rotated."""
         if ctx.schlib_mode and not ctx.pin_text_follows_orientation:
             return False
@@ -4238,12 +3408,10 @@ class AltiumSchPin(SchPrimitive):
 
     def _get_designator_baseline_offset(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         font_size_px: float,
     ) -> float:
         """Return the SVG baseline offset for designator text."""
-        if ctx.options.truncate_font_size_for_baseline:
-            return int(font_size_px)
         return font_size_px
 
     def _get_designator_descent_offset(self, spec: _PinTextRenderSpec) -> int:
@@ -4288,8 +3456,8 @@ class AltiumSchPin(SchPrimitive):
                     desig_x,
                     desig_y,
                     "rotate(-90 "
-                    f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                    f"{_format_intermediate_svg_number(desig_y, digits=4)})",
+                    f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                    f"{_format_pin_rotation_number(desig_y, digits=4)})",
                 )
             return (base_x, base_y - descent_offset - y_offset, None)
 
@@ -4301,8 +3469,8 @@ class AltiumSchPin(SchPrimitive):
                     desig_x,
                     desig_y,
                     "rotate(-90 "
-                    f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                    f"{_format_intermediate_svg_number(desig_y, digits=4)})",
+                    f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                    f"{_format_pin_rotation_number(desig_y, digits=4)})",
                 )
             desig_x = base_x - spec.text_width
             desig_y = base_y - DESIGNATOR_PERPENDICULAR_OFFSET
@@ -4324,8 +3492,8 @@ class AltiumSchPin(SchPrimitive):
                     desig_x,
                     desig_y,
                     "rotate(-90 "
-                    f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                    f"{_format_intermediate_svg_number(desig_y, digits=4)})",
+                    f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                    f"{_format_pin_rotation_number(desig_y, digits=4)})",
                 )
             return (base_x - spec.text_width, base_y - descent_offset - y_offset, None)
 
@@ -4338,8 +3506,8 @@ class AltiumSchPin(SchPrimitive):
                 desig_x,
                 desig_y,
                 "rotate(-90 "
-                f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                f"{_format_intermediate_svg_number(desig_y, digits=4)})",
+                f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                f"{_format_pin_rotation_number(desig_y, digits=4)})",
             )
         return (base_x - spec.text_width, base_y + baseline_offset, None)
 
@@ -4366,8 +3534,8 @@ class AltiumSchPin(SchPrimitive):
             if desig_transform is not None:
                 desig_transform = (
                     "rotate(-90 "
-                    f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                    f"{_format_intermediate_svg_number(desig_y, digits=4)})"
+                    f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                    f"{_format_pin_rotation_number(desig_y, digits=4)})"
                 )
 
         if (
@@ -4382,241 +3550,12 @@ class AltiumSchPin(SchPrimitive):
             if desig_transform is not None:
                 desig_transform = (
                     "rotate(-90 "
-                    f"{_format_intermediate_svg_number(desig_x, digits=4)} "
-                    f"{_format_intermediate_svg_number(desig_y, digits=4)})"
+                    f"{_format_pin_rotation_number(desig_x, digits=4)} "
+                    f"{_format_pin_rotation_number(desig_y, digits=4)})"
                 )
         return (desig_x, desig_transform)
 
-    def _render_electrical_glyph(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render electrical type glyph (INPUT/OUTPUT/IO arrows).
-
-        Only INPUT, OUTPUT, and I/O electrical types produce visible glyphs.
-        Other types (OpenCollector, Passive, HiZ, OpenEmitter, Power) show no glyph.
-
-        The glyphs are positioned at the body end of the pin (where it connects
-        to the symbol), not at the hot spot (wire connection point).
-
-        When ShowPinDirection is enabled and no explicit outer symbol is set,
-        electrical types map to IEEE symbols:
-        - eElectricInput -> eRightLeftSignalFlow (arrow pointing toward body)
-        - eElectricOutput -> eLeftRightSignalFlow (arrow pointing away from body)
-        - eElectricIO -> eBidirectionalSignalFlow (two arrows)
-
-        Args:
-            body_end: Transformed coordinates of pin body connection point
-            stroke: Stroke color for arrow outline
-            ctx: Render context
-
-        Returns:
-            List of SVG polygon elements for the arrow(s)
-        """
-        elements = []
-
-        # Only render for INPUT, OUTPUT, and I/O electrical types
-        if self.electrical == PinElectrical.INPUT:
-            elements.extend(self._render_input_arrow(body_end, stroke, ctx))
-        elif self.electrical == PinElectrical.OUTPUT:
-            elements.extend(self._render_output_arrow(body_end, stroke, ctx))
-        elif self.electrical == PinElectrical.IO:
-            elements.extend(self._render_bidirectional_arrows(body_end, stroke, ctx))
-
-        return elements
-
-    def _render_input_arrow(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render INPUT arrow (pointing toward body).
-
-        For right-pointing pin (DEG_0): arrow tip at body_end, pointing left.
-        Arrow vertices: tip at (x, y), corners at (x+6, y +/- 2)
-        When outer_edge symbol (DOT, ALI, ALO) is present, arrow shifts +6 pixels
-        outward to make room for the outer_edge symbol.
-        """
-        x, y = body_end
-
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when HAS outer_edge, shift +6; when NO outer_edge, no shift
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        # Calculate arrow points based on pin orientation
-        if self.orientation == Rotation90.DEG_0:  # Right-pointing pin
-            # Arrow points left (toward body which is on the left)
-            points = [
-                (x + ARROW_LENGTH + outer_offset, y - ARROW_HALF_HEIGHT),  # Right-top
-                (x + outer_offset, y),  # Left-center (tip)
-                (
-                    x + ARROW_LENGTH + outer_offset,
-                    y + ARROW_HALF_HEIGHT,
-                ),  # Right-bottom
-            ]
-        elif self.orientation == Rotation90.DEG_90:  # Up-pointing pin
-            # Arrow points down (toward body which is below)
-            points = [
-                (x - ARROW_HALF_HEIGHT, y - ARROW_LENGTH - outer_offset),  # Left-top
-                (x, y - outer_offset),  # Center-bottom (tip)
-                (x + ARROW_HALF_HEIGHT, y - ARROW_LENGTH - outer_offset),  # Right-top
-            ]
-        elif self.orientation == Rotation90.DEG_180:  # Left-pointing pin
-            # Arrow points right (toward body which is on the right)
-            points = [
-                (x - ARROW_LENGTH - outer_offset, y - ARROW_HALF_HEIGHT),  # Left-top
-                (x - outer_offset, y),  # Right-center (tip)
-                (x - ARROW_LENGTH - outer_offset, y + ARROW_HALF_HEIGHT),  # Left-bottom
-            ]
-        elif self.orientation == Rotation90.DEG_270:  # Down-pointing pin
-            # Arrow points up (toward body which is above)
-            points = [
-                (x - ARROW_HALF_HEIGHT, y + ARROW_LENGTH + outer_offset),  # Left-bottom
-                (x, y + outer_offset),  # Center-top (tip)
-                (
-                    x + ARROW_HALF_HEIGHT,
-                    y + ARROW_LENGTH + outer_offset,
-                ),  # Right-bottom
-            ]
-        else:
-            return []
-
-        return self._make_arrow_polygons(points, stroke, ctx)
-
-    def _render_output_arrow(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render OUTPUT arrow (pointing away from body).
-
-        For right-pointing pin (DEG_0): arrow tip at body_end + 6, pointing right.
-        Arrow vertices: tip at (x+6, y), base corners at (x, y +/- 2)
-        When outer_edge symbol (DOT, ALI, ALO) is present, arrow shifts +6 pixels
-        outward to make room for the outer_edge symbol.
-        """
-        x, y = body_end
-
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when HAS outer_edge, shift +6; when NO outer_edge, no shift
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        # Calculate arrow points based on pin orientation
-        if self.orientation == Rotation90.DEG_0:  # Right-pointing pin
-            # Arrow points right (away from body)
-            points = [
-                (x + ARROW_LENGTH + outer_offset, y),  # Right-center (tip)
-                (x + outer_offset, y - ARROW_HALF_HEIGHT),  # Left-top
-                (x + outer_offset, y + ARROW_HALF_HEIGHT),  # Left-bottom
-            ]
-        elif self.orientation == Rotation90.DEG_90:  # Up-pointing pin
-            # Arrow points up (away from body)
-            points = [
-                (x, y - ARROW_LENGTH - outer_offset),  # Center-top (tip)
-                (x - ARROW_HALF_HEIGHT, y - outer_offset),  # Left-bottom
-                (x + ARROW_HALF_HEIGHT, y - outer_offset),  # Right-bottom
-            ]
-        elif self.orientation == Rotation90.DEG_180:  # Left-pointing pin
-            # Arrow points left (away from body)
-            points = [
-                (x - ARROW_LENGTH - outer_offset, y),  # Left-center (tip)
-                (x - outer_offset, y - ARROW_HALF_HEIGHT),  # Right-top
-                (x - outer_offset, y + ARROW_HALF_HEIGHT),  # Right-bottom
-            ]
-        elif self.orientation == Rotation90.DEG_270:  # Down-pointing pin
-            # Arrow points down (away from body)
-            points = [
-                (x, y + ARROW_LENGTH + outer_offset),  # Center-bottom (tip)
-                (x - ARROW_HALF_HEIGHT, y + outer_offset),  # Left-top
-                (x + ARROW_HALF_HEIGHT, y + outer_offset),  # Right-top
-            ]
-        else:
-            return []
-
-        return self._make_arrow_polygons(points, stroke, ctx)
-
-    def _render_bidirectional_arrows(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render bidirectional I/O arrows (two arrows with gap).
-
-        For right-pointing pin (DEG_0):
-        - First arrow (INPUT-style): tip at body_end, corners at body_end + (6, +/-2)
-        - Second arrow (OUTPUT-style): tip at body_end + 13, base at body_end + (7, +/-2)
-        - 1 pixel gap between arrows (first ends at +6, second starts at +7)
-        When outer_edge symbol (DOT, ALI, ALO) is present, arrows shift +6 pixels
-        outward to make room for the outer_edge symbol.
-        """
-        x, y = body_end
-        elements = []
-
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when HAS outer_edge, shift +6; when NO outer_edge, no shift
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        # Calculate arrow points based on pin orientation
-        if self.orientation == Rotation90.DEG_0:  # Right-pointing pin
-            # First arrow (INPUT-style, points left)
-            points1 = [
-                (x + ARROW_LENGTH + outer_offset, y - ARROW_HALF_HEIGHT),
-                (x + outer_offset, y),
-                (x + ARROW_LENGTH + outer_offset, y + ARROW_HALF_HEIGHT),
-            ]
-            # Second arrow (OUTPUT-style, points right)
-            points2 = [
-                (x + ARROW_LENGTH + BIDIR_GAP + outer_offset, y - ARROW_HALF_HEIGHT),
-                (x + ARROW_LENGTH + BIDIR_GAP + outer_offset, y + ARROW_HALF_HEIGHT),
-                (x + BIDIR_TOTAL_LENGTH + outer_offset, y),
-            ]
-        elif self.orientation == Rotation90.DEG_90:  # Up-pointing pin
-            # First arrow (INPUT-style, points down)
-            points1 = [
-                (x - ARROW_HALF_HEIGHT, y - ARROW_LENGTH - outer_offset),
-                (x, y - outer_offset),
-                (x + ARROW_HALF_HEIGHT, y - ARROW_LENGTH - outer_offset),
-            ]
-            # Second arrow (OUTPUT-style, points up)
-            points2 = [
-                (x - ARROW_HALF_HEIGHT, y - ARROW_LENGTH - BIDIR_GAP - outer_offset),
-                (x + ARROW_HALF_HEIGHT, y - ARROW_LENGTH - BIDIR_GAP - outer_offset),
-                (x, y - BIDIR_TOTAL_LENGTH - outer_offset),
-            ]
-        elif self.orientation == Rotation90.DEG_180:  # Left-pointing pin
-            # First arrow (INPUT-style, points right)
-            points1 = [
-                (x - ARROW_LENGTH - outer_offset, y - ARROW_HALF_HEIGHT),
-                (x - outer_offset, y),
-                (x - ARROW_LENGTH - outer_offset, y + ARROW_HALF_HEIGHT),
-            ]
-            # Second arrow (OUTPUT-style, points left)
-            points2 = [
-                (x - ARROW_LENGTH - BIDIR_GAP - outer_offset, y - ARROW_HALF_HEIGHT),
-                (x - ARROW_LENGTH - BIDIR_GAP - outer_offset, y + ARROW_HALF_HEIGHT),
-                (x - BIDIR_TOTAL_LENGTH - outer_offset, y),
-            ]
-        elif self.orientation == Rotation90.DEG_270:  # Down-pointing pin
-            # First arrow (INPUT-style, points up)
-            points1 = [
-                (x - ARROW_HALF_HEIGHT, y + ARROW_LENGTH + outer_offset),
-                (x, y + outer_offset),
-                (x + ARROW_HALF_HEIGHT, y + ARROW_LENGTH + outer_offset),
-            ]
-            # Second arrow (OUTPUT-style, points down)
-            points2 = [
-                (x - ARROW_HALF_HEIGHT, y + ARROW_LENGTH + BIDIR_GAP + outer_offset),
-                (x + ARROW_HALF_HEIGHT, y + ARROW_LENGTH + BIDIR_GAP + outer_offset),
-                (x, y + BIDIR_TOTAL_LENGTH + outer_offset),
-            ]
-        else:
-            return []
-
-        elements.extend(self._make_arrow_polygons(points1, stroke, ctx))
-        elements.extend(self._make_arrow_polygons(points2, stroke, ctx))
-        return elements
-
-    def _get_effective_orientation(self, ctx: SchSvgRenderContext) -> Rotation90:
+    def _get_effective_orientation(self, ctx: _PaintSourceContext) -> Rotation90:
         """
         Calculate effective pin orientation after component transforms.
 
@@ -4628,7 +3567,7 @@ class AltiumSchPin(SchPrimitive):
         2. If component is mirrored, flip horizontal axis (DEG_0 -> DEG_180)
         3. Add component rotation
 
-        Based on analysis of Altium's pin.GetState_Orientation().
+        As Altium reports a pin's orientation.
         """
         # Start with stored orientation
         orientation = self.orientation.value  # 0, 1, 2, 3
@@ -4648,132 +3587,10 @@ class AltiumSchPin(SchPrimitive):
 
         return Rotation90(orientation)
 
-    def _should_reverse_polygon_winding(self, ctx: SchSvgRenderContext) -> bool:
-        """
-        Determine if polygon winding order should be reversed.
-
-        Altium's GetSymbolMirrored() returns true for pins oriented left (DEG_180)
-        or down (DEG_270) in world space. This causes a scale transform of (-1, 1)
-        or (1, -1), effectively reversing polygon winding.
-
-        DISABLED: The point definitions now use consistent winding across all
-        orientations, matching native Altium output. No reversal needed.
-        """
-        # Reversal disabled - point definitions are now consistent
-        return False
-
-    def _make_arrow_polygons(
-        self,
-        points: list[tuple[float, float]],
-        stroke: str,
-        ctx: SchSvgRenderContext | None = None,
-    ) -> list[str]:
-        """
-        Create SVG polygon elements for an arrow.
-
-        Altium renders arrows as two separate polygons:
-        1. Fill polygon (background color, NO stroke)
-        2. Stroke polygon (pin color, fill=none)
-
-        Args:
-            points: List of (x, y) tuples defining the arrow vertices
-            stroke: Stroke color for the arrow outline
-            ctx: Render context (used to determine winding order)
-
-        Returns:
-            List of two SVG polygon strings (fill + stroke)
-        """
-        # Reverse point order if mirroring requires it
-        # This matches Altium's scale transform effect on polygon winding
-        if ctx is not None and self._should_reverse_polygon_winding(ctx):
-            points = list(reversed(points))
-
-        return [
-            # Fill polygon - no stroke (stroke="" and stroke_width=0)
-            svg_polygon(
-                points,
-                stroke="",
-                stroke_width=0,
-                fill=SYMBOL_FILL_COLOR,
-                fill_opacity=1.0,
-            ),
-            # Stroke polygon - no fill
-            svg_polygon(
-                points,
-                stroke=stroke,
-                stroke_width=0.5,
-                vector_effect="non-scaling-stroke",
-            ),
-        ]
-
     # =========================================================================
     # IEEE Symbol Rendering Methods
     # =========================================================================
     # Implements pin decoration symbols per IEEE standard.
-
-    def _render_ieee_symbols(
-        self,
-        body_end: tuple[float, float],
-        hot_spot: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> tuple[list[str], list[str]]:
-        """
-        Render IEEE symbols for this pin, split by native draw order.
-
-        Args:
-            body_end: Transformed coordinates of pin body connection point
-            hot_spot: Transformed coordinates of wire connection point
-            stroke: Stroke color for symbol outlines
-            ctx: Render context
-
-        Returns:
-            Tuple of:
-            - outer/outer_edge SVG elements rendered inline before text
-            - inner/inner_edge SVG elements wrapped in PinInnerSymbol group
-        """
-        inner_symbol_elements: list[str] = []
-        outer_symbol_elements: list[str] = []
-
-        # Render inner edge symbol (at body edge - Clock, etc.)
-        if self.symbol_inner_edge != IeeeSymbol.NONE:
-            inner_symbol_elements.extend(
-                self._render_inner_edge_symbol(body_end, stroke, ctx)
-            )
-
-        # Render inner symbol (inside the symbol body)
-        if self.symbol_inner != IeeeSymbol.NONE:
-            inner_symbol_elements.extend(
-                self._render_inner_symbol(body_end, stroke, ctx)
-            )
-
-        # Render outer edge symbol (near hot spot - Dot, ActiveLow)
-        if self.symbol_outer_edge != IeeeSymbol.NONE:
-            outer_symbol_elements.extend(
-                self._render_outer_edge_symbol(body_end, hot_spot, stroke, ctx)
-            )
-
-        # Render outer symbol (beyond hot spot - signal flow arrows)
-        if self.symbol_outer != IeeeSymbol.NONE:
-            outer_symbol_elements.extend(
-                self._render_outer_symbol(body_end, hot_spot, stroke, ctx)
-            )
-
-        grouped_inner_symbols = inner_symbol_elements
-        if inner_symbol_elements and self.unique_id:
-            group_id = f"{self.unique_id}_PinInnerSymbol"
-            grouped_inner_symbols = [svg_group(inner_symbol_elements, id=group_id)]
-
-        return (outer_symbol_elements, grouped_inner_symbols)
-
-    def _inner_symbol_group_renders_after_text(self) -> bool:
-        """
-        Match native ordering for decorations rendered in PinInnerSymbol.
-        """
-        return (
-            self.symbol_inner_edge != IeeeSymbol.NONE
-            or self.symbol_inner != IeeeSymbol.NONE
-        )
 
     def _get_parent_orientation(self) -> Rotation90:
         """
@@ -4828,1438 +3645,9 @@ class AltiumSchPin(SchPrimitive):
             return (-dx, -dy)
         return (dy, -dx)
 
-    def _get_painter_symbol_orientation(
-        self,
-        pin_orientation: Rotation90,
-        symbol: IeeeSymbol,
-    ) -> Rotation90:
-        """
-        Mirror Altium's painter-side symbol orientation rules.
-        """
-        if pin_orientation in (Rotation90.DEG_90, Rotation90.DEG_270):
-            result = pin_orientation
-        else:
-            result = Rotation90.DEG_0
-
-        if symbol == IeeeSymbol.DOT and pin_orientation == Rotation90.DEG_0:
-            result = Rotation90.DEG_90
-
-        if (
-            symbol in (IeeeSymbol.DIGITAL_SIGNAL_IN, IeeeSymbol.SCHMITT)
-            and pin_orientation == Rotation90.DEG_180
-        ):
-            result = Rotation90.DEG_180
-
-        return result
-
-    def _get_painter_symbol_mirror(
-        self,
-        pin_orientation: Rotation90,
-        symbol: IeeeSymbol,
-        symbol_orientation: Rotation90,
-    ) -> bool:
-        """
-        Mirror Altium's painter-side symbol mirror rules.
-        """
-        if symbol == IeeeSymbol.SCHMITT:
-            if symbol_orientation == Rotation90.DEG_180:
-                return True
-
-            return symbol_orientation == Rotation90.DEG_270
-
-        return pin_orientation in (Rotation90.DEG_180, Rotation90.DEG_270)
-
-    def _get_painter_symbol_offset(
-        self,
-        symbol: IeeeSymbol,
-        pin_orientation: Rotation90,
-    ) -> tuple[float, float] | None:
-        """
-        Return the painter-local symbol anchor offset in mils.
-        """
-        if symbol == IeeeSymbol.DOT:
-            return (3.0, 0.0)
-        if symbol == IeeeSymbol.ACTIVE_LOW_INPUT:
-            return (0.0, 0.0)
-        if symbol == IeeeSymbol.ACTIVE_LOW_OUTPUT:
-            return (6.0, 0.0)
-        if symbol == IeeeSymbol.CLOCK:
-            return (-4.0, 0.0)
-        if symbol == IeeeSymbol.POSTPONED_OUTPUT:
-            return (-2.0, 0.0)
-        if symbol in (
-            IeeeSymbol.OPEN_COLLECTOR,
-            IeeeSymbol.HIZ,
-            IeeeSymbol.HIGH_CURRENT,
-            IeeeSymbol.OPEN_COLLECTOR_PULL_UP,
-            IeeeSymbol.OPEN_EMITTER,
-            IeeeSymbol.OPEN_EMITTER_PULL_UP,
-            IeeeSymbol.OPEN_CIRCUIT_OUTPUT,
-        ):
-            return (-4.0, 0.0)
-        if symbol == IeeeSymbol.PULSE:
-            return (-2.0, 0.0)
-        if symbol == IeeeSymbol.SCHMITT:
-            y_offset = -4.0
-            if pin_orientation in (Rotation90.DEG_180, Rotation90.DEG_270):
-                y_offset = -y_offset
-
-            return (-18.0, y_offset)
-        if symbol == IeeeSymbol.SHIFT_LEFT:
-            return (-8.0, 0.0)
-        if symbol == IeeeSymbol.RIGHT_LEFT_SIGNAL_FLOW:
-            return (6.0, 0.0)
-        if symbol in (IeeeSymbol.ANALOG_SIGNAL_IN, IeeeSymbol.DIGITAL_SIGNAL_IN):
-            y_offset = 4.0
-            if pin_orientation in (Rotation90.DEG_180, Rotation90.DEG_270):
-                y_offset = -y_offset
-
-            return (9.0, y_offset)
-        if symbol == IeeeSymbol.NOT_LOGIC_CONNECTION:
-            return (9.0, 0.0)
-        if symbol == IeeeSymbol.LEFT_RIGHT_SIGNAL_FLOW:
-            return (12.0, 0.0)
-        if symbol == IeeeSymbol.BIDIRECTIONAL_SIGNAL_FLOW:
-            return (6.0, 0.0)
-        if symbol in (IeeeSymbol.INTERNAL_PULL_UP, IeeeSymbol.INTERNAL_PULL_DOWN):
-            y_offset = -1.0
-            if pin_orientation in (Rotation90.DEG_180, Rotation90.DEG_270):
-                y_offset = -y_offset
-
-            return (-6.0, y_offset)
-
-        return None
-
-    def _get_painter_symbol_location(
-        self,
-        body_end: tuple[float, float],
-        pin_orientation: Rotation90,
-        symbol: IeeeSymbol,
-        role: str,
-    ) -> tuple[float, float] | None:
-        """
-        Compute the final SVG anchor location for a painter-driven symbol.
-        """
-        offset = self._get_painter_symbol_offset(symbol, pin_orientation)
-        if offset is None:
-            return None
-
-        pin_x_sch = body_end[0]
-        pin_y_sch = -body_end[1]
-        rotated_offset = self._rotate_schematic_delta(
-            offset[0],
-            offset[1],
-            pin_orientation,
-        )
-        symbol_x_sch = pin_x_sch + rotated_offset[0]
-        symbol_y_sch = pin_y_sch + rotated_offset[1]
-
-        if (role == "inner" and self.symbol_inner_edge != IeeeSymbol.NONE) or (
-            role == "outer" and self.symbol_outer_edge == IeeeSymbol.NONE
-        ):
-            shift_map = {
-                Rotation90.DEG_0: (-6.0, 0.0),
-                Rotation90.DEG_90: (0.0, -6.0),
-                Rotation90.DEG_180: (6.0, 0.0),
-                Rotation90.DEG_270: (0.0, 6.0),
-            }
-            shift_x, shift_y = shift_map[pin_orientation]
-            symbol_x_sch += shift_x
-            symbol_y_sch += shift_y
-
-        return (symbol_x_sch, -symbol_y_sch)
-
-    def _get_painter_symbol_polylines(
-        self,
-        symbol: IeeeSymbol,
-        symbol_orientation: Rotation90,
-    ) -> list[list[tuple[float, float]]] | None:
-        """
-        Return painter-local line geometry in schematic coordinates.
-        """
-        if symbol == IeeeSymbol.CLOCK:
-            return [[(4.0, 2.0), (0.0, 0.0), (4.0, -2.0)]]
-        if symbol == IeeeSymbol.ACTIVE_LOW_INPUT:
-            return [[(0.0, 0.0), (6.0, 3.0), (6.0, 0.0), (0.0, 0.0)]]
-        if symbol == IeeeSymbol.ACTIVE_LOW_OUTPUT:
-            return [[(0.0, 0.0), (-6.0, 3.0)]]
-        if symbol == IeeeSymbol.POSTPONED_OUTPUT:
-            return [[(-4.0, 2.0), (0.0, 2.0), (0.0, -2.0)]]
-        if symbol == IeeeSymbol.OPEN_COLLECTOR:
-            return [
-                [(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0)],
-                [(-2.0, -2.0), (2.0, -2.0)],
-            ]
-        if symbol == IeeeSymbol.HIZ:
-            return [[(2.0, 2.0), (-2.0, 2.0), (0.0, -2.0), (2.0, 2.0)]]
-        if symbol == IeeeSymbol.HIGH_CURRENT:
-            return [[(2.0, 0.0), (-2.0, 2.0), (-2.0, -2.0), (2.0, 0.0)]]
-        if symbol == IeeeSymbol.PULSE:
-            return [
-                [
-                    (0.0, 0.0),
-                    (-4.0, 0.0),
-                    (-4.0, 4.0),
-                    (-8.0, 4.0),
-                    (-8.0, 0.0),
-                    (-12.0, 0.0),
-                ]
-            ]
-        if symbol == IeeeSymbol.SCHMITT:
-            if symbol_orientation in (Rotation90.DEG_0, Rotation90.DEG_90):
-                return [
-                    [
-                        (0.0, 0.0),
-                        (4.0, 1.0),
-                        (4.0, 7.0),
-                        (16.0, 8.0),
-                        (12.0, 7.0),
-                        (12.0, 1.0),
-                        (0.0, 0.0),
-                    ]
-                ]
-            if symbol_orientation == Rotation90.DEG_180:
-                return [
-                    [
-                        (0.0, -8.0),
-                        (-4.0, -7.0),
-                        (-4.0, -1.0),
-                        (-16.0, 0.0),
-                        (-12.0, -1.0),
-                        (-12.0, -7.0),
-                        (0.0, -8.0),
-                    ]
-                ]
-            return [
-                [
-                    (0.0, 8.0),
-                    (4.0, 7.0),
-                    (4.0, 1.0),
-                    (16.0, 0.0),
-                    (12.0, 1.0),
-                    (12.0, 7.0),
-                    (0.0, 8.0),
-                ]
-            ]
-        if symbol == IeeeSymbol.OPEN_COLLECTOR_PULL_UP:
-            return [
-                [(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0)],
-                [(-2.0, -2.0), (2.0, -2.0)],
-                [(-2.0, 0.0), (2.0, 0.0)],
-            ]
-        if symbol == IeeeSymbol.OPEN_EMITTER:
-            return [
-                [(0.0, 2.0), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0), (0.0, 2.0)],
-                [(-2.0, 2.0), (2.0, 2.0)],
-            ]
-        if symbol == IeeeSymbol.OPEN_EMITTER_PULL_UP:
-            return [
-                [(0.0, 2.0), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0), (0.0, 2.0)],
-                [(-2.0, 2.0), (2.0, 2.0)],
-                [(-2.0, 0.0), (2.0, 0.0)],
-            ]
-        if symbol == IeeeSymbol.SHIFT_LEFT:
-            return [
-                [
-                    (0.0, 0.0),
-                    (3.0, 0.0),
-                    (3.0, 2.0),
-                    (6.0, 0.0),
-                    (3.0, -2.0),
-                    (3.0, 0.0),
-                ]
-            ]
-        if symbol == IeeeSymbol.OPEN_CIRCUIT_OUTPUT:
-            return [[(2.0, 0.0), (0.0, 2.0), (-2.0, 0.0), (0.0, -2.0), (2.0, 0.0)]]
-        if symbol == IeeeSymbol.INTERNAL_PULL_UP:
-            return [
-                [(-2.0, 4.0), (4.0, 4.0)],
-                [
-                    (1.0, 4.0),
-                    (1.0, 3.0),
-                    (3.0, 2.5),
-                    (-1.0, 1.5),
-                    (3.0, 0.5),
-                    (-1.0, -0.5),
-                    (1.0, -1.0),
-                    (1.0, -2.0),
-                ],
-            ]
-        if symbol == IeeeSymbol.INTERNAL_PULL_DOWN:
-            return [
-                [
-                    (1.0, 5.0),
-                    (1.0, 4.0),
-                    (3.0, 3.5),
-                    (-1.0, 2.5),
-                    (3.0, 1.5),
-                    (-1.0, 0.5),
-                    (1.0, 0.0),
-                    (1.0, -1.0),
-                ],
-                [(-2.0, -1.0), (4.0, -1.0)],
-                [(-1.0, -2.0), (3.0, -2.0)],
-                [(0.0, -3.0), (2.0, -3.0)],
-            ]
-        if symbol == IeeeSymbol.DIGITAL_SIGNAL_IN:
-            if symbol_orientation in (Rotation90.DEG_0, Rotation90.DEG_90):
-                return [
-                    [(-2.0, 0.0), (3.0, 0.0)],
-                    [(0.0, 2.0), (5.0, 2.0)],
-                    [(-1.0, -1.0), (2.0, 3.0)],
-                    [(1.0, -1.0), (4.0, 3.0)],
-                ]
-
-            return [
-                [(2.0, -1.0), (-3.0, -1.0)],
-                [(0.0, 1.0), (-5.0, 1.0)],
-                [(1.0, -2.0), (-2.0, 2.0)],
-                [(-1.0, -2.0), (-4.0, 2.0)],
-            ]
-        if symbol == IeeeSymbol.NOT_LOGIC_CONNECTION:
-            return [
-                [(-2.0, -2.0), (2.0, 2.0)],
-                [(-2.0, 2.0), (2.0, -2.0)],
-            ]
-
-        return None
-
-    def _transform_painter_symbol_point(
-        self,
-        symbol_location: tuple[float, float],
-        pin_orientation: Rotation90,
-        symbol_orientation: Rotation90,
-        symbol_mirrored: bool,
-        point: tuple[float, float],
-    ) -> tuple[float, float]:
-        """
-        Transform a painter-local schematic point into SVG coordinates.
-        """
-        dx, dy = point
-
-        if symbol_mirrored:
-            if pin_orientation == Rotation90.DEG_270:
-                dy = -dy
-            else:
-                dx = -dx
-
-        dx, dy = self._rotate_schematic_delta(dx, dy, symbol_orientation)
-
-        return (symbol_location[0] + dx, symbol_location[1] - dy)
-
-    def _render_exact_painter_symbol(
-        self,
-        body_end: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-        symbol: IeeeSymbol,
-        role: str,
-    ) -> list[str] | None:
-        """
-        Render a line-based IEEE symbol using painter-derived geometry.
-        """
-        pin_orientation = self._get_effective_orientation(ctx)
-        symbol_orientation = self._get_painter_symbol_orientation(
-            pin_orientation,
-            symbol,
-        )
-        symbol_mirrored = self._get_painter_symbol_mirror(
-            pin_orientation,
-            symbol,
-            symbol_orientation,
-        )
-        symbol_location = self._get_painter_symbol_location(
-            body_end,
-            pin_orientation,
-            symbol,
-            role,
-        )
-        polylines = self._get_painter_symbol_polylines(
-            symbol,
-            symbol_orientation,
-        )
-        if symbol_location is None or polylines is None:
-            return None
-
-        elements: list[str] = []
-        for polyline in polylines:
-            transformed_points = [
-                self._transform_painter_symbol_point(
-                    symbol_location,
-                    pin_orientation,
-                    symbol_orientation,
-                    symbol_mirrored,
-                    point,
-                )
-                for point in polyline
-            ]
-            for start, end in zip(
-                transformed_points,
-                transformed_points[1:],
-                strict=False,
-            ):
-                elements.append(
-                    self._make_symbol_line(
-                        start[0],
-                        start[1],
-                        end[0],
-                        end[1],
-                        stroke,
-                    )
-                )
-
-        return elements
-
-    def _render_inner_symbol(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render inner symbol (inside the component body).
-
-        Inner symbols include: POSTPONED_OUTPUT, OPEN_COLLECTOR, HIZ,
-        HIGH_CURRENT, PULSE, SCHMITT, OPEN_COLLECTOR_PULL_UP, OPEN_EMITTER,
-        OPEN_EMITTER_PULL_UP, SHIFT_LEFT, OPEN_CIRCUIT_OUTPUT,
-        INTERNAL_PULL_UP, INTERNAL_PULL_DOWN
-
-        Args:
-            body_end: Where pin connects to symbol body
-            stroke: Stroke color
-            ctx: Render context
-
-        Returns:
-            List of SVG line elements
-        """
-        sym = self.symbol_inner
-        exact_elements = self._render_exact_painter_symbol(
-            body_end,
-            stroke,
-            ctx,
-            sym,
-            "inner",
-        )
-        if exact_elements is not None:
-            return exact_elements
-
-        x, y = body_end
-        elements = []
-
-        if self.orientation == Rotation90.DEG_0:
-            cx, cy = x - INNER_SYMBOL_OFFSET, y
-        elif self.orientation == Rotation90.DEG_90:
-            cx, cy = x, y + INNER_SYMBOL_OFFSET
-        elif self.orientation == Rotation90.DEG_180:
-            cx, cy = x + INNER_SYMBOL_OFFSET, y
-        elif self.orientation == Rotation90.DEG_270:
-            cx, cy = x, y - INNER_SYMBOL_OFFSET
-        else:
-            return []
-
-        if sym == IeeeSymbol.POSTPONED_OUTPUT:
-            elements.extend(self._draw_postponed_output(cx, cy, stroke))
-        elif sym == IeeeSymbol.OPEN_COLLECTOR:
-            elements.extend(self._draw_open_collector(cx, cy, stroke, has_bottom=True))
-        elif sym == IeeeSymbol.HIZ:
-            elements.extend(self._draw_hiz(cx, cy, stroke))
-        elif sym == IeeeSymbol.HIGH_CURRENT:
-            elements.extend(self._draw_high_current(cx, cy, stroke))
-        elif sym == IeeeSymbol.PULSE:
-            elements.extend(self._draw_pulse(cx, cy, stroke))
-        elif sym == IeeeSymbol.SCHMITT:
-            elements.extend(self._draw_schmitt(cx, cy, stroke))
-        elif sym == IeeeSymbol.OPEN_COLLECTOR_PULL_UP:
-            elements.extend(
-                self._draw_open_collector(
-                    cx, cy, stroke, has_bottom=True, has_middle=True
-                )
-            )
-        elif sym == IeeeSymbol.OPEN_EMITTER:
-            elements.extend(self._draw_open_emitter(cx, cy, stroke, has_top=True))
-        elif sym == IeeeSymbol.OPEN_EMITTER_PULL_UP:
-            elements.extend(
-                self._draw_open_emitter(cx, cy, stroke, has_top=True, has_middle=True)
-            )
-        elif sym == IeeeSymbol.SHIFT_LEFT:
-            elements.extend(self._draw_shift_left(cx, cy, stroke))
-        elif sym == IeeeSymbol.OPEN_CIRCUIT_OUTPUT:
-            elements.extend(self._draw_diamond(cx, cy, stroke))
-        elif sym == IeeeSymbol.INTERNAL_PULL_UP:
-            elements.extend(self._draw_internal_pull_up(cx, cy, stroke))
-        elif sym == IeeeSymbol.INTERNAL_PULL_DOWN:
-            elements.extend(self._draw_internal_pull_down(cx, cy, stroke))
-        # Handle edge symbols that can also appear in symbol_inner slot
-        # These are rendered at body_end (x, y), not at the offset position
-        elif sym == IeeeSymbol.DOT:
-            elements.extend(self._draw_dot_inner_edge(x, y, stroke))
-        elif sym == IeeeSymbol.CLOCK:
-            elements.extend(self._draw_clock(x, y, stroke))
-        elif sym == IeeeSymbol.ACTIVE_LOW_INPUT:
-            elements.extend(self._draw_active_low_input(x, y, stroke))
-
-        return elements
-
-    def _render_inner_edge_symbol(
-        self, body_end: tuple[float, float], stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Render inner edge symbol (at the body edge).
-
-        Inner edge symbols include: CLOCK, DOT (when at inner edge), SCHMITT
-
-        Args:
-            body_end: Where pin connects to symbol body
-            stroke: Stroke color
-            ctx: Render context
-
-        Returns:
-            List of SVG elements
-        """
-        sym = self.symbol_inner_edge
-        exact_elements = self._render_exact_painter_symbol(
-            body_end,
-            stroke,
-            ctx,
-            sym,
-            "inner_edge",
-        )
-        if exact_elements is not None:
-            return exact_elements
-
-        x, y = body_end
-        elements = []
-
-        if sym == IeeeSymbol.CLOCK:
-            elements.extend(self._draw_clock(x, y, stroke))
-        elif sym == IeeeSymbol.DOT:
-            elements.extend(self._draw_dot_inner_edge(x, y, stroke))
-        elif sym == IeeeSymbol.SCHMITT:
-            # Inner edge Schmitt is same as inner Schmitt
-            cx, cy = x, y
-            if self.orientation == Rotation90.DEG_0:
-                cx = x - INNER_SYMBOL_OFFSET
-            elif self.orientation == Rotation90.DEG_90:
-                cy = y + INNER_SYMBOL_OFFSET
-            elif self.orientation == Rotation90.DEG_180:
-                cx = x + INNER_SYMBOL_OFFSET
-            elif self.orientation == Rotation90.DEG_270:
-                cy = y - INNER_SYMBOL_OFFSET
-            elements.extend(self._draw_schmitt(cx, cy, stroke))
-
-        return elements
-
-    def _render_outer_edge_symbol(
-        self,
-        body_end: tuple[float, float],
-        hot_spot: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> list[str]:
-        """
-        Render outer edge symbol (near the symbol body edge).
-
-        NOTE: Despite the name "outer edge", these symbols are drawn at body_end
-        (the symbol body edge), not at hot_spot (wire connection point).
-        The pin line still extends from body_end to hot_spot, and the symbol
-        background covers the overlapping portion.
-
-        Outer edge symbols include: DOT, ACTIVE_LOW_INPUT, ACTIVE_LOW_OUTPUT
-
-        Args:
-            body_end: Where pin connects to symbol body (symbol position)
-            hot_spot: Where wire connects (not used for positioning)
-            stroke: Stroke color
-            ctx: Render context
-
-        Returns:
-            List of SVG elements
-        """
-        sym = self.symbol_outer_edge
-        exact_elements = self._render_exact_painter_symbol(
-            body_end,
-            stroke,
-            ctx,
-            sym,
-            "outer_edge",
-        )
-        if exact_elements is not None:
-            return exact_elements
-
-        x, y = body_end
-        elements = []
-
-        if sym == IeeeSymbol.DOT:
-            elements.extend(self._draw_dot_outer_edge(x, y, stroke))
-        elif sym == IeeeSymbol.ACTIVE_LOW_INPUT:
-            elements.extend(self._draw_active_low_input(x, y, stroke))
-        elif sym == IeeeSymbol.ACTIVE_LOW_OUTPUT:
-            elements.extend(self._draw_active_low_output(x, y, stroke))
-
-        return elements
-
-    def _render_outer_symbol(
-        self,
-        body_end: tuple[float, float],
-        hot_spot: tuple[float, float],
-        stroke: str,
-        ctx: SchSvgRenderContext,
-    ) -> list[str]:
-        """
-        Render outer symbol (near the symbol body edge).
-
-        NOTE: Despite the name "outer", these symbols are drawn at body_end,
-        not at hot_spot. They overlay the pin line near the body.
-
-        Outer symbols include: RIGHT_LEFT_SIGNAL_FLOW, LEFT_RIGHT_SIGNAL_FLOW,
-        BIDIRECTIONAL_SIGNAL_FLOW, ANALOG_SIGNAL_IN, DIGITAL_SIGNAL_IN,
-        NOT_LOGIC_CONNECTION
-
-        Args:
-            body_end: Where pin connects to symbol body (symbol position)
-            hot_spot: Where wire connects (not used for positioning)
-            stroke: Stroke color
-            ctx: Render context
-
-        Returns:
-            List of SVG elements
-        """
-        sym = self.symbol_outer
-        exact_elements = self._render_exact_painter_symbol(
-            body_end,
-            stroke,
-            ctx,
-            sym,
-            "outer",
-        )
-        if exact_elements is not None:
-            return exact_elements
-
-        x, y = body_end
-        elements = []
-
-        if sym == IeeeSymbol.RIGHT_LEFT_SIGNAL_FLOW:
-            elements.extend(self._draw_right_left_signal_flow(x, y, stroke, ctx))
-        elif sym == IeeeSymbol.LEFT_RIGHT_SIGNAL_FLOW:
-            elements.extend(self._draw_left_right_signal_flow(x, y, stroke, ctx))
-        elif sym == IeeeSymbol.BIDIRECTIONAL_SIGNAL_FLOW:
-            elements.extend(self._draw_bidirectional_signal_flow(x, y, stroke, ctx))
-        elif sym == IeeeSymbol.ANALOG_SIGNAL_IN:
-            elements.extend(self._draw_analog_signal_in(x, y, stroke))
-        elif sym == IeeeSymbol.DIGITAL_SIGNAL_IN:
-            elements.extend(self._draw_digital_signal_in(x, y, stroke))
-        elif sym == IeeeSymbol.NOT_LOGIC_CONNECTION:
-            elements.extend(self._draw_not_logic_connection(x, y, stroke))
-
-        return elements
-
     # =========================================================================
     # Symbol Drawing Primitives
     # =========================================================================
-
-    def _make_symbol_line(
-        self, x1: float, y1: float, x2: float, y2: float, stroke: str
-    ) -> str:
-        """
-        Create a hairline SVG line for symbol drawing.
-        """
-        return svg_line(
-            x1,
-            y1,
-            x2,
-            y2,
-            stroke=stroke,
-            stroke_width=SYMBOL_STROKE_WIDTH,
-            vector_effect="non-scaling-stroke",
-        )
-
-    def _get_inner_symbol_orientation(self) -> Rotation90:
-        """
-        Return the native visual orientation for inner IEEE symbols.
-        """
-        if self.orientation == Rotation90.DEG_90:
-            return Rotation90.DEG_270
-        if self.orientation == Rotation90.DEG_270:
-            return Rotation90.DEG_90
-        return self.orientation
-
-    def _draw_postponed_output(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw POSTPONED_OUTPUT symbol (L-shape).
-        """
-        orientation = self._get_inner_symbol_orientation()
-
-        if orientation == Rotation90.DEG_0:
-            # Right-pointing pin: L-shape opening to the left
-            return [
-                self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy - 2, stroke),
-                self._make_symbol_line(cx + 2, cy - 2, cx + 2, cy + 2, stroke),
-            ]
-        elif orientation == Rotation90.DEG_90:
-            # Up-pointing pin: L-shape opening downward
-            return [
-                self._make_symbol_line(cx + 2, cy - 2, cx + 2, cy + 2, stroke),
-                self._make_symbol_line(cx + 2, cy + 2, cx - 2, cy + 2, stroke),
-            ]
-        elif orientation == Rotation90.DEG_180:
-            # Left-pointing pin: L-shape opening to the right
-            return [
-                self._make_symbol_line(cx + 2, cy + 2, cx - 2, cy + 2, stroke),
-                self._make_symbol_line(cx - 2, cy + 2, cx - 2, cy - 2, stroke),
-            ]
-        elif orientation == Rotation90.DEG_270:
-            # Down-pointing pin: L-shape opening upward
-            return [
-                self._make_symbol_line(cx - 2, cy + 2, cx - 2, cy - 2, stroke),
-                self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy - 2, stroke),
-            ]
-        return []
-
-    def _draw_diamond(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw a diamond shape (used for OPEN_CIRCUIT_OUTPUT).
-        """
-        return [
-            self._make_symbol_line(cx + 2, cy, cx, cy - 2, stroke),
-            self._make_symbol_line(cx, cy - 2, cx - 2, cy, stroke),
-            self._make_symbol_line(cx - 2, cy, cx, cy + 2, stroke),
-            self._make_symbol_line(cx, cy + 2, cx + 2, cy, stroke),
-        ]
-
-    def _draw_open_collector(
-        self,
-        cx: float,
-        cy: float,
-        stroke: str,
-        has_bottom: bool = False,
-        has_middle: bool = False,
-    ) -> list[str]:
-        """
-        Draw OPEN_COLLECTOR symbol (diamond with optional lines).
-        """
-        elements = self._draw_diamond(cx, cy, stroke)
-
-        if has_bottom:
-            # Bottom line below diamond
-            elements.append(
-                self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy + 2, stroke)
-            )
-
-        if has_middle:
-            # Middle line through diamond
-            elements.append(self._make_symbol_line(cx - 2, cy, cx + 2, cy, stroke))
-
-        return elements
-
-    def _draw_open_emitter(
-        self,
-        cx: float,
-        cy: float,
-        stroke: str,
-        has_top: bool = False,
-        has_middle: bool = False,
-    ) -> list[str]:
-        """
-        Draw OPEN_EMITTER symbol (diamond with top line).
-
-        Similar to open collector but with line on top instead of bottom.
-        """
-        elements = self._draw_diamond(cx, cy, stroke)
-
-        if has_top:
-            # Top line above diamond
-            elements.append(
-                self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy - 2, stroke)
-            )
-
-        if has_middle:
-            # Middle line through diamond
-            elements.append(self._make_symbol_line(cx - 2, cy, cx + 2, cy, stroke))
-
-        return elements
-
-    def _draw_hiz(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw HIZ symbol (triangle pointing down).
-        """
-        return [
-            self._make_symbol_line(cx + 2, cy - 2, cx - 2, cy - 2, stroke),
-            self._make_symbol_line(cx - 2, cy - 2, cx, cy + 2, stroke),
-            self._make_symbol_line(cx, cy + 2, cx + 2, cy - 2, stroke),
-        ]
-
-    def _draw_high_current(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw HIGH_CURRENT symbol (triangle pointing right).
-        """
-        orientation = self._get_inner_symbol_orientation()
-
-        if orientation == Rotation90.DEG_0:
-            # Right-pointing pin: arrow points right (toward body which is left)
-            return [
-                self._make_symbol_line(cx + 2, cy, cx - 2, cy - 2, stroke),
-                self._make_symbol_line(cx - 2, cy - 2, cx - 2, cy + 2, stroke),
-                self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_90:
-            # Up-pointing pin: arrow points down
-            return [
-                self._make_symbol_line(cx, cy + 2, cx + 2, cy - 2, stroke),
-                self._make_symbol_line(cx + 2, cy - 2, cx - 2, cy - 2, stroke),
-                self._make_symbol_line(cx - 2, cy - 2, cx, cy + 2, stroke),
-            ]
-        elif orientation == Rotation90.DEG_180:
-            # Left-pointing pin: arrow points left
-            return [
-                self._make_symbol_line(cx - 2, cy, cx + 2, cy + 2, stroke),
-                self._make_symbol_line(cx + 2, cy + 2, cx + 2, cy - 2, stroke),
-                self._make_symbol_line(cx + 2, cy - 2, cx - 2, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_270:
-            # Down-pointing pin: arrow points up
-            return [
-                self._make_symbol_line(cx, cy - 2, cx - 2, cy + 2, stroke),
-                self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy + 2, stroke),
-                self._make_symbol_line(cx + 2, cy + 2, cx, cy - 2, stroke),
-            ]
-        return []
-
-    def _draw_pulse(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw PULSE symbol (staircase/step pattern).
-        """
-        orientation = self._get_inner_symbol_orientation()
-
-        if orientation == Rotation90.DEG_0:
-            return [
-                self._make_symbol_line(cx + 2, cy, cx - 2, cy, stroke),
-                self._make_symbol_line(cx - 2, cy, cx - 2, cy - 4, stroke),
-                self._make_symbol_line(cx - 2, cy - 4, cx - 6, cy - 4, stroke),
-                self._make_symbol_line(cx - 6, cy - 4, cx - 6, cy, stroke),
-                self._make_symbol_line(cx - 6, cy, cx - 10, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_90:
-            return [
-                self._make_symbol_line(cx, cy + 2, cx, cy - 2, stroke),
-                self._make_symbol_line(cx, cy - 2, cx + 4, cy - 2, stroke),
-                self._make_symbol_line(cx + 4, cy - 2, cx + 4, cy - 6, stroke),
-                self._make_symbol_line(cx + 4, cy - 6, cx, cy - 6, stroke),
-                self._make_symbol_line(cx, cy - 6, cx, cy - 10, stroke),
-            ]
-        elif orientation == Rotation90.DEG_180:
-            return [
-                self._make_symbol_line(cx - 2, cy, cx + 2, cy, stroke),
-                self._make_symbol_line(cx + 2, cy, cx + 2, cy + 4, stroke),
-                self._make_symbol_line(cx + 2, cy + 4, cx + 6, cy + 4, stroke),
-                self._make_symbol_line(cx + 6, cy + 4, cx + 6, cy, stroke),
-                self._make_symbol_line(cx + 6, cy, cx + 10, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_270:
-            return [
-                self._make_symbol_line(cx, cy - 2, cx, cy + 2, stroke),
-                self._make_symbol_line(cx, cy + 2, cx - 4, cy + 2, stroke),
-                self._make_symbol_line(cx - 4, cy + 2, cx - 4, cy + 6, stroke),
-                self._make_symbol_line(cx - 4, cy + 6, cx, cy + 6, stroke),
-                self._make_symbol_line(cx, cy + 6, cx, cy + 10, stroke),
-            ]
-        return []
-
-    def _draw_schmitt(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw SCHMITT trigger symbol (hysteresis loop).
-        """
-        orientation = self._get_inner_symbol_orientation()
-
-        if orientation in (Rotation90.DEG_0, Rotation90.DEG_90):
-            # Pointing right/up - standard orientation
-            return [
-                self._make_symbol_line(cx - 14, cy + 4, cx - 10, cy + 3, stroke),
-                self._make_symbol_line(cx - 10, cy + 3, cx - 10, cy - 3, stroke),
-                self._make_symbol_line(cx - 10, cy - 3, cx + 2, cy - 4, stroke),
-                self._make_symbol_line(cx + 2, cy - 4, cx - 2, cy - 3, stroke),
-                self._make_symbol_line(cx - 2, cy - 3, cx - 2, cy + 3, stroke),
-                self._make_symbol_line(cx - 2, cy + 3, cx - 14, cy + 4, stroke),
-            ]
-        else:
-            # Pointing left/down - mirrored orientation
-            return [
-                self._make_symbol_line(cx + 14, cy - 4, cx + 10, cy - 3, stroke),
-                self._make_symbol_line(cx + 10, cy - 3, cx + 10, cy + 3, stroke),
-                self._make_symbol_line(cx + 10, cy + 3, cx - 2, cy + 4, stroke),
-                self._make_symbol_line(cx - 2, cy + 4, cx + 2, cy + 3, stroke),
-                self._make_symbol_line(cx + 2, cy + 3, cx + 2, cy - 3, stroke),
-                self._make_symbol_line(cx + 2, cy - 3, cx + 14, cy - 4, stroke),
-            ]
-
-    def _draw_shift_left(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw SHIFT_LEFT symbol (left-pointing chevron with line).
-        """
-        orientation = self._get_inner_symbol_orientation()
-
-        if orientation == Rotation90.DEG_0:
-            return [
-                self._make_symbol_line(cx + 2, cy, cx - 1, cy, stroke),
-                self._make_symbol_line(cx - 1, cy, cx - 1, cy - 2, stroke),
-                self._make_symbol_line(cx - 1, cy - 2, cx - 4, cy, stroke),
-                self._make_symbol_line(cx - 4, cy, cx - 1, cy + 2, stroke),
-                self._make_symbol_line(cx - 1, cy + 2, cx - 1, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_90:
-            return [
-                self._make_symbol_line(cx, cy + 2, cx, cy - 1, stroke),
-                self._make_symbol_line(cx, cy - 1, cx + 2, cy - 1, stroke),
-                self._make_symbol_line(cx + 2, cy - 1, cx, cy - 4, stroke),
-                self._make_symbol_line(cx, cy - 4, cx - 2, cy - 1, stroke),
-                self._make_symbol_line(cx - 2, cy - 1, cx, cy - 1, stroke),
-            ]
-        elif orientation == Rotation90.DEG_180:
-            return [
-                self._make_symbol_line(cx - 2, cy, cx + 1, cy, stroke),
-                self._make_symbol_line(cx + 1, cy, cx + 1, cy + 2, stroke),
-                self._make_symbol_line(cx + 1, cy + 2, cx + 4, cy, stroke),
-                self._make_symbol_line(cx + 4, cy, cx + 1, cy - 2, stroke),
-                self._make_symbol_line(cx + 1, cy - 2, cx + 1, cy, stroke),
-            ]
-        elif orientation == Rotation90.DEG_270:
-            return [
-                self._make_symbol_line(cx, cy - 2, cx, cy + 1, stroke),
-                self._make_symbol_line(cx, cy + 1, cx - 2, cy + 1, stroke),
-                self._make_symbol_line(cx - 2, cy + 1, cx, cy + 4, stroke),
-                self._make_symbol_line(cx, cy + 4, cx + 2, cy + 1, stroke),
-                self._make_symbol_line(cx + 2, cy + 1, cx, cy + 1, stroke),
-            ]
-        return []
-
-    def _draw_internal_pull_up(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw INTERNAL_PULL_UP symbol (resistor with top line).
-        """
-        # Horizontal line at top, then resistor zigzag going down
-        return [
-            self._make_symbol_line(cx - 2, cy - 4, cx + 4, cy - 4, stroke),  # Top line
-            self._make_symbol_line(cx + 1, cy - 4, cx + 1, cy - 3, stroke),
-            self._make_symbol_line(cx + 1, cy - 3, cx + 3, cy - 2.5, stroke),
-            self._make_symbol_line(cx + 3, cy - 2.5, cx - 1, cy - 1.5, stroke),
-            self._make_symbol_line(cx - 1, cy - 1.5, cx + 3, cy - 0.5, stroke),
-            self._make_symbol_line(cx + 3, cy - 0.5, cx - 1, cy + 0.5, stroke),
-            self._make_symbol_line(cx - 1, cy + 0.5, cx + 1, cy + 1, stroke),
-            self._make_symbol_line(cx + 1, cy + 1, cx + 1, cy + 2, stroke),
-        ]
-
-    def _draw_internal_pull_down(self, cx: float, cy: float, stroke: str) -> list[str]:
-        """
-        Draw INTERNAL_PULL_DOWN symbol (resistor with ground lines).
-        """
-        # Resistor zigzag then ground symbol at bottom
-        return [
-            self._make_symbol_line(cx + 1, cy - 5, cx + 1, cy - 4, stroke),
-            self._make_symbol_line(cx + 1, cy - 4, cx + 3, cy - 3.5, stroke),
-            self._make_symbol_line(cx + 3, cy - 3.5, cx - 1, cy - 2.5, stroke),
-            self._make_symbol_line(cx - 1, cy - 2.5, cx + 3, cy - 1.5, stroke),
-            self._make_symbol_line(cx + 3, cy - 1.5, cx - 1, cy - 0.5, stroke),
-            self._make_symbol_line(cx - 1, cy - 0.5, cx + 1, cy, stroke),
-            self._make_symbol_line(cx + 1, cy, cx + 1, cy + 1, stroke),
-            # Ground symbol (three lines)
-            self._make_symbol_line(cx - 2, cy + 1, cx + 4, cy + 1, stroke),
-            self._make_symbol_line(cx - 1, cy + 2, cx + 3, cy + 2, stroke),
-            self._make_symbol_line(cx, cy + 3, cx + 2, cy + 3, stroke),
-        ]
-
-    def _draw_clock(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw CLOCK symbol (chevron at body edge).
-        """
-        if self.orientation == Rotation90.DEG_0:
-            # Right-pointing pin: chevron opens to the right
-            return [
-                self._make_symbol_line(x, y - 2, x - 4, y, stroke),
-                self._make_symbol_line(x - 4, y, x, y + 2, stroke),
-            ]
-        elif self.orientation == Rotation90.DEG_90:
-            # Up-pointing pin: chevron opens upward
-            return [
-                self._make_symbol_line(x - 2, y, x, y + 4, stroke),
-                self._make_symbol_line(x, y + 4, x + 2, y, stroke),
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            # Left-pointing pin: chevron opens to the left
-            return [
-                self._make_symbol_line(x, y + 2, x + 4, y, stroke),
-                self._make_symbol_line(x + 4, y, x, y - 2, stroke),
-            ]
-        elif self.orientation == Rotation90.DEG_270:
-            # Down-pointing pin: chevron opens downward
-            return [
-                self._make_symbol_line(x + 2, y, x, y - 4, stroke),
-                self._make_symbol_line(x, y - 4, x - 2, y, stroke),
-            ]
-        return []
-
-    def _draw_dot(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw DOT symbol (inversion circle at outer edge).
-        """
-        r = 3  # Dot radius
-        # Position dot centered at edge, shifted away from body
-        if self.orientation == Rotation90.DEG_0:
-            cx, cy = x + r, y
-        elif self.orientation == Rotation90.DEG_90:
-            cx, cy = x, y - r
-        elif self.orientation == Rotation90.DEG_180:
-            cx, cy = x - r, y
-        elif self.orientation == Rotation90.DEG_270:
-            cx, cy = x, y + r
-        else:
-            cx, cy = x, y
-
-        return [
-            # Background fill (rounded rect approximating circle)
-            svg_rect(
-                cx - r,
-                cy - r,
-                r * 2,
-                r * 2,
-                rx=r,
-                ry=r,
-                stroke="",
-                stroke_width=0,
-                fill=SYMBOL_FILL_COLOR,
-            ),
-            # Outline ellipse
-            svg_ellipse(
-                cx,
-                cy,
-                r,
-                r,
-                stroke=stroke,
-                stroke_width=SYMBOL_STROKE_WIDTH,
-                fill="none",
-                vector_effect="non-scaling-stroke",
-            ),
-        ]
-
-    def _draw_edge_dot(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw DOT at the body boundary for either edge-symbol slot.
-        """
-        r = 3  # Dot radius
-        # Position dot starting at body_end, extending toward hot_spot
-        if self.orientation == Rotation90.DEG_0:
-            # Right-pointing pin: dot at body_end, extending right
-            cx, cy = x + r, y
-            rx, ry = x, y - r
-        elif self.orientation == Rotation90.DEG_90:
-            # Up-pointing pin: dot at body_end, extending up
-            cx, cy = x, y - r
-            rx, ry = x - r, y - r * 2
-        elif self.orientation == Rotation90.DEG_180:
-            # Left-pointing pin: dot at body_end, extending left
-            cx, cy = x - r, y
-            rx, ry = x - r * 2, y - r
-        elif self.orientation == Rotation90.DEG_270:
-            # Down-pointing pin: dot at body_end, extending down
-            cx, cy = x, y + r
-            rx, ry = x - r, y
-        else:
-            cx, cy = x, y
-            rx, ry = x - r, y - r
-
-        return [
-            svg_rect(
-                rx,
-                ry,
-                r * 2,
-                r * 2,
-                rx=r,
-                ry=r,
-                stroke=None,
-                stroke_width=None,
-                fill=SYMBOL_FILL_COLOR,
-                fill_opacity=1,
-            ),
-            svg_ellipse(
-                cx,
-                cy,
-                r,
-                r,
-                stroke=stroke,
-                stroke_width=SYMBOL_STROKE_WIDTH,
-                fill="none",
-                vector_effect="non-scaling-stroke",
-            ),
-        ]
-
-    _draw_dot_inner_edge = _draw_edge_dot
-    _draw_dot_outer_edge = _draw_edge_dot
-
-    def _draw_active_low_input(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw ACTIVE_LOW_INPUT symbol (closed triangle outline).
-
-        Small triangle indicating active-low input.
-        Native SVG uses 3 lines to form a closed triangle.
-        """
-        if self.orientation == Rotation90.DEG_0:
-            return [
-                self._make_symbol_line(x, y, x + 6, y + 3, stroke),
-                self._make_symbol_line(x + 6, y + 3, x + 6, y, stroke),
-                self._make_symbol_line(x + 6, y, x, y, stroke),  # Close triangle
-            ]
-        elif self.orientation == Rotation90.DEG_90:
-            return [
-                self._make_symbol_line(x, y, x - 3, y - 6, stroke),
-                self._make_symbol_line(x - 3, y - 6, x, y - 6, stroke),
-                self._make_symbol_line(x, y - 6, x, y, stroke),  # Close triangle
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            return [
-                self._make_symbol_line(x, y, x - 6, y - 3, stroke),
-                self._make_symbol_line(x - 6, y - 3, x - 6, y, stroke),
-                self._make_symbol_line(x - 6, y, x, y, stroke),  # Close triangle
-            ]
-        elif self.orientation == Rotation90.DEG_270:
-            return [
-                self._make_symbol_line(x, y, x + 3, y + 6, stroke),
-                self._make_symbol_line(x + 3, y + 6, x, y + 6, stroke),
-                self._make_symbol_line(x, y + 6, x, y, stroke),  # Close triangle
-            ]
-        return []
-
-    def _draw_active_low_output(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw ACTIVE_LOW_OUTPUT symbol (diagonal line).
-
-        Single diagonal line indicating active-low output.
-        """
-        if self.orientation == Rotation90.DEG_0:
-            return [self._make_symbol_line(x, y, x - 6, y + 3, stroke)]
-        elif self.orientation == Rotation90.DEG_90:
-            return [self._make_symbol_line(x, y, x - 3, y + 6, stroke)]
-        elif self.orientation == Rotation90.DEG_180:
-            return [self._make_symbol_line(x, y, x + 6, y - 3, stroke)]
-        elif self.orientation == Rotation90.DEG_270:
-            return [self._make_symbol_line(x, y, x + 3, y - 6, stroke)]
-        return []
-
-    def _draw_right_left_signal_flow(
-        self, x: float, y: float, stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Draw RIGHT_LEFT_SIGNAL_FLOW symbol (input arrow).
-
-        Filled triangle pointing toward body (input indication).
-        Native Altium renders points in consistent winding order:
-        - Horizontal arrows: Y ascending (smallest Y first)
-        - Vertical arrows: X ascending (smallest X first)
-        - Base offset: +6 pixels toward hot_spot
-        - DrawSymbolOuter: when NO outer_edge, shift -6 toward body; when HAS outer_edge, no shift
-        - Net: HAS outer_edge = +6, NO outer_edge = 0
-        """
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when NO outer_edge, shift -6; when HAS outer_edge, no shift
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        if self.orientation == Rotation90.DEG_0:
-            # Arrow pointing left, base at right: (base-top, tip, base-bottom)
-            points = [
-                (x + 6 + outer_offset, y - 2),
-                (x + outer_offset, y),
-                (x + 6 + outer_offset, y + 2),
-            ]
-        elif self.orientation == Rotation90.DEG_90:
-            # Arrow pointing down, base at top: (base-left, tip, base-right)
-            points = [
-                (x - 2, y - 6 - outer_offset),
-                (x, y - outer_offset),
-                (x + 2, y - 6 - outer_offset),
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            # Arrow pointing right, base at left: (base-top, tip, base-bottom)
-            points = [
-                (x - 6 - outer_offset, y - 2),
-                (x - outer_offset, y),
-                (x - 6 - outer_offset, y + 2),
-            ]
-        elif self.orientation == Rotation90.DEG_270:
-            # Arrow pointing up, base at bottom: (base-left, tip, base-right)
-            points = [
-                (x - 2, y + 6 + outer_offset),
-                (x, y + outer_offset),
-                (x + 2, y + 6 + outer_offset),
-            ]
-        else:
-            return []
-        return self._make_arrow_polygons(points, stroke, ctx)
-
-    def _draw_left_right_signal_flow(
-        self, x: float, y: float, stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Draw LEFT_RIGHT_SIGNAL_FLOW symbol (output arrow).
-
-        Filled triangle pointing away from body (output indication).
-        Native Altium renders points in consistent winding order:
-        - Horizontal arrows: (tip, base-top, base-bottom) - Y ascending for base
-        - Vertical arrows: (tip, base-left, base-right) - X ascending for base
-        - Base offset: +12 pixels toward hot_spot (LRS is further out than RLS)
-        - DrawSymbolOuter: when NO outer_edge, shift -6 toward body; when HAS outer_edge, no shift
-        - Net: HAS outer_edge = +12, NO outer_edge = +6
-        """
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when NO outer_edge, shift -6; when HAS outer_edge, no shift
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-        base_offset = 6  # LRS base position is +6 from body_end
-
-        if self.orientation == Rotation90.DEG_0:
-            ox = x + base_offset + outer_offset
-            # Right-pointing arrow: tip right, base left - (tip, base-top, base-bottom)
-            points = [(ox, y), (ox - 6, y - 2), (ox - 6, y + 2)]
-        elif self.orientation == Rotation90.DEG_90:
-            oy = y - base_offset - outer_offset
-            # Up-pointing arrow: tip top, base bottom - (tip, base-left, base-right)
-            points = [(x, oy), (x - 2, oy + 6), (x + 2, oy + 6)]
-        elif self.orientation == Rotation90.DEG_180:
-            ox = x - base_offset - outer_offset
-            # Left-pointing arrow: tip left, base right - (tip, base-top, base-bottom)
-            points = [(ox, y), (ox + 6, y - 2), (ox + 6, y + 2)]
-        elif self.orientation == Rotation90.DEG_270:
-            oy = y + base_offset + outer_offset
-            # Down-pointing arrow: tip bottom, base top - (tip, base-left, base-right)
-            points = [(x, oy), (x - 2, oy - 6), (x + 2, oy - 6)]
-        else:
-            return []
-        return self._make_arrow_polygons(points, stroke, ctx)
-
-    def _draw_bidirectional_signal_flow(
-        self, x: float, y: float, stroke: str, ctx: SchSvgRenderContext
-    ) -> list[str]:
-        """
-        Draw BIDIRECTIONAL_SIGNAL_FLOW symbol (two arrows).
-
-        Two triangles pointing in opposite directions.
-        Native Altium renders with consistent winding order:
-        - Input arrow (points1): same order as _draw_right_left_signal_flow
-        - Output arrow (points2): (base-top/left, base-bottom/right, tip)
-        - Base offset: +6 pixels toward hot_spot
-        - DrawSymbolOuter: when NO outer_edge, shift -6 toward body; when HAS outer_edge, no shift
-        - Net: HAS outer_edge = +6, NO outer_edge = 0
-        """
-        # Offset adjustment based on outer_edge symbol presence
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        elements = []
-        if self.orientation == Rotation90.DEG_0:
-            # Input arrow pointing left, output arrow pointing right
-            points1 = [
-                (x + 6 + outer_offset, y - 2),
-                (x + outer_offset, y),
-                (x + 6 + outer_offset, y + 2),
-            ]
-            points2 = [
-                (x + 7 + outer_offset, y - 2),
-                (x + 7 + outer_offset, y + 2),
-                (x + 13 + outer_offset, y),
-            ]
-        elif self.orientation == Rotation90.DEG_90:
-            # Input arrow pointing down, output arrow pointing up
-            points1 = [
-                (x - 2, y - 6 - outer_offset),
-                (x, y - outer_offset),
-                (x + 2, y - 6 - outer_offset),
-            ]
-            points2 = [
-                (x - 2, y - 7 - outer_offset),
-                (x + 2, y - 7 - outer_offset),
-                (x, y - 13 - outer_offset),
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            # Input arrow pointing right, output arrow pointing left
-            points1 = [
-                (x - 6 - outer_offset, y - 2),
-                (x - outer_offset, y),
-                (x - 6 - outer_offset, y + 2),
-            ]
-            points2 = [
-                (x - 7 - outer_offset, y - 2),
-                (x - 7 - outer_offset, y + 2),
-                (x - 13 - outer_offset, y),
-            ]
-        elif self.orientation == Rotation90.DEG_270:
-            # Input arrow pointing up, output arrow pointing down
-            points1 = [
-                (x - 2, y + 6 + outer_offset),
-                (x, y + outer_offset),
-                (x + 2, y + 6 + outer_offset),
-            ]
-            points2 = [
-                (x - 2, y + 7 + outer_offset),
-                (x + 2, y + 7 + outer_offset),
-                (x, y + 13 + outer_offset),
-            ]
-        else:
-            return []
-        elements.extend(self._make_arrow_polygons(points1, stroke, ctx))
-        elements.extend(self._make_arrow_polygons(points2, stroke, ctx))
-        return elements
-
-    def _draw_analog_signal_in(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw ANALOG_SIGNAL_IN symbol (two vertical lines with semicircle arc).
-
-        Native Altium SVG uses a path element for the arc.
-        Pattern: M{x1},{y1} A{rx},{ry} 0 0,1 {x2},{y2}
-        """
-        # Offset adjustment based on outer_edge symbol presence
-        # native DrawSymbolOuter: when NO outer_edge, shift -6 mils; when HAS outer_edge, no shift
-        # So relative to body_end:
-        #   - No outer_edge: symbol at +1 to +5 (shifted left by 6)
-        #   - Has outer_edge: symbol at +7 to +11 (not shifted)
-        has_outer_edge = self.symbol_outer_edge != IeeeSymbol.NONE
-        outer_offset = 6 if has_outer_edge else 0
-
-        def fmt(value: float) -> str:
-            return _format_intermediate_svg_number(value, digits=1)
-
-        if self.orientation == Rotation90.DEG_0:
-            # Symbol extends right from body_end
-            # Two vertical lines + semicircle arc on top
-            left_x = x + 1 + outer_offset
-            right_x = x + 5 + outer_offset
-            leg_bottom_y = y - 4
-            leg_top_y = y - 6
-            arc_radius = 2
-            return [
-                self._make_symbol_line(left_x, leg_bottom_y, left_x, leg_top_y, stroke),
-                self._make_symbol_line(
-                    right_x, leg_bottom_y, right_x, leg_top_y, stroke
-                ),
-                # Arc from left to right (semicircle on top)
-                svg_path(
-                    f"M{fmt(left_x)},{fmt(leg_top_y)} A{arc_radius},{arc_radius} "
-                    f"0 0,1 {fmt(right_x)},{fmt(leg_top_y)}",
-                    stroke=stroke,
-                    stroke_width=SYMBOL_STROKE_WIDTH,
-                    vector_effect="non-scaling-stroke",
-                ),
-            ]
-        elif self.orientation == Rotation90.DEG_90:
-            # Symbol extends upward and to the left of body_end
-            # Native: two horizontal legs + vertical arc on left side
-            lower_y = y - 1 - outer_offset  # Closer to body_end (larger SVG Y)
-            upper_y = y - 5 - outer_offset  # Further from body_end (smaller SVG Y)
-            left_x = x - 6  # Arc side
-            right_x = x - 4  # Leg ends
-            arc_radius = 2
-            return [
-                # Two horizontal legs
-                self._make_symbol_line(right_x, upper_y, left_x, upper_y, stroke),
-                self._make_symbol_line(right_x, lower_y, left_x, lower_y, stroke),
-                # Vertical arc on left side, from lower to upper
-                svg_path(
-                    f"M{fmt(left_x)},{fmt(lower_y)} A{arc_radius},{arc_radius} "
-                    f"0 0,1 {fmt(left_x)},{fmt(upper_y)}",
-                    stroke=stroke,
-                    stroke_width=SYMBOL_STROKE_WIDTH,
-                    vector_effect="non-scaling-stroke",
-                ),
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            # Symbol extends left and above body_end
-            # Native: two vertical legs + horizontal arc at top
-            right_x = x - 1 - outer_offset  # Closer to body_end
-            left_x = x - 5 - outer_offset  # Further from body_end
-            lower_y = y - 4  # Closer to body_end (larger SVG Y)
-            upper_y = y - 6  # Further from body_end (smaller SVG Y = arc)
-            arc_radius = 2
-            return [
-                # Two vertical legs
-                self._make_symbol_line(left_x, lower_y, left_x, upper_y, stroke),
-                self._make_symbol_line(right_x, lower_y, right_x, upper_y, stroke),
-                # Horizontal arc at top, from left to right
-                svg_path(
-                    f"M{fmt(left_x)},{fmt(upper_y)} A{arc_radius},{arc_radius} "
-                    f"0 0,1 {fmt(right_x)},{fmt(upper_y)}",
-                    stroke=stroke,
-                    stroke_width=SYMBOL_STROKE_WIDTH,
-                    vector_effect="non-scaling-stroke",
-                ),
-            ]
-        elif self.orientation == Rotation90.DEG_270:
-            # Symbol extends downward and to the left of body_end
-            # Native: two horizontal legs + vertical arc on left side
-            upper_y = y + 1 + outer_offset  # Closer to body_end (smaller SVG Y)
-            lower_y = y + 5 + outer_offset  # Further from body_end (larger SVG Y)
-            left_x = x - 6  # Arc side
-            right_x = x - 4  # Leg ends
-            arc_radius = 2
-            return [
-                # Two horizontal legs
-                self._make_symbol_line(right_x, upper_y, left_x, upper_y, stroke),
-                self._make_symbol_line(right_x, lower_y, left_x, lower_y, stroke),
-                # Vertical arc on left side, from lower to upper (sweep=1)
-                svg_path(
-                    f"M{fmt(left_x)},{fmt(lower_y)} A{arc_radius},{arc_radius} "
-                    f"0 0,1 {fmt(left_x)},{fmt(upper_y)}",
-                    stroke=stroke,
-                    stroke_width=SYMBOL_STROKE_WIDTH,
-                    vector_effect="non-scaling-stroke",
-                ),
-            ]
-        return []
-
-    def _draw_digital_signal_in(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw DIGITAL_SIGNAL_IN symbol (crossed lines pattern).
-
-        Indicates digital input capability.
-        """
-        if self.orientation in (Rotation90.DEG_0, Rotation90.DEG_90):
-            return [
-                self._make_symbol_line(x + 2, y, x + 7, y, stroke),
-                self._make_symbol_line(x + 4, y - 2, x + 9, y - 2, stroke),
-                self._make_symbol_line(x + 3, y + 1, x + 6, y - 3, stroke),
-                self._make_symbol_line(x + 5, y + 1, x + 8, y - 3, stroke),
-            ]
-        else:
-            return [
-                self._make_symbol_line(x - 2, y + 1, x - 7, y + 1, stroke),
-                self._make_symbol_line(x - 4, y - 1, x - 9, y - 1, stroke),
-                self._make_symbol_line(x - 3, y + 2, x - 6, y - 2, stroke),
-                self._make_symbol_line(x - 5, y + 2, x - 8, y - 2, stroke),
-            ]
-
-    def _draw_not_logic_connection(self, x: float, y: float, stroke: str) -> list[str]:
-        """
-        Draw NOT_LOGIC_CONNECTION symbol (X pattern).
-
-        Indicates non-logic connection point.
-        """
-        offset = 3
-        if self.orientation == Rotation90.DEG_0:
-            cx = x + offset + 3
-        elif self.orientation == Rotation90.DEG_90:
-            cx, cy = x, y - offset - 3
-            return [
-                self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy + 2, stroke),
-                self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy - 2, stroke),
-            ]
-        elif self.orientation == Rotation90.DEG_180:
-            cx = x - offset - 3
-        elif self.orientation == Rotation90.DEG_270:
-            cx, cy = x, y + offset + 3
-            return [
-                self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy + 2, stroke),
-                self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy - 2, stroke),
-            ]
-        else:
-            cx = x
-
-        cy = y
-        return [
-            self._make_symbol_line(cx - 2, cy - 2, cx + 2, cy + 2, stroke),
-            self._make_symbol_line(cx - 2, cy + 2, cx + 2, cy - 2, stroke),
-        ]
 
     def __repr__(self) -> str:
         return (
@@ -6290,16 +3678,22 @@ class AltiumSchPin(SchPrimitive):
         # Symbol decorations
         decorations = []
         if self.symbol_inner != IeeeSymbol.NONE:
-            decorations.append(f"inner={IEEE_SYMBOL_NAMES[self.symbol_inner]}")
+            decorations.append(
+                f"inner={IEEE_SYMBOL_NAMES.get(self.symbol_inner, str(self.symbol_inner))}"
+            )
         if self.symbol_outer != IeeeSymbol.NONE:
-            decorations.append(f"outer={IEEE_SYMBOL_NAMES[self.symbol_outer]}")
+            decorations.append(
+                f"outer={IEEE_SYMBOL_NAMES.get(self.symbol_outer, str(self.symbol_outer))}"
+            )
         if self.symbol_inner_edge != IeeeSymbol.NONE:
             decorations.append(
-                f"inner_edge={IEEE_SYMBOL_NAMES[self.symbol_inner_edge]}"
+                "inner_edge="
+                f"{IEEE_SYMBOL_NAMES.get(self.symbol_inner_edge, str(self.symbol_inner_edge))}"
             )
         if self.symbol_outer_edge != IeeeSymbol.NONE:
             decorations.append(
-                f"outer_edge={IEEE_SYMBOL_NAMES[self.symbol_outer_edge]}"
+                "outer_edge="
+                f"{IEEE_SYMBOL_NAMES.get(self.symbol_outer_edge, str(self.symbol_outer_edge))}"
             )
 
         if decorations:

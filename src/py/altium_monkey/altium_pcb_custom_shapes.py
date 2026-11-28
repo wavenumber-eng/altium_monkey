@@ -16,8 +16,11 @@ first-class semantic object to consume.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from enum import StrEnum
+from typing import TYPE_CHECKING, Literal
 
 from .altium_pcb_mask_paste_rules import (
     get_pad_mask_expansion_iu,
@@ -28,7 +31,8 @@ from .altium_pcb_property_helpers import (
     parse_pcb_property_payload,
     PcbLengthPrefixedPropertyRecordMixin,
 )
-from .altium_record_types import PcbLayer
+from .altium_pcb_text_codec import encode_pcb_ansi
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
 
 if TYPE_CHECKING:
     from .altium_pcb_extended_primitive_information import (
@@ -91,7 +95,9 @@ def parse_custom_shapes_stream(raw: bytes) -> list[AltiumPcbCustomShapeRecord]:
     while pos + 4 <= total:
         record_len = int.from_bytes(raw[pos : pos + 4], byteorder="little")
         pos += 4
-        if record_len <= 0 or pos + record_len > total:
+        # A zero-length record is framed and kept as a record with no
+        # fields; only a length past the stream end stops the walk.
+        if pos + record_len > total:
             break
         payload = raw[pos : pos + record_len]
         pos += record_len
@@ -130,6 +136,29 @@ class AltiumPcbCustomPadShape:
     source: str
     anchor_pad_index: int | None = None
     layer_shapes: dict[int, AltiumPcbCustomPadLayerShape] = field(default_factory=dict)
+    saved_bodies: list[AltiumPcbCustomPadLayerShape] = field(default_factory=list)
+
+    def stored_bodies(self) -> tuple[AltiumPcbCustomPadLayerShape, ...]:
+        """
+        Every body the pad saves, in saved record order, each with its layer.
+
+        A board pad's bodies are its Regions linked by `PADINDEX`, on any
+        layer, copper, paste or solder mask alike; they are kept as saved for
+        a faithful round trip.
+        """
+        return tuple(self.saved_bodies)
+
+    def effective_shape(self) -> AltiumPcbCustomPadLayerShape | None:
+        """
+        The body Altium uses as the pad's one shape: its last saved body.
+
+        Altium links each `PADINDEX` Region to its pad in record order and
+        the last one becomes the pad's shape, whatever its layer. It draws
+        that shape on the pad's copper and opens the pad's paste and solder
+        mask from it with the pad's own expansions; it reads no separate
+        paste or solder body.
+        """
+        return self.saved_bodies[-1] if self.saved_bodies else None
 
     @staticmethod
     def _key_for_layer(layer: int | None) -> int:
@@ -207,7 +236,7 @@ class AltiumPcbCustomPadShape:
         arcs: list[object] | None = None,
     ) -> None:
         key = self._key_for_layer(layer)
-        self.layer_shapes[key] = AltiumPcbCustomPadLayerShape(
+        body = AltiumPcbCustomPadLayerShape(
             layer=layer,
             shape_kind=shape_kind,
             source_record=source_record,
@@ -215,6 +244,13 @@ class AltiumPcbCustomPadShape:
             shape_region=shape_region,
             arcs=list(arcs or []),
         )
+        self.layer_shapes[key] = body
+        # The bodies in the order they are attached; a board reader resets
+        # them to the saved record order.
+        self.saved_bodies = [
+            item for item in self.saved_bodies if item.region is not region
+        ]
+        self.saved_bodies.append(body)
 
 
 def serialize_custom_shapes_stream(records: list[AltiumPcbCustomShapeRecord]) -> bytes:
@@ -227,10 +263,38 @@ def serialize_custom_shapes_stream(records: list[AltiumPcbCustomShapeRecord]) ->
     return bytes(data)
 
 
+# The one comparison tolerance, 100 nm (0.0001 mm), in mils.
+_TOLERANCE_MILS = 0.1 / 25.4
+
+
+def _distance_to_segment(
+    x: float, y: float, a: tuple[float, float], b: tuple[float, float]
+) -> float:
+    ax, ay = a
+    dx, dy = b[0] - ax, b[1] - ay
+    length_squared = dx * dx + dy * dy
+    t = 0.0
+    if length_squared > 0.0:
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / length_squared))
+    return math.hypot(x - (ax + t * dx), y - (ay + t * dy))
+
+
 def _point_in_polygon(x: float, y: float, polygon: list[tuple[float, float]]) -> bool:
+    """
+    Whether a point lies inside a polygon or within 100 nm of its boundary.
+
+    A point on an edge counts as inside: a zero-tolerance ray cast put a pad
+    centre on a body's right or top edge outside it (Appz #739, row PF-3).
+    """
     inside = False
     if len(polygon) < 3:
         return False
+    if any(
+        _distance_to_segment(x, y, polygon[index - 1], polygon[index])
+        <= _TOLERANCE_MILS
+        for index in range(len(polygon))
+    ):
+        return True
     j = len(polygon) - 1
     for i in range(len(polygon)):
         xi, yi = polygon[i]
@@ -315,16 +379,16 @@ def _iter_pad_regions(
 
         region_component = getattr(region, "component_index", None)
         if (
-            component_index not in (None, 0xFFFF)
+            component_index not in (None, PCB_UNLINKED_INDEX)
             and region_component != component_index
         ):
             continue
 
         region_net = getattr(region, "net_index", None)
-        if net_index not in (None, 0xFFFF) and region_net not in (
+        if net_index not in (None, PCB_UNLINKED_INDEX) and region_net not in (
             net_index,
             None,
-            0xFFFF,
+            PCB_UNLINKED_INDEX,
         ):
             continue
 
@@ -392,34 +456,176 @@ def _supports_custom_pad_layer(
     return layer == source_layer
 
 
-def _custom_layer_candidates_for_pad(pad: object) -> list[int]:
-    source_layer = _coerce_layer_id(getattr(pad, "layer", None))
-    if source_layer == PcbLayer.TOP.value:
-        return [PcbLayer.TOP.value, PcbLayer.TOP_PASTE.value, PcbLayer.TOP_SOLDER.value]
-    if source_layer == PcbLayer.BOTTOM.value:
-        return [
-            PcbLayer.BOTTOM.value,
-            PcbLayer.BOTTOM_PASTE.value,
-            PcbLayer.BOTTOM_SOLDER.value,
-        ]
-    if source_layer == PcbLayer.MULTI_LAYER.value:
-        return [
-            PcbLayer.TOP.value,
-            PcbLayer.BOTTOM.value,
-            PcbLayer.TOP_PASTE.value,
-            PcbLayer.BOTTOM_PASTE.value,
-            PcbLayer.TOP_SOLDER.value,
-            PcbLayer.BOTTOM_SOLDER.value,
-        ]
-    return []
-
-
 def _region_pad_index_zero_based(region: object) -> int | None:
     props = getattr(region, "properties", {}) or {}
     pad_index = _parse_int_token(props.get("PADINDEX"))
     if pad_index is None or pad_index <= 0:
         return None
     return int(pad_index) - 1
+
+
+def _padindex_twin(region: object, shape_regions: list[object] | None) -> object | None:
+    """
+    The ShapeBasedRegion that names the same pad by PADINDEX on the same layer.
+
+    Altium links a custom pad's body to its pad by the saved PADINDEX when it
+    loads the section (the Regions6 record notes, "Native Custom-Pad
+    Linking"), never by where the
+    pad centre falls; a body Region and its ShapeBasedRegion twin each name the
+    same anchor. With none, or
+    more than one, the body has no twin (Appz #739, row PF-3).
+    """
+    pad_index = _region_pad_index_zero_based(region)
+    if pad_index is None or not shape_regions:
+        return None
+    layer = getattr(region, "layer", None)
+    twins = [
+        shape
+        for shape in shape_regions
+        if _region_pad_index_zero_based(shape) == pad_index
+        and getattr(shape, "layer", None) == layer
+    ]
+    return twins[0] if len(twins) == 1 else None
+
+
+class PcbUnlinkedCustomPadBodyReason(StrEnum):
+    """Why a saved PADINDEX links its record to no pad."""
+
+    # It reads as a number that names no pad of the board: below 1 (0 is
+    # Altium's "no owner"), or past the last pad.
+    NAMES_NO_PAD = "names_no_pad"
+    # It does not read as a number.
+    UNREADABLE = "unreadable"
+
+
+@dataclass(frozen=True)
+class PcbUnlinkedCustomPadBody:
+    """
+    A Region or ShapeBasedRegion record whose saved PADINDEX names no pad of
+    the board, or does not read.
+
+    Altium's link takes a primitive saved with a PadIndex out of the free
+    primitives whether or not a pad takes it, so it draws such a record
+    nowhere: not as a pad's shape, not as a free Region. Rust
+    `PcbUnlinkedCustomPadBody`.
+    """
+
+    # "regions" (Regions6) or "shape_based_regions" (ShapeBasedRegions6).
+    section: Literal["regions", "shape_based_regions"]
+    # The record's position in its section.
+    index: int
+    # The saved PADINDEX text.
+    saved_pad_index: str
+    reason: PcbUnlinkedCustomPadBodyReason
+
+
+def _pad_index_fault(
+    saved: str | None, pad_count: int
+) -> PcbUnlinkedCustomPadBodyReason | None:
+    """Why a saved one-based PADINDEX links its record to no pad of a board
+    of ``pad_count`` pads; ``None`` when it is not saved or names a pad."""
+
+    if saved is None:
+        return None
+    pad = _parse_int_token(saved)
+    if pad is None:
+        return PcbUnlinkedCustomPadBodyReason.UNREADABLE
+    if pad < 1 or pad > pad_count:
+        return PcbUnlinkedCustomPadBodyReason.NAMES_NO_PAD
+    return None
+
+
+def unlinked_custom_pad_bodies(pcbdoc: object) -> tuple[PcbUnlinkedCustomPadBody, ...]:
+    """
+    The Region and ShapeBasedRegion records whose saved PADINDEX names no pad
+    of the board, or does not read, in section and record order: the records
+    Altium draws nowhere (`AltiumPcbDoc.unlinked_custom_pad_bodies`).
+    """
+
+    pad_count = len(list(getattr(pcbdoc, "pads", []) or []))
+    sections: tuple[tuple[Literal["regions", "shape_based_regions"], str], ...] = (
+        ("regions", "regions"),
+        ("shape_based_regions", "shapebased_regions"),
+    )
+    found: list[PcbUnlinkedCustomPadBody] = []
+    for section, attribute in sections:
+        for index, record in enumerate(getattr(pcbdoc, attribute, []) or []):
+            props = getattr(record, "properties", {}) or {}
+            saved = props.get("PADINDEX")
+            reason = _pad_index_fault(saved, pad_count)
+            if saved is not None and reason is not None:
+                found.append(
+                    PcbUnlinkedCustomPadBody(
+                        section=section,
+                        index=index,
+                        saved_pad_index=str(saved),
+                        reason=reason,
+                    )
+                )
+    return tuple(found)
+
+
+def custom_pads_without_body(pcbdoc: object) -> tuple[int, ...]:
+    """
+    The Pads6 indices of the custom pads that save no body: CustomShapes
+    seeds them and no Regions6 record names them by PADINDEX. Altium draws
+    each as its stack's land (`AltiumPcbDoc.custom_pads_without_body`; Rust
+    `PcbCustomPadAnchorIssue::NoBody`).
+    """
+
+    pads = list(getattr(pcbdoc, "pads", []) or [])
+    seeded = {
+        int(record.primitive_index)
+        for record in list(getattr(pcbdoc, "custom_shapes", []) or [])
+        if isinstance(record, AltiumPcbCustomShapeRecord)
+        and record.primitive_index is not None
+        and 0 <= record.primitive_index < len(pads)
+    }
+    named = {
+        pad_index
+        for region in list(getattr(pcbdoc, "regions", []) or [])
+        if (pad_index := _region_pad_index_zero_based(region)) is not None
+        and pad_index < len(pads)
+    }
+    return tuple(sorted(seeded - named))
+
+
+def _without_padindex(regions: list[object]) -> list[object]:
+    """The Regions that save no PADINDEX."""
+    return [
+        region
+        for region in regions
+        if "PADINDEX" not in (getattr(region, "properties", {}) or {})
+    ]
+
+
+def _padindex_regions(regions: list[object], pad_index: int) -> list[object]:
+    """The Regions whose saved PADINDEX names the pad at ``pad_index``."""
+    return [
+        region
+        for region in regions
+        if _region_pad_index_zero_based(region) == pad_index
+    ]
+
+
+def pcblib_native_pad_index(footprint: object, pad: object) -> int:
+    """Return the 1-based native PcbLib ``PADINDEX`` for ``pad``.
+
+    Altium stores a PcbLib custom-pad region's ``PADINDEX`` as the 1-based
+    position of the owning pad among *all* primitives in the footprint's mixed
+    ``Data`` stream (``footprint._record_order``), not its index within
+    ``footprint.pads`` alone.
+    """
+    record_order = getattr(footprint, "_record_order", None)
+    if record_order:
+        for index, primitive in enumerate(record_order):
+            if primitive is pad:
+                return index + 1
+    pads = getattr(footprint, "pads", None) or ()
+    for index, candidate in enumerate(pads):
+        if candidate is pad:
+            return index + 1
+    raise ValueError("pad is not present in footprint")
 
 
 def _attach_explicit_padindex_regions(
@@ -429,16 +635,24 @@ def _attach_explicit_padindex_regions(
     shape_regions: list[object] | None,
     source: str,
     include_inner_multilayer: bool = False,
+    pad_by_record_index: dict[int, tuple[int, object]] | None = None,
 ) -> None:
     for region in regions:
-        pad_index = _region_pad_index_zero_based(region)
-        if pad_index is None or not (0 <= pad_index < len(pads)):
+        raw_index = _region_pad_index_zero_based(region)
+        if raw_index is None:
             continue
-        pad = pads[pad_index]
+        if pad_by_record_index is not None:
+            resolved = pad_by_record_index.get(raw_index)
+            if resolved is None:
+                continue
+            pad_index, pad = resolved
+        else:
+            if not (0 <= raw_index < len(pads)):
+                continue
+            pad_index = raw_index
+            pad = pads[pad_index]
         layer = _coerce_layer_id(getattr(region, "layer", None))
-        shape_region = None
-        if shape_regions:
-            shape_region = find_best_pad_region(shape_regions, pad, target_layer=layer)
+        shape_region = _padindex_twin(region, shape_regions)
         attach_custom_pad_shape(
             pad,
             source=source,
@@ -448,38 +662,6 @@ def _attach_explicit_padindex_regions(
             layer=layer,
             require_supported_layer=False,
         )
-
-
-def _attach_derived_layer_regions(
-    *,
-    pads: list[object],
-    regions: list[object],
-    shape_regions: list[object] | None,
-    source: str,
-) -> None:
-    for pad_index, pad in enumerate(pads):
-        custom_shape = getattr(pad, "custom_shape", None)
-        if custom_shape is None:
-            continue
-        for layer in _custom_layer_candidates_for_pad(pad):
-            if custom_shape.get_layer_shape(layer) is not None:
-                continue
-            region = find_best_pad_region(regions, pad, target_layer=layer)
-            if region is None:
-                continue
-            shape_region = None
-            if shape_regions:
-                shape_region = find_best_pad_region(
-                    shape_regions, pad, target_layer=layer
-                )
-            attach_custom_pad_shape(
-                pad,
-                source=source,
-                region=region,
-                shape_region=shape_region,
-                pad_index=pad_index,
-                layer=layer,
-            )
 
 
 def attach_custom_pad_shape(
@@ -543,15 +725,34 @@ def resolve_pcbdoc_custom_pad_shapes(pcbdoc: object) -> None:
         if pad_index is None or not (0 <= pad_index < len(pads)):
             continue
         pad = pads[pad_index]
-        matches = _iter_pad_regions(regions, pad)
+        # The body is the Region that names this pad by PADINDEX on the pad's layer.
+        # Altium links a board's Region to a pad by its saved PADINDEX alone, never
+        # by where it lies: a pad no Region names keeps no body and is drawn as its
+        # stack land, and a Region that saves no PADINDEX stays a Region of its own.
+        # A Region that saves one belongs to the pad it names, or to none: Altium
+        # links no other pad to it and draws it nowhere.
+        pad_layer = getattr(pad, "layer", None)
+        linked = [
+            region
+            for region in _padindex_regions(regions, pad_index)
+            if getattr(region, "layer", None) == pad_layer
+        ]
+        region = linked[0] if linked else None
+        shape_region = (
+            _padindex_twin(region, shape_regions) if region is not None else None
+        )
         attach_custom_pad_shape(
             pad,
             source="pcbdoc_stream",
-            region=(matches[0] if matches else None),
-            shape_region=find_best_pad_region(shape_regions, pad),
+            region=region,
+            shape_region=shape_region,
             record=record,
             pad_index=pad_index,
         )
+    # Altium links a board Region to a pad only through its saved PADINDEX,
+    # in record order; a paste or
+    # solder Region beside a pad without one is not the pad's: a component's
+    # paste Regions are drawn as Regions of their own (same section).
     _attach_explicit_padindex_regions(
         pads=pads,
         regions=regions,
@@ -559,12 +760,78 @@ def resolve_pcbdoc_custom_pad_shapes(pcbdoc: object) -> None:
         source="pcbdoc_region_padindex",
         include_inner_multilayer=True,
     )
-    _attach_derived_layer_regions(
-        pads=pads,
-        regions=regions,
-        shape_regions=shape_regions,
-        source="pcbdoc_region_inferred",
-    )
+
+
+def shape_regions_left_out_after_custom_pads(pcbdoc: object) -> frozenset[int]:
+    """
+    The ids of the board Region records Altium leaves out after a custom-pad body.
+
+    In each of the Regions and ShapeBasedRegions streams, a Region of no
+    polygon saved with `ISSHAPEBASED=TRUE` and no `PADINDEX` that follows a
+    custom-pad body (a TRUE Region with `PADINDEX`) in record order is drawn
+    nowhere by Altium: not as a free Region, not as the pad's shape, on any
+    layer, free or a component's (ADDevelop 26.10.1.6 captures; boards
+    without custom pads, and Regions saved before the body, draw them). Polygon
+    pieces are not covered by those captures and stay drawn. Altium's own
+    saves write the custom-pad bodies after every other shape-based Region,
+    so only boards written by other tools meet it.
+    """
+    left_out: set[int] = set()
+    for name in ("regions", "shapebased_regions"):
+        after_body = False
+        for region in list(getattr(pcbdoc, name, []) or []):
+            properties = getattr(region, "properties", {}) or {}
+            if str(properties.get("ISSHAPEBASED", "")).strip().upper() != "TRUE":
+                continue
+            if _region_pad_index_zero_based(region) is not None:
+                after_body = True
+            elif after_body and getattr(region, "polygon_index", None) in (
+                None,
+                PCB_UNLINKED_INDEX,
+            ):
+                left_out.add(id(region))
+    return frozenset(left_out)
+
+
+def custom_pad_bodies_last(regions: Sequence[object]) -> list[int]:
+    """
+    The order a board writes one Region stream in: every Region without a
+    `PADINDEX` in its own order, then the custom-pad bodies in theirs.
+
+    Altium's own saves write the custom-pad bodies after every other
+    shape-based Region, and it draws no shape-based Region saved after a
+    body, so the builders write
+    them last. Returns the indexes of `regions` in that order.
+    """
+    bodies = [
+        index
+        for index, region in enumerate(regions)
+        if _region_pad_index_zero_based(region) is not None
+    ]
+    others = [
+        index
+        for index, region in enumerate(regions)
+        if _region_pad_index_zero_based(region) is None
+    ]
+    return others + bodies
+
+
+def apply_custom_pad_body_nets(
+    regions: Sequence[object], pads: Sequence[object]
+) -> None:
+    """
+    Give every custom-pad body in `regions` its anchor pad's net.
+
+    Altium saves a custom pad's body Region and its ShapeBasedRegion twin
+    with the anchor pad's NET index, and with none (0xFFFF) for a netless
+    pad. The anchor is the pad the
+    body's one-based `PADINDEX` names in `pads`, the board's Pads6 order.
+    """
+    for region in regions:
+        pad_index = _region_pad_index_zero_based(region)
+        if pad_index is None or pad_index >= len(pads):
+            continue
+        setattr(region, "net_index", getattr(pads[pad_index], "net_index", None))
 
 
 def _is_pcblib_custom_pad_anchor(pad: object) -> bool:
@@ -587,19 +854,29 @@ def resolve_pcblib_custom_pad_shapes(footprint: object) -> None:
     for pad in pads:
         setattr(pad, "custom_shape", None)
 
+    record_order = list(getattr(footprint, "_record_order", []) or [])
+    pad_by_record_index: dict[int, tuple[int, object]] | None = None
+    if record_order:
+        pad_ordinals = {id(pad): idx for idx, pad in enumerate(pads)}
+        pad_by_record_index = {
+            record_idx: (pad_ordinals[id(prim)], prim)
+            for record_idx, prim in enumerate(record_order)
+            if id(prim) in pad_ordinals
+        }
+
     _attach_explicit_padindex_regions(
         pads=pads,
         regions=regions,
         shape_regions=None,
         source="pcblib_inferred",
+        pad_by_record_index=pad_by_record_index,
     )
-    _attach_derived_layer_regions(
-        pads=pads,
-        regions=regions,
-        shape_regions=None,
-        source="pcblib_inferred",
-    )
-
+    # Altium links a library Region to a Pad only through its saved PadIndex
+    # (the Regions6 record notes, "Native Custom-Pad Linking"); a paste
+    # or solder Region without one stays a free footprint Region, so no
+    # derived layer is added to a linked pad. The legacy unlinked form saves
+    # no PadIndex at all: one compatibility stage links only the tiny
+    # anchor's own copper Region, and its paste/solder Regions stay free too.
     for pad_index, pad in enumerate(pads):
         if getattr(pad, "custom_shape", None) is not None:
             continue
@@ -628,6 +905,44 @@ def _format_angle_token(value: float | int | None) -> str:
     sign = exponent[0]
     digits = exponent[1:].zfill(4)
     return f"{mantissa}E{sign}{digits}"
+
+
+def apply_altium_curved_custom_pad_profile(
+    *,
+    region: object,
+    shape_region: object,
+    pad_index: int,
+) -> None:
+    """
+    Give a curved PcbDoc custom-pad body pair the profile Altium saves.
+
+    Altium writes one NUL-terminated property string on the Region and its
+    ShapeBasedRegion twin, at the custom-pad `ARCRESOLUTION` of 0.1 mil, with
+    the exact line/arc vertices only in the twin's binary vertices. `pad_index` is the
+    one-based `PADINDEX` of the anchor pad.
+    """
+    layer = str((getattr(region, "properties", {}) or {}).get("V7_LAYER", ""))
+    properties = {
+        "V7_LAYER": layer,
+        "NAME": " ",
+        "KIND": "0",
+        "SUBPOLYINDEX": "-1",
+        "UNIONINDEX": "0",
+        "ARCRESOLUTION": "0.1mil",
+        "ISSHAPEBASED": "TRUE",
+        "CAVITYHEIGHT": "0mil",
+        "PADINDEX": str(int(pad_index)),
+    }
+    text = "|".join(f"{key}={value}" for key, value in properties.items())
+    saved = encode_pcb_ansi(text) + b"\x00"
+    setattr(region, "properties", dict(properties))
+    setattr(region, "_properties_emit_trailing_null", True)
+    setattr(region, "_properties_raw", saved)
+    signature = getattr(region, "_properties_field_signature")()
+    setattr(region, "_properties_raw_signature", signature)
+    setattr(shape_region, "properties", dict(properties))
+    setattr(shape_region, "_raw_properties_bytes", saved)
+    setattr(shape_region, "_props_has_trailing_null", False)
 
 
 def build_pcblib_custom_pad_region_properties(

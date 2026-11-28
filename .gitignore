@@ -1,6 +1,9 @@
 # Build/packaging
 dist/
+dist-cruncher/
 build/
+site/
+_site/
 *.egg-info/
 *.egg
 

@@ -9,11 +9,11 @@ from ._altium_record_sch__physical_model import _AltiumSchHarnessCavityComponent
 from .altium_record_sch__component import AltiumSchHarnessComponent
 from .altium_record_sch__parameter import AltiumSchImageParameter
 from .altium_record_types import SchGraphicalObject, SchRecordType
-from .altium_sch_geometry_oracle import SchGeometryBounds
+from ._sch_native_bounds import _NativeSchBounds
 from ._altium_record_sch__harness_layout import _unchecked_i32
 
 
-_ENGINE_EMPTY_BOUNDS = SchGeometryBounds(
+_ENGINE_EMPTY_BOUNDS = _NativeSchBounds(
     left=2_147_483_647,
     bottom=2_147_483_647,
     right=-2_147_483_647,
@@ -22,15 +22,15 @@ _ENGINE_EMPTY_BOUNDS = SchGeometryBounds(
 
 
 def _enclose_engine_bounds(
-    aggregate: SchGeometryBounds, candidate: SchGeometryBounds | None
-) -> SchGeometryBounds:
+    aggregate: _NativeSchBounds, candidate: _NativeSchBounds | None
+) -> _NativeSchBounds:
     if candidate is None or candidate == _ENGINE_EMPTY_BOUNDS or candidate == aggregate:
         return aggregate
     left = min(candidate.left, candidate.right, aggregate.left)
     bottom = min(candidate.bottom, candidate.top, aggregate.bottom)
     right = max(candidate.left, candidate.right, aggregate.right)
     top = max(candidate.bottom, candidate.top, aggregate.top)
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=min(left, right),
         bottom=min(bottom, top),
         right=max(left, right),
@@ -39,13 +39,13 @@ def _enclose_engine_bounds(
 
 
 def _finish_cavity_bounds(
-    aggregate: SchGeometryBounds, location: tuple[int, int]
-) -> SchGeometryBounds:
+    aggregate: _NativeSchBounds, location: tuple[int, int]
+) -> _NativeSchBounds:
     if aggregate != _ENGINE_EMPTY_BOUNDS:
         return aggregate
     x, y = location
     # Unlike union, the engine fallback does not normalize after signed wrap.
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=_unchecked_i32(x - 500_000),
         bottom=_unchecked_i32(y - 500_000),
         right=_unchecked_i32(x + 500_000),

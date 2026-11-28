@@ -227,10 +227,18 @@ def _text_kind(text: AltiumPcbText) -> PcbTextKind:
     return PcbTextKind.STROKE
 
 
+def _text_position_mils(text: AltiumPcbText) -> tuple[float, float]:
+    # A justified single-line Text is placed by its snap point, the point its
+    # justification names; a frame and any other Text by X/Y.
+    if text.is_justification_valid and not text.is_frame:
+        return (_iu_to_mils(text.snap_point_x), _iu_to_mils(text.snap_point_y))
+    return (text.x_mils, text.y_mils)
+
+
 def _replay_text(target: AltiumPcbFootprint, text: AltiumPcbText) -> None:
     target.add_text(
         text=text.text_content,
-        position_mils=(text.x_mils, text.y_mils),
+        position_mils=_text_position_mils(text),
         height_mils=text.height_mils,
         layer=text.layer,
         rotation_degrees=float(text.rotation or 0.0),

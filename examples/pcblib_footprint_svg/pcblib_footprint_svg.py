@@ -5,7 +5,7 @@ import re
 import shutil
 from pathlib import Path
 
-from altium_monkey import AltiumPcbLib, PcbSvgRenderOptions
+from altium_monkey import AltiumPcbLib
 
 
 SAMPLE_DIR = Path(__file__).resolve().parent
@@ -43,38 +43,32 @@ def _reset_output_dirs() -> None:
     LAYER_SVG_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _render_options() -> PcbSvgRenderOptions:
-    return PcbSvgRenderOptions(
-        svg_display_scale=SCALE_FACTOR,
-        include_metadata=False,
-        show_board_outline=False,
-        drill_hole_mode="overlay",
-        drill_hole_overlay_plated_color="#00A651",
-        drill_hole_overlay_non_plated_color="#00A651",
-        drill_hole_overlay_opacity=0.75,
-        drill_hole_overlay_outline=True,
-    )
+# The SVG options every image takes: ten times life size, the holes green,
+# each pad labelled with its designator and the footprint origin marked.
+SVG_OPTIONS = {
+    "scale": SCALE_FACTOR,
+    "layer_colours": {"DRILLS": "#00A651"},
+    "annotations": [{"kind": "pad_labels"}, {"kind": "origin_marker"}],
+}
 
 
 def _render_footprint_svgs(pcblib: AltiumPcbLib) -> list[dict[str, object]]:
     footprint_entries: list[dict[str, object]] = []
-    options = _render_options()
 
     for footprint_index, footprint in enumerate(pcblib.footprints, start=1):
         safe_name = _footprint_svg_stem(footprint_index, footprint.name)
         composed_svg_path = FOOTPRINT_SVG_DIR / f"{safe_name}.svg"
-        composed_svg_path.write_text(
-            footprint.to_svg(options=options),
-            encoding="utf-8",
-        )
+        composed_svg_path.write_bytes(footprint.to_svg(**SVG_OPTIONS)["board.svg"].data)
 
         layer_entries: list[dict[str, object]] = []
-        for layer_name, layer_svg in footprint.to_layer_svgs(options=options).items():
-            layer_svg_path = LAYER_SVG_DIR / f"{safe_name}_{layer_name}.svg"
-            layer_svg_path.write_text(layer_svg, encoding="utf-8")
+        for image in footprint.to_layer_svgs(**SVG_OPTIONS).values():
+            if not image.count:
+                continue
+            layer_svg_path = LAYER_SVG_DIR / f"{safe_name}_{image.name}"
+            layer_svg_path.write_bytes(image.data)
             layer_entries.append(
                 {
-                    "layer": layer_name,
+                    "layer": image.key or "DRILLS",
                     "svg": _sample_relative(layer_svg_path),
                     "byte_count": layer_svg_path.stat().st_size,
                 }

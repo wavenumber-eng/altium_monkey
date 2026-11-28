@@ -1,0 +1,728 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/pcb_layer_step_config.a0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "altium_cruncher.pcb_layer_step.config.a0"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "altium_cruncher.pcb_layer_step.config.a0"
+    },
+    "defaults": {
+      "$ref": "#/$defs/OutputOptions"
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OutputOptions"
+      },
+      "minItems": 1
+    },
+    "options": {
+      "$ref": "#/$defs/OutputOptions"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "output_step": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pcbdoc": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "layer": {
+      "$ref": "#/$defs/LayerSelector"
+    },
+    "thickness_mm": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "z_mm": {
+      "type": "number"
+    },
+    "copper_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "outline_width_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "outline_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "board_cutout_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "include_board_cutouts": {
+      "type": "boolean"
+    },
+    "include_copper": {
+      "type": "boolean"
+    },
+    "include_board_outline": {
+      "type": "boolean"
+    },
+    "include_poured_polygons": {
+      "type": "boolean"
+    },
+    "cut_holes": {
+      "type": "boolean"
+    },
+    "drill_hole_mode": {
+      "$ref": "#/$defs/DrillMode"
+    },
+    "max_boolean_drill_cuts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "drill_hole_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "drill_plated_hole_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "drill_non_plated_hole_color": {
+      "$ref": "#/$defs/Color"
+    },
+    "drill_overlay_thickness_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "drill_minimum_diameter_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "drill_hole_shape": {
+      "$ref": "#/$defs/DrillShape"
+    },
+    "drill_ring_width_mm": {
+      "type": "number",
+      "minimum": 0
+    },
+    "drill_plated_ring_shape": {
+      "$ref": "#/$defs/PlatedRingShape"
+    },
+    "drill_selected_component_mode": {
+      "$ref": "#/$defs/DrillScopedMode"
+    },
+    "drill_other_component_mode": {
+      "$ref": "#/$defs/DrillScopedMode"
+    },
+    "drill_free_pad_mode": {
+      "$ref": "#/$defs/DrillScopedMode"
+    },
+    "drill_via_mode": {
+      "$ref": "#/$defs/DrillScopedMode"
+    },
+    "fuse_copper": {
+      "type": "boolean"
+    },
+    "fuse_board_outline": {
+      "type": "boolean"
+    },
+    "arc_segments": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "include_tracks": {
+      "type": "boolean"
+    },
+    "include_arcs": {
+      "type": "boolean"
+    },
+    "include_fills": {
+      "type": "boolean"
+    },
+    "include_regions": {
+      "type": "boolean"
+    },
+    "include_vias": {
+      "type": "boolean"
+    },
+    "include_component_pads": {
+      "type": "boolean"
+    },
+    "include_free_pads": {
+      "type": "boolean"
+    },
+    "include_designators": {
+      "$ref": "#/$defs/StringList"
+    },
+    "board_outline": {
+      "$ref": "#/$defs/BoardOutline"
+    },
+    "features": {
+      "$ref": "#/$defs/Features"
+    },
+    "drills": {
+      "$ref": "#/$defs/Drills"
+    }
+  },
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "JSON/JSONC configuration contract for fixture-alignment PCB layer STEP exports.",
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "outputs"
+        ]
+      },
+      "then": {
+        "properties": {
+          "schema": {
+            "const": "altium_cruncher.pcb_layer_step.config.a0"
+          }
+        }
+      }
+    }
+  ],
+  "title": "Altium Cruncher PCB Layer STEP Config",
+  "$defs": {
+    "OutputOptions": {
+      "type": "object",
+      "properties": {
+        "options": {
+          "$ref": "#/$defs/OutputOptions"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output_step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pcbdoc": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "layer": {
+          "$ref": "#/$defs/LayerSelector",
+          "default": "bottom"
+        },
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 0.035
+        },
+        "z_mm": {
+          "type": "number",
+          "default": 0
+        },
+        "copper_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "outline_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "outline_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "board_cutout_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "include_board_cutouts": {
+          "type": "boolean"
+        },
+        "include_copper": {
+          "type": "boolean"
+        },
+        "include_board_outline": {
+          "type": "boolean",
+          "default": true
+        },
+        "include_poured_polygons": {
+          "type": "boolean"
+        },
+        "cut_holes": {
+          "type": "boolean"
+        },
+        "drill_hole_mode": {
+          "$ref": "#/$defs/DrillMode"
+        },
+        "max_boolean_drill_cuts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drill_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_plated_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_non_plated_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_overlay_thickness_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_minimum_diameter_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_hole_shape": {
+          "$ref": "#/$defs/DrillShape"
+        },
+        "drill_ring_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_plated_ring_shape": {
+          "$ref": "#/$defs/PlatedRingShape"
+        },
+        "drill_selected_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_other_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_free_pad_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_via_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "fuse_copper": {
+          "type": "boolean"
+        },
+        "fuse_board_outline": {
+          "type": "boolean"
+        },
+        "arc_segments": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "include_tracks": {
+          "type": "boolean"
+        },
+        "include_arcs": {
+          "type": "boolean"
+        },
+        "include_fills": {
+          "type": "boolean"
+        },
+        "include_regions": {
+          "type": "boolean"
+        },
+        "include_vias": {
+          "type": "boolean"
+        },
+        "include_component_pads": {
+          "type": "boolean"
+        },
+        "include_free_pads": {
+          "type": "boolean"
+        },
+        "include_designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "board_outline": {
+          "$ref": "#/$defs/BoardOutline"
+        },
+        "features": {
+          "$ref": "#/$defs/Features"
+        },
+        "drills": {
+          "$ref": "#/$defs/Drills"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LayerSelector": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "PCB layer selector: legacy PcbLayer name (for example 'TOP_OVERLAY'), display name (for example 'Mechanical 13'), legacy integer layer id, or a V7 semantic token such as 'MECHANICAL33' when the installed altium-monkey exposes the V7-aware layer API. Layer-step rendering writes legacy layer bytes, so V7-only layers (Mechanical17+, Mid31+) are rejected with an actionable error."
+    },
+    "Color": {
+      "type": "string",
+      "minLength": 1
+    },
+    "DrillMode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "type": "string",
+          "const": "overlay"
+        },
+        {
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "DrillShape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "solid"
+        },
+        {
+          "type": "string",
+          "const": "ring"
+        }
+      ]
+    },
+    "PlatedRingShape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "annulus"
+        }
+      ]
+    },
+    "DrillScopedMode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "inherit"
+        },
+        {
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "type": "string",
+          "const": "overlay"
+        },
+        {
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "StringList": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "BoardOutline": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Color",
+          "default": "#FFFF00"
+        },
+        "cutout_color": {
+          "$ref": "#/$defs/Color",
+          "default": "#FFFF00"
+        },
+        "cutouts_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "cutouts": {
+          "type": "boolean",
+          "default": true
+        },
+        "width_mm": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.2
+        },
+        "fuse": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Features": {
+      "type": "object",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/FeatureDefaults"
+        },
+        "tracks": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "traces": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "arcs": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "fills": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "polygons": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "poured_polygons": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "regions": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "shapebased_regions": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "vias": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "component_pads": {
+          "$ref": "#/$defs/FeaturesComponentPads"
+        },
+        "free_pads": {
+          "$ref": "#/$defs/FeatureSwitch"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Drills": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/DrillMode"
+        },
+        "minimum_diameter_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "shape": {
+          "$ref": "#/$defs/DrillShape"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "plated_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "non_plated_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "ring_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "plated_ring_shape": {
+          "$ref": "#/$defs/PlatedRingShape"
+        },
+        "selected_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "other_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "free_pad_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "via_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "overlay_thickness_mm": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FeatureDefaults": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Color"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FeatureSwitch": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/FeatureSwitchOption2"
+        }
+      ]
+    },
+    "FeaturesComponentPads": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/ComponentPads"
+        }
+      ]
+    },
+    "FeatureSwitchOption2": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thickness_bias_mm": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ComponentPads": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "all"
+            },
+            {
+              "type": "string",
+              "const": "matching_designators"
+            }
+          ]
+        },
+        "include_designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thickness_bias_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "highlight_rules": {
+          "$ref": "#/$defs/HighlightRules"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "HighlightRules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HighlightRulesValueItem"
+      }
+    },
+    "HighlightRulesValueItem": {
+      "type": "object",
+      "properties": {
+        "designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "designators",
+        "color"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/pcb-layer-step-config.tsp. Do not edit."
+}

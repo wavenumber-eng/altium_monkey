@@ -14,8 +14,17 @@ from .altium_pcb_stream_helpers import (
 from .altium_pcb_stream_helpers import (
     extract_length_prefixed_ascii as _extract_length_prefixed_ascii,
 )
+from .altium_file_version_info import decode_file_version_info
 from .altium_pcb_layer_kind_mapping import PcbLayerKindMapping
-from .altium_text_codec import decode_altium_ansi, encode_altium_ansi_lossy
+from .altium_pcb_property_helpers import parse_pcb_int_property
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    decode_pcb_code_unit_list,
+    decode_pcb_record,
+    encode_pcb_ansi,
+    encode_pcb_code_unit_list,
+    encode_pcb_record,
+)
 
 
 def _parse_pipe_properties(body: str) -> dict[str, str]:
@@ -28,13 +37,15 @@ def _parse_pipe_properties(body: str) -> dict[str, str]:
 
 
 def _decode_ascii_codes(text: str) -> str:
+    """Decode a list of UTF-16 code units, keeping a malformed list as stored."""
     if not text:
         return ""
-    return "".join(chr(int(part)) for part in text.split(",") if part)
+    decoded = decode_pcb_code_unit_list(text.strip(","))
+    return text if decoded is None else decoded
 
 
 def _encode_ascii_codes(text: str) -> str:
-    return ",".join(str(ord(ch)) for ch in text) if text else ""
+    return encode_pcb_code_unit_list(text) if text else ""
 
 
 @dataclass(frozen=True)
@@ -59,6 +70,53 @@ class PcbLibCountHeader:
         return struct.pack("<I", self.count)
 
 
+def _read_file_header_pascal(data: bytes, offset: int) -> tuple[str, int]:
+    """The u32 length and Pascal string at ``offset``, clamped to the data."""
+    if offset + 5 > len(data):
+        return "", len(data)
+    declared = struct.unpack_from("<I", data, offset)[0]
+    pascal_len = data[offset + 4]
+    text = decode_pcb_ansi(data[offset + 5 : offset + 5 + pascal_len])
+    return text, offset + 5 + declared
+
+
+def file_header_cut_inside_field(data: bytes) -> bool:
+    """
+    Whether a PcbLib FileHeader ends inside one of its fields.
+
+    Altium opens a library whose FileHeader stops after the file id or the
+    version (44 corpus libraries) with all of its footprints, but one whose
+    magic string is cut short opens with no footprints (probe run
+    20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-036).
+    """
+    offset = 0
+    for size in _file_header_field_sizes(data):
+        remaining = len(data) - offset
+        if remaining <= 0:
+            return False
+        if remaining < size:
+            return True
+        offset += size
+    return False
+
+
+def _file_header_field_sizes(data: bytes) -> list[int]:
+    """The byte sizes of the file id, version, and magic fields, in order."""
+    sizes: list[int] = []
+    offset = 0
+    for field in ("file_id", "version", "magic"):
+        if field == "version":
+            sizes.append(8)
+            offset += 8
+            continue
+        declared = (
+            struct.unpack_from("<I", data, offset)[0] if offset + 4 <= len(data) else 0
+        )
+        sizes.append(5 + declared)
+        offset += 5 + declared
+    return sizes
+
+
 @dataclass(frozen=True)
 class PcbLibFileHeader:
     file_id: str
@@ -79,28 +137,25 @@ class PcbLibFileHeader:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibFileHeader":
-        if len(data) < 4:
-            raise ValueError("Invalid FileHeader stream")
-        file_id_len = struct.unpack("<I", data[:4])[0]
-        offset = 4
-        if len(data) < offset + 1 + file_id_len + 8 + 4:
-            raise ValueError("Invalid FileHeader stream")
-        pascal_len = data[offset]
-        file_id = data[offset + 1 : offset + 1 + pascal_len].decode("ascii")
-        offset += 1 + file_id_len
-        version = struct.unpack("<d", data[offset : offset + 8])[0]
-        offset += 8
-        magic_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-        if len(data) < offset + 1 + magic_len:
-            raise ValueError("Invalid FileHeader stream")
-        pascal_len = data[offset]
-        magic = data[offset + 1 : offset + 1 + pascal_len].decode("ascii")
+        """
+        Read the fields a FileHeader stream holds.
+
+        Altium opens libraries whose FileHeader stops after the file id or
+        after the version double (44 corpus PcbLibs), so a missing field reads
+        as empty or zero rather than refusing the library (issue 134).
+        """
+        file_id, offset = _read_file_header_pascal(data, 0)
+        version = (
+            struct.unpack_from("<d", data, offset)[0]
+            if offset + 8 <= len(data)
+            else 0.0
+        )
+        magic, _ = _read_file_header_pascal(data, offset + 8)
         return cls(file_id=file_id, version=version, magic=magic)
 
     def to_bytes(self) -> bytes:
-        file_id_bytes = self.file_id.encode("ascii")
-        magic_bytes = self.magic.encode("ascii")
+        file_id_bytes = encode_pcb_ansi(self.file_id)
+        magic_bytes = encode_pcb_ansi(self.magic)
         buf = bytearray()
         buf.extend(struct.pack("<I", len(file_id_bytes)))
         buf.append(len(file_id_bytes))
@@ -121,19 +176,31 @@ class PcbLibComponentParamsTocEntry:
 
     @classmethod
     def from_text(cls, text: str) -> "PcbLibComponentParamsTocEntry":
-        values = _parse_pipe_properties(text)
+        return cls.from_bytes(encode_pcb_ansi(text))
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "PcbLibComponentParamsTocEntry":
+        """Read one entry as Altium does (``UNICODE__`` rule of the PCB codec)."""
+        values = decode_pcb_record(data)
         return cls(
             name=values.get("Name", ""),
-            pad_count=int(values.get("Pad Count", 0)),
+            pad_count=parse_pcb_int_property(values, "Pad Count"),
             height=values.get("Height", ""),
             description=values.get("Description", "").rstrip("\r\n"),
         )
 
     def to_text(self) -> str:
-        return (
-            f"Name={self.name}|Pad Count={self.pad_count}|"
-            f"Height={self.height}|Description={self.description}\r\n\x00"
-        )
+        return decode_pcb_ansi(self.to_bytes())
+
+    def to_bytes(self) -> bytes:
+        """Altium's entry form: no leading pipe, CRLF after the description."""
+        fields = {
+            "Name": self.name,
+            "Pad Count": str(self.pad_count),
+            "Height": self.height,
+            "Description": f"{self.description}\r\n",
+        }
+        return encode_pcb_record(fields, leading_pipe=False) + b"\x00"
 
 
 @dataclass(frozen=True)
@@ -142,22 +209,24 @@ class PcbLibComponentParamsToc:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibComponentParamsToc":
+        """
+        Read the entries, the last one from the bytes present when it runs
+        past the stream, as every PCB text section is read (Appz #739).
+        """
         entries: list[PcbLibComponentParamsTocEntry] = []
         offset = 0
         while offset + 4 <= len(data):
             chunk_len = struct.unpack("<I", data[offset : offset + 4])[0]
             offset += 4
-            if offset + chunk_len > len(data):
-                raise ValueError("Invalid ComponentParamsTOC stream")
-            text = decode_altium_ansi(data[offset : offset + chunk_len]).rstrip("\x00")
+            chunk = data[offset : offset + chunk_len]
             offset += chunk_len
-            entries.append(PcbLibComponentParamsTocEntry.from_text(text))
+            entries.append(PcbLibComponentParamsTocEntry.from_bytes(chunk))
         return cls(entries=tuple(entries))
 
     def to_bytes(self) -> bytes:
         buf = bytearray()
         for entry in self.entries:
-            text_bytes = encode_altium_ansi_lossy(entry.to_text())
+            text_bytes = entry.to_bytes()
             buf.extend(struct.pack("<I", len(text_bytes)))
             buf.extend(text_bytes)
         return bytes(buf)
@@ -171,12 +240,28 @@ class PcbLibPadViaLibrary:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibPadViaLibrary":
+        """
+        Read the pad/via library record.
+
+        No Altium evidence refuses a library over these fields (issue 134
+        audit PY_PCBLIB-039): a LIBRARYID that is not a GUID reads as a new
+        GUID, as a missing stream does, and DISPLAYUNITS that is not an
+        integer reads as 1. An edited library keeps its stored stream.
+        """
         values = _parse_pipe_properties(_extract_length_prefixed_ascii(data))
         guid_text = values.get("PADVIALIBRARY.LIBRARYID", "").strip("{}")
+        try:
+            library_id = uuid.UUID(guid_text)
+        except ValueError:
+            library_id = uuid.uuid4()
+        try:
+            display_units = int(values.get("PADVIALIBRARY.DISPLAYUNITS", "1"))
+        except ValueError:
+            display_units = 1
         return cls(
-            library_id=uuid.UUID(guid_text),
+            library_id=library_id,
             library_name=values.get("PADVIALIBRARY.LIBRARYNAME", "<Local>"),
-            display_units=int(values.get("PADVIALIBRARY.DISPLAYUNITS", 1)),
+            display_units=display_units,
         )
 
     def to_bytes(self) -> bytes:
@@ -254,22 +339,19 @@ class PcbLibFileVersionInfo:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibFileVersionInfo":
-        values = _parse_pipe_properties(_extract_length_prefixed_ascii(data))
-        count = int(values.get("COUNT", 0))
-        entries: list[PcbLibFileVersionInfoEntry] = []
-        for index in range(count):
-            entries.append(
+        # A missing or unreadable COUNT reads as no entries (readers never
+        # refuse; `AltiumPcbLib.file_version_info` reports why).
+        info = decode_file_version_info(data)
+        return cls(
+            entries=tuple(
                 PcbLibFileVersionInfoEntry(
-                    version_name=_decode_ascii_codes(values.get(f"VER{index}", "")),
-                    forward_message=_decode_ascii_codes(
-                        values.get(f"FWDMSG{index}", "")
-                    ),
-                    backward_message=_decode_ascii_codes(
-                        values.get(f"BKMSG{index}", "")
-                    ),
+                    version_name=change.version_introduced,
+                    forward_message=change.forward_message,
+                    backward_message=change.backward_message,
                 )
+                for change in info.changes
             )
-        return cls(entries=tuple(entries))
+        )
 
     def to_bytes(self) -> bytes:
         parts = [f"COUNT={len(self.entries)}"]
@@ -297,22 +379,31 @@ class PcbLibSectionKeys:
         count = struct.unpack("<I", data[0:4])[0]
         offset = 4
         entries: list[PcbLibSectionKeyEntry] = []
+        # A truncated SectionKeys stream keeps the entries read before the
+        # cut; Altium loads every footprint of such a library (probe run
+        # 20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-032).
         for _ in range(count):
             full_name, offset = cls._read_pascal_subrecord(data, offset)
             ole_key, offset = cls._read_pascal_subrecord(data, offset)
+            if full_name is None or ole_key is None:
+                break
             entries.append(PcbLibSectionKeyEntry(full_name=full_name, ole_key=ole_key))
         return cls(entries=tuple(entries))
 
     @staticmethod
-    def _read_pascal_subrecord(data: bytes, offset: int) -> tuple[str, int]:
+    def _read_pascal_subrecord(data: bytes, offset: int) -> tuple[str | None, int]:
         if offset + 4 > len(data):
-            raise ValueError("Invalid SectionKeys stream")
+            return None, offset
         sr_len = struct.unpack("<I", data[offset : offset + 4])[0]
         offset += 4
-        if offset + sr_len > len(data) or sr_len < 1:
-            raise ValueError("Invalid SectionKeys stream")
+        if offset + sr_len > len(data):
+            return None, offset
+        if sr_len == 0:
+            # A zero-length entry is an empty name; no Altium evidence
+            # refuses the library over it (issue 134 audit PY_PCBLIB-033).
+            return "", offset
         pascal_len = data[offset]
-        value = decode_altium_ansi(data[offset + 1 : offset + 1 + pascal_len])
+        value = decode_pcb_ansi(data[offset + 1 : offset + 1 + pascal_len])
         return value, offset + sr_len
 
     def to_bytes(self) -> bytes:
@@ -325,7 +416,7 @@ class PcbLibSectionKeys:
 
     @staticmethod
     def _build_pascal_subrecord(text: str) -> bytes:
-        encoded = encode_altium_ansi_lossy(text)
+        encoded = encode_pcb_ansi(text)
         subrecord = bytearray([len(encoded)]) + encoded
         return struct.pack("<I", len(subrecord)) + subrecord
 

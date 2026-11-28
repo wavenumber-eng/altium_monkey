@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .altium_pcb_enums import PcbNetClassKind
+from .altium_pcb_property_helpers import parse_pcb_int_token
 
 log = logging.getLogger(__name__)
 
@@ -29,10 +30,15 @@ class AltiumPcbNetClass:
 
     Attributes:
         name: Class name (e.g., "All Nets", "Power Nets", "Signal Nets")
-        kind: Class type (0=Net, 1=Component, 2=From-To, 3=Pad, 4=Layer, 6=Diff Pair, 7=Polygon)
+        kind: Class type (0=Net, 1=Component, 2=From-To, 3=Pad, 4=Layer, 6=Diff Pair,
+            7=Polygon). Other stored values (Altium also names 5 and 8 to 12)
+            are kept as the raw integer.
         member_count: Number of members in this class
         members: List of member names/IDs
         enabled: Is class enabled
+        super_class: Whether the class is one of Altium's super classes
+            (`SUPERCLASS=TRUE`, such as All Nets), which hold every object
+            of their kind rather than listing members
         unique_id: Unique identifier
 
         _raw_record: Complete raw record dict
@@ -47,39 +53,48 @@ class AltiumPcbNetClass:
 
     # Core properties
     name: str = ""
-    kind: PcbNetClassKind = PcbNetClassKind.NET
+    kind: PcbNetClassKind | int = PcbNetClassKind.NET
     member_count: int = 0
     members: list[str] = field(default_factory=list)
 
     # Properties
     enabled: bool = True
+    super_class: bool = False
     unique_id: str = ""
 
     # Raw record
     _raw_record: dict[str, Any] = field(default_factory=dict)
+    # The record payload this object was read from; unchanged fields are
+    # written back with its bytes.
+    _source_payload: bytes | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> "AltiumPcbNetClass":
+    def from_record(
+        cls, record: dict[str, Any], source: bytes | None = None
+    ) -> "AltiumPcbNetClass":
         """
         Parse net class from Classes6/Data text record.
 
         Args:
-            record: Text record dict from get_records_in_section()
+            record: Text record fields from `decode_pcb_text_records`.
+            source: The record payload the fields were read from.
 
         Returns:
             AltiumPcbNetClass instance
         """
-        net_class = cls(_raw_record=record.copy())
+        net_class = cls(_raw_record=record.copy(), _source_payload=source)
 
         # Parse basic properties
         net_class.name = record.get("NAME", "")
 
-        # Parse kind
+        # Altium names class kinds 0 to 12 (the Classes6 record notes,
+        # "Classes6/Data"); a value this enum lacks stays the raw integer
+        # instead of reading as a net class.
+        kind_val = parse_pcb_int_token(record.get("KIND", "")) or 0
         try:
-            kind_val = int(record.get("KIND", 0))
             net_class.kind = PcbNetClassKind(kind_val)
-        except (ValueError, KeyError):
-            net_class.kind = PcbNetClassKind.NET
+        except ValueError:
+            net_class.kind = kind_val
 
         # Parse members (M0, M1, M2, ...)
         members = []
@@ -103,6 +118,15 @@ class AltiumPcbNetClass:
 
         # Parse properties
         net_class.enabled = record.get("ENABLED", "TRUE") == "TRUE"
+        super_class = next(
+            (
+                value
+                for key, value in record.items()
+                if str(key).upper() == "SUPERCLASS"
+            ),
+            "FALSE",
+        )
+        net_class.super_class = str(super_class).strip().upper() == "TRUE"
         net_class.unique_id = record.get("UNIQUEID", "")
 
         return net_class
@@ -128,6 +152,8 @@ class AltiumPcbNetClass:
 
         # Update properties
         record["ENABLED"] = "TRUE" if self.enabled else "FALSE"
+        if self.super_class or "SUPERCLASS" in record:
+            record["SUPERCLASS"] = "TRUE" if self.super_class else "FALSE"
         if self.unique_id:
             record["UNIQUEID"] = self.unique_id
 
@@ -137,10 +163,11 @@ class AltiumPcbNetClass:
         """
         String representation.
         """
-        try:
-            kind_name = self.kind.name
-        except ValueError:
-            kind_name = str(int(self.kind))
+        kind_name = (
+            self.kind.name
+            if isinstance(self.kind, PcbNetClassKind)
+            else str(int(self.kind))
+        )
 
         return (
             f"AltiumPcbNetClass(name='{self.name}', kind={kind_name}, "

@@ -1,0 +1,1060 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vdoc_config.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "vdoc_config.a0",
+      "description": "The contract id."
+    },
+    "layers": {
+      "$ref": "#/$defs/RecordString",
+      "description": "Map of virtual layer keys to target mechanical layer tokens for `.PcbDoc` baking (defaults to `MECHANICAL35..43`)."
+    },
+    "pcblib_layers": {
+      "$ref": "#/$defs/RecordString",
+      "description": "Map of virtual layer keys to target mechanical layer tokens for `.PcbLib` baking."
+    },
+    "backup": {
+      "type": "boolean",
+      "description": "Create a `.bak` backup copy before overwriting in place (default `true`)."
+    },
+    "clear_existing": {
+      "type": "boolean",
+      "description": "Clear previously baked virtual primitives and unions on target mechanical layers before writing (default `true`)."
+    },
+    "set_layer_names": {
+      "type": "boolean",
+      "description": "Set display names on target mechanical layers (default `true`)."
+    },
+    "set_layer_pairs": {
+      "type": "boolean",
+      "description": "Configure top/bottom mechanical layer pairs for paired virtual layers (default `true`)."
+    },
+    "designator_mode": {
+      "$ref": "#/$defs/VdocBakeDesignatorMode",
+      "description": "Assembly designator baking mode: `strokes` (vector tracks/arcs) or `native_text` (Altium Text records)."
+    },
+    "cutouts_union_name": {
+      "type": "string",
+      "description": "Name of the Altium User Union created for `CUTOUTS` primitives (default `\"Virtual_Cutouts\"`)."
+    },
+    "union_designators_with_component": {
+      "type": "boolean",
+      "description": "Group free `ASSEMBLY_DESIGNATORS_*` primitives with their owning component via User Unions (default `true`)."
+    },
+    "virtual_layers": {
+      "$ref": "#/$defs/VirtualLayersConfig",
+      "description": "Shared virtual layer settings (same structure as `fab.jsonc` `virtual_layers`; deep-merged over sibling `fab.jsonc`)."
+    }
+  },
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "The `vdoc` (`virtual-doc`) command's configuration: `vdoc.jsonc` beside the\nboard, project, or library, or the file `--config` names. Every section and\nfield is optional; omitted entries take their defaults or inherit from a\nsibling `fab.jsonc`.",
+  "$defs": {
+    "RecordString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "string"
+      }
+    },
+    "VdocBakeDesignatorMode": {
+      "type": "string",
+      "enum": [
+        "strokes",
+        "native_text"
+      ],
+      "description": "Designator rendering mode when baking virtual layers into a `.PcbDoc` or `.PcbLib`."
+    },
+    "VirtualLayersConfig": {
+      "type": "object",
+      "properties": {
+        "font_mode": {
+          "$ref": "#/$defs/VirtualFontMode",
+          "description": "Text rendering engine for virtual-layer labels (`stroke` or `truetype`)."
+        },
+        "stroke_font": {
+          "$ref": "#/$defs/VirtualStrokeFont",
+          "description": "Built-in vector stroke font used when `font_mode` is `stroke` (`sans_serif`, `serif`, or `default`)."
+        },
+        "font_family": {
+          "type": "string",
+          "description": "TrueType font family used when `font_mode` is `truetype`."
+        },
+        "font_bold": {
+          "type": "boolean",
+          "description": "Use bold face when `font_mode` is `truetype`."
+        },
+        "dnp_mode": {
+          "$ref": "#/$defs/VirtualDnpMode",
+          "description": "How variant-excluded (DNP) components appear on assembly virtual layers: `omit` (hide, default) or `crossout` (dimmed dashed outline with diagonal X and dimmed designator)."
+        },
+        "visibility": {
+          "$ref": "#/$defs/VirtualVisibilityConfig",
+          "description": "Shared component visibility policy across all 8 component-scoped virtual layer families."
+        },
+        "cutouts": {
+          "$ref": "#/$defs/VirtualCutoutsConfig",
+          "description": "Board cutout hatching and labeling settings."
+        },
+        "pin1": {
+          "$ref": "#/$defs/VirtualPin1Config",
+          "description": "Pin 1 marker layer settings."
+        },
+        "diodes": {
+          "$ref": "#/$defs/VirtualDiodesConfig",
+          "description": "Diode polarity orientation layer settings."
+        },
+        "capacitors": {
+          "$ref": "#/$defs/VirtualCapacitorsConfig",
+          "description": "Capacitor polarity/symbol layer settings."
+        },
+        "inductors": {
+          "$ref": "#/$defs/VirtualInductorsConfig",
+          "description": "Inductor polarity/symbol layer settings."
+        },
+        "resistors": {
+          "$ref": "#/$defs/VirtualResistorsConfig",
+          "description": "Resistor symbol layer settings."
+        },
+        "assembly_outlines": {
+          "$ref": "#/$defs/VirtualAssemblyOutlinesConfig",
+          "description": "Assembly HLR component outline layer settings."
+        },
+        "assembly_designators": {
+          "$ref": "#/$defs/VirtualAssemblyDesignatorsConfig",
+          "description": "Fitted assembly designator layer settings."
+        },
+        "pad_labels": {
+          "$ref": "#/$defs/VirtualPadLabelsConfig",
+          "description": "Fitted pad designator label layer settings (`PAD_LABELS_TOP`, `PAD_LABELS_BOTTOM`)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Shared virtual layer settings reused identically by `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`, `acr dr`, and MCO baking."
+    },
+    "VirtualFontMode": {
+      "type": "string",
+      "enum": [
+        "stroke",
+        "truetype"
+      ],
+      "description": "Virtual layer label font engine: `stroke` (fast, compact vector strokes) or `truetype` (outlined TTF glyphs)."
+    },
+    "VirtualStrokeFont": {
+      "type": "string",
+      "enum": [
+        "sans_serif",
+        "serif",
+        "default"
+      ],
+      "description": "Built-in Altium vector stroke font used when `font_mode` is `stroke`."
+    },
+    "VirtualDnpMode": {
+      "type": "string",
+      "enum": [
+        "omit",
+        "crossout"
+      ],
+      "description": "How variant-excluded (DNP) components appear on assembly virtual layers (`omit` or `crossout`)."
+    },
+    "VirtualVisibilityConfig": {
+      "type": "object",
+      "properties": {
+        "exclude_kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Altium component kinds excluded by default (`\"graphical\"`, `\"net_tie\"`,\n`\"standard_no_bom\"`, `\"mechanical\"`, `\"standard\"`, `\"net_tie_bom\"`, `\"jumper\"`).\nDefault: `[\"graphical\", \"net_tie\"]`."
+        },
+        "exclude_designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional alphabetic designator prefixes excluded by default (e.g. `[\"FID\", \"MH\"]`)."
+        },
+        "outline_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding assembly outline visibility (default `\"ASSEMBLY_OUTLINE\"`)."
+        },
+        "designator_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding assembly designator visibility (default `\"ASSEMBLY_DESIGNATOR\"`)."
+        },
+        "pin1_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding Pin 1 marker visibility (default `\"PIN1_MARKER\"`)."
+        },
+        "pad_labels_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding pad label visibility (default `\"PAD_LABELS\"`)."
+        },
+        "diode_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding diode symbol visibility (default `\"DIODE_SYMBOL\"`)."
+        },
+        "capacitor_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding capacitor symbol visibility (default `\"CAPACITOR_SYMBOL\"`)."
+        },
+        "inductor_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding inductor symbol visibility (default `\"INDUCTOR_SYMBOL\"`)."
+        },
+        "resistor_parameter": {
+          "type": "string",
+          "description": "Altium component/footprint boolean parameter overriding resistor symbol visibility (default `\"RESISTOR_SYMBOL\"`)."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualVisibilityOverride",
+          "description": "Per-component visibility overrides keyed by designator."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Shared component visibility policy across all 8 component-scoped virtual layer families."
+    },
+    "VirtualCutoutsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate the `CUTOUTS` virtual layer."
+        },
+        "on_profile": {
+          "type": "boolean",
+          "description": "Also overlay interior cutout hatching and labels onto the `.GM` board profile film."
+        },
+        "scope": {
+          "$ref": "#/$defs/VirtualCutoutScope",
+          "description": "Which cutouts receive callouts: `interior` (strictly inside board outline) or `all`."
+        },
+        "hatch": {
+          "type": "boolean",
+          "description": "Fill cutouts with clipped vector hatch lines."
+        },
+        "hatch_angle_deg": {
+          "type": "number",
+          "description": "Hatch line angle in degrees."
+        },
+        "hatch_pitch_mm": {
+          "type": "number",
+          "description": "Hatch line spacing in millimetres."
+        },
+        "label": {
+          "type": "string",
+          "description": "Label text fitted inside each cutout (empty string disables labels)."
+        },
+        "outline_width_mm": {
+          "type": "number",
+          "description": "Cutout boundary stroke width in millimetres."
+        },
+        "hatch_line_width_mm": {
+          "type": "number",
+          "description": "Hatch line stroke width in millimetres."
+        },
+        "label_max_font_size_mm": {
+          "type": "number",
+          "description": "Maximum fitted cutout label height in millimetres."
+        },
+        "label_fill_ratio": {
+          "type": "number",
+          "description": "Fraction of cutout clear box filled by the label (0 to 1)."
+        },
+        "label_rotation_min_gain": {
+          "type": "number",
+          "description": "Minimum aspect-ratio gain required to rotate the cutout label 90 degrees."
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode",
+          "description": "SVG color mode: `shaded` or `monochrome`."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual board-cutout callout layer settings (hatching + internal label)."
+    },
+    "VirtualPin1Config": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate `PIN1_TOP` and `PIN1_BOTTOM` virtual layers."
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "pad_parameter": {
+          "type": "string",
+          "description": "Component/footprint parameter naming the Pin 1 pad (default `\"PIN1_PAD\"`)."
+        },
+        "positive_parameter": {
+          "type": "string",
+          "description": "Component/footprint parameter naming explicit positive polarity pad(s) (default `\"POSITIVE_PAD\"`)."
+        },
+        "negative_parameter": {
+          "type": "string",
+          "description": "Component/footprint parameter naming explicit negative polarity pad(s) (default `\"NEGATIVE_PAD\"`)."
+        },
+        "exclude_designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Designator prefixes skipped by automatic Pin 1 selection (default `[\"R\", \"C\", \"L\"]`)."
+        },
+        "exclude_two_pin_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Two-pin component designator prefixes skipped by automatic Pin 1 selection (default `[\"X\", \"Y\"]` for crystals/oscillators)."
+        },
+        "diode_ak_labels": {
+          "type": "boolean",
+          "description": "For detected diodes, draw `A`/`K` inside the anode/cathode pad bounds instead of a Pin 1 dot."
+        },
+        "style": {
+          "$ref": "#/$defs/VirtualPin1Style",
+          "description": "Pin 1 marker style (`\"dot\"`, `\"square\"`, `\"pad\"`, or `\"pin_label\"`)."
+        },
+        "knockout": {
+          "type": "boolean",
+          "description": "Carve vector pad labels out of a filled pad polygon (pure geometric knockout)."
+        },
+        "grid_pad_fill": {
+          "type": "boolean",
+          "description": "Fill the full copper pad for BGA/LGA grid pins when using `\"dot\"`/`\"square\"`."
+        },
+        "dot_diameter_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Optional fixed SMD dot/square diameter in millimetres (null uses automatic pad-scaled sizing)."
+        },
+        "min_dot_diameter_mm": {
+          "type": "number",
+          "description": "Minimum SMD dot/square diameter in millimetres."
+        },
+        "max_dot_diameter_mm": {
+          "type": "number",
+          "description": "Maximum SMD dot/square diameter in millimetres."
+        },
+        "cap_polarity_labels": {
+          "type": "boolean",
+          "description": "For detected polarized capacitors, draw `+`/`-` inside positive/negative pad bounds."
+        },
+        "inductor_polarity_markers": {
+          "type": "boolean",
+          "description": "For inductors with a declared polarity pad, draw a Pin 1 marker on the polarity pad."
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode",
+          "description": "SVG color mode: `shaded` or `monochrome`."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualPin1Override",
+          "description": "Per-component overrides keyed by component designator (e.g. `\"U1\"`)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual Pin 1 marker layer settings (`PIN1_TOP`, `PIN1_BOTTOM`, aliases `POLARITY_TOP`/`BOTTOM`)."
+    },
+    "VirtualDiodesConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate `DIODES_TOP` and `DIODES_BOTTOM` virtual layers."
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "cathode_parameter": {
+          "type": "string",
+          "description": "Component/footprint parameter naming the cathode pad (if present, skips auto-detection heuristics)."
+        },
+        "anode_parameter": {
+          "type": "string",
+          "description": "Optional component/footprint parameter naming the anode pad."
+        },
+        "type_parameter": {
+          "type": "string",
+          "description": "Component/footprint parameter naming the diode render style (`normal`, `led`, `schottky`, `zener`, `tvs`)."
+        },
+        "color_parameter": {
+          "type": "string",
+          "description": "Optional component/footprint parameter naming the diode SVG color (hex or color name)."
+        },
+        "default_cathode_pad": {
+          "type": "string",
+          "description": "Fallback cathode pad designator when heuristics detect a 2-pin diode without `K`/`C` pad names."
+        },
+        "cathode_pad_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Pad designator tokens recognized as cathode pads during auto-detection."
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode",
+          "description": "SVG color mode: `shaded` (subtype/LED palette + halo) or `monochrome` (single color)."
+        },
+        "designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Designator prefixes treated as diode candidates during auto-detection."
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Text keywords searched across description, comment, footprint, and parameters during auto-detection."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualDiodeOverride",
+          "description": "Per-component overrides keyed by component designator (e.g. `\"D1\"`)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual diode polarity orientation layer settings (`DIODES_TOP`, `DIODES_BOTTOM`)."
+    },
+    "VirtualCapacitorsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualPolarityVisibilityMode",
+          "description": "Default per-component visibility policy: `\"polarized_only\"` (default), `\"all\"`, or `\"explicit\"`."
+        },
+        "positive_parameter": {
+          "type": "string"
+        },
+        "negative_parameter": {
+          "type": "string"
+        },
+        "type_parameter": {
+          "type": "string"
+        },
+        "color_parameter": {
+          "type": "string"
+        },
+        "default_positive_pad": {
+          "type": "string"
+        },
+        "include_non_polarized": {
+          "type": "boolean",
+          "description": "Deprecated bridge for `visibility_mode`: `true` maps to `\"all\"`, `false` maps to `\"polarized_only\"` when `visibility_mode` is omitted."
+        },
+        "show_plus_sign": {
+          "type": "boolean"
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode"
+        },
+        "designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualCapacitorOverride"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual capacitor symbol layer settings (`CAPACITORS_TOP`, `CAPACITORS_BOTTOM`)."
+    },
+    "VirtualInductorsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualPolarityVisibilityMode",
+          "description": "Default per-component visibility policy: `\"polarized_only\"` (default), `\"all\"`, or `\"explicit\"`."
+        },
+        "polarity_parameter": {
+          "type": "string"
+        },
+        "pin1_fallback_parameter": {
+          "type": "string"
+        },
+        "type_parameter": {
+          "type": "string"
+        },
+        "color_parameter": {
+          "type": "string"
+        },
+        "include_non_polarized": {
+          "type": "boolean",
+          "description": "Deprecated bridge for `visibility_mode`: `true` maps to `\"all\"`, `false` maps to `\"polarized_only\"` when `visibility_mode` is omitted."
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode"
+        },
+        "designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualInductorOverride"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual inductor symbol layer settings (`INDUCTORS_TOP`, `INDUCTORS_BOTTOM`)."
+    },
+    "VirtualResistorsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "style": {
+          "$ref": "#/$defs/VirtualResistorStyle"
+        },
+        "style_parameter": {
+          "type": "string"
+        },
+        "color_parameter": {
+          "type": "string"
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode"
+        },
+        "designator_prefixes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "keywords": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualResistorOverride"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual resistor symbol layer settings (`RESISTORS_TOP`, `RESISTORS_BOTTOM`)."
+    },
+    "VirtualAssemblyOutlinesConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate `ASSEMBLY_OUTLINES_TOP` and `ASSEMBLY_OUTLINES_BOTTOM` virtual layers."
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "detail": {
+          "$ref": "#/$defs/VirtualAssemblyOutlineDetail",
+          "description": "HLR projection detail level (`simple`, `detail`, or `bounding_box`)."
+        },
+        "stroke_width_mm": {
+          "type": "number",
+          "description": "Stroke width in millimetres for simple/bounding-box outlines."
+        },
+        "detail_stroke_width_mm": {
+          "type": "number",
+          "description": "Stroke width in millimetres for detail HLR outlines."
+        },
+        "dnp_crossout_stroke_width_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Stroke width in millimetres for DNP cross-out X lines when `dnp_mode` is `crossout` (null auto-scales to component size)."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordVirtualAssemblyOutlineOverride",
+          "description": "Per-component assembly outline overrides keyed by designator."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual assembly HLR component outline layer settings (`ASSEMBLY_OUTLINES_TOP`, `ASSEMBLY_OUTLINES_BOTTOM`)."
+    },
+    "VirtualAssemblyDesignatorsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate `ASSEMBLY_DESIGNATORS_TOP` and `ASSEMBLY_DESIGNATORS_BOTTOM` virtual layers."
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "min_font_size_mm": {
+          "type": "number",
+          "description": "Minimum fitted designator height in millimetres (labels smaller than this are omitted)."
+        },
+        "max_font_size_mm": {
+          "type": "number",
+          "description": "Maximum fitted designator height in millimetres."
+        },
+        "fill_ratio": {
+          "type": "number",
+          "description": "Fraction of the available outline box filled by the designator (0 to 1)."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordBoolean",
+          "description": "Per-component assembly designator visibility overrides keyed by designator."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual assembly designator layer settings (`ASSEMBLY_DESIGNATORS_TOP`, `ASSEMBLY_DESIGNATORS_BOTTOM`)."
+    },
+    "VirtualPadLabelsConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Generate `PAD_LABELS_TOP` and `PAD_LABELS_BOTTOM` virtual layers."
+        },
+        "visibility_mode": {
+          "$ref": "#/$defs/VirtualBasicVisibilityMode",
+          "description": "Default per-component visibility policy (`\"all\"` or `\"explicit\"`)."
+        },
+        "font_mode": {
+          "$ref": "#/$defs/VirtualFontMode",
+          "description": "Label text engine override: `stroke` or `truetype` (defaults to `virtual_layers.font_mode`)."
+        },
+        "stroke_font": {
+          "$ref": "#/$defs/VirtualStrokeFont",
+          "description": "Built-in vector stroke font override when `font_mode` is `stroke`."
+        },
+        "font_family": {
+          "type": "string",
+          "description": "TrueType font family override when `font_mode` is `truetype`."
+        },
+        "font_bold": {
+          "type": "boolean",
+          "description": "Use bold face when `font_mode` is `truetype`."
+        },
+        "orientation": {
+          "$ref": "#/$defs/VirtualPadLabelOrientation",
+          "description": "Label orientation policy: `pad` (rotate with pad), `orthogonal` (0/90 deg only), or `upright` (always 0 deg)."
+        },
+        "knockout": {
+          "type": "boolean",
+          "description": "Carve pad labels out of a filled pad polygon (pure geometric knockout)."
+        },
+        "fill_ratio": {
+          "type": "number",
+          "description": "Fraction of the pad interior filled by the fitted label (0 to 1)."
+        },
+        "min_height_mm": {
+          "type": "number",
+          "description": "Minimum fitted pad label height in millimetres."
+        },
+        "max_height_mm": {
+          "type": "number",
+          "description": "Maximum fitted pad label height in millimetres."
+        },
+        "skip_empty_designators": {
+          "type": "boolean",
+          "description": "Skip pads with empty designators instead of labeling them `\"?\"`."
+        },
+        "skip_mechanical_pads": {
+          "type": "boolean",
+          "description": "Skip mechanical mounting/shield pads (e.g. `MH*`, `MP*`, `SHLD*`)."
+        },
+        "include_through_hole": {
+          "type": "boolean",
+          "description": "Include through-hole pads in addition to SMD pads."
+        },
+        "color_mode": {
+          "$ref": "#/$defs/VirtualColorMode",
+          "description": "SVG color mode: `shaded` or `monochrome`."
+        },
+        "overrides": {
+          "$ref": "#/$defs/RecordBoolean",
+          "description": "Per-component pad label visibility overrides keyed by designator."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Virtual pad designator label layer settings (`PAD_LABELS_TOP`, `PAD_LABELS_BOTTOM`)."
+    },
+    "RecordVirtualVisibilityOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualVisibilityOverride"
+      }
+    },
+    "VirtualCutoutScope": {
+      "type": "string",
+      "enum": [
+        "interior",
+        "all"
+      ],
+      "description": "Board cutout scope for virtual cutout callout layers."
+    },
+    "VirtualColorMode": {
+      "type": "string",
+      "enum": [
+        "monochrome",
+        "shaded"
+      ],
+      "description": "Rendering color mode for SVG virtual layer outputs (Gerbers are always monochrome)."
+    },
+    "VirtualBasicVisibilityMode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "explicit"
+      ],
+      "description": "Default per-component visibility policy for non-polarity component families."
+    },
+    "VirtualPin1Style": {
+      "type": "string",
+      "enum": [
+        "dot",
+        "square",
+        "pad",
+        "pin_label"
+      ],
+      "description": "Pin 1 marker visual style."
+    },
+    "RecordVirtualPin1Override": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualPin1Override"
+      }
+    },
+    "RecordVirtualDiodeOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualDiodeOverride"
+      }
+    },
+    "VirtualPolarityVisibilityMode": {
+      "type": "string",
+      "enum": [
+        "all",
+        "polarized_only",
+        "explicit"
+      ],
+      "description": "Default per-component visibility policy for polarity-capable families (`capacitors`, `inductors`)."
+    },
+    "RecordVirtualCapacitorOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualCapacitorOverride"
+      }
+    },
+    "RecordVirtualInductorOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualInductorOverride"
+      }
+    },
+    "VirtualResistorStyle": {
+      "type": "string",
+      "enum": [
+        "zigzag",
+        "box"
+      ],
+      "description": "Resistor symbol drawing style."
+    },
+    "RecordVirtualResistorOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualResistorOverride"
+      }
+    },
+    "VirtualAssemblyOutlineDetail": {
+      "type": "string",
+      "enum": [
+        "simple",
+        "detail",
+        "bounding_box"
+      ],
+      "description": "Assembly HLR outline detail level."
+    },
+    "RecordVirtualAssemblyOutlineOverride": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/VirtualAssemblyOutlineOverride"
+      }
+    },
+    "RecordBoolean": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "boolean"
+      }
+    },
+    "VirtualPadLabelOrientation": {
+      "type": "string",
+      "enum": [
+        "pad",
+        "orthogonal",
+        "upright"
+      ],
+      "description": "Pad label text orientation policy (`pad`, `orthogonal`, or `upright`)."
+    },
+    "VirtualVisibilityOverride": {
+      "type": "object",
+      "properties": {
+        "assembly_outline": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on assembly outline layers."
+        },
+        "assembly_designator": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on assembly designator layers."
+        },
+        "pin1": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on Pin 1 marker layers."
+        },
+        "pad_labels": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on pad label layers."
+        },
+        "diodes": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on diode symbol layers."
+        },
+        "capacitors": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on capacitor symbol layers."
+        },
+        "inductors": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on inductor symbol layers."
+        },
+        "resistors": {
+          "type": "boolean",
+          "description": "Force include (`true`) or exclude (`false`) this component on resistor symbol layers."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component visibility override across all 8 component-scoped virtual layer families."
+    },
+    "VirtualPin1Override": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly show (`true`) or hide (`false`) this component on Pin 1 layers. Omit for semantic-only overrides."
+        },
+        "pad": {
+          "type": "string",
+          "description": "Explicit pad designator to mark as Pin 1 (e.g. `\"1\"`, `\"A1\"`, `\"K\"`)."
+        },
+        "style": {
+          "$ref": "#/$defs/VirtualPin1Style",
+          "description": "Explicit Pin 1 style override (`\"dot\"`, `\"square\"`, `\"pad\"`, or `\"pin_label\"`)."
+        },
+        "knockout": {
+          "type": "boolean",
+          "description": "Set `true` to carve the glyph/label out of a solid filled pad shape."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "Explicit single-pad symbol override (e.g. `\"+\"`, `\"-\"`, `\"A\"`, `\"K\"`)."
+        },
+        "positive_pad": {
+          "type": "string",
+          "description": "Explicit positive polarity pad designator(s) (draws `+` on those pads)."
+        },
+        "negative_pad": {
+          "type": "string",
+          "description": "Explicit negative polarity pad designator(s) (draws `-` on those pads)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component Pin 1 and polarity override (omitting `enabled` changes semantics/style without altering visibility)."
+    },
+    "VirtualDiodeOverride": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly show (`true`) or hide (`false`) this component on diode symbol layers. Omit for semantic-only overrides."
+        },
+        "cathode_pad": {
+          "type": "string",
+          "description": "Explicit cathode pad designator (overrides `CATHODE_PAD` parameter and heuristics)."
+        },
+        "anode_pad": {
+          "type": "string",
+          "description": "Explicit anode pad designator (optional; inferred as the other pad on 2-pin parts)."
+        },
+        "diode_type": {
+          "type": "string",
+          "description": "Explicit diode render style (`\"normal\"`, `\"led\"`, `\"schottky\"`, `\"zener\"`, `\"tvs\"`, or `\"none\"` to negate)."
+        },
+        "color": {
+          "type": "string",
+          "description": "Explicit SVG fill/stroke color (hex `#RRGGBB` or color name like `\"red\"`, `\"green\"`)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component diode polarity and style override (omitting `enabled` changes semantics/style without altering visibility)."
+    },
+    "VirtualCapacitorOverride": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly show (`true`) or hide (`false`) this component on capacitor symbol layers. Omit for semantic-only overrides."
+        },
+        "positive_pad": {
+          "type": "string"
+        },
+        "negative_pad": {
+          "type": "string"
+        },
+        "polarized": {
+          "type": "boolean"
+        },
+        "color": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component capacitor polarity and style override (omitting `enabled` changes semantics/style without altering visibility)."
+    },
+    "VirtualInductorOverride": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly show (`true`) or hide (`false`) this component on inductor symbol layers. Omit for semantic-only overrides."
+        },
+        "polarity_pad": {
+          "type": "string"
+        },
+        "polarized": {
+          "type": "boolean"
+        },
+        "color": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component inductor polarity and style override (omitting `enabled` changes semantics/style without altering visibility)."
+    },
+    "VirtualResistorOverride": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Explicitly show (`true`) or hide (`false`) this component on resistor symbol layers. Omit for semantic-only overrides."
+        },
+        "style": {
+          "$ref": "#/$defs/VirtualResistorStyle"
+        },
+        "color": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component resistor style override (omitting `enabled` changes semantics/style without altering visibility)."
+    },
+    "VirtualAssemblyOutlineOverride": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "detail": {
+          "$ref": "#/$defs/VirtualAssemblyOutlineDetail"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Per-component assembly outline override."
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/vdoc-config.tsp. Do not edit."
+}

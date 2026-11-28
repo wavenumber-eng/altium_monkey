@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ._sch_native_bounds import _NativeSchBounds
+
 from enum import IntEnum
 from typing import TYPE_CHECKING
 
@@ -31,12 +33,7 @@ from .altium_serializer import (
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryOp,
-        SchGeometryRecord,
-    )
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 
 LineViewSegment = tuple[CoordPoint, CoordPoint]
@@ -53,7 +50,7 @@ class _HarnessSealingType(IntEnum):
 
 
 def _f32_harness_svg_point(
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
     x: int | float,
     y: int | float,
 ) -> tuple[float, float]:
@@ -61,36 +58,6 @@ def _f32_harness_svg_point(
 
     svg_x, svg_y = ctx.transform_point(float(x) / 100_000, float(y) / 100_000)
     return _f32(svg_x), _f32(svg_y)
-
-
-def _f32_svg_geometry_point(
-    ctx: SchSvgRenderContext,
-    point: tuple[float, float],
-    *,
-    units_per_px: int,
-) -> tuple[float, float]:
-    from .altium_sch_geometry_oracle import svg_coord_to_geometry
-
-    return svg_coord_to_geometry(
-        point[0],
-        point[1],
-        sheet_height_px=float(ctx.sheet_height or 0.0),
-        units_per_px=units_per_px,
-    )
-
-
-def _f32_harness_geometry_point(
-    ctx: SchSvgRenderContext,
-    x: int | float,
-    y: int | float,
-    *,
-    units_per_px: int,
-) -> tuple[float, float]:
-    return _f32_svg_geometry_point(
-        ctx,
-        _f32_harness_svg_point(ctx, x, y),
-        units_per_px=units_per_px,
-    )
 
 
 class _AltiumSchLineView(SchGraphicalObject):
@@ -334,76 +301,6 @@ class _AltiumSchLineView(SchGraphicalObject):
         )
         return self._order_authored_graphical_fields(record, ordered)
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> SchGeometryRecord:
-        from ._altium_record_sch__harness_layout import (
-            _f32,
-            _connection_pen_width,
-            _harness_geometry_point,
-        )
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_pen,
-            wrap_record_operations,
-        )
-
-        internal_lines = self._internal_lines()
-        operations = [
-            SchGeometryOp.lines(
-                [
-                    tuple(
-                        map(
-                            _f32,
-                            _harness_geometry_point(
-                                ctx,
-                                *first,
-                                units_per_px=units_per_px,
-                            ),
-                        )
-                    ),
-                    tuple(
-                        map(
-                            _f32,
-                            _harness_geometry_point(
-                                ctx,
-                                *second,
-                                units_per_px=units_per_px,
-                            ),
-                        )
-                    ),
-                ],
-                pen=make_pen(
-                    0,
-                    width=_f32(_connection_pen_width(ctx, 25_000, units_per_px)),
-                ),
-            )
-            for first, second in internal_lines
-        ]
-        bounds = self.own_bounds_internal()
-        unique_id = str(self.unique_id or "")
-        render_group_id = ctx.render_group_id(self)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="line_view",
-            object_id="eLineView",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-                render_group_id=render_group_id or None,
-                render_group_identity=ctx.render_group_identity(self),
-                render_source_id=id(self),
-            ),
-        )
-
     def _internal_lines(
         self,
     ) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...]:
@@ -417,10 +314,10 @@ class _AltiumSchLineView(SchGraphicalObject):
             for first, second in self.lines
         )
 
-    def own_bounds_internal(self) -> SchGeometryBounds | None:
+    def own_bounds_internal(self) -> _NativeSchBounds | None:
         """Return managed own bounds, excluding only DefaultMaxMinRect lines."""
         from ._altium_record_sch__harness_layout import _harness_internal_location
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        from ._sch_native_bounds import _NativeSchBounds
 
         sentinel = (
             (2_147_483_647, 2_147_483_647),
@@ -441,7 +338,7 @@ class _AltiumSchLineView(SchGraphicalObject):
             right, top = max(right, start[0], end[0]), max(top, start[1], end[1])
         if not found:
             return None
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=left,
             top=top,
             right=right,
@@ -754,257 +651,19 @@ class _AltiumSchHarnessCavity(SingleFontBindableRecordMixin, SchGraphicalObject)
         serializer.remove_field(record, field)
         serializer.write_double(record, field, value, None, skip_if_zero=True)
 
-    def own_bounds_internal(self) -> SchGeometryBounds:
+    def own_bounds_internal(self) -> _NativeSchBounds:
         from ._altium_record_sch__harness_layout import (
             _harness_internal_location,
             _unchecked_i32_offset,
         )
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        from ._sch_native_bounds import _NativeSchBounds
 
         x, y = _harness_internal_location(self.location)
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=x,
             top=_unchecked_i32_offset(y, self.height),
             right=_unchecked_i32_offset(x, self.width),
             bottom=y,
-        )
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> SchGeometryRecord:
-        from ._altium_record_sch__harness_layout import (
-            _SYMBOL_LINE_WIDTH_INTERNAL,
-            _connection_pen_width,
-            _f32,
-            _harness_internal_location,
-            _trunc_i32_div,
-            _unchecked_i32_offset,
-        )
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-            wrap_record_operations,
-        )
-
-        unique_id = str(self.unique_id or "")
-        render_group_id = ctx.render_group_id(self)
-        x, y = _harness_internal_location(self.location)
-        right = _unchecked_i32_offset(x, self.width)
-        top = _unchecked_i32_offset(y, self.height)
-        corner_x = (
-            _trunc_i32_div(self.width, 2)
-            if self.cavity_shape == _HarnessCavityShape.CIRCLE
-            else self.corner_radius
-        )
-        corner_y = (
-            _trunc_i32_div(self.height, 2)
-            if self.cavity_shape == _HarnessCavityShape.CIRCLE
-            else self.corner_radius
-        )
-        center_x = (x + right) / 2.0
-        center_y = (y + top) / 2.0
-        transformed_center = ctx.transform_point(
-            float(center_x) / 100_000,
-            float(center_y) / 100_000,
-        )
-        half_width_px = abs(float(ctx.scale)) * (abs(float(right - x)) / 2.0) / 100_000
-        half_height_px = abs(float(ctx.scale)) * (abs(float(top - y)) / 2.0) / 100_000
-        radius_x_px = (
-            abs(float(ctx.scale))
-            * min(abs(float(right - x)) / 2.0, abs(float(corner_x)))
-            / 100_000
-        )
-        radius_y_px = (
-            abs(float(ctx.scale))
-            * min(abs(float(top - y)) / 2.0, abs(float(corner_y)))
-            / 100_000
-        )
-        stored_center = _f32_svg_geometry_point(
-            ctx,
-            transformed_center,
-            units_per_px=units_per_px,
-        )
-        radius_x = _geometry_item_length(radius_x_px, units_per_px=units_per_px)
-        radius_y = _geometry_item_length(radius_y_px, units_per_px=units_per_px)
-        line_width = LineWidth(int(self.line_width))
-        connectivity = self._cavity_view_type(ctx._source_admission) == "eConnectivity"
-        fill_color = int(ctx.sheet_area_color)
-        if connectivity and self.runtime_connected_wire_color is not None:
-            fill_color = int(self.runtime_connected_wire_color)
-        operations = [
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=stored_center[0],
-                center_y=stored_center[1],
-                half_width=_geometry_item_length(
-                    half_width_px, units_per_px=units_per_px
-                ),
-                half_height=_geometry_item_length(
-                    half_height_px, units_per_px=units_per_px
-                ),
-                corner_x_radius=radius_x,
-                corner_y_radius=radius_y,
-                brush=make_solid_brush(fill_color),
-            ),
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=stored_center[0],
-                center_y=stored_center[1],
-                half_width=_geometry_item_length(
-                    half_width_px, units_per_px=units_per_px
-                ),
-                half_height=_geometry_item_length(
-                    half_height_px, units_per_px=units_per_px
-                ),
-                corner_x_radius=radius_x,
-                corner_y_radius=radius_y,
-                pen=make_pen(
-                    int(self.color or 0),
-                    width=_f32(
-                        _connection_pen_width(
-                            ctx,
-                            _SYMBOL_LINE_WIDTH_INTERNAL[line_width],
-                            units_per_px,
-                        )
-                    ),
-                ),
-            ),
-        ]
-        if connectivity and not self.runtime_is_connected:
-            operations.extend(
-                self._not_connected_operations(ctx, x=x, y=y, units_per_px=units_per_px)
-            )
-        else:
-            name_operation = self._name_operation(
-                ctx, x=x, y=y, units_per_px=units_per_px
-            )
-            if name_operation is not None:
-                operations.append(name_operation)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_cavity",
-            object_id="eHarnessCavity",
-            bounds=self.own_bounds_internal(),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-                render_group_id=render_group_id or None,
-                render_group_identity=ctx.render_group_identity(self),
-                render_source_id=id(self),
-            ),
-        )
-
-    def _not_connected_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        x: int,
-        y: int,
-        units_per_px: int,
-    ) -> list[SchGeometryOp]:
-        from ._altium_record_sch__harness_layout import (
-            _connection_line_operation,
-            _trunc_i32_div,
-            _unchecked_i32_offset,
-        )
-
-        quarter = _trunc_i32_div(min(self.width, self.height), 4)
-        center_x = _unchecked_i32_offset(x, _trunc_i32_div(self.width, 2))
-        center_y = _unchecked_i32_offset(y, _trunc_i32_div(self.height, 2))
-        offsets = (
-            (-quarter, -quarter, quarter, quarter),
-            (-quarter, quarter, quarter, -quarter),
-        )
-        return [
-            _connection_line_operation(
-                ctx,
-                point1=(
-                    _unchecked_i32_offset(center_x, x1),
-                    _unchecked_i32_offset(center_y, y1),
-                ),
-                point2=(
-                    _unchecked_i32_offset(center_x, x2),
-                    _unchecked_i32_offset(center_y, y2),
-                ),
-                color=255,
-                width=150_000,
-                units_per_px=units_per_px,
-            )
-            for x1, y1, x2, y2 in offsets
-        ]
-
-    def _name_operation(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        x: int,
-        y: int,
-        units_per_px: int,
-    ) -> SchGeometryOp | None:
-        from ._altium_record_sch__harness_layout import (
-            _f32,
-            _float_to_i32,
-            _trunc_i32_div,
-            _unchecked_i32,
-            _unchecked_i32_offset,
-            _utf16_code_unit_prefix,
-        )
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            make_font_payload,
-            make_solid_brush,
-        )
-        from .altium_text_metrics import measure_gdi_typographic_bounds
-
-        if not self.text:
-            return None
-        font = ctx.get_font_info(int(self.font_id))
-        font_name, font_size_px, is_bold, is_italic, is_underline = font
-        width_px, height_px = measure_gdi_typographic_bounds(
-            _utf16_code_unit_prefix(self.text, 8192),
-            ctx.get_font_size_for_width(int(self.font_id)),
-            font_name,
-            bold=is_bold,
-            italic=is_italic,
-        )
-        measured_width = _f32(width_px * 100_000)
-        measured_height = _f32(height_px * 100_000)
-        text_x = _unchecked_i32(
-            x
-            + _trunc_i32_div(self.width, 2)
-            - _float_to_i32(_f32(measured_width / _f32(2.0)), rounded=False)
-        )
-        text_y = _unchecked_i32(
-            y
-            + _trunc_i32_div(self.height, 2)
-            + _float_to_i32(_f32(measured_height / _f32(2.0)), rounded=False)
-        )
-        if self.custom_name_position:
-            text_x = _unchecked_i32_offset(text_x, self.name_horizontal_margin)
-            text_y = _unchecked_i32_offset(text_y, self.name_vertical_margin)
-        text_point = _f32_harness_geometry_point(
-            ctx, text_x, text_y, units_per_px=units_per_px
-        )
-        return SchGeometryOp.string(
-            x=text_point[0],
-            y=text_point[1],
-            text=self.text,
-            font=make_font_payload(
-                name=font_name,
-                size_px=font_size_px,
-                units_per_px=units_per_px,
-                underline=is_underline,
-                italic=is_italic,
-                bold=is_bold,
-            ),
-            brush=make_solid_brush(int(self.color or 0)),
         )
 
     def _cavity_view_type(
@@ -1114,14 +773,14 @@ class _AltiumSchHarnessCavityComponent(AltiumSchComponent):
 
     def own_bounds_internal(
         self, *, source_admission: _SourceAdmission = _SourceAdmission()
-    ) -> SchGeometryBounds:
+    ) -> _NativeSchBounds:
         from ._altium_record_sch__harness_layout import (
             _harness_internal_location,
             _unchecked_i32_offset,
         )
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        from ._sch_native_bounds import _NativeSchBounds
 
-        bounds: SchGeometryBounds | None = None
+        bounds: _NativeSchBounds | None = None
         stack = list(reversed(tuple(source_admission.children(self, self.children))))
         seen = {id(self)}
         while stack:
@@ -1145,12 +804,12 @@ class _AltiumSchHarnessCavityComponent(AltiumSchComponent):
                 continue
             get_bounds = getattr(child, "own_bounds_internal", None)
             child_bounds = get_bounds() if callable(get_bounds) else None
-            if not isinstance(child_bounds, SchGeometryBounds):
+            if not isinstance(child_bounds, _NativeSchBounds):
                 continue
             bounds = (
                 child_bounds
                 if bounds is None
-                else SchGeometryBounds(
+                else _NativeSchBounds(
                     left=min(bounds.left, child_bounds.left),
                     top=max(bounds.top, child_bounds.top),
                     right=max(bounds.right, child_bounds.right),
@@ -1160,7 +819,7 @@ class _AltiumSchHarnessCavityComponent(AltiumSchComponent):
         if bounds is not None:
             return bounds
         x, y = _harness_internal_location(self.location)
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -500_000),
             top=_unchecked_i32_offset(y, 500_000),
             right=_unchecked_i32_offset(x, 500_000),
@@ -1211,107 +870,6 @@ class _AltiumSchHarnessCavityComponent(AltiumSchComponent):
         return display_mode == int(parent.display_mode) and (
             owner_part == parent.current_part_id or parent.current_part_id == -1
         )
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> SchGeometryRecord:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        unique_id = str(self.unique_id or "")
-        render_group_id = ctx.render_group_id(self)
-        child_operations = self._iterative_child_geometry_operations(
-            ctx, document_id=document_id, units_per_px=units_per_px
-        )
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_cavity_component",
-            object_id="eHarnessCavityComponent",
-            bounds=self.own_bounds_internal(source_admission=ctx._source_admission),
-            operations=wrap_record_operations(
-                unique_id,
-                child_operations,
-                units_per_px=units_per_px,
-                render_group_id=render_group_id or None,
-                render_group_identity=ctx.render_group_identity(self),
-                render_source_id=id(self),
-            ),
-        )
-
-    def _iterative_child_geometry_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> list[SchGeometryOp]:
-        from .altium_sch_geometry_oracle import SchGeometryOp
-
-        operations: list[SchGeometryOp] = []
-        stack: list[tuple[str, _AltiumSchHarnessCavityComponent, str, object]] = []
-        seen = {id(self)}
-        self._push_component_children(stack, self, ctx._source_admission)
-        while stack:
-            action, owner, child_kind, child = stack.pop()
-            if action == "end":
-                operations.append(SchGeometryOp.end_group())
-                continue
-            if isinstance(child, _AltiumSchHarnessCavityComponent):
-                child_id = id(child)
-                if child_id in seen:
-                    continue
-                seen.add(child_id)
-                operations.append(
-                    SchGeometryOp.begin_group(
-                        str(child.unique_id or ""),
-                        render_group_id=ctx.render_group_id(child) or None,
-                        render_group_identity=ctx.render_group_identity(child),
-                        render_source_id=id(child),
-                    )
-                )
-                stack.append(("end", owner, child_kind, child))
-                self._push_component_children(stack, child, ctx._source_admission)
-                continue
-            child_geometry = self._child_geometry_operations(
-                child_kind,
-                child,
-                ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if not child_geometry:
-                continue
-            if (
-                child_kind == "pin"
-                and owner.part_count > 1
-                and getattr(ctx, "native_svg_export", False)
-            ):
-                operations.extend(
-                    owner._native_export_component_junction_ops(
-                        child,
-                        child_geometry,
-                        ctx,
-                        units_per_px=units_per_px,
-                    )
-                )
-            operations.append(
-                SchGeometryOp.begin_group(
-                    str(getattr(child, "unique_id", "") or ""),
-                    render_group_id=ctx.render_group_id(child) or None,
-                    render_group_identity=ctx.render_group_identity(child),
-                    render_source_id=id(child),
-                )
-            )
-            operations.extend(child_geometry)
-            operations.append(SchGeometryOp.end_group())
-        return operations
 
     @staticmethod
     def _push_component_children(

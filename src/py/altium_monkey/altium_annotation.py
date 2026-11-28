@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._altium_multiboard_ini import decode_project_file
 from .altium_compiled_design_model import AltiumCompileDiagnostic
 
 
@@ -80,10 +81,14 @@ _NET_NAME_FIELDS = {
 
 
 def _read_annotation_text(path: Path) -> str:
-    try:
-        return path.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError:
-        return path.read_text(encoding="cp1252")
+    """
+    Decode a .Annotation file as Altium's annotation reader does.
+
+    Altium's file safe reader uses ``File.ReadAllLines(path, EncodingACP)``:
+    a byte order mark selects its encoding, and anything else is the ANSI code
+    page byte for byte, so no byte refuses the file.
+    """
+    return decode_project_file(path.read_bytes())[0]
 
 
 def _section_kind(header_text: str) -> str | None:

@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.socket_server_frame.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/EventFrame"
+    },
+    {
+      "$ref": "#/$defs/ErrorFrame"
+    },
+    {
+      "$ref": "#/$defs/MessageFrame"
+    },
+    {
+      "$ref": "#/$defs/PublishedFrame"
+    },
+    {
+      "$ref": "#/$defs/SubscribedFrame"
+    }
+  ],
+  "$defs": {
+    "EventFrame": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "event"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Serialized domain event. Its registered channel validator owns the payload contract."
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "channel",
+        "payload"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ErrorFrame": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "error"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "unknown_channel"
+            },
+            {
+              "type": "string",
+              "const": "provider_unavailable"
+            },
+            {
+              "type": "string",
+              "const": "invalid_frame"
+            },
+            {
+              "type": "string",
+              "const": "limit_exceeded"
+            },
+            {
+              "type": "string",
+              "const": "events_lost"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "code",
+        "message"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MessageFrame": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "message"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string"
+        },
+        "client_id": {
+          "type": "string",
+          "description": "Host-assigned identity of the socket that published this message."
+        },
+        "message_id": {
+          "type": "string",
+          "description": "Publisher's request identity, distinct from the receiver's subscription identity."
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "channel",
+        "payload",
+        "client_id",
+        "message_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "PublishedFrame": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "published"
+        },
+        "client_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "client_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SubscribedFrame": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "subscribed"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "channel"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/events.tsp. Do not edit."
+}

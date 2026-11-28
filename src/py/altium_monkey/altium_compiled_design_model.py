@@ -14,6 +14,7 @@ from .altium_api_markers import public_api
 from .altium_netlist_model import _SignalHarnessNameCandidate
 
 if TYPE_CHECKING:
+    from ._compiled_parent_interface import _ParentHarnessBoundary
     from .altium_compiled_schematic_graph import (
         AltiumCompiledSchematicGraph,
         AltiumPhysicalPageMetadata,
@@ -134,7 +135,12 @@ class AltiumCompileDiagnostic:
 @public_api
 @dataclass(frozen=True, slots=True)
 class AltiumCompiledDesignSummary:
-    """Summary counts and health for a compiled schematic design."""
+    """Summary counts and health for a compiled schematic design.
+
+    `physical_sheet_symbol_count` counts sheet-symbol placements, as Altium
+    does, not `physical_sheet_symbols` rows: a multi-sheet symbol's placement
+    has one row per child sheet.
+    """
 
     logical_document_count: int
     physical_document_count: int
@@ -334,7 +340,17 @@ class AltiumCompiledSheetSymbol:
 @public_api
 @dataclass(frozen=True, slots=True)
 class AltiumCompiledPhysicalSheetSymbol:
-    """One physical sheet-symbol placement in the compiled hierarchy."""
+    """One child sheet of a physical sheet-symbol placement in the compiled hierarchy.
+
+    A placement is one sheet symbol in one physical owner document, once per
+    repeat channel. A multi-sheet symbol (a FileName naming several documents,
+    `GA.SchDoc;GB.SchDoc`) has one row per child sheet for its one placement:
+    the rows share the owner, the logical sheet symbol and the logical
+    designator, and each carries the symbol's stored FileName in
+    `sheet_symbol_file_name`, as Altium reports it. A symbol naming one
+    document carries that child's resolved file name. Counts of physical sheet
+    symbols (the summary's, Altium's per-document count) count placements.
+    """
 
     id: str
     logical_sheet_symbol_id: str
@@ -371,6 +387,23 @@ class AltiumCompiledPhysicalSheetSymbol:
             "child_channel_index": self.child_channel_index,
             "entry_count": self.entry_count,
         }
+
+
+def _physical_sheet_symbol_placement_count(
+    rows: tuple[AltiumCompiledPhysicalSheetSymbol, ...]
+    | list[AltiumCompiledPhysicalSheetSymbol],
+) -> int:
+    """Count sheet-symbol placements; a multi-sheet symbol's child rows are one."""
+    return len(
+        {
+            (
+                row.owner_physical_document_id,
+                row.logical_sheet_symbol_id,
+                row.logical_designator,
+            )
+            for row in rows
+        }
+    )
 
 
 @public_api
@@ -716,6 +749,14 @@ class AltiumCompiledNet:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class _RealizedPageContext:
+    """Producer-owned association for one allocated schematic page."""
+
+    realized_page_ref: str
+    physical_document_id: str
+
+
 @public_api
 @dataclass(frozen=True, slots=True)
 class AltiumCompiledDesign:
@@ -733,10 +774,19 @@ class AltiumCompiledDesign:
     diagnostics: tuple[AltiumCompileDiagnostic, ...]
     physical_sheet_symbols: tuple[AltiumCompiledPhysicalSheetSymbol, ...] = ()
     compile: dict[str, object] = field(default_factory=dict)
+    _parent_harness_boundaries: tuple[_ParentHarnessBoundary, ...] = field(
+        default=(), repr=False, compare=False
+    )
     debug: dict[str, object] = field(default_factory=dict)
     compiled_schematic_graph: AltiumCompiledSchematicGraph | None = None
     physical_page_metadata: tuple[AltiumPhysicalPageMetadata, ...] = ()
     _component_body_evidence: tuple[AltiumCompiledComponent, ...] = ()
+    _physical_component_pin_uids: (
+        dict[tuple[tuple[str, str, int, str], ...], tuple[str, ...]] | None
+    ) = field(default=None, repr=False)
+    _realized_page_context: tuple[_RealizedPageContext, ...] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     @property
     def top_physical_document(self) -> AltiumCompiledPhysicalDocument | None:
@@ -792,7 +842,9 @@ class AltiumCompiledDesign:
             logical_document_count=len(self.logical_documents),
             physical_document_count=len(self.physical_documents),
             sheet_symbol_count=len(self.sheet_symbols),
-            physical_sheet_symbol_count=len(self.physical_sheet_symbols),
+            physical_sheet_symbol_count=_physical_sheet_symbol_placement_count(
+                self.physical_sheet_symbols
+            ),
             component_count=len(self.components),
             net_count=len(self.nets),
             flattened_net_count=flattened_net_count,

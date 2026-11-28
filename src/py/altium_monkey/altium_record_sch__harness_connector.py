@@ -11,13 +11,12 @@ if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
     from .altium_record_sch__harness_entry import AltiumSchHarnessEntry
     from .altium_record_sch__harness_type import AltiumSchHarnessType
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 
 from .altium_record_types import (
+    saved_byte_enum,
+    saved_line_width,
     LineWidth,
     SchGraphicalObject,
-    SchPrimitive,
     SchRecordType,
 )
 from .altium_serializer import (
@@ -55,7 +54,7 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
 
     def __init__(self) -> None:
         super().__init__()
-        # Dimensions from SchDataRectangularGroup base class
+        # Dimensions from Altium's rectangular group base class
         self.xsize: int = 80  # Default width in mils
         self.xsize_frac: int = 0
         self.ysize: int = 50  # Default height in mils
@@ -102,7 +101,7 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
         # Use serializer for field reading
         s = AltiumSerializer()
 
-        # Parse XSize/YSize (from SchDataRectangularGroup)
+        # Parse XSize/YSize (from Altium's rectangular group)
         self.xsize, self._has_xsize = s.read_int(record, Fields.X_SIZE, default=0)
         self.xsize_frac, self._has_xsize_frac = s.read_int(
             record, "XSize_Frac", default=0
@@ -114,7 +113,12 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
         side_val, self._has_side = s.read_int(
             record, Fields.HARNESS_CONNECTOR_SIDE, default=0
         )
-        self.side = SchHarnessConnectorSide(side_val)
+        self.side = saved_byte_enum(
+            SchHarnessConnectorSide,
+            side_val,
+            "HarnessConnectorSide",
+            SchHarnessConnectorSide.LEFT,
+        )
 
         self.primary_connection_position, self._has_primary_connection_position = (
             s.read_int(record, Fields.PRIMARY_CONNECTION_POSITION, default=0)
@@ -126,7 +130,7 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         if not self._has_color:
             self.color = 0
         if not self._has_area_color:
@@ -157,7 +161,14 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
             ("XSize_Frac", self.xsize_frac),
             (Fields.Y_SIZE.canonical, self.ysize),
             ("YSize_Frac", self.ysize_frac),
-            (Fields.HARNESS_CONNECTOR_SIDE.canonical, self.side.value),
+            (
+                Fields.HARNESS_CONNECTOR_SIDE.canonical,
+                self._saved_enum_code(
+                    Fields.HARNESS_CONNECTOR_SIDE,
+                    self.side,
+                    SchHarnessConnectorSide.LEFT,
+                ),
+            ),
             (
                 Fields.PRIMARY_CONNECTION_POSITION.canonical,
                 self.primary_connection_position,
@@ -165,8 +176,8 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
             ("PrimaryConnectionPosition_Frac", self.primary_connection_position_frac),
         ):
             self._serialize_managed_family_int(record, s, field, value)
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
         self._serialize_managed_family_color(
             record, s, Fields.COLOR.canonical, int(self.color or 0)
@@ -232,261 +243,6 @@ class AltiumSchHarnessConnector(SchGraphicalObject):
                 key, value = family_values[family_name]
                 result[key] = value
         return result
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this harness connector body.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-            unwrap_record_operations,
-            wrap_record_operations,
-        )
-
-        x, y = ctx.transform_coord_precise(self.location)
-        width = self.xsize * ctx.scale
-        height = self.ysize * ctx.scale
-
-        fill_color_raw = (
-            int(self.area_color) if self.area_color is not None else 0x000000
-        )
-        border_color_raw = int(self.color) if self.color is not None else 0x000000
-        line_width_map = {0: 0.5, 1: 1.0, 2: 3.0, 3: 5.0}
-        border_width = line_width_map.get(self.line_width.value, 1.0)
-
-        polygon_points = self._build_connector_polygon_points(
-            x,
-            y,
-            width,
-            height,
-            10 * ctx.scale,
-            7.5 * ctx.scale,
-            height / 3,
-            source_admission=ctx._source_admission,
-        )
-        geometry_polygon = [
-            svg_coord_to_geometry(
-                px,
-                py,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            for px, py in polygon_points
-        ]
-
-        operations = [
-            SchGeometryOp.polygons(
-                [geometry_polygon],
-                brush=make_solid_brush(fill_color_raw, alpha=125),
-            ),
-            SchGeometryOp.polygons(
-                [geometry_polygon],
-                pen=make_pen(fill_color_raw),
-            ),
-        ]
-
-        arc_radius = self._calculate_arc_radius() * ctx.scale
-        r = float(arc_radius)
-        brace_side = self._get_brace_side(ctx._source_admission)
-        pcp = self.primary_connection_position
-        cy = y + height * (pcp / self.ysize if self.ysize > 0 else 0.5)
-        pen = make_pen(
-            border_color_raw,
-            width=_geometry_item_length(border_width, units_per_px=units_per_px),
-        )
-
-        def add_arc(
-            center_x: float, center_y: float, start_angle: float, end_angle: float
-        ) -> None:
-            geometry_center_x, geometry_center_y = svg_coord_to_geometry(
-                center_x,
-                center_y,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            operations.append(
-                SchGeometryOp.arc(
-                    center_x=geometry_center_x,
-                    center_y=geometry_center_y,
-                    width=_geometry_item_length(2 * r, units_per_px=units_per_px),
-                    height=_geometry_item_length(2 * r, units_per_px=units_per_px),
-                    start_angle=start_angle,
-                    end_angle=end_angle,
-                    pen=pen,
-                )
-            )
-
-        def add_line(x1: float, y1: float, x2: float, y2: float) -> None:
-            operations.append(
-                SchGeometryOp.lines(
-                    [
-                        svg_coord_to_geometry(
-                            x1,
-                            y1,
-                            sheet_height_px=float(ctx.sheet_height or 0.0),
-                            units_per_px=units_per_px,
-                        ),
-                        svg_coord_to_geometry(
-                            x2,
-                            y2,
-                            sheet_height_px=float(ctx.sheet_height or 0.0),
-                            units_per_px=units_per_px,
-                        ),
-                    ],
-                    pen=pen,
-                )
-            )
-
-        if brace_side == "right":
-            edge = x + width
-            body_x = edge - 2 * r
-            bhh = r
-            add_arc(edge, cy + bhh, -90, -180)
-            add_arc(edge, cy - bhh, -180, -270)
-            add_arc(body_x, y + r, 0, -90)
-            add_arc(body_x, y + height - r, -270, 0)
-            add_line(edge - r, y + r, edge - r, cy - bhh)
-            add_line(edge - r, cy + bhh, edge - r, y + height - r)
-        elif brace_side == "left":
-            edge = x
-            body_x = edge + 2 * r
-            bhh = r
-            add_arc(edge, cy + bhh, 0, -90)
-            add_arc(edge, cy - bhh, -270, 0)
-            add_arc(body_x, y + r, -90, -180)
-            add_arc(body_x, y + height - r, -180, -270)
-            add_line(edge + r, y + r, edge + r, cy - bhh)
-            add_line(edge + r, cy + bhh, edge + r, y + height - r)
-        elif brace_side == "top":
-            arc_cx = x + width * (pcp / self.xsize if self.xsize > 0 else 0.5)
-            brace_hw = r
-            edge = y
-            body_y = edge + 2 * r
-            add_arc(arc_cx - brace_hw, edge, -270, 0)
-            add_arc(arc_cx + brace_hw, edge, -180, -270)
-            add_arc(x + r, body_y, -90, -180)
-            add_arc(x + width - r, body_y, 0, -90)
-            add_line(x + r, edge + r, arc_cx - brace_hw, edge + r)
-            add_line(arc_cx + brace_hw, edge + r, x + width - r, edge + r)
-        else:
-            arc_cx = x + width * (pcp / self.xsize if self.xsize > 0 else 0.5)
-            brace_hw = r
-            edge = y + height
-            body_y = edge - 2 * r
-            add_arc(arc_cx - brace_hw, edge, 0, -90)
-            add_arc(arc_cx + brace_hw, edge, -90, -180)
-            add_arc(x + r, body_y, -180, -270)
-            add_arc(x + width - r, body_y, -270, 0)
-            add_line(x + r, edge - r, arc_cx - brace_hw, edge - r)
-            add_line(arc_cx + brace_hw, edge - r, x + width - r, edge - r)
-
-        for child, child_record in self._child_geometry_records(
-            ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            parent_x=x,
-            parent_y=y,
-            parent_width=width,
-            parent_height=height,
-        ):
-            operations.append(
-                SchGeometryOp.begin_group(
-                    child.unique_id,
-                    render_group_id=ctx.render_group_id(child) or None,
-                    render_group_identity=ctx.render_group_identity(child),
-                    render_source_id=id(child),
-                )
-            )
-            operations.extend(
-                unwrap_record_operations(child_record, unique_id=child.unique_id)
-            )
-            operations.append(SchGeometryOp.end_group())
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="harnessconnector",
-            object_id="eHarnessConnector",
-            bounds=SchGeometryBounds(
-                left=int(round(float(self.location.x) * 100000)),
-                top=int(round(float(self.location.y) * 100000)),
-                right=int(
-                    round((float(self.location.x) + float(self.xsize) + 15) * 100000)
-                ),
-                bottom=int(
-                    round((float(self.location.y) - float(self.ysize)) * 100000)
-                ),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
-    def _child_geometry_records(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int,
-        parent_x: float,
-        parent_y: float,
-        parent_width: float,
-        parent_height: float,
-    ) -> list[tuple[SchPrimitive, "SchGeometryRecord"]]:
-        from ._sch_source_projection import (
-            _hierarchy_bound_children,
-            _hierarchy_render_children,
-        )
-        from .altium_record_sch__harness_entry import AltiumSchHarnessEntry
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        children = _hierarchy_bound_children(
-            self,
-            _hierarchy_render_children(self, ctx._source_admission),
-            parent_by_source_id=ctx._source_admission.parent_by_source_id,
-        )
-        records: list[tuple[SchPrimitive, SchGeometryRecord]] = []
-        for child in children:
-            kwargs: dict[str, object] = {}
-            if isinstance(child, AltiumSchHarnessEntry):
-                side = int(self.side)
-                kwargs = {
-                    "parent_x": parent_x,
-                    "parent_y": parent_y,
-                    "parent_width": parent_width,
-                    "parent_height": parent_height,
-                    "parent_orientation": (
-                        side if side in (2, 3) else 1 - int(child.side)
-                    ),
-                }
-            to_geometry = getattr(child, "to_geometry", None)
-            if not callable(to_geometry):
-                continue
-            record = to_geometry(
-                ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                **kwargs,
-            )
-            if isinstance(record, SchGeometryRecord) and isinstance(
-                child, SchPrimitive
-            ):
-                records.append((child, record))
-        return records
 
     def _get_brace_side(
         self, source_admission: _SourceAdmission = _SourceAdmission()

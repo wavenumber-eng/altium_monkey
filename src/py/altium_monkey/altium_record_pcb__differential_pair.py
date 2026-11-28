@@ -4,18 +4,13 @@ PCB differential-pair records from `DifferentialPairs6/Data`.
 
 from __future__ import annotations
 
-import struct
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Sequence
 
 from .altium_pcb_stream_helpers import format_bool_text
+from .altium_pcb_text_codec import decode_pcb_text_records, encode_pcb_text_stream
 from .altium_record_pcb__net import AltiumPcbNet
-from .altium_utilities import (
-    create_stream_from_records,
-    decode_byte_array,
-    parse_byte_record,
-)
 
 if TYPE_CHECKING:
     from .altium_pcbdoc import AltiumPcbDoc
@@ -73,9 +68,14 @@ class AltiumPcbDifferentialPair:
     union_index: int = 0
 
     _raw_record: dict[str, str] = field(default_factory=dict, repr=False)
+    # The record payload this pair was read from; unchanged fields are
+    # written back with its bytes.
+    _source_payload: bytes | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_record(cls, record: dict[str, str]) -> "AltiumPcbDifferentialPair":
+    def from_record(
+        cls, record: dict[str, str], source: bytes | None = None
+    ) -> "AltiumPcbDifferentialPair":
         """
         Parse one `DifferentialPairs6/Data` text record.
         """
@@ -93,6 +93,7 @@ class AltiumPcbDifferentialPair:
             keepout=_parse_bool(record.get("KEEPOUT")),
             union_index=_parse_int(record.get("UNIONINDEX")),
             _raw_record=dict(record),
+            _source_payload=source,
         )
 
     @classmethod
@@ -108,6 +109,9 @@ class AltiumPcbDifferentialPair:
         """
         Create a new differential-pair object from first principles.
         """
+        # Altium's loader trims leading and trailing white space from net and
+        # differential-pair names and keeps inner tabs (capture run
+        # 20260928T212846-I), so writing them trimmed gives what Altium shows.
         clean_name = name.strip()
         clean_positive = positive_net_name.strip()
         clean_negative = negative_net_name.strip()
@@ -190,16 +194,25 @@ class AltiumPcbDifferentialPair:
         record["NEGATIVENETNAME"] = self.negative_net_name
         record["GATHERCONTROL"] = format_bool_text(self.gather_control)
 
-        record["SELECTION"] = format_bool_text(self.selected)
-        record["LAYER"] = self.layer
-        record["LOCKED"] = format_bool_text(self.locked)
-        record["POLYGONOUTLINE"] = format_bool_text(self.polygon_outline)
-        record["USERROUTED"] = format_bool_text(self.user_routed)
-        record["KEEPOUT"] = format_bool_text(self.keepout)
-        record["UNIONINDEX"] = str(self.union_index)
+        # A field the source record lacks is added only when its value differs
+        # from what the reader assumed for the missing field.
+        _set_field(record, "SELECTION", format_bool_text(self.selected), "FALSE")
+        _set_field(record, "LAYER", self.layer, "TOP")
+        _set_field(record, "LOCKED", format_bool_text(self.locked), "FALSE")
+        _set_field(
+            record, "POLYGONOUTLINE", format_bool_text(self.polygon_outline), "FALSE"
+        )
+        _set_field(record, "USERROUTED", format_bool_text(self.user_routed), "TRUE")
+        _set_field(record, "KEEPOUT", format_bool_text(self.keepout), "FALSE")
+        _set_field(record, "UNIONINDEX", str(self.union_index), "0")
         if self.unique_id or "UNIQUEID" in record:
             record["UNIQUEID"] = self.unique_id
         return record
+
+
+def _set_field(record: dict[str, str], key: str, value: str, absent: str) -> None:
+    if key in record or value != absent:
+        record[key] = value
 
 
 def _find_net_by_name(
@@ -217,30 +230,43 @@ def parse_differential_pair_stream(
     data: bytes,
 ) -> tuple[AltiumPcbDifferentialPair, ...]:
     """
-    Parse `DifferentialPairs6/Data` into typed pair objects.
-    """
-    pairs: list[AltiumPcbDifferentialPair] = []
-    offset = 0
-    while offset < len(data):
-        if offset + 4 > len(data):
-            raise ValueError("Invalid DifferentialPairs6/Data stream")
-        record_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-        if record_len <= 0 or offset + record_len > len(data):
-            raise ValueError("Invalid DifferentialPairs6/Data stream")
-        raw_record = data[offset : offset + record_len]
-        offset += record_len
+    Parse `DifferentialPairs6/Data` into typed pair objects, one per record.
 
-        fields: dict[str, str] = {}
-        for part in parse_byte_record(raw_record):
-            decoded = decode_byte_array(part)
-            if "=" not in decoded:
-                continue
-            key, value = decoded.split("=", 1)
-            fields[key] = value
-        if fields:
-            pairs.append(AltiumPcbDifferentialPair.from_record(fields))
+    As Altium reads the stream (reader probes PY_RECORDS-089/091, run
+    20260928T190001-reader-probes-pcbdoc-c): a record with no fields is an
+    empty pair, a zero-length record takes its slot with the previous pair's
+    content, and a last record cut by the stream end is read from the bytes
+    present.
+    """
+    records, sources = decode_pcb_text_records(data, "DifferentialPairs6/Data")
+    pairs: list[AltiumPcbDifferentialPair] = []
+    previous: dict[str, str] = {}
+    for record, source, zero_length in zip(
+        records, sources, _zero_length_records(data), strict=True
+    ):
+        fields = (
+            dict(previous)
+            if zero_length
+            else {key: str(value) for key, value in record.items()}
+        )
+        pairs.append(
+            AltiumPcbDifferentialPair.from_record(
+                fields, None if zero_length else source
+            )
+        )
+        previous = fields
     return tuple(pairs)
+
+
+def _zero_length_records(data: bytes) -> list[bool]:
+    """Whether each record `decode_pcb_text_records` frames is zero-length text."""
+    flags: list[bool] = []
+    pos = 0
+    while pos + 4 <= len(data):
+        length = int.from_bytes(data[pos : pos + 3], "little")
+        flags.append(length == 0 and data[pos + 3] == 0)
+        pos = min(len(data), pos + 4 + length)
+    return flags
 
 
 def build_differential_pair_stream(
@@ -249,4 +275,7 @@ def build_differential_pair_stream(
     """
     Serialize typed pair objects to `DifferentialPairs6/Data`.
     """
-    return create_stream_from_records([pair.to_record() for pair in pairs])
+    return encode_pcb_text_stream(
+        [pair.to_record() for pair in pairs],
+        [pair._source_payload for pair in pairs],
+    )

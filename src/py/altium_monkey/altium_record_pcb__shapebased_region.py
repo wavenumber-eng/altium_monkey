@@ -8,30 +8,29 @@ ShapeBasedRegions contain the actual filled copper after Altium computes thermal
 spoke connections, clearances, and dead copper removal.
 """
 
-import html
 import logging
 import math
 import struct
 from typing import TYPE_CHECKING
 
-from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_pcb_enums import PcbRegionKind, pcb_region_kind_to_native_kind
-from .altium_record_pcb__svg_support import (
-    svg_fill_color,
-    svg_layer_ref,
-    svg_matches_requested_layer,
+from .altium_pcb_keepout import (
+    PCB_KEEPOUT_RESTRICTION_ALL_MASK,
+    pcb_keepout_restrictions_property_key,
+    pcb_keepout_restrictions_write_key,
 )
+from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
+from .altium_pcb_property_helpers import parse_pcb_int_property as _property_int
+from .altium_pcb_text_codec import decode_pcb_ansi, encode_pcb_ansi
+from .altium_pcb_enums import PcbRegionKind, pcb_region_kind_to_native_kind
 from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
     PcbGraphicalObject,
-    PcbLayer,
     PcbRecordType,
     PcbV7LayerTokenMixin,
 )
-from .altium_svg_arc_helpers import choose_svg_sweep_flag_for_center
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import PcbLayerRegistry, PcbPrimitiveLayerState
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +52,11 @@ class PcbExtendedVertex:
         self.radius: int = 0  # Arc radius (internal units)
         self.start_angle: float = 0.0  # Arc start angle (degrees)
         self.end_angle: float = 0.0  # Arc end angle (degrees)
+        # The position as saved, where the record saves it as a binary64 (a
+        # component body's line outline), before ``x`` and ``y`` round it to
+        # whole units; None where the record saves whole units.
+        self.saved_x: float | None = None
+        self.saved_y: float | None = None
 
     @property
     def is_round(self) -> bool:
@@ -165,7 +169,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         is_keepout: Is keepout region
         net_index: Net index (uint16)
         polygon_index: Polygon index (uint16)
-        component_index: Component index (uint16)
+        component_index: Component index (uint16; None when free, 0xFFFF saved)
         hole_count: Number of holes/cutouts
 
         # Properties (text fields)
@@ -187,9 +191,10 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         self.layer: int = 1  # Default to TOP layer
         self.is_locked: bool = False
         self.is_keepout: bool = False
-        self.net_index: int | None = 0xFFFF
-        self.polygon_index: int = 0xFFFF
-        self.component_index: int | None = 0xFFFF
+        self.net_index: int | None = PCB_UNLINKED_INDEX
+        self.polygon_index: int = PCB_UNLINKED_INDEX
+        # None when free, as the Regions6 reader keeps it (0xFFFF saved).
+        self.component_index: int | None = None
         self.hole_count: int = 0
 
         # Properties
@@ -262,8 +267,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
             )
         offset += 1
 
-        # SubRecord 1 length (preserve raw bytes for round-trip - some records
-        # have non-standard values that don't match actual content length)
+        # Retain the source prefix for exact unchanged replay.
         self._sr1_length_bytes = bytes(data[offset : offset + 4])
         offset += 4
 
@@ -289,6 +293,10 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         self.polygon_index = struct.unpack_from("<H", data, offset)[0]
         offset += 2
         self.component_index = struct.unpack_from("<H", data, offset)[0]
+        # A free region saves 0xFFFF; None, as the Regions6 reader reads its
+        # twin, so the two records of one region compare equal.
+        if self.component_index == PCB_UNLINKED_INDEX:
+            self.component_index = None
         offset += 2
 
         # Preserve 5 raw bytes (union_index-like + unknown)
@@ -312,7 +320,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         self._raw_properties_bytes = bytes(props_raw)
 
         # Read and parse properties text (strip trailing null if present)
-        props_text = props_raw.decode("utf-8", errors="ignore").rstrip("\x00")
+        props_text = decode_pcb_ansi(props_raw).rstrip("\x00")
         offset += props_len
 
         # Parse properties
@@ -322,12 +330,14 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
                 key, value = pair.split("=", 1)
                 self.properties[key] = value
         self._properties_include_keepout_restrictions = (
-            "KEEPOUTRESTRIC" in self.properties
+            pcb_keepout_restrictions_property_key(self.properties) in self.properties
         )
 
-        # Skip null terminator if present (some files have null AFTER props_len bytes)
-        if offset < len(data) and data[offset] == 0:
-            self._props_has_trailing_null = True
+        # An included terminator must not consume a zero low byte of the count.
+        self._props_has_trailing_null = (
+            not props_raw.endswith(b"\x00") and offset < len(data) and data[offset] == 0
+        )
+        if self._props_has_trailing_null:
             offset += 1
 
         # Parse properties
@@ -404,8 +414,10 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         """
         Parse properties dict into typed fields.
         """
-        # KIND field determines region type
-        pkind = int(self.properties.get("KIND", "0"))
+        # KIND field determines region type. A value that is not a number
+        # reads as its default and stays in `properties`; no evidence Altium
+        # drops the region for it.
+        pkind = _property_int(self.properties, "KIND")
         is_cutout = self.properties.get("ISBOARDCUTOUT", "FALSE").upper() == "TRUE"
 
         if pkind == 0:
@@ -428,11 +440,13 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         self.is_shapebased = (
             self.properties.get("ISSHAPEBASED", "FALSE").upper() == "TRUE"
         )
-        self.subpoly_index = int(self.properties.get("SUBPOLYINDEX", "0"))
-        self.keepout_restrictions = int(
-            self.properties.get("KEEPOUTRESTRIC", "31")
-        )  # 0x1F
-        self.union_index = int(self.properties.get("UNIONINDEX", "0"))
+        self.subpoly_index = _property_int(self.properties, "SUBPOLYINDEX")
+        self.keepout_restrictions = _property_int(
+            self.properties,
+            pcb_keepout_restrictions_property_key(self.properties),
+            PCB_KEEPOUT_RESTRICTION_ALL_MASK,
+        )
+        self.union_index = _property_int(self.properties, "UNIONINDEX")
 
     @staticmethod
     def _parse_mil_value(value_str: object) -> int:
@@ -443,7 +457,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         if text:
             try:
                 return int(round(float(text) * 10000))
-            except ValueError:
+            except (ValueError, OverflowError):
                 return 0
         return 0
 
@@ -469,9 +483,11 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         """
         return (
             int(self.layer),
-            int(self.net_index) if self.net_index is not None else 0xFFFF,
+            int(self.net_index) if self.net_index is not None else PCB_UNLINKED_INDEX,
             int(self.polygon_index),
-            int(self.component_index) if self.component_index is not None else 0xFFFF,
+            int(self.component_index)
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX,
             bool(self.is_locked),
             bool(self.is_keepout),
             int(self._flags1_raw),
@@ -494,12 +510,14 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
                     int(v.center_x),
                     int(v.center_y),
                     int(v.radius),
-                    float(v.start_angle),
-                    float(v.end_angle),
+                    struct.pack("<d", v.start_angle),
+                    struct.pack("<d", v.end_angle),
                 )
                 for v in self.outline
             ),
-            tuple(tuple((float(v.x), float(v.y)) for v in hole) for hole in self.holes),
+            tuple(
+                tuple(struct.pack("<dd", v.x, v.y) for v in hole) for hole in self.holes
+            ),
             tuple(sorted((str(k), str(v)) for k, v in self.properties.items())),
         )
 
@@ -521,8 +539,9 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         props["ISBOARDCUTOUT"] = "TRUE" if is_board_cutout else "FALSE"
         props["ISSHAPEBASED"] = "TRUE" if self.is_shapebased else "FALSE"
         props["SUBPOLYINDEX"] = str(int(self.subpoly_index))
-        if self._properties_include_keepout_restrictions or "KEEPOUTRESTRIC" in props:
-            props["KEEPOUTRESTRIC"] = str(int(self.keepout_restrictions))
+        keepout_key = pcb_keepout_restrictions_write_key(props)
+        if self._properties_include_keepout_restrictions or keepout_key in props:
+            props[keepout_key] = str(int(self.keepout_restrictions))
         props["UNIONINDEX"] = str(int(self.union_index))
         return "|".join(f"{k}={v}" for k, v in props.items())
 
@@ -552,6 +571,17 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         out.append(closing)
         return out
 
+    def _validate_geometry_counts(self) -> None:
+        """Reject geometry that cannot be represented by the physical counts."""
+        if not self.outline or len(self.outline) - 1 > 0xFFFFFFFF:
+            raise ValueError(
+                "ShapeBasedRegion requires 1 through 2**32 outline vertices"
+            )
+        if len(self.holes) > 0xFFFF:
+            raise ValueError("ShapeBasedRegion hole count exceeds uint16")
+        if any(len(hole) > 0xFFFFFFFF for hole in self.holes):
+            raise ValueError("ShapeBasedRegion hole vertex count exceeds uint32")
+
     def serialize_to_binary(self) -> bytes:
         """
         Serialize ShapeBasedRegion record to binary format.
@@ -563,6 +593,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         if self._raw_binary is not None and cached_sig == state_sig:
             return self._raw_binary
 
+        self._validate_geometry_counts()
         subrecord = bytearray()
         subrecord.append(max(0, min(255, int(self.layer))))
         # Flags1: preserve raw byte, update only known semantic bits
@@ -575,12 +606,12 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         subrecord.append(0x02 if self.is_keepout else 0x00)
 
         net_index = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.net_index is None
             else max(0, min(0xFFFF, int(self.net_index)))
         )
         comp_index = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.component_index is None
             else max(0, min(0xFFFF, int(self.component_index)))
         )
@@ -592,7 +623,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
         subrecord.extend(self._header_skip5)
 
         holes = self.holes or []
-        subrecord.extend(struct.pack("<H", max(0, min(0xFFFF, len(holes)))))
+        subrecord.extend(struct.pack("<H", len(holes)))
         subrecord.extend(self._header_skip2)
 
         # Properties: replay raw bytes for byte-identical round-trip
@@ -602,7 +633,12 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
             if self._props_has_trailing_null:
                 subrecord.extend(b"\x00")
         else:
-            props_bytes = self._properties_string().encode("utf-8", errors="replace")
+            props_bytes = encode_pcb_ansi(self._properties_string())
+            # Altium counts the properties' terminator in their length. A
+            # length without it lets a reader take the outline count's zero
+            # low byte (a one-point outline saves count 0) as the terminator.
+            if not self._props_has_trailing_null and not props_bytes.endswith(b"\x00"):
+                props_bytes += b"\x00"
             subrecord.extend(struct.pack("<I", len(props_bytes)))
             subrecord.extend(props_bytes)
             if self._props_has_trailing_null:
@@ -631,11 +667,7 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
 
         record = bytearray()
         record.append(0x0B)
-        # Use original SR1 length bytes if available (some records have non-standard values)
-        if self._sr1_length_bytes is not None:
-            record.extend(self._sr1_length_bytes)
-        else:
-            record.extend(struct.pack("<I", len(subrecord)))
+        record.extend(struct.pack("<I", len(subrecord)))
         record.extend(subrecord)
 
         result = bytes(record)
@@ -671,209 +703,6 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
 
         return self.layer_state(registry=registry).ref
 
-    @staticmethod
-    def _outline_vertices_without_closing_duplicate(
-        vertices: list[PcbExtendedVertex],
-    ) -> list[PcbExtendedVertex]:
-        """
-        Trim duplicated closing vertex emitted by ShapeBasedRegions stream.
-        """
-        if len(vertices) < 2:
-            return vertices
-
-        first = vertices[0]
-        last = vertices[-1]
-        if math.isclose(first.x_mils, last.x_mils, abs_tol=1e-6) and math.isclose(
-            first.y_mils, last.y_mils, abs_tol=1e-6
-        ):
-            return vertices[:-1]
-
-        return vertices
-
-    def _arc_segment_commands(
-        self,
-        ctx: "PcbSvgRenderContext",
-        current: PcbExtendedVertex,
-        nxt: PcbExtendedVertex,
-    ) -> list[str]:
-        """
-        Build SVG arc command(s) for one ShapeBasedRegion arc segment.
-        """
-        sx_svg = ctx.x_to_svg(current.x_mils)
-        sy_svg = ctx.y_to_svg(current.y_mils)
-        ex_svg = ctx.x_to_svg(nxt.x_mils)
-        ey_svg = ctx.y_to_svg(nxt.y_mils)
-
-        radius_mm = current.radius_mils * 0.0254
-        if radius_mm <= 0.0:
-            return [f"L {ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}"]
-
-        start_deg = float(current.start_angle)
-        end_deg = float(current.end_angle)
-        sweep_ccw = (end_deg - start_deg) % 360.0
-        raw_delta = end_deg - start_deg
-        full_circle = (
-            math.isclose(sweep_ccw, 0.0, abs_tol=1e-9)
-            and not math.isclose(raw_delta, 0.0, abs_tol=1e-9)
-            and math.hypot(ex_svg - sx_svg, ey_svg - sy_svg) <= 1e-6
-        )
-
-        if full_circle:
-            mid_deg = start_deg + 180.0
-            mx_mils = current.center_x_mils + current.radius_mils * math.cos(
-                math.radians(mid_deg)
-            )
-            my_mils = current.center_y_mils + current.radius_mils * math.sin(
-                math.radians(mid_deg)
-            )
-            mx_svg = ctx.x_to_svg(mx_mils)
-            my_svg = ctx.y_to_svg(my_mils)
-            sweep_flag = "1" if raw_delta >= 0.0 else "0"
-            radius = ctx.fmt(radius_mm)
-            return [
-                f"A {radius} {radius} 0 1 {sweep_flag} {ctx.fmt(mx_svg)} {ctx.fmt(my_svg)}",
-                f"A {radius} {radius} 0 1 {sweep_flag} {ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}",
-            ]
-
-        large_arc_int = 1 if sweep_ccw > 180.0 else 0
-        cx_svg = ctx.x_to_svg(current.center_x_mils)
-        cy_svg = ctx.y_to_svg(current.center_y_mils)
-        sweep_flag = str(
-            choose_svg_sweep_flag_for_center(
-                sx_svg,
-                sy_svg,
-                ex_svg,
-                ey_svg,
-                radius_mm,
-                large_arc_int,
-                cx_svg,
-                cy_svg,
-                default_sweep_flag=1 if raw_delta >= 0.0 else 0,
-            )
-        )
-
-        radius = ctx.fmt(radius_mm)
-        return [
-            (
-                f"A {radius} {radius} 0 {large_arc_int} {sweep_flag} "
-                f"{ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}"
-            )
-        ]
-
-    def _outline_path(self, ctx: "PcbSvgRenderContext") -> str:
-        """
-        Build SVG path for the region outline (line + arc segments).
-        """
-        vertices = self._outline_vertices_without_closing_duplicate(self.outline)
-        if len(vertices) < 3:
-            return ""
-
-        first = vertices[0]
-        parts = [
-            f"M {ctx.fmt(ctx.x_to_svg(first.x_mils))} {ctx.fmt(ctx.y_to_svg(first.y_mils))}"
-        ]
-
-        count = len(vertices)
-        for idx, current in enumerate(vertices):
-            nxt = vertices[(idx + 1) % count]
-            if current.is_round and current.radius > 0:
-                parts.extend(self._arc_segment_commands(ctx, current, nxt))
-            else:
-                parts.append(
-                    f"L {ctx.fmt(ctx.x_to_svg(nxt.x_mils))} {ctx.fmt(ctx.y_to_svg(nxt.y_mils))}"
-                )
-
-        parts.append("Z")
-        return " ".join(parts)
-
-    @staticmethod
-    def _hole_path(ctx: "PcbSvgRenderContext", hole: list[PcbSimpleVertex]) -> str:
-        """
-        Build SVG subpath for a hole contour.
-        """
-        if len(hole) < 3:
-            return ""
-        first = hole[0]
-        parts = [
-            f"M {ctx.fmt(ctx.x_to_svg(first.x_mils))} {ctx.fmt(ctx.y_to_svg(first.y_mils))}"
-        ]
-        for vertex in hole[1:]:
-            parts.append(
-                f"L {ctx.fmt(ctx.x_to_svg(vertex.x_mils))} {ctx.fmt(ctx.y_to_svg(vertex.y_mils))}"
-            )
-        parts.append("Z")
-        return " ".join(parts)
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | PcbLayerRef | None = None,
-    ) -> list[str]:
-        """
-        Render shape-based region to an SVG filled path.
-        """
-        if ctx is None:
-            return []
-        layer_ref = svg_layer_ref(self)
-        if not svg_matches_requested_layer(self, for_layer, layer_ref):
-            return []
-
-        outline_path = self._outline_path(ctx)
-        if not outline_path:
-            return []
-
-        color = stroke if stroke is not None else svg_fill_color(self, ctx, layer_ref)
-
-        path_parts = [outline_path]
-        for hole in self.holes:
-            hole_path = self._hole_path(ctx, hole)
-            if hole_path:
-                path_parts.append(hole_path)
-
-        attrs = [
-            f'd="{" ".join(path_parts)}"',
-            f'fill="{html.escape(color)}"',
-            'fill-rule="evenodd"',
-            'stroke="none"',
-        ]
-        if include_metadata:
-            attrs.extend(self._svg_metadata_attrs(ctx, layer_ref))
-
-        return [f"<path {' '.join(attrs)}/>"]
-
-    def _svg_metadata_attrs(
-        self,
-        ctx: "PcbSvgRenderContext",
-        layer_ref: PcbLayerRef | None,
-    ) -> list[str]:
-        attrs = ['data-primitive="shapebased-region"']
-        layer_identifier: int | None
-        if layer_ref is not None:
-            attrs.extend(ctx.layer_metadata_attrs_for_ref(layer_ref))
-            layer_identifier = ctx.layer_identifier_for_ref(layer_ref)
-        else:
-            attrs.extend(ctx.layer_metadata_attrs(int(self.layer)))
-            layer_identifier = int(self.layer)
-        attrs.append(f'data-kind="{self.kind.name}"')
-        attrs.extend(
-            ctx.relationship_metadata_attrs(
-                net_index=self.net_index,
-                component_index=self.component_index,
-            )
-        )
-        element_id_attr = ctx.primitive_id_attr(
-            "shapebased-region",
-            self,
-            layer_id=layer_identifier,
-            role="main",
-        )
-        if element_id_attr:
-            attrs.append(element_id_attr)
-        return attrs
-
     def __str__(self) -> str:
         """
         String representation.
@@ -892,3 +721,22 @@ class AltiumPcbShapeBasedRegion(PcbV7LayerTokenMixin, PcbGraphicalObject):
             f"net={self.net_index}, poly={self.polygon_index}, "
             f"outline={len(self.outline)}, holes={len(self.holes)})"
         )
+
+    @staticmethod
+    def _outline_vertices_without_closing_duplicate(
+        vertices: list[PcbExtendedVertex],
+    ) -> list[PcbExtendedVertex]:
+        """
+        Trim duplicated closing vertex emitted by ShapeBasedRegions stream.
+        """
+        if len(vertices) < 2:
+            return vertices
+
+        first = vertices[0]
+        last = vertices[-1]
+        if math.isclose(first.x_mils, last.x_mils, abs_tol=1e-6) and math.isclose(
+            first.y_mils, last.y_mils, abs_tol=1e-6
+        ):
+            return vertices[:-1]
+
+        return vertices

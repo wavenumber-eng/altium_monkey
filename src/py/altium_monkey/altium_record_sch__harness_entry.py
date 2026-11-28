@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 
 from .altium_record_types import SchPrimitive, SchRecordType
 from .altium_sch_binding import SingleFontBindableRecordMixin
@@ -22,10 +20,9 @@ from .altium_serializer import (
 )
 from .altium_sch_record_helpers import (
     BasicEntryDistanceMilsMixin,
-    _effective_basic_entry_distance_frac1,
     detect_case_mode_method_from_uppercase_fields,
     validate_basic_entry_distance_fields,
-    validate_record_enum_value,
+    validate_saved_byte,
 )
 from ._sch_managed_defaults import (
     HARNESS_ENTRY_COLOR,
@@ -62,8 +59,8 @@ class AltiumSchHarnessEntry(
         super().__init__()
         self._apply_authored_graphical_metadata_defaults()
         self._init_single_font_binding()
-        # From SchDataBasicEntry
-        self.name: str = "0"  # Authored SchDataBasicEntry default
+        # From Altium's basic entry
+        self.name: str = "0"  # Authored Altium's basic entry default
         self.text_font_id: int = 1  # TextFontID (NOT "font_id")
         self.text_style: BusTextStyle = BusTextStyle.FULL
         self.harness_type: str = ""  # Associated harness type
@@ -176,7 +173,7 @@ class AltiumSchHarnessEntry(
 
         # Parse Side
         self.side, self._has_side = s.read_int(record, Fields.SIDE, default=0)
-        validate_record_enum_value("Side", self.side, 3)
+        validate_saved_byte("Side", self.side)
 
         # Parse DistanceFromTop
         self.distance_from_top, self._has_distance_from_top = s.read_int(
@@ -237,7 +234,7 @@ class AltiumSchHarnessEntry(
 
     def serialize_to_record(self) -> dict[str, Any]:
         self._ensure_bound_public_font_ready()
-        validate_record_enum_value("Side", self.side, 3)
+        validate_saved_byte("Side", self.side)
         validate_basic_entry_distance_fields(
             self.distance_from_top,
             self.distance_from_top_frac,
@@ -465,193 +462,6 @@ class AltiumSchHarnessEntry(
                 key, value = family_values[family_name]
                 result[key] = value
         return result
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        parent_x: float,
-        parent_y: float,
-        parent_width: float,
-        parent_height: float,
-        parent_orientation: int,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this harness entry.
-        """
-        import math
-
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            make_text_with_overline_operations,
-            split_overline_text,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-        from .altium_text_metrics import measure_text_width
-
-        dot_size = 2.0
-        offset = self._distance_from_top_native_units() * ctx.scale
-
-        font_name, font_size_px, font_bold, font_italic, _ = ctx.get_font_info(
-            self.text_font_id
-        )
-        font_size_for_width = ctx.get_font_size_for_width(self.text_font_id)
-        font_spec = (
-            ctx.font_manager.get_font_info(self.text_font_id)
-            if ctx.font_manager
-            else None
-        )
-        font_payload = make_font_payload(
-            name=str(font_spec.get("name", font_name)) if font_spec else str(font_name),
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=-90.0 if parent_orientation in (2, 3) else 0.0,
-            underline=bool(font_spec.get("underline", False)) if font_spec else False,
-            italic=bool(font_spec.get("italic", font_italic))
-            if font_spec
-            else bool(font_italic),
-            bold=bool(font_spec.get("bold", font_bold))
-            if font_spec
-            else bool(font_bold),
-            strikeout=bool(font_spec.get("strikeout", False)) if font_spec else False,
-        )
-
-        dot_color_raw = int(self.text_color) if self.text_color is not None else 0
-        text_to_render = self.name or ""
-        clean_text, _ = split_overline_text(
-            text_to_render,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-        text_width_px = (
-            measure_text_width(
-                clean_text,
-                font_size_for_width,
-                font_name,
-                bold=font_bold,
-                italic=font_italic,
-            )
-            if clean_text
-            else 0.0
-        )
-        text_transform_rotation = -90 if parent_orientation in (2, 3) else 0
-        baseline_font_size = float(int(font_size_px))
-        text_center_offset = int((baseline_font_size - 1) / 2)
-
-        if parent_orientation == 1:
-            dot_x = int(parent_x - 1)
-            dot_y = int(parent_y + offset - 1)
-            text_x = int(parent_x + 5)
-            text_y = math.ceil(parent_y + offset + text_center_offset)
-            if ctx.native_svg_export and _effective_basic_entry_distance_frac1(self):
-                text_y += 1
-        elif parent_orientation == 0:
-            dot_x = int(parent_x + parent_width - 1)
-            dot_y = int(parent_y + offset - 1)
-            text_x = parent_x + parent_width - text_width_px - 5
-            text_y = math.ceil(parent_y + offset + text_center_offset)
-            if ctx.native_svg_export and _effective_basic_entry_distance_frac1(self):
-                text_y += 1
-        elif parent_orientation == 2:
-            dot_x = int(parent_x + offset - 1)
-            dot_y = int(parent_y + parent_height - 1)
-            text_x = int(parent_x + offset + 4)
-            text_y = int(parent_y + parent_height - 5)
-        else:
-            dot_x = int(parent_x + offset - 1)
-            dot_y = int(parent_y - 1)
-            text_x = int(parent_x + offset + 4)
-            text_y = parent_y + text_width_px + 5
-
-        dot_center_x = dot_x + dot_size / 2.0
-        dot_center_y = dot_y + dot_size / 2.0
-        dot_geometry_x, dot_geometry_y = svg_coord_to_geometry(
-            dot_center_x,
-            dot_center_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-        dot_radius_units = _geometry_item_length(1.0, units_per_px=units_per_px)
-
-        operations = [
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=dot_geometry_x,
-                center_y=dot_geometry_y,
-                half_width=dot_radius_units,
-                half_height=dot_radius_units,
-                corner_x_radius=dot_radius_units,
-                corner_y_radius=dot_radius_units,
-                brush=make_solid_brush(dot_color_raw),
-            ),
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=dot_geometry_x,
-                center_y=dot_geometry_y,
-                half_width=dot_radius_units,
-                half_height=dot_radius_units,
-                corner_x_radius=dot_radius_units,
-                corner_y_radius=dot_radius_units,
-                pen=make_pen(dot_color_raw, width=0),
-            ),
-        ]
-
-        if text_to_render:
-            font_payload["rotation"] = float(text_transform_rotation)
-            operations.extend(
-                make_text_with_overline_operations(
-                    text=text_to_render,
-                    baseline_x_px=text_x,
-                    baseline_y_px=text_y,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    font_payload=font_payload,
-                    font_size_px=font_size_px,
-                    font_name=font_name,
-                    bold=font_bold,
-                    italic=font_italic,
-                    brush_color_raw=dot_color_raw,
-                    rotation_deg=float(text_transform_rotation),
-                    units_per_px=units_per_px,
-                    single_slash_negation=ctx.options.single_slash_negation,
-                )
-            )
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="harnessentry",
-            object_id="eHarnessEntry",
-            bounds=SchGeometryBounds(
-                left=int(round(min(dot_x, text_x) * 100000)),
-                top=int(round(max(dot_y + dot_size, text_y + font_size_px) * 100000)),
-                right=int(
-                    round(max(dot_x + dot_size, text_x + text_width_px) * 100000)
-                ),
-                bottom=int(round(min(dot_y, text_y - font_size_px) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras={
-                "connection_points": [
-                    {
-                        "id": "harness-entry-hotspot",
-                        "kind": "connection",
-                        "role": "ratsnest-anchor",
-                        "point": [dot_geometry_x, dot_geometry_y],
-                        "source_kind": "harness_entry_hotspot",
-                    }
-                ]
-            },
-        )
 
     def __repr__(self) -> str:
         return f"<AltiumSchHarnessEntry '{self.name}'>"

@@ -83,25 +83,41 @@ and [Design Project Release](https://www.altium.com/documentation/altium-designe
 Tracked reports: [#33](https://github.com/wavenumber-eng/altium_monkey/issues/33),
 [#34](https://github.com/wavenumber-eng/altium_monkey/issues/34), and
 [#61](https://github.com/wavenumber-eng/altium_monkey/issues/61).
+See the [Launcher & OutJobs guide](docs/launcher_outjob.md) for the full
+automation boundary, operational caveats, and when to use `board.fab()` instead.
 
 ## Install
 
-Normal GIL-enabled CPython 3.12 through Python 3.14 are supported. Free-threaded
-Python builds are not currently part of the support contract.
+This repository publishes **two separate PyPI wheels** that version and evolve
+together:
 
-Keep OS CA certificates current and use pip >=26.2.2 (or uv >=0.13.4).
-For secure upgrades from affected tools, follow the
-[CA incident notice](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576).
+- **`altium-monkey`** — the core Python library
+- **`altium-cruncher`** — the companion CLI (`acr`, `altium-cruncher`, `ad`)
+
+Normal GIL-enabled CPython 3.12 through Python 3.14 are supported for both
+packages. Free-threaded Python builds are not currently part of the support
+contract.
+
+Install the Python library:
 
 ```powershell
 pip install altium-monkey
-```
-
-or with `uv`:
-
-```powershell
+# or with uv
 uv add altium-monkey
 ```
+
+Install the companion CLI (`acr`):
+
+```powershell
+uv tool install altium-cruncher
+uv tool update-shell
+acr version
+```
+
+See [Installation & Packages](docs/install.md) for the full Python/OS matrix
+and CLI setup details, and [CLI Quick Start](docs/cli/index.md) for `acr`
+workflows (`acr fab`, `acr pcb-svg`, `acr toon`, `acr bom`, `acr pnp`, and
+more).
 
 Install the optional example dependencies before running the full example set:
 
@@ -113,7 +129,7 @@ With `uv`, use `uv run --extra examples ...` so examples that synthesize STEP
 geometry receive CadQuery without changing the core runtime environment.
 
 The package includes dependencies for SVG text shaping and STEP-model bounds.
-STEP bounds use the required `wn-geometer==2026.9.19` dependency. That release
+STEP bounds use the required `wn-geometer==2026.11.22` dependency, which
 publishes wheels for Windows amd64, macOS arm64, and Linux x86_64/aarch64 using
 `manylinux_2_35`; other platforms are not currently part of the install support
 boundary. See [RELEASE_NOTES.md](RELEASE_NOTES.md) for platform and
@@ -187,24 +203,46 @@ pcbdoc.save("output.PcbDoc")
 
 ## Documentation
 
-The public docs are Markdown-first for this release:
+Documentation is authored in Markdown under `docs/` and can also be built into
+a self-contained Monkey-themed static HTML site (`uv run python tools/build_docs.py`):
 
-1. [SchDoc](docs/schdoc.md)
-2. [SchLib](docs/schlib.md)
-3. [PcbDoc](docs/pcbdoc.md)
-4. [PcbLib](docs/pcblib.md)
-5. [PrjPcb](docs/prjpcb.md)
-6. [AltiumDesign](docs/altium_design.md)
-7. [Draftsman](docs/draftsman.md)
-8. [IntLib](docs/intlib.md)
-9. [API patterns](docs/api_patterns/index.md)
-10. [Schema contracts](docs/schemas/index.md)
-11. [Format contracts](docs/format_contracts/index.md)
-12. [Docs style foundation](docs/style.md)
-13. [Examples](docs/examples/index.md)
-
-The examples are the best starting point for public API usage. They are kept in
-[`examples/`](examples/) and are indexed from `examples/manifest.toml`.
+1. **Getting Started & Core Patterns** —
+   [Overview](docs/index.md), [Installation & Packages](docs/install.md),
+   [Core API Patterns](docs/api_patterns/index.md),
+   [Asset & Library Extraction](docs/api_patterns/assets.md), and
+   [Text & Font Rendering](docs/fonts.md).
+2. **Domain Guides** — organized by domain:
+   - **PCB Domain**: [PcbDoc](docs/pcbdoc.md),
+     [PCB Layers & Stackups](docs/pcb_layer_stacks.md),
+     [PcbLib](docs/pcblib.md),
+     [Fab & FabView](docs/fab.md) (Gerber X2/X1, NC drill, IPC-2581B, PCB SVG,
+     PnP, BOM; ODB++ planned on `FabView`), and
+     [Virtual Fab Layers](docs/virtual_layers.md).
+   - **Schematic Domain**: [SchDoc](docs/schdoc.md),
+     [SchLib](docs/schlib.md), and
+     [Schematic Rendering & Paint IR](docs/sch_paint_ir.md).
+   - **Projects, Design & Multi-Board**: [PrjPcb](docs/prjpcb.md),
+     [AltiumDesign & Compiled Design](docs/altium_design.md),
+     [Multi-Board Systems](docs/multiboard.md), and [IntLib](docs/intlib.md).
+   - **Draftsman & Desktop**: [Draftsman](docs/draftsman.md) and
+     [Launcher & OutJobs](docs/launcher_outjob.md).
+3. **CLI (`altium-cruncher` / `acr`)** —
+   [CLI Quick Start & Config](docs/cli/index.md),
+   [Fabrication & Outputs](docs/cli/fab.md),
+   [Rendering & Design Review](docs/cli/rendering.md),
+   [Monkey Change Orders (MCO)](docs/cli/mco.md), and
+   [Full Command Reference](docs/cli/commands.md).
+4. **Examples Showcase & Python API Reference** — runnable Python workflows in
+   [`examples/`](examples/) ([Examples](docs/examples/index.md)) plus the
+   auto-generated Python API Reference inside the HTML site build.
+5. **Output & Wire Contracts** —
+   [Format Contracts](docs/format_contracts/index.md) (Gerber, SVG, Schematic
+   JSON Interop) and the unified
+   [JSON Schemas & TypeSpec](docs/schemas/index.md) guide.
+6. **Altium Output Differences (AOD) & Releases** — standalone
+   [AOD Register](docs/altium_output_differences.md), per-version
+   [Release Notes](docs/releases/index.md), and
+   [Style Foundation](docs/style.md).
 
 ## Schematic SVG Fonts
 
@@ -216,26 +254,32 @@ locations, including Supplemental fonts. Callers can also set
 When a common Altium/Windows family is unavailable, schematic rendering can use
 bundled open-source fallback fonts. Arial and Microsoft Sans Serif-style
 families substitute Arimo, Times New Roman-style families substitute Tinos, and
-Courier New or monospace families substitute Cousine. SVG output embeds bundled
-fallback faces only when callers explicitly request a self-contained artifact:
+Courier New or monospace families substitute Cousine. Schematic SVG now uses
+Paint IR A0 and `SchPaintSvgOptions`:
 
 ```python
-from altium_monkey import SchSvgRenderOptions
+from altium_monkey import SchPaintSvgOptions
 
-svg = schdoc.to_svg(
-    options=SchSvgRenderOptions(embed_bundled_fallback_fonts=True)
-)
+svg = schdoc.to_svg(options=SchPaintSvgOptions())
+outlined_svg = schdoc.to_svg(options=SchPaintSvgOptions(text_mode="paths"))
 ```
 
-The default is `False`, which keeps SVG output compact. Font substitution and
-text measurement are unchanged in either mode. The option never embeds an
-installed, configured, or otherwise caller-provided font, and it does not write
-font sidecar files. A compact SVG viewed on a machine without the selected
-fallback family may not reproduce the renderer's text metrics exactly.
+The default keeps text as SVG text. Use `text_mode="paths"` to outline text when
+viewers may lack the selected font. The current Paint IR SVG adapter does not
+embed fallback font files; `embed_bundled_fallback_fonts=True` is unsupported.
+A compact SVG viewed on a machine without the selected fallback family may not
+reproduce the renderer's text metrics exactly.
 
-gotIR carries font-resolution diagnostics for substitutions and fallbacks so
-downstream tools can surface a warning instead of silently using a hard
-default.
+See [Schematic Rendering & Paint IR](docs/sch_paint_ir.md#migrating-from-legacy-gotir)
+for the current API and removed GOTIR surface.
+
+## PCB Fonts
+
+PCB TrueType text in the Gerber, IPC-2581 and SVG outputs is drawn in the font
+Altium draws, by Altium's own rule. On Linux and macOS the standard Windows
+fonts are drawn with the same open stand-ins (Arimo, Tinos, Cousine) the
+schematic uses. A font report lists each font a board uses and what to do
+about it. See [Fonts](docs/fonts.md).
 
 ## Contributing
 
@@ -270,9 +314,10 @@ public vs careful APIs, and internal Altium unit guidance.
 
 ## Testing And Interoperability
 
-`altium-monkey` is developed against a large private corpus and
-real-world Altium files spanning multiple Altium eras from "Summer '08" until present day. Interoperability checks include round-trip parsing, binary serialization, SVG rendering, and native
-Altium oracle comparisons where practical. The test corpus is not included in the public package.
+`altium-monkey` is validated against real-world Altium files spanning multiple
+Altium eras from "Summer '08" to present day, covering round-trip parsing,
+binary serialization, SVG rendering, and comparisons against Altium Designer
+captures.
 
 No tool can prove perfect compatibility with every historical Altium file. If
 you find a parsing, serialization, SVG, or interoperability issue, please file
@@ -295,12 +340,14 @@ Known release boundaries include:
    consumers should use the required Design b0 `compiled_schematic_graph` and
    select pages by canonical page occurrence id instead of assuming one source
    SVG ID maps to one physical component.
-6. Project design JSON emits `altium_monkey.design.b0`. Strict validators
-   pinned to Design a2 should refresh to `design_b0.schema.json`; Design b0
-   requires `altium_monkey.compiled_schematic_graph.a0` and intentionally does
-   not emit the duplicated Design a2 `physical_pages` projection. Compile
-   metadata and diagnostics remain opt-in through
-   `to_json(include_compile_metadata=True)`.
+6. Project design JSON emits `altium_monkey.design.b0` (with required
+   `altium_monkey.compiled_schematic_graph.a0` and opt-in compile metadata via
+   `to_json(include_compile_metadata=True)`). For strict recursive electrical
+   membership, Net Tie bridges, authored field-impact tracing, and Paint IR
+   occurrence bindings, use the checked C0 compilation surface
+   (`AltiumCompilation` / `AltiumCompiledView`, emitting
+   `altium_monkey.compilation.c0`, `compiled_view.c0`, `structural_graph.c0`,
+   `compiled_schematic_graph.b0`, and `paint_bindings.c0`).
 7. Windows remains the primary validation platform. macOS font discovery and
    bundled schematic font substitution have focused coverage; Linux coverage
    remains limited and may rely more heavily on bundled substitutions.

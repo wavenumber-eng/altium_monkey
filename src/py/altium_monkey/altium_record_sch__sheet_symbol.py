@@ -2,12 +2,11 @@
 
 import re
 from enum import IntEnum
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
     from .altium_record_sch__sheet_entry import AltiumSchSheetEntry
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
 
 from .altium_sch_record_helpers import (
     bound_schematic_owner,
@@ -19,9 +18,13 @@ from ._sch_managed_defaults import (
     SHEET_SYMBOL_BORDER_COLOR,
     SHEET_SYMBOL_FILL_COLOR,
 )
-from .altium_sch_svg_renderer import SchSvgRenderContext
 
-from .altium_record_types import LineWidth, SchGraphicalObject, SchRecordType
+from .altium_record_types import (
+    LineWidth,
+    SchGraphicalObject,
+    SchRecordType,
+    saved_line_width,
+)
 from .altium_serializer import (
     AltiumSerializer,
     Fields,
@@ -44,7 +47,8 @@ def _is_repeat_name(value: str) -> bool:
     end = _repeat_name_int32(parts[2])
     if begin is None or end is None or begin < 0:
         return False
-    # IsRepeatName tests the unchecked Int32 subtraction, not sorted endpoints.
+    # Altium's repeat-name test checks the unchecked Int32 subtraction, not sorted
+    # endpoints.
     difference = (end - begin + (1 << 31)) % (1 << 32) - (1 << 31)
     return difference >= 0
 
@@ -92,68 +96,6 @@ def _sheet_symbol_type_for_write(value: str) -> str:
     return normalized
 
 
-def _sheet_symbol_geometry_points(
-    points: list[tuple[float, float]],
-    *,
-    sheet_height_px: float,
-    units_per_px: int,
-) -> list[list[float]]:
-    from .altium_sch_geometry_oracle import svg_coord_to_geometry
-
-    return [
-        list(
-            svg_coord_to_geometry(
-                point_x,
-                point_y,
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-        )
-        for point_x, point_y in points
-    ]
-
-
-def _sheet_symbol_open_stack_operations(
-    *,
-    x: float,
-    y: float,
-    width: float,
-    height: float,
-    scale: float,
-    sheet_height_px: float,
-    units_per_px: int,
-    pen: dict[str, object],
-) -> list["SchGeometryOp"]:
-    from .altium_sch_geometry_oracle import SchGeometryOp
-
-    operations: list[SchGeometryOp] = []
-    for index in (1, 2):
-        previous = (index - 1) * 2 * scale
-        current = index * 2 * scale
-        first = (x + width + previous, y + current)
-        second = (x + width + current, y + current)
-        third = (x + width + current, y + height + current)
-        fourth = (x + current, y + height + current)
-        fifth = (x + current, y + height + previous)
-        for start, end in (
-            (first, second),
-            (second, third),
-            (third, fourth),
-            (fourth, fifth),
-        ):
-            operations.append(
-                SchGeometryOp.lines(
-                    _sheet_symbol_geometry_points(
-                        [start, end],
-                        sheet_height_px=sheet_height_px,
-                        units_per_px=units_per_px,
-                    ),
-                    pen=pen,
-                )
-            )
-    return operations
-
-
 class AltiumSchSheetSymbol(SchGraphicalObject):
     """
     Sheet symbol record.
@@ -161,13 +103,14 @@ class AltiumSchSheetSymbol(SchGraphicalObject):
     Hierarchical sheet symbol (box representing sub-schematic).
     Container for sheet entries, sheet name, and filename.
 
-    Inheritance matches native: SchDataSheetSymbol -> SchDataRectangularEntryContainer
-    -> SchDataRectangularGroup -> SchDataParametrizedGroup -> SchDataGraphicalObject
+    Inheritance matches native: Altium's sheet symbol -> Altium's rectangular entry
+    container -> Altium's rectangular group -> Altium's parametrized group -> Altium's
+    graphical object
     """
 
     def __init__(self) -> None:
         super().__init__()
-        # Dimensions from SchDataRectangularGroup base class
+        # Dimensions from Altium's rectangular group base class
         self.x_size: int = 80
         self.x_size_frac: int = 0
         self.y_size: int = 50
@@ -235,12 +178,18 @@ class AltiumSchSheetSymbol(SchGraphicalObject):
         """
         return self.symbol_type == "Device Sheet"
 
+    @property
+    def _draws_as_device_sheet(self) -> bool:
+        # The editor draws managed (Design Item) sheets as device sheets too:
+        # rounded corners and the reuse icon.
+        return self.symbol_type in {"Device Sheet", "Design Item"}
+
     def is_multichannel(self) -> bool:
         """
         Check if this sheet symbol represents a multichannel (repeated) sheet.
 
         Detection based on REPEAT(designator,start,end) pattern in sheet name.
-        This matches Altium's SheetSymbolUtils.IsRepeatName() logic.
+        This matches Altium's repeated-name rule.
 
         Returns:
             True if sheet name matches REPEAT(...) pattern
@@ -474,7 +423,7 @@ class AltiumSchSheetSymbol(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
 
         self.color, _ = s.read_color(record, Fields.COLOR, default=0)
         self.area_color, _ = s.read_color(record, Fields.AREA_COLOR, default=0)
@@ -755,218 +704,6 @@ class AltiumSchSheetSymbol(SchGraphicalObject):
         return result
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this sheet symbol.
-        """
-        import math
-        from .altium_record_sch__sheet_entry import AltiumSchSheetEntry
-
-        from ._sch_source_projection import (
-            _hierarchy_bound_children,
-            _hierarchy_bound_field_slots,
-        )
-
-        children = _hierarchy_bound_children(
-            self,
-            ctx._source_admission.children(self, self.children),
-            parent_by_source_id=ctx._source_admission.parent_by_source_id,
-        )
-        entries = [
-            child for child in children if isinstance(child, AltiumSchSheetEntry)
-        ]
-        fields = _hierarchy_bound_field_slots(
-            self,
-            children,
-            parent_by_source_id=ctx._source_admission.parent_by_source_id,
-        )
-        repeated = _is_repeat_name(getattr(fields.get("sheet_name"), "text", ""))
-
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_rounded_rectangle_operation,
-            make_pen,
-            make_solid_brush,
-            unwrap_record_operations,
-            wrap_record_operations,
-        )
-
-        x, y = ctx.transform_coord_precise(self.location)
-        width = (self.x_size + self.x_size_frac / 100000) * ctx.scale
-        height = (self.y_size + self.y_size_frac / 100000) * ctx.scale
-        fill_color_raw = (
-            int(self.area_color) if self.area_color is not None else 0xFFFFFF
-        )
-        border_color_raw = int(self.color) if self.color is not None else 0x000000
-
-        line_width_mils = {
-            LineWidth.SMALLEST: 0.0,
-            LineWidth.SMALL: 1.0,
-            LineWidth.MEDIUM: 3.0,
-            LineWidth.LARGE: 5.0,
-        }
-        stroke_width = _geometry_item_length(
-            line_width_mils.get(self.line_width, 1.0),
-            units_per_px=units_per_px,
-        )
-        corner_radius_px = 5 * ctx.scale if self.is_device_sheet else 0
-        offsets = [4 * ctx.scale, 2 * ctx.scale, 0] if repeated else [0]
-
-        operations: list[SchGeometryOp] = []
-        min_svg_x = math.inf
-        max_svg_x = -math.inf
-        min_svg_y = math.inf
-        max_svg_y = -math.inf
-
-        rectangle_offsets = [0] if repeated and not self.is_solid else offsets
-        for offset in rectangle_offsets:
-            rect_x = x + offset
-            rect_y = y + offset
-            rect_right = rect_x + width
-            rect_bottom = rect_y + height
-            if self.is_solid:
-                operations.append(
-                    make_rounded_rectangle_operation(
-                        x1_px=rect_x,
-                        y1_px=rect_y,
-                        x2_px=rect_right,
-                        y2_px=rect_bottom,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                        corner_x_radius_px=corner_radius_px,
-                        corner_y_radius_px=corner_radius_px,
-                        brush=make_solid_brush(fill_color_raw),
-                    )
-                )
-            operations.append(
-                make_rounded_rectangle_operation(
-                    x1_px=rect_x,
-                    y1_px=rect_y,
-                    x2_px=rect_right,
-                    y2_px=rect_bottom,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                    corner_x_radius_px=corner_radius_px,
-                    corner_y_radius_px=corner_radius_px,
-                    pen=make_pen(border_color_raw, width=stroke_width),
-                )
-            )
-            min_svg_x = min(min_svg_x, rect_x)
-            max_svg_x = max(max_svg_x, rect_right)
-            min_svg_y = min(min_svg_y, rect_y)
-            max_svg_y = max(max_svg_y, rect_bottom)
-
-        if repeated and not self.is_solid:
-            operations.extend(
-                _sheet_symbol_open_stack_operations(
-                    x=x,
-                    y=y,
-                    width=width,
-                    height=height,
-                    scale=ctx.scale,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                    pen=make_pen(border_color_raw, width=stroke_width),
-                )
-            )
-            min_svg_x = min(min_svg_x, x)
-            max_svg_x = max(max_svg_x, x + width + 4 * ctx.scale)
-            min_svg_y = min(min_svg_y, y)
-            max_svg_y = max(max_svg_y, y + height + 4 * ctx.scale)
-
-        child_bounds: list[SchGeometryBounds] = []
-        for entry in entries:
-            entry_record = entry.to_geometry(
-                ctx,
-                document_id=document_id,
-                parent_x=x,
-                parent_y=y,
-                parent_width=width,
-                parent_height=height,
-                units_per_px=units_per_px,
-            )
-            if entry_record is None:
-                continue
-            operations.append(
-                SchGeometryOp.begin_group(
-                    entry.unique_id,
-                    render_group_id=ctx.render_group_id(entry) or None,
-                    render_group_identity=ctx.render_group_identity(entry),
-                    render_source_id=id(entry),
-                )
-            )
-            operations.extend(unwrap_record_operations(entry_record))
-            operations.append(SchGeometryOp.end_group())
-            if entry_record.bounds is not None:
-                child_bounds.append(entry_record.bounds)
-
-        for child in [
-            child for child in children if not isinstance(child, AltiumSchSheetEntry)
-        ]:
-            to_geometry = getattr(child, "to_geometry", None)
-            if not callable(to_geometry):
-                continue
-            child_record = cast(
-                SchGeometryRecord,
-                to_geometry(
-                    ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                ),
-            )
-            if child_record is None:
-                continue
-            operations.append(
-                SchGeometryOp.begin_group(
-                    str(getattr(child, "unique_id", "") or ""),
-                    render_group_id=ctx.render_group_id(child) or None,
-                    render_group_identity=ctx.render_group_identity(child),
-                    render_source_id=id(child),
-                )
-            )
-            operations.extend(unwrap_record_operations(child_record))
-            operations.append(SchGeometryOp.end_group())
-            if child_record.bounds is not None:
-                child_bounds.append(child_record.bounds)
-
-        sheet_height = float(ctx.sheet_height or 0.0)
-        bounds_left = int(math.floor(min_svg_x * 100000))
-        bounds_top = int(math.floor((sheet_height - min_svg_y) * 100000))
-        bounds_right = int(math.ceil(max_svg_x * 100000))
-        bounds_bottom = int(math.ceil((sheet_height - max_svg_y) * 100000))
-        for child_bounds_item in child_bounds:
-            bounds_left = min(bounds_left, child_bounds_item.left)
-            bounds_top = max(bounds_top, child_bounds_item.top)
-            bounds_right = max(bounds_right, child_bounds_item.right)
-            bounds_bottom = min(bounds_bottom, child_bounds_item.bottom)
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="sheetsymbol",
-            object_id="eSheetSymbol",
-            bounds=SchGeometryBounds(
-                left=bounds_left,
-                top=bounds_top,
-                right=bounds_right,
-                bottom=bounds_bottom,
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         symbol_type = "DeviceSheet" if self.is_device_sheet else "Normal"

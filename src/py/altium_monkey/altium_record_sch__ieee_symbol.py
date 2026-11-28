@@ -6,11 +6,10 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 from .altium_sch_enums import IeeeSymbol, Rotation90, SymbolLineWidth
+from .altium_common_enums import _byte_enum_or_raw_int, _named_byte_enum_value
 from ._sch_managed_defaults import DIRECTIVE_COLOR, GRAPHICAL_FILL_COLOR
-from .altium_record_types import SchGraphicalObject, SchRecordType
+from .altium_record_types import SchGraphicalObject, SchRecordType, saved_byte_enum
 from .altium_serializer import AltiumSerializer, Fields
 from .altium_sch_record_helpers import detect_case_mode_method_from_uppercase_fields
 
@@ -304,12 +303,7 @@ _IEEE_SYMBOL_SHAPES: dict[
 }
 
 
-def _normalize_angle(angle: float) -> float:
-    while angle > 360.0:
-        angle -= 360.0
-    while angle < 0.0:
-        angle += 360.0
-    return angle
+from .altium_symbol_transform import _normalize_arc_angle as _normalize_angle
 
 
 def _rotate_point(point: Point, orientation: Rotation90) -> Point:
@@ -365,7 +359,7 @@ def _transform_arc(
 
 
 def _ieee_symbol_shape(
-    symbol: IeeeSymbol,
+    symbol: IeeeSymbol | int,
 ) -> tuple[list[Polyline], list[Polyline], list[ArcDef]]:
     return _IEEE_SYMBOL_SHAPES.get(symbol, ([], [], []))
 
@@ -382,7 +376,7 @@ class AltiumSchIeeeSymbol(SchGraphicalObject):
     def __init__(self) -> None:
         super().__init__()
         self.unique_id = None
-        self.symbol: IeeeSymbol = IeeeSymbol.AND  # Default to AND gate
+        self.symbol: IeeeSymbol | int = IeeeSymbol.AND  # Default to AND gate
         self.orientation: Rotation90 = Rotation90.DEG_0
         self.is_mirrored: bool = False
         self.line_width: SymbolLineWidth = SymbolLineWidth.ZERO
@@ -413,16 +407,16 @@ class AltiumSchIeeeSymbol(SchGraphicalObject):
         s = AltiumSerializer()
 
         # Symbol type
-        symbol_val, self._has_symbol = s.read_int(
-            record, Fields.SYMBOL, default=IeeeSymbol.NONE.value
-        )
-        self.symbol = IeeeSymbol(symbol_val)
+        symbol_val, self._has_symbol = s.read_byte(record, Fields.SYMBOL)
+        self.symbol = _byte_enum_or_raw_int(IeeeSymbol, symbol_val, "Symbol")
 
         # Orientation (0-3)
         orient_val, self._has_orientation = s.read_int(
             record, Fields.ORIENTATION, default=0
         )
-        self.orientation = Rotation90(orient_val)
+        self.orientation = saved_byte_enum(
+            Rotation90, orient_val, "Orientation", Rotation90.DEG_0
+        )
 
         # Mirrored flag
         self.is_mirrored, self._has_mirror = s.read_bool(
@@ -433,7 +427,9 @@ class AltiumSchIeeeSymbol(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = SymbolLineWidth(line_width_val)
+        self.line_width = saved_byte_enum(
+            SymbolLineWidth, line_width_val, "LineWidth", SymbolLineWidth.SMALL
+        )
 
         # Scale factor
         (
@@ -451,18 +447,33 @@ class AltiumSchIeeeSymbol(SchGraphicalObject):
         mode = self._detect_case_mode()
         s = AltiumSerializer(mode)
 
+        source_symbol, _ = s.read_int(
+            self._raw_record or {}, Fields.SYMBOL, default=IeeeSymbol.NONE.value
+        )
+        source_backed = self._raw_record is not None and self.symbol == source_symbol
+        symbol_value = (
+            int(self.symbol)
+            if source_backed
+            else _named_byte_enum_value(IeeeSymbol, self.symbol, "Symbol")
+        )
+
         self._serialize_managed_family_int(
-            record, s, Fields.SYMBOL.canonical, self.symbol.value
+            record, s, Fields.SYMBOL.canonical, symbol_value
         )
         self._serialize_managed_family_int(
-            record, s, Fields.ORIENTATION.canonical, self.orientation.value
+            record,
+            s,
+            Fields.ORIENTATION.canonical,
+            self._saved_enum_code(
+                Fields.ORIENTATION, self.orientation, Rotation90.DEG_0
+            ),
         )
 
         s.remove_field(record, Fields.IS_MIRRORED)
         self._serialize_managed_family_bool(record, s, "Mirror", self.is_mirrored)
 
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
         self._serialize_managed_family_coord(
             record,
@@ -494,210 +505,6 @@ class AltiumSchIeeeSymbol(SchGraphicalObject):
         return record
 
     _detect_case_mode = detect_case_mode_method_from_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build a geometry record for a standalone IEEE symbol.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_f32,
-            _geometry_item_arc_angles,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-        from ._altium_record_sch__harness_layout import (
-            _float_to_i32,
-            _unchecked_i32,
-        )
-
-        polylines, polygons, arcs = _ieee_symbol_shape(self.symbol)
-        if not polylines and not polygons and not arcs:
-            return None
-
-        scale_internal = _unchecked_i32(
-            self.scale_factor * 100_000 + self.scale_factor_frac
-        )
-        if not self._has_scale_factor and scale_internal == 0:
-            scale = 1.0
-        else:
-            scale = _geometry_item_f32(scale_internal)
-            scale = _geometry_item_f32(scale / _geometry_item_f32(100_000.0))
-            scale = _geometry_item_f32(scale / _geometry_item_f32(10.0))
-        location = (
-            _unchecked_i32(self.location.x * 100_000 + self.location.x_frac)
-            / 100_000.0,
-            _unchecked_i32(self.location.y * 100_000 + self.location.y_frac)
-            / 100_000.0,
-        )
-        stroke_width_mils = _IEEE_SYMBOL_LINE_WIDTH_MILS.get(self.line_width, 0.0)
-        pen_source_width_mils = stroke_width_mils
-        if scale > 0.0:
-            compensated_width = _geometry_item_f32(
-                _geometry_item_f32(stroke_width_mils * 100_000.0) / scale
-            )
-            pen_source_width_mils = (
-                _float_to_i32(compensated_width, rounded=False) / 100_000.0
-            )
-        pen_width = (
-            0
-            if self.line_width == SymbolLineWidth.ZERO
-            else _geometry_item_length(
-                abs(pen_source_width_mils * scale * ctx.get_stroke_scale()),
-                units_per_px=units_per_px,
-            )
-        )
-        pen_color_raw = int(self.color) if self.color is not None else 0
-        fill_color_raw = int(getattr(ctx, "sheet_area_color", 0xFFFFFF) or 0xFFFFFF)
-        pen = make_pen(
-            pen_color_raw,
-            width=pen_width,
-            line_join="pljRound",
-        )
-
-        min_x = float("inf")
-        min_y = float("inf")
-        max_x = float("-inf")
-        max_y = float("-inf")
-
-        def _record_bounds_point(point: Point) -> None:
-            nonlocal min_x, min_y, max_x, max_y
-            min_x = min(min_x, point[0])
-            min_y = min(min_y, point[1])
-            max_x = max(max_x, point[0])
-            max_y = max(max_y, point[1])
-
-        operations: list[SchGeometryOp] = []
-
-        for polygon in polygons:
-            transformed_polygon = [
-                _transform_point(
-                    location, point, self.orientation, self.is_mirrored, scale
-                )
-                for point in polygon
-            ]
-            for point in transformed_polygon:
-                _record_bounds_point(point)
-            geometry_polygon = [
-                svg_coord_to_geometry(
-                    *ctx.transform_point(point[0], point[1]),
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                )
-                for point in transformed_polygon
-            ]
-            operations.append(
-                SchGeometryOp.polygons(
-                    [geometry_polygon],
-                    brush=make_solid_brush(fill_color_raw),
-                )
-            )
-            operations.append(
-                SchGeometryOp.polygons(
-                    [geometry_polygon],
-                    pen=pen,
-                )
-            )
-
-        for polyline in polylines:
-            transformed_polyline = [
-                _transform_point(
-                    location, point, self.orientation, self.is_mirrored, scale
-                )
-                for point in polyline
-            ]
-            for point in transformed_polyline:
-                _record_bounds_point(point)
-            geometry_points = [
-                svg_coord_to_geometry(
-                    *ctx.transform_point(point[0], point[1]),
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                )
-                for point in transformed_polyline
-            ]
-            operations.append(
-                SchGeometryOp.lines(
-                    geometry_points,
-                    pen=pen,
-                )
-            )
-
-        for arc in arcs:
-            center_x, center_y, radius_mils, start_angle, end_angle = _transform_arc(
-                location,
-                arc,
-                self.orientation,
-                self.is_mirrored,
-                scale,
-            )
-            _record_bounds_point((center_x - radius_mils, center_y - radius_mils))
-            _record_bounds_point((center_x + radius_mils, center_y + radius_mils))
-            center_px = ctx.transform_point(center_x, center_y)
-            center_geometry = svg_coord_to_geometry(
-                *center_px,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            geometry_start_angle, geometry_end_angle = _geometry_item_arc_angles(
-                start_angle,
-                end_angle,
-                rotation=ctx.rotation,
-                mirror_x=ctx.mirror,
-            )
-            operations.append(
-                SchGeometryOp.arc(
-                    center_x=center_geometry[0],
-                    center_y=center_geometry[1],
-                    width=_geometry_item_length(
-                        abs(radius_mils * 2.0 * ctx.scale),
-                        units_per_px=units_per_px,
-                    ),
-                    height=_geometry_item_length(
-                        abs(radius_mils * 2.0 * ctx.scale),
-                        units_per_px=units_per_px,
-                    ),
-                    start_angle=geometry_start_angle,
-                    end_angle=geometry_end_angle,
-                    pen=pen,
-                )
-            )
-
-        unique_id = str(self.unique_id or "")
-        if not unique_id:
-            record_index = int(getattr(self, "_record_index", 0) or 0)
-            unique_id = f"IEEE{record_index:05d}"
-
-        bounds = SchGeometryBounds(
-            left=int(round(min_x * 100000.0)),
-            top=int(round(max_y * 100000.0)),
-            right=int(round(max_x * 100000.0)),
-            bottom=int(round(min_y * 100000.0)),
-        )
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="ieee_symbol",
-            object_id="eIEEESymbol",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         from .altium_sch_enums import IEEE_SYMBOL_NAMES

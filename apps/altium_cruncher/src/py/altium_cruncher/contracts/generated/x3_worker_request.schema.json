@@ -1,0 +1,207 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.x3.worker_request.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/HelloRequest"
+    },
+    {
+      "$ref": "#/$defs/OpenRequest"
+    },
+    {
+      "$ref": "#/$defs/ReloadRequest"
+    },
+    {
+      "$ref": "#/$defs/CloseRequest"
+    },
+    {
+      "$ref": "#/$defs/ShutdownRequest"
+    },
+    {
+      "$ref": "#/$defs/ProjectRequest"
+    }
+  ],
+  "description": "Internal worker requests. Hello must precede domain work; requests are serialized.",
+  "$defs": {
+    "HelloRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "hello"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "OpenRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "open"
+        },
+        "document_id": {
+          "type": "string",
+          "description": "Host-assigned document identity; the worker retains independently opened documents."
+        },
+        "path": {
+          "type": "string",
+          "description": "Trusted host-authorized schematic path, never a browser request field."
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id",
+        "path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReloadRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "reload"
+        },
+        "document_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "CloseRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "close"
+        },
+        "document_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ShutdownRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "shutdown"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectRequest": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.worker.a0",
+          "description": "Version of the internal framed X3/Python worker protocol."
+        },
+        "request_id": {
+          "type": "string",
+          "description": "Caller-owned correlation identity, echoed by the response."
+        },
+        "kind": {
+          "type": "string",
+          "const": "project"
+        },
+        "path": {
+          "type": "string",
+          "description": "Host-authorized project path. Reading project metadata does not load referenced documents."
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/worker.tsp. Do not edit."
+}

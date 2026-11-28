@@ -1,53 +1,48 @@
 ﻿# schdoc_svg
 
-Render every reachable schematic sheet in a `.PrjPcb` to SVG.
-
-This sample uses the Hydroscope project asset. It demonstrates loading project
-metadata, collecting schematic documents in project order, and passing
-project-level parameters into `AltiumSchDoc.to_svg(...)` so title-block
-parameter expressions can resolve during rendering.
-
-This is a core schematic SVG rendering example only. It does not apply variant
-DNP/alternate-part handling or hierarchical channel expansion. Those workflows
-require additional project-level information from `AltiumDesign` or a downstream
-application layer.
+Render every schematic sheet in `Hydroscope.PrjPcb` to SVG — either as
+standalone logical sheets with project parameters, or as compiled
+variant-aware physical pages via `AltiumDesign`.
 
 ## What It Shows
 
-1. loading an existing `.PrjPcb` with `AltiumPrjPcb`
-2. using `project.get_reachable_schdoc_paths()` instead of hardcoding sheet names
-3. reading `project.parameters`
-4. calling `AltiumSchDoc.to_svg(project_parameters=...)`
-5. writing one SVG per schematic page
+1. Loading `Hydroscope.PrjPcb` with `AltiumPrjPcb`, discovering reachable
+   `.SchDoc` files with `project.get_reachable_schdoc_paths()`, and passing
+   `project.parameters` into `AltiumSchDoc.to_svg(project_parameters=...)`
+2. Optional `--variant <NAME>` mode (`--variant A` or `--variant B`): compiling
+   the project through `AltiumDesign.from_prjpcb(...)`, selecting the assembly
+   variant with `design.project.set_current_variant(...)`, and rendering each
+   compiled physical page with `design.to_physical_svg(page_occurrence_ref)` so
+   Not Fitted components (such as `J6` in Variant `A`) and `=VariantName` title
+   block fields render automatically
+
+For editor views (grid, hotspots, custom junction colors), outlined vector text
+(`text_mode="paths"`), and direct 150 DPI Skia PNG output, see
+[`sch_paint_ir_views_and_png`](../sch_paint_ir_views_and_png/README.md).
 
 ## Run
 
-From the package root:
+Standalone logical sheets with project parameters:
 
 ```powershell
 uv run python examples\schdoc_svg\schdoc_svg.py
 ```
 
-## Input
+Compiled physical pages with assembly Variant `A` (`J6` Not Fitted):
 
-This sample reads:
+```powershell
+uv run python examples\schdoc_svg\schdoc_svg.py --variant A
+```
+
+## Input
 
 ```text
 examples/assets/projects/hydroscope/Hydroscope.PrjPcb
 ```
 
-The schematic documents are discovered from the project file.
-
 ## Output
 
-The script writes SVGs under:
-
-```text
-examples/schdoc_svg/output/
-```
-
-For the Hydroscope asset, the output contains one SVG per reachable schematic
-page:
+In standalone mode, the script writes one SVG per reachable schematic sheet:
 
 ```text
 examples/schdoc_svg/output/CPU.svg
@@ -57,5 +52,7 @@ examples/schdoc_svg/output/US_IF.svg
 examples/schdoc_svg/output/svg_manifest.json
 ```
 
-The manifest records the source project, source schematic pages, project
-parameters passed to the renderer, and the generated SVG paths.
+In `--variant A` mode, it writes one SVG per compiled physical page (for
+example `TOP_LEVEL.svg`, `TOP_LEVEL__U_POWER_SUPPLY.svg`,
+`TOP_LEVEL__U_CPU.svg`, `TOP_LEVEL__U_US_IF.svg`) plus `svg_manifest.json`
+listing the selected variant and DNP designators.

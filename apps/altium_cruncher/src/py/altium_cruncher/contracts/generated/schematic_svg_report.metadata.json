@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "schematic_svg_report",
+    "source": "../outputs/schematic-svg-manifest",
+    "title": "Schematic SVG report",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.schematic_svg_report.a0"
+}

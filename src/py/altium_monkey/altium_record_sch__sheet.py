@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 from enum import IntEnum
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from .altium_record_types import (
@@ -14,30 +13,48 @@ from .altium_record_types import (
     parse_bool,
 )
 from .altium_serializer import (
+    try_parse_dotnet_integer,
+    read_dotnet_short,
     AltiumSerializer,
     read_dynamic_string_field,
     write_dynamic_string_field,
 )
 from .altium_sch_record_helpers import validate_record_enum_value
+from .altium_sch_auxiliary_codec import _try_parse_managed_i32
 from ._sch_managed_defaults import SHEET_AREA_COLOR
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager, _FontSpec
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 
-def _sheet_x_to_svg(ctx: "SchSvgRenderContext", scale: float, x: float) -> float:
+def _sheet_x_to_svg(ctx: "_PaintSourceContext", scale: float, x: float) -> float:
     return (x + ctx.offset_x) * scale
 
 
 def _migrate_display_unit(value: int) -> int:
-    """Apply AD26 MigrationMinorV2.MigrateTUnit to a byte-backed value."""
+    """Apply Altium 26's display unit migration to a byte-backed value."""
     return 0 if value in {0, 2, 4, 6} else 1
+
+
+def _read_byte_with_default(
+    fields: CaseInsensitiveDict, name: str, default: int
+) -> int:
+    """Mirror Altium's byte-with-default read's Int32 parse and unchecked byte cast."""
+    raw = fields.get(name)
+    parsed = None if raw is None else _try_parse_managed_i32(str(raw))
+    return (default if parsed is None else parsed) & 0xFF
 
 
 def _split_record_coordinate(value: int) -> tuple[int, int]:
     whole = value // 100_000 if value >= 0 else -((-value) // 100_000)
     return whole, value - whole * 100_000
+
+
+def _read_param_int(value: object, default: int) -> int:
+    """Altium's integer read: text int.TryParse rejects reads ``default``."""
+    parsed = try_parse_dotnet_integer(value, -(1 << 31), (1 << 31) - 1)
+    return default if parsed is None else parsed
 
 
 class SheetStyle(IntEnum):
@@ -115,41 +132,33 @@ SHEET_STYLE_DESCRIPTIONS: dict[int, str] = {
     17: "OrCAD E",
 }
 
-# Sheet zones (x_zones, y_zones, margin) for each SheetStyle
-# `SHEET_ZONES` preserves the native SVG export lane.
-# `ONSCREEN_SHEET_ZONES` captures known GeometryMaker/on-screen differences.
+# Sheet zones (x_zones, y_zones, margin) for each SheetStyle, as Altium's
+# fresh preferences define them (Altium's default preferences);
+# Altium's document boundaries read them for every standard sheet.
 # margin is in internal schematic units (10 mil per unit).
 SHEET_ZONES: dict[int, tuple[int, int, int]] = {
-    # ISO A-series (estimated, need verification)
+    # ISO A-series
     0: (4, 4, 20),  # A4
-    1: (5, 4, 20),  # A3
-    2: (6, 5, 30),  # A2
-    3: (8, 6, 30),  # A1
-    4: (10, 7, 30),  # A0
+    1: (8, 4, 20),  # A3
+    2: (8, 4, 30),  # A2
+    3: (12, 4, 30),  # A1
+    4: (16, 4, 40),  # A0
     # ANSI sizes
-    5: (4, 4, 20),  # A: 9.5" x 7.5"
-    6: (6, 4, 20),  # B: 15" x 9.5"
-    7: (6, 4, 30),  # C: 20" x 15"
-    8: (8, 4, 30),  # D: 32" x 20"
-    9: (16, 4, 40),  # E: 42" x 32"
+    5: (4, 4, 20),  # A
+    6: (6, 4, 20),  # B
+    7: (6, 4, 30),  # C
+    8: (8, 4, 30),  # D
+    9: (16, 4, 40),  # E
     # Standard paper sizes
     10: (4, 4, 20),  # Letter
-    11: (5, 4, 20),  # Legal
-    12: (6, 4, 30),  # Tabloid
-    # OrCAD sizes (estimated)
+    11: (4, 4, 20),  # Legal
+    12: (6, 4, 20),  # Tabloid
+    # OrCAD sizes
     13: (4, 4, 20),  # OrCAD A
-    14: (6, 4, 30),  # OrCAD B
+    14: (6, 4, 20),  # OrCAD B
     15: (6, 4, 30),  # OrCAD C
     16: (8, 4, 30),  # OrCAD D
-    17: (10, 5, 30),  # OrCAD E
-}
-
-# GeometryMaker/on-screen zone layout diverges from the native SVG export for
-# some standard sheet styles. Keep the truth-lane override explicit instead of
-# folding it into the native compatibility table.
-ONSCREEN_SHEET_ZONES: dict[int, tuple[int, int, int]] = {
-    **SHEET_ZONES,
-    2: (8, 4, 30),  # A2 on-screen/oracle
+    17: (16, 4, 40),  # OrCAD E
 }
 
 _MAX_SHEET_FONT_COUNT = 999
@@ -368,17 +377,23 @@ class AltiumSchSheet(SchPrimitive):
         )
 
         # === Sheet Style & Size ===
-        self.sheet_style = int(r.get("SheetStyle", 0))
-        validate_record_enum_value("SheetStyle", self.sheet_style, 17)
+        # Altium's sheet import reads these bytes with the byte read:
+        # text int.TryParse rejects reads 0.
+        self.sheet_style = _read_param_int(r.get("SheetStyle", 0), 0)
+        validate_record_enum_value("SheetStyle", self.sheet_style, 255)
         raw_system_font, _ = serializer.read_font_id(r, "SystemFont", default=1)
         self.system_font = (
             raw_system_font if 1 <= raw_system_font <= self.font_id_count else 1
         )
-        self.document_border_style = int(r.get("DocumentBorderStyle", 0))
-        validate_record_enum_value("DocumentBorderStyle", self.document_border_style, 1)
-        self.workspace_orientation = int(r.get("WorkspaceOrientation", 0))
+        self.document_border_style = _read_param_int(r.get("DocumentBorderStyle", 0), 0)
         validate_record_enum_value(
-            "WorkspaceOrientation", self.workspace_orientation, 1
+            "DocumentBorderStyle", self.document_border_style, 255
+        )
+        self.workspace_orientation = _read_param_int(
+            r.get("WorkspaceOrientation", 0), 0
+        )
+        validate_record_enum_value(
+            "WorkspaceOrientation", self.workspace_orientation, 255
         )
 
         # === Border & Title Block ===
@@ -393,7 +408,8 @@ class AltiumSchSheet(SchPrimitive):
 
         # === Sheet Numbering ===
         self.sheet_number_space_size = 12
-        self.sheet_number = int(r.get("SheetNumber", 1))
+        # Altium's document import never reads SheetNumber; unreadable text keeps 1.
+        self.sheet_number = _read_param_int(r.get("SheetNumber", 1), 1)
 
         # === Custom Sheet Size ===
         self.custom_x, self.custom_x_frac, _ = serializer.read_coord(r, "CustomX")
@@ -421,8 +437,7 @@ class AltiumSchSheet(SchPrimitive):
         self.reference_zones_on = (
             not parse_bool(raw_ref_zones) if raw_ref_zones is not None else True
         )
-        self.reference_zone_style = int(r.get("ReferenceZoneStyle", 0))
-        validate_record_enum_value("ReferenceZoneStyle", self.reference_zone_style, 1)
+        self.reference_zone_style = _read_byte_with_default(r, "ReferenceZoneStyle", 0)
 
         # === Template Graphics ===
         self.show_template_graphics = parse_bool(r.get("ShowTemplateGraphics", False))
@@ -434,8 +449,7 @@ class AltiumSchSheet(SchPrimitive):
         self.template_revision_hrid = r.get("TemplateRevisionHRID", "")
 
         # === Display Unit ===
-        raw_display_unit = int(r.get("Display_Unit", 0))
-        validate_record_enum_value("Display_Unit", raw_display_unit, 255)
+        raw_display_unit = _read_byte_with_default(r, "Display_Unit", 0)
         self.display_unit = _migrate_display_unit(raw_display_unit)
         self._normalize_legacy_hot_spot_grid()
 
@@ -452,7 +466,9 @@ class AltiumSchSheet(SchPrimitive):
         self.organization = r.get("Organization", "")
         self.revision = r.get("Revision", "")
         self.date = r.get("Date", "")
-        self._source_canonical_record = self._canonical_record()
+        self._source_canonical_record = self._canonical_record(
+            validate_authored_values=False
+        )
 
     def _normalize_legacy_hot_spot_grid(self) -> None:
         combined = self.hot_spot_grid_size * 100_000 + (
@@ -466,8 +482,11 @@ class AltiumSchSheet(SchPrimitive):
         )
 
     def _parse_font_table(self, fields: CaseInsensitiveDict) -> None:
-        self.font_id_count = int(fields.get("FontIdCount", 0))
-        if not 0 <= self.font_id_count <= _MAX_SHEET_FONT_COUNT:
+        # Altium's font table import reads FontIdCount with Altium's short-integer
+        # import (the short-integer read: text int.TryParse rejects reads 0, then an
+        # unchecked short cast); a count of 0 or less imports no fonts.
+        self.font_id_count = max(0, read_dotnet_short(fields.get("FontIdCount", 0)))
+        if self.font_id_count > _MAX_SHEET_FONT_COUNT:
             raise ValueError(
                 f"FontIdCount must be between 0 and {_MAX_SHEET_FONT_COUNT}"
             )
@@ -484,8 +503,9 @@ class AltiumSchSheet(SchPrimitive):
         font_name = str(value("FontName", ""))
         return {
             "name": font_name or "Times New Roman",
-            "size": int(str(value("Size", 0))),
-            "rotation": int(str(value("Rotation", 0))),
+            # the short-integer read: unreadable text reads 0; a value wraps to 16 bits.
+            "size": read_dotnet_short(value("Size", 0)),
+            "rotation": read_dotnet_short(value("Rotation", 0)),
             "underline": parse_bool(value("Underline", False)),
             "italic": parse_bool(value("Italic", False)),
             "bold": parse_bool(value("Bold", False)),
@@ -537,18 +557,11 @@ class AltiumSchSheet(SchPrimitive):
         self._write_changed_tracking_fields(record)
         return record
 
-    def _canonical_record(self) -> dict[str, object]:
-        validate_record_enum_value("SheetStyle", int(self.sheet_style), 17)
-        validate_record_enum_value(
-            "DocumentBorderStyle", int(self.document_border_style), 1
-        )
-        validate_record_enum_value(
-            "WorkspaceOrientation", int(self.workspace_orientation), 1
-        )
-        validate_record_enum_value("Display_Unit", int(self.display_unit), 1)
-        validate_record_enum_value(
-            "ReferenceZoneStyle", int(self.reference_zone_style), 1
-        )
+    def _canonical_record(
+        self, *, validate_authored_values: bool = True
+    ) -> dict[str, object]:
+        if validate_authored_values:
+            self._validate_authored_enum_values()
         record: dict[str, Any] = {"RECORD": str(self.record_type.value)}
         self._serialize_font_table(record)
         self._serialize_document_prefix(record)
@@ -559,6 +572,19 @@ class AltiumSchSheet(SchPrimitive):
             record["ReferenceZoneStyle"] = str(self.reference_zone_style)
         self._serialize_tracking_fields(record)
         return record
+
+    def _validate_authored_enum_values(self) -> None:
+        source = self._source_canonical_record
+        for field, value, maximum in (
+            ("SheetStyle", int(self.sheet_style), 17),
+            ("DocumentBorderStyle", int(self.document_border_style), 1),
+            ("WorkspaceOrientation", int(self.workspace_orientation), 1),
+            ("Display_Unit", int(self.display_unit), 1),
+            ("ReferenceZoneStyle", int(self.reference_zone_style), 1),
+        ):
+            if source is not None and value == int(source.get(field, 0)):
+                continue
+            validate_record_enum_value(field, value, maximum)
 
     @staticmethod
     def _normalized_field_name(name: str) -> str:
@@ -991,544 +1017,3 @@ class AltiumSchSheet(SchPrimitive):
             return (font_data.get("name", "Times New Roman"), font_data.get("size", 10))
         # Default fallback
         return ("Times New Roman", 10)
-
-    def _render_reference_zones(
-        self,
-        ctx: SchSvgRenderContext,
-        sheet_w: float,
-        sheet_h: float,
-        margin: float,
-        zones_x: int,
-        zones_y: int,
-        line_color: str,
-        text_color: str,
-    ) -> list[str]:
-        """
-        Render reference zone dividers and labels.
-
-        Horizontal zones: numbered 1, 2, 3, ... from left to right
-        Vertical zones: lettered A, B, C, ... from bottom to top
-
-        Uses the document's SystemFont for zone labels (from font table).
-        """
-        from .altium_sch_svg_renderer import svg_line, svg_text
-        from .altium_text_metrics import measure_text_height, measure_text_width
-
-        elements: list[str] = []
-        scale = ctx.scale
-
-        # Native Altium renders zone labels using the document system font but positions
-        # them from measured string extents, not SVG anchor/baseline centering.
-        if self.system_font > 0:
-            font_name, font_size_px, is_bold, is_italic, _ = ctx.get_font_info(
-                self.system_font
-            )
-        else:
-            font_name, font_size_px, is_bold, is_italic, _ = ctx.get_system_font_info()
-
-        render_font_size = ctx.get_baseline_font_size(font_size_px)
-
-        outer_left = (0.0 + ctx.offset_x) * scale
-        outer_right = (sheet_w + ctx.offset_x) * scale
-        outer_top = (
-            (-sheet_h + ctx.offset_y) * scale if ctx.flip_y else ctx.offset_y * scale
-        )
-        outer_bottom = (
-            ctx.offset_y * scale if ctx.flip_y else (sheet_h + ctx.offset_y) * scale
-        )
-        inner_left = (margin + ctx.offset_x) * scale
-        inner_right = ((sheet_w - margin) + ctx.offset_x) * scale
-        inner_top = (
-            (-(sheet_h - margin) + ctx.offset_y) * scale
-            if ctx.flip_y
-            else (margin + ctx.offset_y) * scale
-        )
-        inner_bottom = (
-            (-margin + ctx.offset_y) * scale
-            if ctx.flip_y
-            else ((sheet_h - margin) + ctx.offset_y) * scale
-        )
-
-        zone_w_svg = (outer_right - outer_left) / zones_x
-        zone_h_svg = (outer_bottom - outer_top) / zones_y
-        is_asme = self.reference_zone_style == 1
-
-        # Horizontal reference zones (columns with numbers)
-        for i in range(1, zones_x + 1):
-            label = str(i)
-            text_width = measure_text_width(
-                label,
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            text_height = measure_text_height(
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-
-            x_divider = (
-                outer_right - i * zone_w_svg if is_asme else outer_left + i * zone_w_svg
-            )
-            x_text = (
-                x_divider + zone_w_svg / 2.0 + text_width
-                if is_asme
-                else x_divider - zone_w_svg / 2.0 - text_width
-            )
-            top_gap = (inner_top - outer_top - text_height) / 2.0
-            y_top_text = inner_top - top_gap
-            y_bottom_text = outer_bottom - top_gap
-
-            elements.append(
-                svg_line(
-                    x_divider,
-                    outer_top,
-                    x_divider,
-                    inner_top,
-                    stroke=line_color,
-                    stroke_width=0.5 * scale,
-                )
-            )
-            elements.append(
-                svg_text(
-                    x_text,
-                    y_top_text,
-                    label,
-                    font_size=render_font_size,
-                    font_family=font_name,
-                    fill=text_color,
-                )
-            )
-
-            elements.append(
-                svg_line(
-                    x_divider,
-                    outer_bottom,
-                    x_divider,
-                    inner_bottom,
-                    stroke=line_color,
-                    stroke_width=0.5 * scale,
-                )
-            )
-            elements.append(
-                svg_text(
-                    x_text,
-                    y_bottom_text,
-                    label,
-                    font_size=render_font_size,
-                    font_family=font_name,
-                    fill=text_color,
-                )
-            )
-
-        # Vertical reference zones (rows with letters, A at bottom)
-        for i in range(1, zones_y + 1):
-            letter = chr(ord("A") + zones_y - i)
-            text_width = measure_text_width(
-                letter,
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            text_height = measure_text_height(
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-
-            y_divider = (
-                outer_bottom - i * zone_h_svg if is_asme else outer_top + i * zone_h_svg
-            )
-            left_gap = (inner_left - outer_left - text_width) / 2.0
-            y_text = (
-                y_divider
-                + (zone_h_svg / 2.0 - text_height / 2.0)
-                - (0.0 if self.use_custom_sheet else 1.0)
-                if is_asme
-                else y_divider - (zone_h_svg / 2.0 - text_height / 2.0)
-            )
-            x_left_text = outer_left + left_gap
-            x_right_text = inner_right + left_gap
-
-            elements.append(
-                svg_line(
-                    outer_left,
-                    y_divider,
-                    inner_left,
-                    y_divider,
-                    stroke=line_color,
-                    stroke_width=0.5 * scale,
-                )
-            )
-            elements.append(
-                svg_text(
-                    x_left_text,
-                    y_text,
-                    letter,
-                    font_size=render_font_size,
-                    font_family=font_name,
-                    fill=text_color,
-                )
-            )
-
-            elements.append(
-                svg_line(
-                    outer_right,
-                    y_divider,
-                    inner_right,
-                    y_divider,
-                    stroke=line_color,
-                    stroke_width=0.5 * scale,
-                )
-            )
-            elements.append(
-                svg_text(
-                    x_right_text,
-                    y_text,
-                    letter,
-                    font_size=render_font_size,
-                    font_family=font_name,
-                    fill=text_color,
-                )
-            )
-
-        return elements
-
-    def _render_title_block(
-        self,
-        ctx: SchSvgRenderContext,
-        sheet_w: float,
-        sheet_h: float,
-        margin: float,
-        line_color: str,
-    ) -> list[str]:
-        """
-        Render title block based on document_border_style.
-
-        Dispatches to:
-        - _render_standard_title_block for DocumentBorderStyle.STANDARD
-        - _render_ansi_title_block for DocumentBorderStyle.ANSI
-        """
-        if self.document_border_style == DocumentBorderStyle.ANSI:
-            return self._render_ansi_title_block(
-                ctx, sheet_w, sheet_h, margin, line_color
-            )
-        else:
-            return self._render_standard_title_block(
-                ctx, sheet_w, sheet_h, margin, line_color
-            )
-
-    def _render_standard_title_block(
-        self,
-        ctx: SchSvgRenderContext,
-        sheet_w: float,
-        sheet_h: float,
-        margin: float,
-        line_color: str,
-    ) -> list[str]:
-        """
-        Render standard Altium title block.
-
-        The title block is positioned at the bottom-right corner of the
-        inner working area. Key dimensions are:
-        - Width: 350 mils from right edge
-        - Height: 80 mils from bottom edge
-        - Horizontal lines at: +80, +50, +20, +10 mils from bottom
-        - Vertical dividers at: -350, -300, -150, -100 from right edge
-        """
-        from .altium_sch_svg_renderer import svg_line, svg_text
-
-        elements: list[str] = []
-        scale = ctx.scale
-
-        # Title block dimensions (in mils). Source values are stored in 10-mil units.
-        tb_width = 3500.0  # 350 * 10 = 3500 mils (3.5 inches)
-        tb_height = 800.0  # 80 * 10 = 800 mils (0.8 inches)
-
-        # Title block position: bottom-right of inner area
-        # In Altium coords: right edge at (sheet_w - margin), bottom at margin
-        tb_right = sheet_w - margin
-        tb_bottom = margin
-        tb_left = tb_right - tb_width
-        tb_top = tb_bottom + tb_height
-
-        # Text properties - scale with title block
-        # Altium uses Times New Roman for title block text
-        label_font_size = 60.0 * scale  # 6 * 10 = 60 mils
-        value_font_size = 80.0 * scale  # 8 * 10 = 80 mils
-        title_font = "Times New Roman"
-        text_color = line_color
-
-        x_to_svg = partial(_sheet_x_to_svg, ctx, scale)
-
-        def y_to_svg(y: float) -> float:
-            if ctx.flip_y:
-                return (-y + ctx.offset_y) * scale
-            return (y + ctx.offset_y) * scale
-
-        # Horizontal lines (from bottom to top: 0, 100, 200, 500, 800).
-        h_lines = [
-            (tb_bottom + 800, tb_left, tb_right),  # Top
-            (tb_bottom + 500, tb_left, tb_right),  # Below title
-            (tb_bottom + 200, tb_left, tb_right),  # Above file/drawn by
-            (tb_bottom + 100, tb_left, tb_right),  # Above file/drawn by divider
-        ]
-
-        for y, x1, x2 in h_lines:
-            elements.append(
-                svg_line(
-                    x_to_svg(x1),
-                    y_to_svg(y),
-                    x_to_svg(x2),
-                    y_to_svg(y),
-                    stroke=line_color,
-                    stroke_width=1.0 * scale,
-                )
-            )
-
-        # Vertical lines (scaled by 10x)
-        v_lines = [
-            (tb_left, tb_bottom, tb_top),  # Left edge
-            (tb_right - 3000, tb_bottom + 200, tb_bottom + 500),  # Size/Number divider
-            (
-                tb_right - 1000,
-                tb_bottom + 200,
-                tb_bottom + 500,
-            ),  # Number/Revision divider
-            (tb_right - 1500, tb_bottom, tb_bottom + 200),  # File/Drawn By divider
-        ]
-
-        for x, y1, y2 in v_lines:
-            elements.append(
-                svg_line(
-                    x_to_svg(x),
-                    y_to_svg(y1),
-                    x_to_svg(x),
-                    y_to_svg(y2),
-                    stroke=line_color,
-                    stroke_width=1.0 * scale,
-                )
-            )
-
-        # Labels and text positions.
-        # Positions are relative to title block bottom-left
-        # Y offsets adjusted to place text below the top line of each cell
-        # (subtract ~20 mils from top of cell for proper text placement)
-        labels = [
-            # (label, x_offset_from_left, y_offset_from_bottom)
-            ("Title", 50, 760),  # Just below 800 line
-            ("Size", 50, 460),  # Just below 500 line
-            ("Number", 550, 460),
-            ("Revision", 2550, 460),
-            ("Date:", 50, 160),  # Just below 200 line
-            ("File:", 50, 60),  # Just below 100 line
-            ("Sheet    of", 2050, 160),
-            ("Drawn By:", 2050, 60),
-        ]
-
-        for label, x_off, y_off in labels:
-            x = tb_left + x_off
-            y = tb_bottom + y_off
-            elements.append(
-                svg_text(
-                    x_to_svg(x),
-                    y_to_svg(y),
-                    label,
-                    font_size=label_font_size,
-                    font_family=title_font,
-                    fill=text_color,
-                    text_anchor="start",
-                    dominant_baseline="hanging",
-                )
-            )
-
-        # Add the sheet size value (centered in Size cell)
-        size_desc = self.get_style_description()
-        elements.append(
-            svg_text(
-                x_to_svg(tb_left + 100),
-                y_to_svg(tb_bottom + 280),
-                size_desc,
-                font_size=value_font_size,
-                font_family=title_font,
-                fill=text_color,
-                text_anchor="start",
-                dominant_baseline="hanging",
-            )
-        )
-
-        return elements
-
-    def _render_ansi_title_block(
-        self,
-        ctx: SchSvgRenderContext,
-        sheet_w: float,
-        sheet_h: float,
-        margin: float,
-        line_color: str,
-    ) -> list[str]:
-        """
-        Render ANSI Y14.1 title block.
-
-        Coordinates are stored in internal units (100000 = 1 mil) and
-        converted to mils here.
-
-        Title block structure (from bottom-right corner):
-        - Total width: 625 mils
-        - Total height: 175 mils
-        - Left section (company info): 200 mils wide (625-425)
-        - Right section (drawing info): 425 mils wide
-
-        Row heights (from bottom):
-        - Row 1: 0-25 mils (Scale/Sheet row)
-        - Row 2: 25-63 mils (Size/FCSM/DWG/Rev row)
-        - Row 3: 63-125 mils (empty middle row)
-        - Row 4: 125-175 mils (header row)
-        """
-        from .altium_sch_svg_renderer import svg_line, svg_text
-
-        elements: list[str] = []
-        scale = ctx.scale
-
-        # ANSI title block dimensions (in mils).
-        tb_height = 175.0  # 17500000 / 100000
-        tb_width = 625.0  # 62500000 / 100000
-        tb_right_section = 425.0  # 42500000 / 100000
-
-        # Row heights from bottom
-        row1_top = 25.0  # 2500000 / 100000
-        row2_top = 63.0  # 6300000 / 100000
-        row3_top = 125.0  # 12500000 / 100000
-
-        # Title block position: bottom-right of inner area
-        tb_right = sheet_w - margin
-        tb_bottom = margin
-        tb_left = tb_right - tb_width
-        tb_top = tb_bottom + tb_height
-        tb_middle = (
-            tb_right - tb_right_section
-        )  # Vertical divider between left/right sections
-
-        # Text properties
-        font_name, font_size_pt = self.get_system_font()
-        label_font_size = font_size_pt * 0.8 * scale  # Slightly smaller for labels
-        title_font = font_name
-        text_color = line_color
-
-        x_to_svg = partial(_sheet_x_to_svg, ctx, scale)
-
-        def y_to_svg(y: float) -> float:
-            # Use sheet_height for Y-flip: svg_y = sheet_height - altium_y
-            if ctx.sheet_height > 0:
-                return (ctx.sheet_height - y + ctx.offset_y) * scale
-            elif ctx.flip_y:
-                return (-y + ctx.offset_y) * scale
-            return (y + ctx.offset_y) * scale
-
-        # === HORIZONTAL LINES ===
-        h_lines = [
-            # Top of title block
-            (tb_top, tb_left, tb_right),
-            # Row dividers (right section only - from middle to right)
-            (tb_bottom + row3_top, tb_middle, tb_right),
-            (tb_bottom + row2_top, tb_middle, tb_right),
-            (tb_bottom + row1_top, tb_middle, tb_right),
-            # Extended row dividers (across to near-right edge)
-            # The 625 internal units = 0.00625 mils offset from right (nearly at right edge)
-            (tb_bottom + row2_top, tb_middle, tb_right - 0.00625),
-            (tb_bottom + row1_top, tb_middle, tb_right - 0.00625),
-        ]
-
-        for y, x1, x2 in h_lines:
-            elements.append(
-                svg_line(
-                    x_to_svg(x1),
-                    y_to_svg(y),
-                    x_to_svg(x2),
-                    y_to_svg(y),
-                    stroke=line_color,
-                    stroke_width=1.0 * scale,
-                )
-            )
-
-        # === VERTICAL LINES ===
-        v_lines = [
-            # Left edge of title block
-            (tb_left, tb_bottom, tb_top),
-            # Middle divider (between left and right sections)
-            (tb_middle, tb_bottom, tb_top),
-            # Dividers in bottom two rows (row1 and row2)
-            # x-387: Size/FCSM divider
-            (tb_right - 387.0, tb_bottom + row1_top, tb_bottom + row2_top),
-            # x-325: Scale/Sheet divider in row1
-            (tb_right - 325.0, tb_bottom, tb_bottom + row1_top),
-            # x-175: Scale/Sheet divider in row1
-            (tb_right - 175.0, tb_bottom, tb_bottom + row1_top),
-            # x-276: FCSM/DWG divider in row2
-            (tb_right - 276.0, tb_bottom + row1_top, tb_bottom + row2_top),
-            # x-36: DWG/Rev divider in row2
-            (tb_right - 36.0, tb_bottom + row1_top, tb_bottom + row2_top),
-        ]
-
-        for x, y1, y2 in v_lines:
-            elements.append(
-                svg_line(
-                    x_to_svg(x),
-                    y_to_svg(y1),
-                    x_to_svg(x),
-                    y_to_svg(y2),
-                    stroke=line_color,
-                    stroke_width=1.0 * scale,
-                )
-            )
-
-        # === TEXT LABELS ===
-        # Positions are offsets from the right edge of the title block.
-        # Text is positioned relative to cell, using baseline positioning
-        labels = [
-            # Row 1 (Scale/Sheet row): y = row1_top + small offset
-            ("Scale", tb_right - 420.0, tb_bottom + row1_top),
-            ("Sheet", tb_right - 170.0, tb_bottom + row1_top),
-            # Row 2 (Size/FCSM/DWG/Rev row): y = row2_top + small offset
-            ("Size", tb_right - 420.0, tb_bottom + row2_top),
-            ("FCSM No.", tb_right - 382.0, tb_bottom + row2_top),
-            ("DWG No.", tb_right - 271.0, tb_bottom + row2_top),
-            ("Rev", tb_right - 31.0, tb_bottom + row2_top),
-        ]
-
-        for label, x, y in labels:
-            elements.append(
-                svg_text(
-                    x_to_svg(x),
-                    y_to_svg(y),
-                    label,
-                    font_size=label_font_size,
-                    font_family=title_font,
-                    fill=text_color,
-                    text_anchor="start",
-                    dominant_baseline="hanging",
-                )
-            )
-
-        # Sheet size value (in Size cell)
-        size_desc = self.get_style_description()
-        # Position below "Size" label
-        elements.append(
-            svg_text(
-                x_to_svg(tb_right - 420.0),
-                y_to_svg(tb_bottom + 50.0),
-                size_desc,
-                font_size=label_font_size * 1.2,
-                font_family=title_font,
-                fill=text_color,
-                text_anchor="start",
-                dominant_baseline="hanging",
-            )
-        )
-
-        return elements

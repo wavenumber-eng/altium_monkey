@@ -4,8 +4,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 
 from .altium_record_sch__sheet_symbol_child_label import (
     AltiumSchSheetSymbolChildLabel,
@@ -121,31 +119,6 @@ class AltiumSchHarnessType(AltiumSchSheetSymbolChildLabel):
         return record
 
     _detect_case_mode = detect_case_mode_method_from_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build an oracle-aligned geometry record for a harness connector type label.
-        """
-        from dataclasses import replace
-
-        geometry_record = super().to_geometry(
-            ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        if geometry_record is None:
-            return None
-        return replace(
-            geometry_record,
-            kind="harnessconnectortype",
-            object_id="eHarnessConnectorType",
-        )
 
     def __repr__(self) -> str:
         return f"<AltiumSchHarnessType '{self.text}'>"

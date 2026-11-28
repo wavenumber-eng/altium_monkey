@@ -18,7 +18,7 @@ Key capabilities:
 
 from __future__ import annotations
 
-import configparser
+import io
 import logging
 import re
 import shutil
@@ -30,18 +30,35 @@ from pathlib import Path
 from typing import Iterable
 
 try:
-    from .altium_configparser_helpers import (
-        preserve_option_case as _preserve_option_case,
+    from ._altium_workspace_ini import (
+        decode_outjob_text,
+        encode_outjob_text,
+        fill_workspace_config,
+        new_workspace_config,
+        scan_workspace_ini,
     )
     from .altium_launcher import AltiumLauncher
+    from .altium_prjpcb import _decode_prjpcb_text
     from .altium_prjscr import AltiumPrjScr
 except ImportError:  # pragma: no cover - supports direct script execution
-    _preserve_option_case = import_module(
-        "altium_configparser_helpers"
-    ).preserve_option_case
+    _workspace_ini = import_module("_altium_workspace_ini")
+    decode_outjob_text = _workspace_ini.decode_outjob_text
+    encode_outjob_text = _workspace_ini.encode_outjob_text
+    fill_workspace_config = _workspace_ini.fill_workspace_config
+    new_workspace_config = _workspace_ini.new_workspace_config
+    scan_workspace_ini = _workspace_ini.scan_workspace_ini
     AltiumLauncher = import_module("altium_launcher").AltiumLauncher
+    _decode_prjpcb_text = import_module("altium_prjpcb")._decode_prjpcb_text
     AltiumPrjScr = import_module("altium_prjscr").AltiumPrjScr
 
+
+__all__ = [
+    "AltiumOutJobRunner",
+    "OutJobNormalizationResult",
+    "OutJobRunRequest",
+    "OutJobRunResult",
+    "normalize_outjob_generated_paths",
+]
 
 log = logging.getLogger(__name__)
 
@@ -79,8 +96,10 @@ class OutJobRunRequest:
     default_generated_output_path: str | None = None
     bind_pcbdoc_path: Path | str | None = None
     auto_bind_pcbdoc: bool = False
+    stage_outjob_copy: bool = True
     script_directory: Path | str | None = None
     keep_script_artifacts: bool = False
+    poll_interval_seconds: float = 0.5
     kill_after_run: bool = False
 
 
@@ -114,9 +133,15 @@ def _is_windows_absolute_path(path_value: str) -> bool:
 
 
 def _normalize_windows_dir_path(path_value: str) -> str:
-    value = path_value.strip().strip('"').strip("'").replace("/", "\\")
-    while "\\\\" in value:
-        value = value.replace("\\\\", "\\")
+    raw = path_value.strip()
+    if raw.startswith("="):
+        return raw
+    value = raw.strip('"').strip("'").replace("/", "\\")
+    is_unc = value.startswith("\\\\")
+    body = value[2:] if is_unc else value
+    while "\\\\" in body:
+        body = body.replace("\\\\", "\\")
+    value = f"\\\\{body}" if is_unc else body
     if value and not value.endswith("\\"):
         value += "\\"
     return value
@@ -183,7 +208,9 @@ def _find_project_pcbdoc(project_path: Path) -> Path:
     2. Exactly one `.PcbDoc` file next to the .PrjPcb.
     """
     input_dir = project_path.parent
-    project_text = project_path.read_text(encoding="latin-1", errors="replace")
+    project_text, _encoding = _decode_prjpcb_text(
+        project_path.read_bytes(), project_path
+    )
 
     doc_path_re = re.compile(r"^\s*DocumentPath\s*=\s*(.*?)\s*$", re.IGNORECASE)
     pcbdoc_candidates: list[Path] = []
@@ -249,9 +276,11 @@ def normalize_outjob_generated_paths(
     raw = outjob_path.read_bytes()
     newline = _detect_newline(raw)
 
-    cfg = configparser.ConfigParser(interpolation=None)
-    cfg.optionxform = _preserve_option_case
-    cfg.read_string(raw.decode("latin-1"))
+    # A UTF-8 BOM is decoded as Altium's StreamReader decodes it, not kept in
+    # front of the first header; the file is written back in its own encoding.
+    text, encoding = decode_outjob_text(raw)
+    cfg = new_workspace_config()
+    fill_workspace_config(cfg, scan_workspace_ini(text, str(outjob_path)))
 
     if not cfg.has_section(_SECTION_PUBLISH_SETTINGS):
         cfg.add_section(_SECTION_PUBLISH_SETTINGS)
@@ -342,8 +371,10 @@ def normalize_outjob_generated_paths(
                 rebound_document_paths += changed_count
 
     if changed and not dry_run:
-        with open(outjob_path, "w", encoding="latin-1", newline=newline) as f:
-            cfg.write(f, space_around_delimiters=False)
+        buffer = io.StringIO()
+        cfg.write(buffer, space_around_delimiters=False)
+        rendered = buffer.getvalue().replace("\n", newline)
+        outjob_path.write_bytes(encode_outjob_text(rendered, encoding))
 
     return OutJobNormalizationResult(
         outjob_path=outjob_path,
@@ -493,7 +524,9 @@ def _find_default_outjob_for_project(project_path: Path) -> Path:
     input_dir = project_path.parent
 
     # First, honor OutJob references recorded in the project file.
-    project_text = project_path.read_text(encoding="latin-1", errors="replace")
+    project_text, _encoding = _decode_prjpcb_text(
+        project_path.read_bytes(), project_path
+    )
     doc_path_re = re.compile(r"^\s*DocumentPath\s*=\s*(.*?)\s*$", re.IGNORECASE)
     for line in project_text.splitlines():
         match = doc_path_re.match(line)
@@ -662,10 +695,12 @@ class AltiumOutJobRunner:
 
     def __init__(
         self,
-        preferred_version: int | None = 25,
+        preferred_version: int | None = None,
         *,
         altium_path: Path | str | None = None,
     ) -> None:
+        # None takes AltiumLauncher's choice: ALTIUM_PREFERRED_VERSION, else
+        # the newest installation.
         self._preferred_version = preferred_version
         self._altium_path = Path(altium_path).resolve() if altium_path else None
 
@@ -847,8 +882,10 @@ class AltiumOutJobRunner:
                 default_generated_output_path=request.default_generated_output_path,
                 bind_pcbdoc_path=request.bind_pcbdoc_path,
                 auto_bind_pcbdoc=request.auto_bind_pcbdoc,
+                stage_outjob_copy=request.stage_outjob_copy,
                 script_directory=request.script_directory,
                 keep_script_artifacts=request.keep_script_artifacts,
+                poll_interval_seconds=request.poll_interval_seconds,
                 kill_after_run=request.kill_after_run,
             )
             results.append(result)

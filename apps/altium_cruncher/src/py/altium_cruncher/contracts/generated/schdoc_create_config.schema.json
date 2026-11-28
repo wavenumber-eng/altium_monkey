@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/schdoc_create_config.a0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.schdoc.create.config.a0",
+      "description": "SchDoc create config contract id."
+    },
+    "file": {
+      "$ref": "#/$defs/NonemptyString",
+      "description": "SchDoc file to create, relative to this config file unless absolute."
+    },
+    "sheet_style": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "integer"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Altium SheetStyle enum name or native integer id. Falsy input uses D.",
+      "default": "D"
+    },
+    "template": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NonemptyString"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional SchDot template file to copy settings from."
+    },
+    "apply_template_visual_sheet_settings": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {}
+        },
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "description": "Whether to copy visual sheet settings from the template; legacy JSON truthiness is preserved. Prefer true or false.",
+      "default": false
+    },
+    "custom_sheet_mils": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CustomSheetMils"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Optional explicit sheet size in mils."
+    }
+  },
+  "required": [
+    "schema",
+    "file"
+  ],
+  "allOf": [
+    {
+      "$ref": "#/$defs/RecordUnknown"
+    }
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {
+    "NonemptyString": {
+      "type": "string",
+      "minLength": 1
+    },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    },
+    "CustomSheetMils": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "Custom sheet width in mils."
+        },
+        "height": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            }
+          ],
+          "description": "Custom sheet height in mils."
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/creation.tsp. Do not edit."
+}

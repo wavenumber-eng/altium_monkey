@@ -63,6 +63,18 @@ with AltiumIntLib("vendor.IntLib") as intlib:
     intlib.extract_sources("extracted_sources")
 ```
 
+## Guarantees & Stability Boundaries
+
+- **Transactional writes:** `create_from_libraries(...)` builds from immutable
+  source-byte snapshots, reopens and validates the candidate package, and
+  publishes atomically; existing outputs require `overwrite=True`.
+- **Metadata stream envelope:** The writer emits the `0x02` + zlib stream
+  envelope; the reader decodes `LibCrossRef.Txt` and `Parameters   .bin` with
+  Altium's envelope rules (`0x02` selects zlib; other first bytes pass raw
+  payloads; truncated or zero-length metadata streams are refused; `Version.Txt`
+  and non-metadata streams stay pass-through; `decompress=False` always returns
+  exact stored bytes).
+
 ## Examples
 
 Start with:

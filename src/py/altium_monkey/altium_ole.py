@@ -147,6 +147,31 @@ def bytes_to_clsid(data: bytes) -> str:
     )
 
 
+def _openmcdf_sector_size(sector_shift: int) -> int:
+    """
+    The sector size OpenMcdf's CompoundFile.GetSectorSize gives for a header
+    sector shift: ``2 << (SectorShift - 1)`` in 32-bit integer arithmetic,
+    where the
+    shift count keeps its low 5 bits and the result wraps to 32 bits.
+    OpenMcdf does not check the shift, so any size it computes is used.
+    """
+    size = (2 << ((sector_shift - 1) & 31)) & 0xFFFFFFFF
+    return size - (1 << 32) if size >= 1 << 31 else size
+
+
+def _fold_entry_name(name: str) -> str:
+    """
+    A name with each character upper-cased as OpenMcdf's
+    DirectoryEntry.CompareTo compares it (char.ToUpperInvariant, one UTF-16
+    unit at a time): a character whose upper case is not one BMP character
+    is kept as it is.
+    """
+    return "".join(
+        upper if len(upper := char.upper()) == 1 and ord(upper) <= 0xFFFF else char
+        for char in name
+    )
+
+
 # =============================================================================
 # Data Classes
 # =============================================================================
@@ -213,13 +238,7 @@ class AltiumOleFile:
             ole.write("output.SchLib")
     """
 
-    def __init__(
-        self,
-        filename: OleFileSource | None = None,
-        *,
-        max_file_bytes: int | None = None,
-        max_directory_entries: int | None = None,
-    ) -> None:
+    def __init__(self, filename: OleFileSource | None = None) -> None:
         """
         Initialize OLE file.
 
@@ -244,22 +263,23 @@ class AltiumOleFile:
         # change: open(), close(), and _write_mini_stream_inplace().
         self._mini_stream_cache: bytes | None = None
 
-        # Directory index by path
+        # Directory index by path, and by path with each character folded as
+        # OpenMcdf compares names (see `_fold_entry_name`).
         self._path_index: dict[str, int] = {}
+        self._folded_path_index: dict[str, int] = {}
 
         # Pending modifications
         self._modifications: dict[str, bytes] = {}
 
         # Header info
         self._dll_version: int = 0
+        self._num_fat_sectors: int = 0
         self._first_dir_sector: int = 0
         self._first_minifat_sector: int = 0
         self._num_minifat_sectors: int = 0
         self._first_difat_sector: int = 0
         self._num_difat_sectors: int = 0
         self._header_difat: list[int] = []
-        self._max_file_bytes = max_file_bytes
-        self._max_directory_entries = max_directory_entries
 
         if filename is not None:
             self.open(filename)
@@ -280,26 +300,11 @@ class AltiumOleFile:
         # Load data
         if isinstance(filename, (str, Path)):
             self._filepath = Path(filename)
-            if (
-                self._max_file_bytes is not None
-                and self._filepath.stat().st_size > self._max_file_bytes
-            ):
-                raise ValueError("OLE file exceeds the configured byte limit")
             self._data = bytearray(self._filepath.read_bytes())
         elif isinstance(filename, bytes):
-            if (
-                self._max_file_bytes is not None
-                and len(filename) > self._max_file_bytes
-            ):
-                raise ValueError("OLE file exceeds the configured byte limit")
             self._data = bytearray(filename)
         elif hasattr(filename, "read"):
             self._data = bytearray(filename.read())
-            if (
-                self._max_file_bytes is not None
-                and len(self._data) > self._max_file_bytes
-            ):
-                raise ValueError("OLE file exceeds the configured byte limit")
         else:
             raise ValueError(f"Unsupported filename type: {type(filename)}")
 
@@ -326,7 +331,12 @@ class AltiumOleFile:
 
     def _parse_header(self) -> None:
         """
-        Parse the 512-byte OLE header.
+        Parse the 512-byte OLE header as OpenMcdf's Header.Read reads it.
+
+        Only the signature is checked. The sector size is
+        CompoundFile.GetSectorSize whatever the header says (see
+        `_openmcdf_sector_size`), and mini sectors are always 64 bytes
+        (OpenMcdf never reads MiniSectorShift).
         """
         data = self._require_data()
         if len(data) < HEADER_SIZE:
@@ -338,145 +348,130 @@ class AltiumOleFile:
         if header[:8] != OLE_MAGIC:
             raise ValueError("Not an OLE file (invalid magic)")
 
-        # Parse header fields
-        # Offset 0x1C: minor version (2 bytes)
-        # Offset 0x1E: major version (2 bytes) - 3 or 4
-        # Offset 0x1E: byte order (2 bytes) - 0xFFFE = little-endian
-        # Offset 0x1E: sector shift (2 bytes) - 9 = 512, 12 = 4096
-        struct.unpack_from("<H", header, 0x18)[0]
-        major_ver = struct.unpack_from("<H", header, 0x1A)[0]
-        struct.unpack_from("<H", header, 0x1C)[0]
+        # Header fields ([MS-CFB] 2.2): 0x1A major version, 0x1E sector shift,
+        # 0x2C FAT sector count, 0x30 first directory sector, 0x38 mini
+        # stream cutoff, 0x3C first MiniFAT sector, 0x40 MiniFAT sector count,
+        # 0x44 first DIFAT sector, 0x48 DIFAT sector count, 0x4C the first
+        # 109 DIFAT entries.
+        self._dll_version = struct.unpack_from("<H", header, 0x1A)[0]
         sector_shift = struct.unpack_from("<H", header, 0x1E)[0]
-        mini_sector_shift = struct.unpack_from("<H", header, 0x20)[0]
+        self._sector_size = _openmcdf_sector_size(sector_shift)
+        if self._sector_size <= 0:
+            # OpenMcdf's CompoundFile.Load then counts no sectors, so the
+            # first directory sector is out of range and Load throws.
+            raise ValueError(f"OLE sector shift {sector_shift} gives no sectors")
+        self._mini_sector_size = MINI_SECTOR_SIZE
 
-        self._dll_version = major_ver
-        self._sector_size = 1 << sector_shift
-        self._mini_sector_size = 1 << mini_sector_shift
-
-        # More header fields
-        # 0x2C: number of FAT sectors (4 bytes)
-        # 0x30: first directory sector (4 bytes)
-        # 0x38: mini stream cutoff size (4 bytes)
-        # 0x3C: first mini FAT sector (4 bytes)
-        # 0x40: number of mini FAT sectors (4 bytes)
-        # 0x44: first DIFAT sector (4 bytes)
-        # 0x48: number of DIFAT sectors (4 bytes)
-        # 0x4C: DIFAT array (109 entries * 4 bytes = 436 bytes)
-
-        struct.unpack_from("<I", header, 0x2C)[0]
+        self._num_fat_sectors = struct.unpack_from("<i", header, 0x2C)[0]
         self._first_dir_sector = struct.unpack_from("<I", header, 0x30)[0]
         self._mini_cutoff = struct.unpack_from("<I", header, 0x38)[0]
         self._first_minifat_sector = struct.unpack_from("<I", header, 0x3C)[0]
         self._num_minifat_sectors = struct.unpack_from("<I", header, 0x40)[0]
         self._first_difat_sector = struct.unpack_from("<I", header, 0x44)[0]
         self._num_difat_sectors = struct.unpack_from("<I", header, 0x48)[0]
+        self._header_difat = list(struct.unpack_from("<109I", header, 0x4C))
 
-        # Read DIFAT from header (109 entries)
-        self._header_difat = []
-        for i in range(109):
-            sector = struct.unpack_from("<I", header, 0x4C + i * 4)[0]
-            self._header_difat.append(sector)
+    def _sector_count(self) -> int:
+        """
+        The sectors OpenMcdf's CompoundFile.Load indexes: Ceiling((length -
+        sector size) / sector size), so a partial last sector counts.
+        """
+        body = len(self._require_data()) - self._sector_size
+        return max(0, -(-body // self._sector_size))
 
     def _parse_fat(self) -> None:
         """
-        Parse the File Allocation Table.
+        Parse the File Allocation Table from exactly the header's FAT sector
+        count, as OpenMcdf's CompoundFile.GetFatSectorChain reads it: the
+        first min(count, 109) header DIFAT entries, then the rest from the
+        DIFAT sectors. A stale DIFAT entry past the count is never read.
         """
+        count = self._num_fat_sectors
+        fat_sectors = self._header_difat[: max(0, min(count, 109))]
+        if count > 109:
+            fat_sectors.extend(self._difat_fat_sectors(count - 109))
         self._fat = []
-
-        # Collect FAT sector numbers from DIFAT
-        fat_sectors = []
-
-        # First 109 FAT sectors are in header DIFAT
-        for sector in self._header_difat:
-            if sector != FREESECT and sector < MAXREGSECT:
-                fat_sectors.append(sector)
-
-        # Additional DIFAT sectors if needed
-        if self._num_difat_sectors > 0 and self._first_difat_sector != ENDOFCHAIN:
-            difat_sector = self._first_difat_sector
-            for _ in range(self._num_difat_sectors):
-                if difat_sector == ENDOFCHAIN or difat_sector >= MAXREGSECT:
-                    break
-
-                difat_data = self._read_sector(difat_sector)
-                # Each DIFAT sector has (sector_size/4 - 1) FAT entries
-                # Last 4 bytes point to next DIFAT sector
-                num_entries = (self._sector_size // 4) - 1
-                for i in range(num_entries):
-                    sector = struct.unpack_from("<I", difat_data, i * 4)[0]
-                    if sector != FREESECT and sector < MAXREGSECT:
-                        fat_sectors.append(sector)
-
-                # Next DIFAT sector
-                difat_sector = struct.unpack_from("<I", difat_data, num_entries * 4)[0]
-
-        # Read FAT from FAT sectors
         for fat_sector in fat_sectors:
-            fat_data = self._read_sector(fat_sector)
-            # Each sector contains sector_size/4 FAT entries
-            for i in range(self._sector_size // 4):
-                entry = struct.unpack_from("<I", fat_data, i * 4)[0]
-                self._fat.append(entry)
+            fat_data = self._read_table_sector(fat_sector, "FAT")
+            self._fat.extend(struct.unpack(f"<{len(fat_data) // 4}I", fat_data))
+
+    def _difat_fat_sectors(self, needed: int) -> list[int]:
+        """
+        The FAT sector ids stored in the DIFAT sectors, read in order with
+        each sector's last entry (the next DIFAT sector) skipped.
+
+        OpenMcdf reads none when the header's DIFAT sector count is 0
+        (CompoundFile.GetDifatSectorChain) and follows the chain from the
+        first DIFAT sector otherwise; a chain that ends early gives fewer ids.
+        """
+        if self._num_difat_sectors == 0:
+            return []
+        ids_per_sector = self._sector_size // 4 - 1
+        fat_sectors: list[int] = []
+        difat_sector = self._first_difat_sector
+        visited: set[int] = set()
+        while len(fat_sectors) < needed and difat_sector < MAXREGSECT:
+            if difat_sector in visited:
+                raise ValueError(f"Cyclic DIFAT chain at sector {difat_sector}")
+            visited.add(difat_sector)
+            entries = struct.unpack(
+                f"<{self._sector_size // 4}I",
+                self._read_table_sector(difat_sector, "DIFAT"),
+            )
+            fat_sectors.extend(entries[:ids_per_sector])
+            difat_sector = entries[ids_per_sector] if ids_per_sector >= 0 else FREESECT
+        return fat_sectors[:needed]
+
+    def _read_table_sector(self, sector: int, table: str) -> bytes:
+        """
+        Read a FAT, DIFAT or MiniFAT sector as OpenMcdf's Sector.GetData does.
+
+        A sector that starts inside the file is read with the bytes past the
+        end of the file left as zeros; a sector id outside the file's sectors
+        throws in OpenMcdf (the SectorCollection indexer or
+        GetNormalSectorChain), so the file is refused.
+        """
+        if sector >= self._sector_count():
+            raise ValueError(f"{table} sector {sector} is outside the file")
+        data = self._read_sector(sector)
+        return data + bytes(self._sector_size - len(data))
 
     def _parse_minifat(self) -> None:
         """
-        Parse the Mini FAT.
+        Parse the Mini FAT by following its FAT chain to the end, as
+        OpenMcdf's GetNormalSectorChain does; no length cap applies.
         """
         self._minifat = []
-
-        if self._first_minifat_sector == ENDOFCHAIN:
-            return
-
-        # Follow chain of MiniFAT sectors
-        sector = self._first_minifat_sector
-        count = 0
-        while sector != ENDOFCHAIN and sector < MAXREGSECT and count < 10000:
-            minifat_data = self._read_sector(sector)
-            for i in range(self._sector_size // 4):
-                entry = struct.unpack_from("<I", minifat_data, i * 4)[0]
-                self._minifat.append(entry)
-
-            # Next sector
-            if sector < len(self._fat):
-                sector = self._fat[sector]
-            else:
-                break
-            count += 1
+        for sector in self._get_sector_chain(self._first_minifat_sector):
+            minifat_data = self._read_table_sector(sector, "MiniFAT")
+            self._minifat.extend(
+                struct.unpack(f"<{len(minifat_data) // 4}I", minifat_data)
+            )
 
     def _parse_directory(self) -> None:
         """
         Parse directory entries.
+
+        OpenMcdf's CompoundFile.LoadDirectories reads every entry of the
+        directory chain, and Load takes the first entry as the root storage
+        whatever its type.
         """
         self._directory = []
-
-        if self._max_directory_entries is not None:
-            directory_sectors = self._get_sector_chain(
-                self._first_dir_sector,
-                use_fat=True,
-            )
-            entry_capacity = (
-                len(directory_sectors) * self._sector_size // DIR_ENTRY_SIZE
-            )
-            if entry_capacity > self._max_directory_entries:
-                raise ValueError("OLE directory exceeds the configured entry limit")
+        self._root = None
 
         # Read all directory sectors following FAT chain
         dir_data = self._read_stream_by_sector(self._first_dir_sector, use_fat=True)
 
         # Parse each 128-byte directory entry
-        num_entries = len(dir_data) // DIR_ENTRY_SIZE
-        for sid in range(num_entries):
+        for sid in range(len(dir_data) // DIR_ENTRY_SIZE):
             offset = sid * DIR_ENTRY_SIZE
-            entry_data = dir_data[offset : offset + DIR_ENTRY_SIZE]
-
-            if len(entry_data) < DIR_ENTRY_SIZE:
-                break
-
-            entry = self._parse_dir_entry(entry_data, sid)
+            entry = self._parse_dir_entry(
+                dir_data[offset : offset + DIR_ENTRY_SIZE], sid
+            )
             self._directory.append(entry)
 
-            if entry.is_root and self._root is None:
-                self._root = entry
+        if self._directory:
+            self._root = self._directory[0]
 
     def _parse_dir_entry(self, data: bytes, sid: int) -> OleDirEntry:
         """
@@ -515,6 +510,7 @@ class AltiumOleFile:
 
         # Decode name (UTF-16LE, excluding null terminator)
         if name_len > 2:
+            # codec: OLE directory entry names are UTF-16LE (MS-CFB 2.6.1)
             name = name_raw[: name_len - 2].decode("utf-16-le", errors="replace")
         else:
             name = ""
@@ -551,36 +547,33 @@ class AltiumOleFile:
         Build path index for quick lookup.
         """
         self._path_index = {}
-
-        # Build tree structure
-        def walk(entry: OleDirEntry, parent_path: str) -> None:
-            if entry.entry_type == STGTY_EMPTY:
-                return
-
-            if entry.is_root:
-                path = ""
-            else:
-                path = f"{parent_path}/{entry.name}" if parent_path else entry.name
-
-            entry.path = path
-            if path:
-                self._path_index[path] = entry.sid
-
-            # Process children
-            if entry.sid_child != FREESECT and entry.sid_child < len(self._directory):
-                self._walk_siblings(entry.sid_child, path)
-
-        if self._root:
-            walk(self._root, "")
+        self._folded_path_index = {}
+        root = self._root
+        if root is None:
+            return
+        root.path = ""
+        # OpenMcdf's DirectoryEntry.Read gives an entry of type 0 (StgInvalid)
+        # no child, so such a root holds nothing. The root's children have no
+        # parent path (None), which keeps them apart from the children of a
+        # storage whose name is empty (parent path "").
+        if root.entry_type != STGTY_EMPTY and root.sid_child < len(self._directory):
+            self._walk_siblings(root.sid_child, None, (root.sid,))
 
     def _walk_siblings(
         self,
         sid: int,
-        parent_path: str,
+        parent_path: str | None,
+        storages: tuple[int, ...],
         visited: set[int] | None = None,
     ) -> None:
         """
-        Walk red-black tree of siblings.
+        Walk one storage's red-black tree of children.
+
+        ``storages`` holds the storages above the tree. OpenMcdf loads a
+        storage's children only when they are asked for
+        (CFStorage.Children), so Altium opens a file whose deeper trees alias
+        entries; a storage found again inside its own subtree is not walked a
+        second time, which keeps the walk finite.
         """
         if visited is None:
             visited = set()
@@ -596,66 +589,83 @@ class AltiumOleFile:
 
         # Left siblings first
         if entry.sid_left != FREESECT:
-            self._walk_siblings(entry.sid_left, parent_path, visited)
+            self._walk_siblings(entry.sid_left, parent_path, storages, visited)
 
-        # This entry
-        path = f"{parent_path}/{entry.name}" if parent_path else entry.name
-        entry.path = path
-        self._path_index[path] = entry.sid
-
-        # Process children
-        if entry.sid_child != FREESECT and entry.sid_child < len(self._directory):
-            self._walk_siblings(entry.sid_child, path, set())
+        if entry.sid not in storages:
+            path = entry.name if parent_path is None else f"{parent_path}/{entry.name}"
+            entry.path = path
+            self._path_index[path] = entry.sid
+            self._folded_path_index.setdefault(_fold_entry_name(path), entry.sid)
+            if entry.sid_child != FREESECT and entry.sid_child < len(self._directory):
+                self._walk_siblings(entry.sid_child, path, (*storages, entry.sid))
 
         # Right siblings
         if entry.sid_right != FREESECT:
-            self._walk_siblings(entry.sid_right, parent_path, visited)
+            self._walk_siblings(entry.sid_right, parent_path, storages, visited)
+
+    def _lookup(self, path: str | list[str]) -> int | None:
+        """
+        The directory entry a path names, or None.
+
+        OpenMcdf looks a name up in its storage ignoring case
+        (CFStorage.TryGetStream / TryGetStorage through RbTree.TryLookup with
+        DirectoryEntry.CompareTo: the name length, then each character's
+        char.ToUpperInvariant), so a name matches whatever its case. The exact
+        spelling is tried first, so a container whose names differ only in
+        case reads each of them as before.
+        """
+        if isinstance(path, list):
+            path = "/".join(path)
+        sid = self._path_index.get(path)
+        if sid is None:
+            sid = self._folded_path_index.get(_fold_entry_name(path))
+        return sid
 
     # =========================================================================
     # Low-level I/O
     # =========================================================================
 
+    def _sector_offset(self, sector: int) -> int:
+        """
+        The file offset of a regular sector: the header fills sector -1, so
+        sector N starts at (N + 1) * sector size ([MS-CFB] 2.2; OpenMcdf
+        Sector.GetData seeks to Size + Id * Size). A 4096-byte-sector file
+        pads its header to 4096 bytes.
+        """
+        return (sector + 1) * self._sector_size
+
     def _read_sector(self, sector: int) -> bytes:
         """
-        Read a single sector.
+        Read a single sector; a sector cut by the end of the file reads short.
         """
         if sector >= MAXREGSECT:
             return b"\x00" * self._sector_size
 
-        # Sector 0 starts after the 512-byte header
         data = self._require_data()
-        offset = HEADER_SIZE + sector * self._sector_size
+        offset = self._sector_offset(sector)
         return bytes(data[offset : offset + self._sector_size])
 
     def _read_stream_by_sector(
-        self, start_sector: int, size: int | None = None, use_fat: bool = True
+        self,
+        start_sector: int,
+        size: int | None = None,
+        use_fat: bool = True,
+        *,
+        stop_at_cycle: bool = False,
     ) -> bytes:
         """
         Read stream data following FAT or MiniFAT chain.
+
+        A chain shorter than ``size`` reads what the chain holds: Altium
+        opened a stream whose directory size is one mini sector larger than
+        its chain (probe run 20260928T192143-reader-probes-sch,
+        a_fileheader_size_plus64 and a_data_size_plus64).
         """
-        if start_sector == ENDOFCHAIN or start_sector >= MAXREGSECT:
-            return b""
-
-        data = []
-        sector = start_sector
-        count = 0
-        fat = self._fat if use_fat else self._minifat
-
-        while sector != ENDOFCHAIN and sector < MAXREGSECT and count < 100000:
-            if use_fat:
-                sector_data = self._read_sector(sector)
-            else:
-                sector_data = self._read_mini_sector(sector)
-
-            data.append(sector_data)
-
-            if sector < len(fat):
-                sector = fat[sector]
-            else:
-                break
-            count += 1
-
-        result = b"".join(data)
+        read = self._read_sector if use_fat else self._read_mini_sector
+        chain = self._get_sector_chain(
+            start_sector, use_fat, stop_at_cycle=stop_at_cycle
+        )
+        result = b"".join(read(sector) for sector in chain)
         if size is not None:
             result = result[:size]
         return result
@@ -682,23 +692,34 @@ class AltiumOleFile:
         offset = mini_sector * self._mini_sector_size
         return mini_stream[offset : offset + self._mini_sector_size]
 
-    def _get_sector_chain(self, start_sector: int, use_fat: bool = True) -> list[int]:
+    def _get_sector_chain(
+        self, start_sector: int, use_fat: bool = True, *, stop_at_cycle: bool = False
+    ) -> list[int]:
         """
         Get the chain of sectors for a stream.
+
+        Any end marker ends the chain, and a sector past the table ends it
+        after that sector. There is no length cap (OpenMcdf's
+        GetNormalSectorChain has none). A chain that returns to a sector it
+        already holds is refused: GetNormalSectorChain throws "Cyclic sector
+        chain found" for a sector that links to itself and never ends on a
+        longer cycle, so Altium cannot open such a file. With
+        ``stop_at_cycle`` the chain ends before the repeated sector instead.
         """
-        chain = []
+        table = self._fat if use_fat else self._minifat
+        chain: list[int] = []
+        seen: set[int] = set()
         sector = start_sector
-        fat = self._fat if use_fat else self._minifat
-        count = 0
-
-        while sector != ENDOFCHAIN and sector < MAXREGSECT and count < 100000:
+        while sector < MAXREGSECT:
+            if sector in seen:
+                if stop_at_cycle:
+                    break
+                raise ValueError(f"Cyclic sector chain at sector {sector}")
+            seen.add(sector)
             chain.append(sector)
-            if sector < len(fat):
-                sector = fat[sector]
-            else:
+            if sector >= len(table):
                 break
-            count += 1
-
+            sector = table[sector]
         return chain
 
     # =========================================================================
@@ -719,29 +740,24 @@ class AltiumOleFile:
         result = []
 
         for entry in self._directory:
-            if entry.entry_type == STGTY_EMPTY:
+            if entry.entry_type == STGTY_EMPTY or entry is self._root:
                 continue
-            if entry.is_root:
-                continue
-
-            include = False
-            if streams and entry.is_stream:
-                include = True
-            if storages and entry.is_storage:
-                include = True
-
-            if include and entry.path:
+            include = (streams and entry.is_stream) or (storages and entry.is_storage)
+            if include and self._is_reachable(entry):
                 result.append(entry.path.split("/"))
 
         return result
+
+    def _is_reachable(self, entry: OleDirEntry) -> bool:
+        # The root and unreachable entries also have an empty path; an
+        # empty-named entry under the root is the one indexed under "".
+        return bool(entry.path) or self._path_index.get("") == entry.sid
 
     def exists(self, path: str | list[str]) -> bool:
         """
         Check if a path exists.
         """
-        if isinstance(path, list):
-            path = "/".join(path)
-        return path in self._path_index
+        return self._lookup(path) is not None
 
     def get_type(self, path: str | list[str]) -> int:
         """
@@ -753,27 +769,19 @@ class AltiumOleFile:
             2: Stream
             5: Root storage
         """
-        if isinstance(path, list):
-            path = "/".join(path)
-
-        if path not in self._path_index:
+        sid = self._lookup(path)
+        if sid is None:
             return 0  # STGTY_EMPTY
-
-        entry = self._directory[self._path_index[path]]
-        return entry.entry_type
+        return self._directory[sid].entry_type
 
     def get_size(self, path: str | list[str]) -> int:
         """
         Get stream size.
         """
-        if isinstance(path, list):
-            path = "/".join(path)
-
-        if path not in self._path_index:
+        sid = self._lookup(path)
+        if sid is None:
             raise ValueError(f"Path not found: {path}")
-
-        entry = self._directory[self._path_index[path]]
-        return entry.size
+        return self._directory[sid].size
 
     def openstream(self, path: str | list[str]) -> bytes:
         """
@@ -794,10 +802,11 @@ class AltiumOleFile:
         if isinstance(path, list):
             path = "/".join(path)
 
-        if path not in self._path_index:
+        sid = self._lookup(path)
+        if sid is None:
             raise ValueError(f"Stream not found: {path}")
 
-        entry = self._directory[self._path_index[path]]
+        entry = self._directory[sid]
 
         # Be lenient - allow reading from any entry with data, not just streams
         # Altium sometimes marks data entries with non-standard types
@@ -818,12 +827,54 @@ class AltiumOleFile:
                 entry.start_sector, entry.size, use_fat=True
             )
 
+    def openstream_lossy(self, path: str | list[str]) -> tuple[bytes, str | None]:
+        """
+        Read a stream as far as its sector chain can be followed.
+
+        Returns the bytes and None for a readable stream. A chain that
+        returns to a sector it already holds, which `openstream` refuses, is
+        read up to the repeated sector, and the reason is returned beside the
+        bytes read, so a caller can keep them and report the damage. A path
+        that is missing, or names a storage, raises as `openstream` does.
+        """
+        try:
+            return self.openstream(path), None
+        except ValueError as error:
+            reason = str(error)
+            if isinstance(path, list):
+                path = "/".join(path)
+            sid = self._lookup(path)
+            if sid is None or self._directory[sid].is_storage:
+                raise
+        entry = self._directory[sid]
+        if entry.size == 0:
+            return b"", reason
+        data = self._read_stream_by_sector(
+            entry.start_sector,
+            entry.size,
+            use_fat=not entry.is_mini,
+            stop_at_cycle=True,
+        )
+        return data, reason
+
     @property
     def root(self) -> OleDirEntry | None:
         """
         Get root directory entry.
         """
         return self._root
+
+    def entries(self) -> list[OleDirEntry]:
+        """
+        Return every parsed directory entry in directory (SID) order.
+
+        The list includes empty entries and entries not reachable from the
+        root; an entry's index is its SID, so `entries()[entry.sid_child]` is
+        its first child. Reachable entries carry their slash-joined `path`
+        (empty for the root and for unreachable entries). The list is a copy;
+        the entries are the reader's own objects.
+        """
+        return list(self._directory)
 
     @property
     def sectorsize(self) -> int:
@@ -857,10 +908,11 @@ class AltiumOleFile:
         if isinstance(path, list):
             path = "/".join(path)
 
-        if path not in self._path_index:
+        sid = self._lookup(path)
+        if sid is None:
             raise ValueError(f"Stream not found: {path}")
 
-        entry = self._directory[self._path_index[path]]
+        entry = self._directory[sid]
 
         if len(data) != entry.size:
             raise ValueError(
@@ -889,7 +941,10 @@ class AltiumOleFile:
         """
         Write stream data in-place.
         """
-        entry = self._directory[self._path_index[path]]
+        sid = self._lookup(path)
+        if sid is None:
+            raise ValueError(f"Stream not found: {path}")
+        entry = self._directory[sid]
 
         if entry.is_mini:
             self._write_mini_stream_inplace(entry, data)
@@ -905,7 +960,7 @@ class AltiumOleFile:
         file_data = self._require_data()
 
         for sector in chain:
-            file_offset = HEADER_SIZE + sector * self._sector_size
+            file_offset = self._sector_offset(sector)
             chunk_size = min(self._sector_size, len(data) - offset)
 
             if chunk_size <= 0:
@@ -944,9 +999,7 @@ class AltiumOleFile:
                 break
 
             containing_sector = root_chain[containing_idx]
-            file_offset = (
-                HEADER_SIZE + containing_sector * self._sector_size + offset_in_sector
-            )
+            file_offset = self._sector_offset(containing_sector) + offset_in_sector
 
             chunk_size = min(self._mini_sector_size, len(data) - offset)
             if chunk_size <= 0:
@@ -970,6 +1023,7 @@ class AltiumOleFile:
         self._minifat = []
         self._directory = []
         self._path_index = {}
+        self._folded_path_index = {}
         self._modifications = {}
         self._mini_stream_cache = None
 
@@ -1251,37 +1305,23 @@ class AltiumOleWriter:
         """
         Build directory tree structure.
         """
-        # Group entries by parent path
-        children_by_parent: dict[str, list[_WriterEntry]] = {}
-
+        # The root is keyed by None, not by its empty path: a storage may
+        # itself have an empty name (path ""), and its children ("/Data")
+        # belong to it, not to the root.
+        parents: dict[str | None, _WriterEntry] = {}
+        children_by_parent: dict[str | None, list[_WriterEntry]] = {}
         for entry in entries:
             if entry.entry_type == STGTY_ROOT:
+                parents[None] = entry
                 continue
-
-            # Get parent path
-            if "/" in entry.path:
-                parent_path = "/".join(entry.path.split("/")[:-1])
-            else:
-                parent_path = ""  # Root's children
-
-            if parent_path not in children_by_parent:
-                children_by_parent[parent_path] = []
-            children_by_parent[parent_path].append(entry)
+            if entry.entry_type == STGTY_STORAGE:
+                parents[entry.path] = entry
+            parent_path = entry.path.rpartition("/")[0] if "/" in entry.path else None
+            children_by_parent.setdefault(parent_path, []).append(entry)
 
         # Build binary tree for each parent
         for parent_path, children in children_by_parent.items():
-            if not children:
-                continue
-
-            # Find parent entry
-            parent = None
-            for entry in entries:
-                if entry.path == parent_path or (
-                    parent_path == "" and entry.entry_type == STGTY_ROOT
-                ):
-                    parent = entry
-                    break
-
+            parent = parents.get(parent_path)
             if parent is None:
                 continue
 
@@ -1677,6 +1717,7 @@ class AltiumOleWriter:
             entry_data = bytearray(DIR_ENTRY_SIZE)
 
             # Name (64 bytes UTF-16LE with null terminator)
+            # codec: OLE directory entry names are UTF-16LE (MS-CFB 2.6.1)
             name_bytes = entry.name.encode("utf-16-le")[:62]
             entry_data[0 : len(name_bytes)] = name_bytes
 

@@ -38,28 +38,14 @@ def get_via_mask_expansion_iu(via: object, side: Literal["top", "bottom"]) -> in
 
     has_front = bool(getattr(via, "_has_soldermask_expansion_front", False))
     has_back = bool(getattr(via, "_has_soldermask_expansion_back", False))
-    front = int(getattr(via, "soldermask_expansion_front", 0) or 0)
-    back = int(getattr(via, "soldermask_expansion_back", 0) or 0)
-    linked = bool(getattr(via, "soldermask_expansion_linked", False))
-
     if side == "top":
         if has_front:
-            return front
-        if linked and has_back:
-            return back
+            return int(getattr(via, "soldermask_expansion_front", 0) or 0)
         return DEFAULT_SOLDER_MASK_EXPANSION_IU
-
-    if linked:
-        if has_front:
-            return front
-        if has_back:
-            return back
-        return DEFAULT_SOLDER_MASK_EXPANSION_IU
-
-    if has_back:
-        return back
-    if has_front:
-        return front
+    if has_front or has_back:
+        # Equal to the top expansion unless the via uses separate expansions
+        # (``AltiumPcbVia.uses_separate_mask_expansions``).
+        return int(getattr(via, "soldermask_expansion_back", 0) or 0)
     return DEFAULT_SOLDER_MASK_EXPANSION_IU
 
 

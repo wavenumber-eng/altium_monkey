@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ._sch_native_bounds import _NativeSchBounds
+
 import colorsys
 import math
 import unicodedata
@@ -29,6 +31,8 @@ from .altium_record_sch__text_frame import (
     _encode_altium_multiline_text,
 )
 from .altium_record_types import (
+    saved_byte_enum,
+    saved_line_width,
     MAX_INDEXED_ITEMS_PER_RECORD,
     CoordPoint,
     LineStyle,
@@ -40,7 +44,7 @@ from .altium_record_types import (
 from .altium_sch_enums import SchHorizontalAlign
 from .altium_sch_record_helpers import (
     detect_case_mode_method_from_uppercase_fields,
-    validate_record_enum_value,
+    validate_saved_byte,
 )
 from .altium_serializer import (
     AltiumSerializer,
@@ -85,12 +89,7 @@ _HARNESS_LOOK_AHEAD_MODES = _HARNESS_CONSTRAINED_LOOK_AHEAD_MODES | {"eLineAnyAn
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryOp,
-        SchGeometryRecord,
-    )
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 
 class HarnessSpliceStyle(IntEnum):
@@ -213,13 +212,12 @@ def _read_indexed_strings(
     count_field: str,
     item_prefix: str,
 ) -> tuple[str, ...]:
+    # Altium's connected objects unique ids import allocates
+    # new List<string>(count), which throws for a negative count, and has no
+    # upper limit.
     count, _ = serializer.read_int(record, count_field, default=0)
     if count < 0:
         raise ValueError(f"{count_field} cannot be negative")
-    if count > MAX_INDEXED_ITEMS_PER_RECORD:
-        raise ValueError(
-            f"{count_field} exceeds {MAX_INDEXED_ITEMS_PER_RECORD} entries"
-        )
     return tuple(
         serializer.read_str(record, f"{item_prefix}{index}", default="")[0]
         for index in range(1, count + 1)
@@ -358,8 +356,10 @@ class _HarnessNamedPoint(AltiumSchLabel):
         super().parse_from_record(record, font_manager)
         serializer = AltiumSerializer()
         style, _ = serializer.read_int(record, "Style", default=0)
-        validate_record_enum_value("Style", style, self._style_maximum)
-        self.style = self._style_type(style)
+        validate_saved_byte("Style", style)
+        self.style = saved_byte_enum(
+            self._style_type, style, "Style", self._style_type(0)
+        )
         self.connected_unique_ids = _read_indexed_strings(
             serializer,
             record,
@@ -385,11 +385,14 @@ class _HarnessNamedPoint(AltiumSchLabel):
         self._capture_named_point_source_state()
 
     def serialize_to_record(self) -> dict[str, object]:
-        validate_record_enum_value("Style", self.style.value, self._style_maximum)
+        validate_saved_byte("Style", self.style.value)
         record = super().serialize_to_record()
         serializer = AltiumSerializer(self._detect_case_mode())
         self._serialize_managed_family_int(
-            record, serializer, "Style", self.style.value
+            record,
+            serializer,
+            "Style",
+            self._saved_enum_code("Style", self.style, self._style_type(0)),
         )
         _write_indexed_strings(
             self,
@@ -486,26 +489,8 @@ def _unchecked_i32_offset(value: int, offset: int) -> int:
     return _unchecked_i32(value + offset)
 
 
-def _harness_geometry_point(
-    ctx: SchSvgRenderContext,
-    x: int | float,
-    y: int | float,
-    *,
-    units_per_px: int,
-) -> tuple[float, float]:
-    from .altium_sch_geometry_oracle import svg_coord_to_geometry
-
-    svg_x, svg_y = ctx.transform_point(float(x) / 100_000, float(y) / 100_000)
-    return svg_coord_to_geometry(
-        svg_x,
-        svg_y,
-        sheet_height_px=float(ctx.sheet_height or 0.0),
-        units_per_px=units_per_px,
-    )
-
-
 def _layout_label_text_anchor(
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
     orientation: TextOrientation,
 ) -> tuple[int, int]:
     if orientation is TextOrientation.DEGREES_90:
@@ -619,40 +604,6 @@ def _rotate_layout_label_point(
     return point
 
 
-def _harness_circle_operation(
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    radius: int,
-    units_per_px: int,
-    brush: dict[str, object] | None = None,
-    pen: dict[str, object] | None = None,
-) -> SchGeometryOp:
-    from .altium_sch_geometry_oracle import SchGeometryOp, _geometry_item_length
-
-    center_x, center_y = _harness_geometry_point(
-        ctx,
-        x,
-        y,
-        units_per_px=units_per_px,
-    )
-    radius_units = _geometry_item_length(
-        abs(float(ctx.scale)) * radius / 100_000,
-        units_per_px=units_per_px,
-    )
-    return SchGeometryOp.rounded_rectangle_from_item(
-        center_x=center_x,
-        center_y=center_y,
-        half_width=radius_units,
-        half_height=radius_units,
-        corner_x_radius=radius_units,
-        corner_y_radius=radius_units,
-        brush=brush,
-        pen=pen,
-    )
-
-
 def _inline_splice_segments(
     orientation: TextOrientation,
     *,
@@ -711,103 +662,43 @@ def _inline_splice_segments(
     )
 
 
-def _harness_splice_operations(
-    splice: AltiumSchHarnessSplice,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import (
-        SchGeometryOp,
-        _geometry_item_length,
-        make_pen,
-        make_solid_brush,
-    )
-
-    if splice.style is HarnessSpliceStyle.CIRCLE:
-        operations = [
-            _harness_circle_operation(
-                ctx,
-                x=x,
-                y=y,
-                radius=400_000,
-                units_per_px=units_per_px,
-                brush=make_solid_brush(int(splice.area_color or 0)),
-            )
-        ]
-        if splice.area_color != splice.border_color:
-            operations.append(
-                _harness_circle_operation(
-                    ctx,
-                    x=x,
-                    y=y,
-                    radius=400_000,
-                    units_per_px=units_per_px,
-                    pen=make_pen(
-                        int(splice.border_color or 0),
-                        width=_geometry_item_length(
-                            ctx.get_stroke_scale(), units_per_px=units_per_px
-                        ),
-                    ),
-                )
-            )
-        return operations
-
-    pen = make_pen(
-        int(splice.color or 0),
-        width=_geometry_item_length(ctx.get_stroke_scale(), units_per_px=units_per_px),
-    )
-    return [
-        SchGeometryOp.lines(
-            [
-                _harness_geometry_point(ctx, *point, units_per_px=units_per_px)
-                for point in segment
-            ],
-            pen=pen,
-        )
-        for segment in _inline_splice_segments(splice.orientation, x=x, y=y)
-    ]
-
-
 def _harness_splice_bounds(
     splice: AltiumSchHarnessSplice,
     *,
     x: int,
     y: int,
-) -> SchGeometryBounds:
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+) -> _NativeSchBounds:
+    from ._sch_native_bounds import _NativeSchBounds
 
     if splice.style is HarnessSpliceStyle.CIRCLE:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -400_000),
             top=_unchecked_i32_offset(y, 400_000),
             right=_unchecked_i32_offset(x, 400_000),
             bottom=_unchecked_i32_offset(y, -400_000),
         )
     if splice.orientation is TextOrientation.DEGREES_180:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -1_500_000),
             top=_unchecked_i32_offset(y, 1_000_000),
             right=max(_unchecked_i32_offset(x, -500_000), x),
             bottom=_unchecked_i32_offset(y, -1_000_000),
         )
     if splice.orientation is TextOrientation.DEGREES_270:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -1_000_000),
             top=max(_unchecked_i32_offset(y, -500_000), y),
             right=_unchecked_i32_offset(x, 1_000_000),
             bottom=_unchecked_i32_offset(y, -1_500_000),
         )
     if splice.orientation is TextOrientation.DEGREES_90:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -1_000_000),
             top=_unchecked_i32_offset(y, 1_500_000),
             right=_unchecked_i32_offset(x, 1_000_000),
             bottom=min(_unchecked_i32_offset(y, 500_000), y),
         )
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=min(_unchecked_i32_offset(x, 500_000), x),
         top=_unchecked_i32_offset(y, 1_000_000),
         right=_unchecked_i32_offset(x, 1_500_000),
@@ -874,43 +765,6 @@ class AltiumSchHarnessSplice(_HarnessNamedPoint):
             self._authored_named_point_family_order(),
         )
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        child_records: Sequence[SchGeometryRecord] = (),
-    ) -> SchGeometryRecord:
-        """Build the managed circle or inline splice geometry."""
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        x, y = _harness_internal_location(self.location)
-        operations = _harness_splice_operations(
-            self,
-            ctx,
-            x=x,
-            y=y,
-            units_per_px=units_per_px,
-        )
-        operations.extend(_harness_bundle_child_operations(child_records))
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_splice",
-            object_id="eHarnessSplice",
-            bounds=_harness_splice_bounds(self, x=x, y=y),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
 
 class AltiumSchHarnessLayoutConnectionPoint(_HarnessNamedPoint):
     _style_type = HarnessLayoutConnectionPointStyle
@@ -964,97 +818,6 @@ class AltiumSchHarnessLayoutConnectionPoint(_HarnessNamedPoint):
                 del self.connectors[index]
                 return
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        document_bundles: (
-            Iterable[AltiumSchHarnessBundle] | _HarnessConnectionBundleIndex
-        ) = (),
-        document_components: _HarnessComponentIndex | None = None,
-        physical_model_active: bool = False,
-        physical_model_record: SchGeometryRecord | None = None,
-        physical_model_unique_id: str = "",
-        physical_model_bounds: SchGeometryBounds | None = None,
-        child_records: Sequence[SchGeometryRecord] = (),
-    ) -> SchGeometryRecord:
-        """Build the managed root connection-point geometry."""
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        x, y = _harness_internal_location(self.location)
-        resolved_bundles: tuple[AltiumSchHarnessBundle, ...] = ()
-        if (
-            self.style is HarnessLayoutConnectionPointStyle.INSULATOR
-            and self.connected_bundles_unique_ids
-        ):
-            bundle_index = (
-                document_bundles
-                if isinstance(document_bundles, _HarnessConnectionBundleIndex)
-                else _HarnessConnectionBundleIndex(document_bundles)
-            )
-            resolved_bundles = bundle_index.resolve(self.connected_bundles_unique_ids)
-        if not physical_model_active:
-            operations = _harness_connection_point_operations(
-                self,
-                ctx,
-                x=x,
-                y=y,
-                resolved_bundles=resolved_bundles,
-                units_per_px=units_per_px,
-            )
-            bounds = _harness_connection_point_bounds(
-                self,
-                x=x,
-                y=y,
-                resolved_bundles=resolved_bundles,
-            )
-        else:
-            from .altium_sch_geometry_oracle import SchGeometryOp
-
-            model_operations = (
-                _harness_bundle_child_operations((physical_model_record,))
-                if physical_model_record is not None
-                else []
-            )
-            operations = [SchGeometryOp.begin_group(physical_model_unique_id)]
-            operations.extend(model_operations)
-            operations.append(SchGeometryOp.end_group())
-            bounds = physical_model_bounds or SchGeometryBounds(
-                left=x - 5,
-                top=y + 5,
-                right=x + 5,
-                bottom=y - 5,
-            )
-        operations.extend(
-            _harness_connector_signal_line_operations(
-                self,
-                ctx,
-                x=x,
-                y=y,
-                components=document_components,
-                units_per_px=units_per_px,
-            )
-        )
-        operations.extend(_harness_bundle_child_operations(child_records))
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_layout_connection_point",
-            object_id="eHarnessLayoutConnectionPoint",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
 
 def _float_to_i32(value: float, *, rounded: bool) -> int:
     if rounded:
@@ -1097,8 +860,7 @@ def _round_away_from_zero(value: float) -> int:
     return _float_to_i32_with_min_sentinel(integral)
 
 
-def _abs_safe_i32(value: int) -> int:
-    return (1 << 31) - 1 if value == -(1 << 31) else abs(value)
+from ._sch_managed_numeric import abs_safe_i32 as _abs_safe_i32
 
 
 class AltiumSchHarnessBundle(AltiumSchWire):
@@ -1340,174 +1102,14 @@ class AltiumSchHarnessBundle(AltiumSchWire):
             ),
         )
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        kind: str = "harness_bundle",
-        object_id: str = "eHarnessBundle",
-        default_color_raw: int = 0,
-        stroke_width_mils_override: float | None = None,
-        junction_color_raw: int = 0x000000,
-        junction_size_px: float = 4.0,
-        compile_mask_index: _HarnessCompileMaskIndex | None = None,
-        is_metafile: bool = False,
-        wire_placement_mode: str = "eLine90Start",
-        child_records: Sequence[SchGeometryRecord] = (),
-        emit_empty: bool = False,
-    ) -> SchGeometryRecord | None:
-        """Build the managed bundle root and first-level spatial children."""
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        vertices = tuple(_harness_internal_location(point) for point in self.points)
-        root_operations, bounds = _harness_bundle_root_geometry(
-            self,
-            ctx,
-            vertices=vertices,
-            units_per_px=units_per_px,
-            default_color_raw=default_color_raw,
-            stroke_width_mils_override=stroke_width_mils_override,
-            compile_mask_index=compile_mask_index,
-            is_metafile=is_metafile,
-            wire_placement_mode=wire_placement_mode,
-        )
-        del junction_color_raw, junction_size_px
-        root_operations.extend(_harness_bundle_child_operations(child_records))
-        if not vertices and not root_operations and not emit_empty:
-            return None
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind=kind,
-            object_id=object_id,
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                root_operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
     _detect_case_mode = detect_case_mode_method_from_uppercase_fields
-
-
-def _harness_bundle_root_geometry(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    units_per_px: int,
-    default_color_raw: int,
-    stroke_width_mils_override: float | None,
-    compile_mask_index: _HarnessCompileMaskIndex | None,
-    is_metafile: bool,
-    wire_placement_mode: str,
-) -> tuple[list[SchGeometryOp], SchGeometryBounds]:
-    from .altium_sch_geometry_oracle import SchGeometryBounds
-
-    if not vertices:
-        if bundle.auto_wire:
-            raise ValueError("auto-wire harness bundle requires at least one vertex")
-        return [], SchGeometryBounds(left=0, top=0, right=0, bottom=0)
-    if compile_mask_index is not None:
-        bundle._update_compilation_masked_segments(compile_mask_index)
-    geometry_points = [
-        _harness_geometry_point(ctx, *point, units_per_px=units_per_px)
-        for point in vertices
-    ]
-    pen_width = _harness_bundle_pen_width(
-        bundle,
-        ctx,
-        units_per_px=units_per_px,
-        stroke_width_mils_override=stroke_width_mils_override,
-    )
-    color_raw = int(bundle.color) if bundle.color is not None else default_color_raw
-    color_raw = _harness_drawing_color(bundle, color_raw, ctx)
-    operations = _harness_bundle_root_operations(
-        bundle,
-        ctx,
-        vertices=vertices,
-        geometry_points=geometry_points,
-        color_raw=color_raw,
-        pen_width=pen_width,
-        units_per_px=units_per_px,
-        is_metafile=is_metafile,
-        wire_placement_mode=wire_placement_mode,
-    )
-    operations.extend(
-        _harness_bundle_underline_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            geometry_points=geometry_points,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-        )
-    )
-    return operations, _harness_bundle_bounds(bundle, vertices)
-
-
-def _harness_bundle_pen_width(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    units_per_px: int,
-    stroke_width_mils_override: float | None,
-) -> float:
-    from .altium_sch_geometry_oracle import _geometry_item_length
-
-    if stroke_width_mils_override is not None:
-        return _geometry_item_length(
-            float(stroke_width_mils_override) * ctx.get_stroke_scale(),
-            units_per_px=units_per_px,
-        )
-    return _connection_pen_width(
-        ctx,
-        _BUS_LINE_WIDTH_INTERNAL[bundle.line_width],
-        units_per_px,
-    )
-
-
-def _harness_bundle_child_operations(
-    child_records: Sequence[SchGeometryRecord],
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, unwrap_record_operations
-
-    operations: list[SchGeometryOp] = []
-    for child_record in child_records:
-        child_operations = unwrap_record_operations(
-            child_record,
-            unique_id=child_record.unique_id,
-        )
-        child_operations = [
-            operation
-            for operation in child_operations
-            if operation.payload.get("transparent_back") is not True
-        ]
-        operations.append(
-            SchGeometryOp.begin_group(
-                child_record.unique_id,
-                render_group_id=child_record.render_group_id,
-                render_group_identity=child_record.render_group_identity,
-                render_source_id=child_record.render_source_id,
-            )
-        )
-        operations.extend(child_operations)
-        operations.append(SchGeometryOp.end_group())
-    return operations
 
 
 def _harness_bundle_bounds(
     bundle: AltiumSchHarnessBundle,
     vertices: tuple[tuple[int, int], ...],
-) -> SchGeometryBounds:
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+) -> _NativeSchBounds:
+    from ._sch_native_bounds import _NativeSchBounds
 
     left = min(point[0] for point in vertices)
     top = max(point[1] for point in vertices)
@@ -1519,7 +1121,7 @@ def _harness_bundle_bounds(
         top = _unchecked_i32_offset(top, inflate)
         right = _unchecked_i32_offset(right, inflate)
         bottom = _unchecked_i32_offset(bottom, -inflate)
-    return SchGeometryBounds(left=left, top=top, right=right, bottom=bottom)
+    return _NativeSchBounds(left=left, top=top, right=right, bottom=bottom)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1636,33 +1238,13 @@ class _HarnessCompileMaskIndex:
         return False
 
 
-def _harness_bundle_pen(
-    color_raw: int,
-    pen_width: float,
-    *,
-    masked: bool,
-    ctx: SchSvgRenderContext,
-    dash_style: str = "pdsSolid",
-    alpha: int = 0xFF,
-) -> dict[str, object]:
-    from .altium_sch_geometry_oracle import make_pen
-
-    color_raw = _harness_bundle_color(color_raw, masked=masked, ctx=ctx)
-    pen = make_pen(color_raw, width=pen_width, dash_style=dash_style)
-    if alpha != 0xFF:
-        pen["color_raw"] = _unchecked_i32(
-            ((alpha & 0xFF) << 24) | (int(pen["color_raw"]) & 0xFFFFFF)
-        )
-    return pen
-
-
 def _harness_bundle_color(
     color_raw: int,
     *,
     masked: bool,
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
 ) -> int:
-    from .altium_sch_svg_renderer import modify_color
+    from ._sch_paint_source_context import modify_color
 
     if masked:
         return modify_color(50, 0x808080, ctx.sheet_area_color)
@@ -1686,9 +1268,9 @@ class _DrawingColorObject(Protocol):
 def _harness_drawing_color(
     graphical_object: _DrawingColorObject,
     color_raw: int,
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
 ) -> int:
-    from .altium_sch_svg_renderer import modify_color
+    from ._sch_paint_source_context import modify_color
 
     blend_level = -1
     if graphical_object._draw_disabled:
@@ -1723,46 +1305,6 @@ def _harness_state_gray_level(color_raw: int) -> int:
     return (level << 16) | (level << 8) | level
 
 
-def _harness_bundle_highlight_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    geometry_points: list[tuple[float, float]],
-    pen_width: float,
-    dash_style: str,
-    units_per_px: int,
-    is_metafile: bool,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    if not bundle.is_highlighted or is_metafile:
-        return []
-    outer_color = (
-        bundle.custom_highlight_color if bundle.use_custom_highlight_color else 0x00FF00
-    )
-    outer_width = pen_width + _connection_pen_width(
-        ctx,
-        _SYMBOL_LINE_WIDTH_INTERNAL[LineWidth.SMALL] * 3,
-        units_per_px,
-    )
-    inner_width = pen_width + _connection_pen_width(
-        ctx,
-        _SYMBOL_LINE_WIDTH_INTERNAL[LineWidth.SMALL] * 3 // 2,
-        units_per_px,
-    )
-    inner_pen = make_pen(0xFFFFFF, width=inner_width, dash_style=dash_style)
-    inner_pen["color_raw"] = _unchecked_i32(
-        (200 << 24) | (int(inner_pen["color_raw"]) & 0xFFFFFF)
-    )
-    return [
-        SchGeometryOp.lines(
-            geometry_points,
-            pen=make_pen(outer_color, width=outer_width, dash_style=dash_style),
-        ),
-        SchGeometryOp.lines(geometry_points, pen=inner_pen),
-    ]
-
-
 @dataclass(slots=True)
 class _HarnessLongestSegmentCache:
     resolved: bool = False
@@ -1776,447 +1318,6 @@ class _HarnessLongestSegmentCache:
             self.value = _harness_longest_segment(vertices)
             self.resolved = True
         return self.value
-
-
-def _harness_bundle_normal_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    pen_width: float,
-    units_per_px: int,
-    is_metafile: bool,
-) -> list[SchGeometryOp]:
-    if len(bundle.points) < 2:
-        return []
-    operations: list[SchGeometryOp] = []
-    dash_style = _HARNESS_LINE_DASH_STYLE[bundle.line_style]
-    longest_segment_cache = _HarnessLongestSegmentCache()
-    run_start = 0
-    run_masked = bundle._get_compilation_masked_segment(1)
-    for segment_index in range(1, len(bundle.points) - 1):
-        segment_masked = bundle._get_compilation_masked_segment(segment_index + 1)
-        if segment_masked == run_masked:
-            continue
-        operations.extend(
-            _harness_bundle_run_operations(
-                bundle,
-                ctx,
-                vertices=vertices,
-                run_vertices=vertices[run_start : segment_index + 1],
-                geometry_points=geometry_points[run_start : segment_index + 1],
-                first_segment_index=run_start + 1,
-                color_raw=color_raw,
-                pen_width=pen_width,
-                masked=run_masked,
-                units_per_px=units_per_px,
-                is_metafile=is_metafile,
-                longest_segment_cache=longest_segment_cache,
-                dash_style=dash_style,
-            )
-        )
-        run_start = segment_index
-        run_masked = segment_masked
-    final_internal_points = vertices if run_start == 0 else vertices[run_start:]
-    final_geometry_points = (
-        geometry_points if run_start == 0 else geometry_points[run_start:]
-    )
-    operations.extend(
-        _harness_bundle_run_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            run_vertices=final_internal_points,
-            geometry_points=final_geometry_points,
-            first_segment_index=run_start + 1,
-            color_raw=color_raw,
-            pen_width=pen_width,
-            masked=run_masked,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-            longest_segment_cache=longest_segment_cache,
-            dash_style=dash_style,
-        )
-    )
-    return operations
-
-
-def _harness_bundle_auto_wire_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    pen_width: float,
-    units_per_px: int,
-    is_metafile: bool,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp
-
-    vertex_count = len(geometry_points)
-    if vertex_count == 1:
-        return []
-    dotted_pen = _harness_bundle_pen(
-        color_raw,
-        pen_width,
-        masked=False,
-        ctx=ctx,
-        dash_style="pdsDot",
-    )
-    if vertex_count == 2:
-        if is_metafile:
-            return _harness_metafile_line_operations(
-                ctx,
-                point1=vertices[0],
-                point2=vertices[1],
-                color_raw=color_raw,
-                line_width_internal=_BUS_LINE_WIDTH_INTERNAL[bundle.line_width],
-                line_style=LineStyle.DOTTED,
-                units_per_px=units_per_px,
-            )
-        return [SchGeometryOp.lines(geometry_points, pen=dotted_pen)]
-    solid_points = geometry_points[: vertex_count - 2]
-    operations: list[SchGeometryOp] = []
-    line_dash_style = _HARNESS_LINE_DASH_STYLE[bundle.line_style]
-    if len(solid_points) > 1:
-        operations.extend(
-            _harness_bundle_highlight_operations(
-                bundle,
-                ctx,
-                geometry_points=solid_points,
-                pen_width=pen_width,
-                dash_style=line_dash_style,
-                units_per_px=units_per_px,
-                is_metafile=is_metafile,
-            )
-        )
-        operations.append(
-            SchGeometryOp.lines(
-                solid_points,
-                pen=_harness_bundle_pen(
-                    color_raw,
-                    pen_width,
-                    masked=False,
-                    ctx=ctx,
-                    dash_style=line_dash_style,
-                ),
-            )
-        )
-    dotted_points = geometry_points[vertex_count - 3 : vertex_count - 1]
-    operations.extend(
-        _harness_bundle_highlight_operations(
-            bundle,
-            ctx,
-            geometry_points=dotted_points,
-            pen_width=pen_width,
-            dash_style="pdsDot",
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-        )
-    )
-    operations.append(SchGeometryOp.lines(dotted_points, pen=dotted_pen))
-    return operations
-
-
-def _harness_bundle_basic_polyline_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    units_per_px: int,
-    is_metafile: bool,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    if is_metafile and bundle.line_style is not LineStyle.SOLID:
-        operations: list[SchGeometryOp] = []
-        for point1, point2 in zip(vertices, vertices[1:], strict=False):
-            operations.extend(
-                _harness_metafile_line_operations(
-                    ctx,
-                    point1=point1,
-                    point2=point2,
-                    color_raw=color_raw,
-                    line_width_internal=_SYMBOL_LINE_WIDTH_INTERNAL[bundle.line_width],
-                    line_style=bundle.line_style,
-                    units_per_px=units_per_px,
-                )
-            )
-        return operations
-
-    geometry_points = [(_f32(x), _f32(y)) for x, y in geometry_points]
-    pen = make_pen(
-        color_raw,
-        width=_f32(
-            _connection_pen_width(
-                ctx,
-                _SYMBOL_LINE_WIDTH_INTERNAL[bundle.line_width],
-                units_per_px,
-            )
-        ),
-        dash_style=_HARNESS_LINE_DASH_STYLE[bundle.line_style],
-    )
-    return [
-        SchGeometryOp.lines([point1, point2], pen=pen)
-        for point1, point2 in zip(
-            geometry_points,
-            geometry_points[1:],
-            strict=False,
-        )
-    ]
-
-
-def _harness_metafile_dash_operations(
-    ctx: SchSvgRenderContext,
-    *,
-    point1: tuple[int, int],
-    point2: tuple[int, int],
-    color_raw: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    return _harness_metafile_line_operations(
-        ctx,
-        point1=point1,
-        point2=point2,
-        color_raw=color_raw,
-        line_width_internal=1,
-        line_style=LineStyle.DASHED,
-        units_per_px=units_per_px,
-    )
-
-
-def _harness_metafile_line_operations(
-    ctx: SchSvgRenderContext,
-    *,
-    point1: tuple[int, int],
-    point2: tuple[int, int],
-    color_raw: int,
-    line_width_internal: int,
-    line_style: LineStyle,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    delta_x = float(point2[0]) - float(point1[0])
-    delta_y = float(point2[1]) - float(point1[1])
-    length = math.sqrt(delta_x * delta_x + delta_y * delta_y)
-    period = float(line_width_internal) if line_width_internal > 1 else 100_000.0
-    divisor = {
-        LineStyle.DASHED: 5.0,
-        LineStyle.DOTTED: 2.0,
-        LineStyle.DASH_DOT: 7.0,
-    }.get(line_style)
-    if divisor is None:
-        raise ValueError(f"unsupported metafile line style {line_style!r}")
-    dash_count = int(length / period / divisor)
-    segments: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    current_x = float(point1[0])
-    current_y = float(point1[1])
-    if dash_count > 0:
-        step_x = delta_x / dash_count
-        step_y = delta_y / dash_count
-        if line_style is LineStyle.DASHED:
-            for _ in range(dash_count):
-                segments.append(
-                    (
-                        (current_x, current_y),
-                        (current_x + step_x / 1.6, current_y + step_y / 1.6),
-                    )
-                )
-                current_x += step_x
-                current_y += step_y
-        elif line_style is LineStyle.DOTTED:
-            for _ in range(dash_count):
-                segments.append(
-                    (
-                        (current_x, current_y),
-                        (current_x + step_x / 100.0, current_y + step_y / 100.0),
-                    )
-                )
-                current_x += step_x
-                current_y += step_y
-        else:
-            for _ in range(dash_count):
-                segments.append(
-                    (
-                        (current_x, current_y),
-                        (current_x + step_x / 2.0, current_y + step_y / 2.0),
-                    )
-                )
-                dot_x = current_x + step_x / 2.0 + step_x / 4.0
-                dot_y = current_y + step_y / 2.0 + step_y / 4.0
-                segments.append(
-                    (
-                        (dot_x, dot_y),
-                        (dot_x + step_x / 100.0, dot_y + step_y / 100.0),
-                    )
-                )
-                current_x += step_x
-                current_y += step_y
-    if (
-        line_style is not LineStyle.DOTTED
-        and current_x <= point2[0]
-        and current_y <= point2[1]
-    ):
-        segments.append(((current_x, current_y), (float(point2[0]), float(point2[1]))))
-
-    pen = make_pen(
-        color_raw,
-        width=_f32(_connection_pen_width(ctx, line_width_internal, units_per_px)),
-    )
-    return [
-        SchGeometryOp.lines(
-            [
-                tuple(
-                    _f32(value)
-                    for value in _harness_geometry_point(
-                        ctx,
-                        *segment_point,
-                        units_per_px=units_per_px,
-                    )
-                )
-                for segment_point in segment
-            ],
-            pen=pen,
-        )
-        for segment in segments
-    ]
-
-
-def _harness_bundle_look_ahead_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    units_per_px: int,
-    is_metafile: bool,
-    wire_placement_mode: str,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    if len(vertices) <= 2 or wire_placement_mode not in _HARNESS_LOOK_AHEAD_MODES:
-        return _harness_bundle_basic_polyline_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            geometry_points=geometry_points,
-            color_raw=color_raw,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-        )
-
-    geometry_points = [(_f32(x), _f32(y)) for x, y in geometry_points]
-    solid_internal_points = vertices[: len(vertices) - 2]
-    solid_geometry_points = geometry_points[: len(vertices) - 2]
-    ordinary_width = _f32(
-        _connection_pen_width(
-            ctx,
-            _SYMBOL_LINE_WIDTH_INTERNAL[bundle.line_width],
-            units_per_px,
-        )
-    )
-    operations: list[SchGeometryOp] = []
-    if len(solid_geometry_points) > 1:
-        operations.extend(
-            _harness_bundle_polyline_operations(
-                bundle,
-                ctx,
-                vertices=vertices,
-                internal_points=solid_internal_points,
-                geometry_points=solid_geometry_points,
-                color_raw=color_raw,
-                pen_width=ordinary_width,
-                masked=False,
-                units_per_px=units_per_px,
-                is_metafile=is_metafile,
-                longest_segment_cache=_HarnessLongestSegmentCache(),
-                dash_style=_HARNESS_LINE_DASH_STYLE[bundle.line_style],
-            )
-        )
-
-    join_points = geometry_points[len(vertices) - 3 : len(vertices) - 1]
-    operations.append(
-        SchGeometryOp.lines(
-            join_points,
-            pen=make_pen(color_raw),
-        )
-    )
-    if wire_placement_mode in _HARNESS_CONSTRAINED_LOOK_AHEAD_MODES:
-        if is_metafile:
-            operations.extend(
-                _harness_metafile_dash_operations(
-                    ctx,
-                    point1=vertices[-2],
-                    point2=vertices[-1],
-                    color_raw=color_raw,
-                    units_per_px=units_per_px,
-                )
-            )
-        else:
-            operations.append(
-                SchGeometryOp.lines(
-                    geometry_points[len(vertices) - 2 :],
-                    pen=make_pen(
-                        color_raw,
-                        width=_f32(_connection_pen_width(ctx, 1, units_per_px)),
-                        dash_style="pdsDash",
-                    ),
-                )
-            )
-    return operations
-
-
-def _harness_bundle_root_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    pen_width: float,
-    units_per_px: int,
-    is_metafile: bool,
-    wire_placement_mode: str,
-) -> list[SchGeometryOp]:
-    if bundle.auto_wire:
-        return _harness_bundle_auto_wire_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            geometry_points=geometry_points,
-            color_raw=color_raw,
-            pen_width=pen_width,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-        )
-    if len(vertices) != 2 and bundle.editing_end_point:
-        return _harness_bundle_look_ahead_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            geometry_points=geometry_points,
-            color_raw=color_raw,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-            wire_placement_mode=wire_placement_mode,
-        )
-    return _harness_bundle_normal_operations(
-        bundle,
-        ctx,
-        vertices=vertices,
-        geometry_points=geometry_points,
-        color_raw=color_raw,
-        pen_width=pen_width,
-        units_per_px=units_per_px,
-        is_metafile=is_metafile,
-    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2573,178 +1674,6 @@ def _harness_manual_wave(
     return indicator_edge_points[count:] + tuple(reversed(shifted))[count:]
 
 
-def _harness_geometry_polygon(
-    ctx: SchSvgRenderContext,
-    points: tuple[tuple[int, int], ...],
-    *,
-    units_per_px: int,
-) -> list[tuple[float, float]]:
-    return [
-        _harness_geometry_point(ctx, *point, units_per_px=units_per_px)
-        for point in points
-    ]
-
-
-def _harness_manual_indicator_operations(
-    ctx: SchSvgRenderContext,
-    *,
-    segment_vertex1: tuple[int, int],
-    segment_vertex2: tuple[int, int],
-    line_width: LineWidth,
-    indicator_width: int,
-    segment_color_raw: int,
-    units_per_px: int,
-    segment_alpha: int = 0xFF,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import (
-        SchGeometryOp,
-        make_solid_brush,
-    )
-
-    delta_x = _unchecked_i32(segment_vertex1[0] - segment_vertex2[0])
-    delta_y = _unchecked_i32(segment_vertex1[1] - segment_vertex2[1])
-    if delta_x == -(1 << 31) or delta_y == -(1 << 31):
-        raise OverflowError("managed harness break indicator midpoint overflow")
-    center = (
-        _unchecked_i32(min(segment_vertex1[0], segment_vertex2[0]) + abs(delta_x) // 2),
-        _unchecked_i32(min(segment_vertex1[1], segment_vertex2[1]) + abs(delta_y) // 2),
-    )
-    line = _harness_line_equation(segment_vertex1, segment_vertex2)
-    break_point1, break_point2 = _harness_points_moved_from_center(
-        center,
-        line,
-        indicator_width // 2,
-    )
-    if _harness_distance(segment_vertex1, break_point1) > _harness_distance(
-        segment_vertex1,
-        break_point2,
-    ):
-        break_point1, break_point2 = break_point2, break_point1
-    arc_start1 = _harness_arc_start_angle(
-        _unchecked_i32(segment_vertex1[0] - break_point1[0]),
-        _unchecked_i32(segment_vertex1[1] - break_point1[1]),
-        line,
-    )
-    arc_start2 = _harness_arc_start_angle(
-        _unchecked_i32(segment_vertex2[0] - break_point2[0]),
-        _unchecked_i32(segment_vertex2[1] - break_point2[1]),
-        line,
-    )
-    segment_half_width = _BUS_LINE_WIDTH_INTERNAL[line_width] // 2
-    perpendicular = _harness_perpendicular_line(center, line)
-    margin_points = _harness_points_moved_from_center(
-        center,
-        perpendicular,
-        segment_half_width,
-    )
-    margin_vector = (
-        _unchecked_i32(center[0] - margin_points[0][0]),
-        _unchecked_i32(center[1] - margin_points[0][1]),
-    )
-    indicator_half_height = (
-        _round_away_from_zero(_BUS_LINE_WIDTH_INTERNAL[line_width] * 1.5) // 2
-    )
-    vector_points = _harness_points_moved_from_center(
-        center,
-        perpendicular,
-        indicator_half_height // 2,
-    )
-    indicator_vector = (
-        _unchecked_i32(center[0] - vector_points[0][0]),
-        _unchecked_i32(center[1] - vector_points[0][1]),
-    )
-    invert = indicator_vector[1] > 0 or (
-        indicator_vector[1] == 0 and indicator_vector[0] < 0
-    )
-    edge1 = _harness_manual_edge_points(
-        break_point1,
-        (
-            _unchecked_i32(break_point1[0] - indicator_vector[0]),
-            _unchecked_i32(break_point1[1] - indicator_vector[1]),
-        ),
-        (
-            _unchecked_i32(break_point1[0] + indicator_vector[0]),
-            _unchecked_i32(break_point1[1] + indicator_vector[1]),
-        ),
-        line,
-        indicator_half_height,
-        arc_start1,
-        arc_start2,
-        invert_indicator=invert,
-    )
-    edge2 = _harness_manual_edge_points(
-        break_point2,
-        (
-            _unchecked_i32(break_point2[0] - indicator_vector[0]),
-            _unchecked_i32(break_point2[1] - indicator_vector[1]),
-        ),
-        (
-            _unchecked_i32(break_point2[0] + indicator_vector[0]),
-            _unchecked_i32(break_point2[1] + indicator_vector[1]),
-        ),
-        line,
-        indicator_half_height,
-        arc_start1,
-        arc_start2,
-        invert_indicator=invert,
-    )
-    segment1 = _harness_manual_segment_part(
-        segment_vertex1,
-        break_point1,
-        line,
-        edge1,
-        segment_half_width,
-        arc_start1,
-        margin_vector,
-    )
-    segment2 = _harness_manual_segment_part(
-        segment_vertex2,
-        break_point2,
-        line,
-        edge2,
-        segment_half_width,
-        arc_start2,
-        margin_vector,
-    )
-    wave_width = _round_away_from_zero(_BUS_LINE_WIDTH_INTERNAL[line_width] * 0.1)
-    wave1 = _harness_manual_wave(
-        edge1,
-        break_point1,
-        break_point2,
-        line,
-        wave_width,
-        invert_vectors=invert,
-    )
-    wave2 = _harness_manual_wave(
-        edge2,
-        break_point2,
-        break_point1,
-        line,
-        wave_width,
-        invert_vectors=not invert,
-    )
-    segment_brush = make_solid_brush(segment_color_raw, alpha=segment_alpha)
-    black_brush = make_solid_brush(0)
-    return [
-        SchGeometryOp.polygons(
-            [_harness_geometry_polygon(ctx, segment1, units_per_px=units_per_px)],
-            brush=segment_brush,
-        ),
-        SchGeometryOp.polygons(
-            [_harness_geometry_polygon(ctx, segment2, units_per_px=units_per_px)],
-            brush=segment_brush,
-        ),
-        SchGeometryOp.polygons(
-            [_harness_geometry_polygon(ctx, wave1, units_per_px=units_per_px)],
-            brush=black_brush,
-        ),
-        SchGeometryOp.polygons(
-            [_harness_geometry_polygon(ctx, wave2, units_per_px=units_per_px)],
-            brush=black_brush,
-        ),
-    ]
-
-
 def _harness_crossover_gap_points(
     center: tuple[int, int],
     vertex1: tuple[int, int],
@@ -2767,289 +1696,6 @@ def _harness_crossover_gap_points(
             (_unchecked_i32(center[0] + offset * direction), vertex1[1]),
         )
     return vertex1, vertex2
-
-
-def _harness_crossover_arc_operation(
-    ctx: SchSvgRenderContext,
-    *,
-    center: tuple[int, int],
-    gap_point1: tuple[int, int],
-    gap_point2: tuple[int, int],
-    color_raw: int,
-    line_width: LineWidth,
-    units_per_px: int,
-) -> SchGeometryOp | None:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    if gap_point1[0] == gap_point2[0]:
-        start_angle, end_angle = -270.0, -90.0
-    elif gap_point1[1] == gap_point2[1]:
-        start_angle, end_angle = 0.0, -180.0
-    else:
-        return None
-    transformed_center_x, transformed_center_y = _harness_geometry_point(
-        ctx,
-        *center,
-        units_per_px=units_per_px,
-    )
-    center_x = _f32(transformed_center_x)
-    center_y = _f32(transformed_center_y)
-    diameter = _f32(_connection_pen_width(ctx, 600_000, units_per_px))
-    return SchGeometryOp.arc(
-        center_x=center_x,
-        center_y=center_y,
-        width=diameter,
-        height=diameter,
-        start_angle=start_angle,
-        end_angle=end_angle,
-        pen=make_pen(
-            color_raw,
-            width=_f32(
-                _connection_pen_width(
-                    ctx,
-                    _SYMBOL_LINE_WIDTH_INTERNAL[line_width],
-                    units_per_px,
-                )
-            ),
-        ),
-    )
-
-
-def _harness_bundle_run_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    run_vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    first_segment_index: int,
-    color_raw: int,
-    pen_width: float,
-    masked: bool,
-    units_per_px: int,
-    is_metafile: bool,
-    longest_segment_cache: _HarnessLongestSegmentCache,
-    dash_style: str,
-) -> list[SchGeometryOp]:
-    last_segment_index = first_segment_index + len(run_vertices) - 2
-    if not any(
-        bundle._segment_crossovers.get(segment_index)
-        for segment_index in range(first_segment_index, last_segment_index + 1)
-    ):
-        return _harness_bundle_polyline_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            internal_points=run_vertices,
-            geometry_points=geometry_points,
-            color_raw=color_raw,
-            pen_width=pen_width,
-            masked=masked,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-            longest_segment_cache=longest_segment_cache,
-            dash_style=dash_style,
-        )
-
-    operations: list[SchGeometryOp] = []
-    pending: list[tuple[int, int]] = []
-    segment_color = _harness_bundle_color(color_raw, masked=masked, ctx=ctx)
-    for offset, (vertex1, vertex2) in enumerate(
-        zip(run_vertices, run_vertices[1:], strict=False),
-    ):
-        pending.append(vertex1)
-        segment_index = first_segment_index + offset
-        for center in bundle._segment_crossovers.get(segment_index, ()):
-            gap_point1, gap_point2 = _harness_crossover_gap_points(
-                center,
-                vertex1,
-                vertex2,
-                offset=300_000,
-            )
-            pending.append(gap_point1)
-            fragment = tuple(pending)
-            operations.extend(
-                _harness_bundle_polyline_operations(
-                    bundle,
-                    ctx,
-                    vertices=vertices,
-                    internal_points=fragment,
-                    geometry_points=_harness_geometry_polygon(
-                        ctx,
-                        fragment,
-                        units_per_px=units_per_px,
-                    ),
-                    color_raw=color_raw,
-                    pen_width=pen_width,
-                    masked=masked,
-                    units_per_px=units_per_px,
-                    is_metafile=is_metafile,
-                    longest_segment_cache=longest_segment_cache,
-                    dash_style=dash_style,
-                )
-            )
-            arc = _harness_crossover_arc_operation(
-                ctx,
-                center=center,
-                gap_point1=gap_point1,
-                gap_point2=gap_point2,
-                color_raw=segment_color,
-                line_width=bundle.line_width,
-                units_per_px=units_per_px,
-            )
-            if arc is not None:
-                operations.append(arc)
-            pending = [gap_point2]
-    pending.append(run_vertices[-1])
-    fragment = tuple(pending)
-    operations.extend(
-        _harness_bundle_polyline_operations(
-            bundle,
-            ctx,
-            vertices=vertices,
-            internal_points=fragment,
-            geometry_points=_harness_geometry_polygon(
-                ctx,
-                fragment,
-                units_per_px=units_per_px,
-            ),
-            color_raw=color_raw,
-            pen_width=pen_width,
-            masked=masked,
-            units_per_px=units_per_px,
-            is_metafile=is_metafile,
-            longest_segment_cache=longest_segment_cache,
-            dash_style=dash_style,
-        )
-    )
-    return operations
-
-
-def _harness_bundle_polyline_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    internal_points: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    color_raw: int,
-    pen_width: float,
-    masked: bool,
-    units_per_px: int,
-    is_metafile: bool,
-    longest_segment_cache: _HarnessLongestSegmentCache,
-    dash_style: str,
-    stroke_alpha: int = 0xFF,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp
-
-    pen = _harness_bundle_pen(
-        color_raw,
-        pen_width,
-        masked=masked,
-        ctx=ctx,
-        alpha=stroke_alpha,
-        dash_style=dash_style,
-    )
-    operations = _harness_bundle_highlight_operations(
-        bundle,
-        ctx,
-        geometry_points=geometry_points,
-        pen_width=pen_width,
-        dash_style=dash_style,
-        units_per_px=units_per_px,
-        is_metafile=is_metafile,
-    )
-    if not bundle.show_break_symbol or len(internal_points) != len(vertices):
-        operations.append(SchGeometryOp.lines(geometry_points, pen=pen))
-        return operations
-    longest = longest_segment_cache.get(vertices)
-    if longest is None:
-        operations.append(SchGeometryOp.lines(geometry_points, pen=pen))
-        return operations
-    segment_index, segment_length = longest
-    indicator_width = _round_away_from_zero(
-        _BUS_LINE_WIDTH_INTERNAL[bundle.line_width] * 0.8
-    )
-    if indicator_width > segment_length:
-        operations.append(SchGeometryOp.lines(geometry_points, pen=pen))
-        return operations
-    if (
-        internal_points[segment_index - 1] != vertices[segment_index - 1]
-        or internal_points[segment_index] != vertices[segment_index]
-    ):
-        operations.append(SchGeometryOp.lines(geometry_points, pen=pen))
-        return operations
-    if segment_index != 1:
-        operations.append(SchGeometryOp.lines(geometry_points[:segment_index], pen=pen))
-    operations.extend(
-        _harness_manual_indicator_operations(
-            ctx,
-            segment_vertex1=vertices[segment_index - 1],
-            segment_vertex2=vertices[segment_index],
-            line_width=bundle.line_width,
-            indicator_width=indicator_width,
-            segment_color_raw=_harness_bundle_color(
-                color_raw,
-                masked=masked,
-                ctx=ctx,
-            ),
-            units_per_px=units_per_px,
-            segment_alpha=stroke_alpha,
-        )
-    )
-    suffix = geometry_points[segment_index:]
-    if len(suffix) > 1:
-        operations.append(SchGeometryOp.lines(suffix, pen=pen))
-    return operations
-
-
-def _harness_bundle_underline_operations(
-    bundle: AltiumSchHarnessBundle,
-    ctx: SchSvgRenderContext,
-    *,
-    vertices: tuple[tuple[int, int], ...],
-    geometry_points: list[tuple[float, float]],
-    units_per_px: int,
-    is_metafile: bool,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp
-
-    underline_color = int(bundle.underline_color or 0)
-    if ctx.net_color_override_enabled:
-        underline_color = int(
-            ctx.net_color_overrides.get(str(bundle.unique_id or ""), underline_color)
-        )
-    if underline_color == 0 or len(vertices) <= 1:
-        return []
-    underline_color = _harness_drawing_color(bundle, underline_color, ctx)
-
-    thickness = max(
-        500_000,
-        _BUS_LINE_WIDTH_INTERNAL[bundle.line_width] + 233_333,
-    )
-    operations = _harness_bundle_polyline_operations(
-        bundle,
-        ctx,
-        vertices=vertices,
-        internal_points=vertices,
-        geometry_points=geometry_points,
-        color_raw=underline_color,
-        pen_width=_connection_pen_width(ctx, thickness, units_per_px),
-        masked=False,
-        units_per_px=units_per_px,
-        is_metafile=is_metafile,
-        longest_segment_cache=_HarnessLongestSegmentCache(),
-        dash_style="pdsSolid",
-        stroke_alpha=0xFF if is_metafile else 125,
-    )
-    return [
-        SchGeometryOp(
-            kind=operation.kind,
-            payload={**operation.payload, "transparent_back": True},
-        )
-        for operation in operations
-    ]
 
 
 class _HarnessConnectionBundleIndex:
@@ -3150,46 +1796,6 @@ def _component_bounds_center_internal(
     )
 
 
-def _harness_connector_signal_line_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    components: _HarnessComponentIndex | None,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    if not connection_point.connectors or components is None:
-        return []
-    start = _harness_geometry_point(ctx, x, y, units_per_px=units_per_px)
-    pen = make_pen(
-        int(connection_point.color or 0),
-        width=_connection_pen_width(ctx, 100_000, units_per_px),
-        dash_style="pdsDashDot",
-    )
-    operations: list[SchGeometryOp] = []
-    for connector in connection_point.connectors:
-        center = components.get_center(connector.connector_id)
-        if center is None:
-            continue
-        operations.append(
-            SchGeometryOp.lines(
-                [
-                    start,
-                    _harness_geometry_point(
-                        ctx,
-                        *center,
-                        units_per_px=units_per_px,
-                    ),
-                ],
-                pen=pen,
-            )
-        )
-    return operations
-
-
 def _connection_bundle_vertices(
     bundle: AltiumSchHarnessBundle,
 ) -> tuple[tuple[int, int], ...]:
@@ -3233,324 +1839,14 @@ def _connection_unit_direction(
     return _f32(delta_x / length), _f32(delta_y / length)
 
 
-def _connection_pen_width(
-    ctx: SchSvgRenderContext,
-    internal_width: int,
-    units_per_px: int,
-) -> float:
-    from .altium_sch_geometry_oracle import _geometry_item_length
-
-    return _geometry_item_length(
-        internal_width * ctx.get_stroke_scale() / 100_000,
-        units_per_px=units_per_px,
-    )
-
-
-def _connection_line_operation(
-    ctx: SchSvgRenderContext,
-    *,
-    point1: tuple[int | float, int | float],
-    point2: tuple[int | float, int | float],
-    color: int,
-    width: int,
-    units_per_px: int,
-) -> SchGeometryOp:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    return SchGeometryOp.lines(
-        [
-            _harness_geometry_point(ctx, *point1, units_per_px=units_per_px),
-            _harness_geometry_point(ctx, *point2, units_per_px=units_per_px),
-        ],
-        pen=make_pen(
-            color,
-            width=_connection_pen_width(ctx, width, units_per_px),
-        ),
-    )
-
-
-def _connection_insulator_operations(
-    ctx: SchSvgRenderContext,
-    *,
-    connection_point: tuple[int, int],
-    bundles: tuple[AltiumSchHarnessBundle, ...],
-    color: int,
-    extra_width: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import make_solid_brush
-
-    operations: list[SchGeometryOp] = []
-    for bundle in bundles:
-        vertices = _connection_bundle_vertices(bundle)
-        line_width = _SYMBOL_LINE_WIDTH_INTERNAL[bundle.line_width]
-        for direction in _connection_directions(vertices, connection_point):
-            if not bool(getattr(bundle, "enable_draw", True)):
-                operations.append(
-                    _harness_circle_operation(
-                        ctx,
-                        x=connection_point[0],
-                        y=connection_point[1],
-                        radius=line_width * 2 + extra_width,
-                        units_per_px=units_per_px,
-                        brush=make_solid_brush(color),
-                    )
-                )
-                continue
-            end_point = (
-                _f32(_f32(connection_point[0]) + _f32(_f32(700_000) * direction[0])),
-                _f32(_f32(connection_point[1]) + _f32(_f32(700_000) * direction[1])),
-            )
-            operations.append(
-                _connection_line_operation(
-                    ctx,
-                    point1=connection_point,
-                    point2=end_point,
-                    color=color,
-                    width=line_width + 300_000 + extra_width,
-                    units_per_px=units_per_px,
-                )
-            )
-    return operations
-
-
-def _connection_square_operation(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    units_per_px: int,
-    fill: bool,
-) -> SchGeometryOp:
-    from .altium_sch_geometry_oracle import (
-        SchGeometryOp,
-        _geometry_item_length,
-        make_pen,
-        make_solid_brush,
-    )
-
-    center = _harness_geometry_point(ctx, x, y, units_per_px=units_per_px)
-    half_extent = _geometry_item_length(
-        abs(float(ctx.scale)) * 4.0, units_per_px=units_per_px
-    )
-    if fill:
-        return SchGeometryOp.rounded_rectangle_from_item(
-            center_x=center[0],
-            center_y=center[1],
-            half_width=half_extent,
-            half_height=half_extent,
-            brush=make_solid_brush(int(connection_point.area_color or 0)),
-        )
-    return SchGeometryOp.rounded_rectangle_from_item(
-        center_x=center[0],
-        center_y=center[1],
-        half_width=half_extent,
-        half_height=half_extent,
-        pen=make_pen(
-            int(connection_point.border_color or 0),
-            width=_connection_pen_width(ctx, 100_000, units_per_px),
-        ),
-    )
-
-
-def _connection_circle_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import make_pen, make_solid_brush
-
-    area_color = int(connection_point.area_color or 0)
-    border_color = int(connection_point.border_color or 0)
-    operations = [
-        _harness_circle_operation(
-            ctx,
-            x=x,
-            y=y,
-            radius=400_000,
-            units_per_px=units_per_px,
-            brush=make_solid_brush(area_color),
-        )
-    ]
-    if border_color != area_color:
-        operations.append(
-            _harness_circle_operation(
-                ctx,
-                x=x,
-                y=y,
-                radius=400_000,
-                units_per_px=units_per_px,
-                pen=make_pen(
-                    border_color,
-                    width=_connection_pen_width(ctx, 100_000, units_per_px),
-                ),
-            )
-        )
-    return operations
-
-
-def _connection_square_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    operations = [
-        _connection_square_operation(
-            connection_point,
-            ctx,
-            x=x,
-            y=y,
-            units_per_px=units_per_px,
-            fill=True,
-        )
-    ]
-    if int(connection_point.border_color or 0) != int(connection_point.area_color or 0):
-        operations.append(
-            _connection_square_operation(
-                connection_point,
-                ctx,
-                x=x,
-                y=y,
-                units_per_px=units_per_px,
-                fill=False,
-            )
-        )
-    return operations
-
-
-def _connection_connected_insulator_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    resolved_bundles: tuple[AltiumSchHarnessBundle, ...],
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    area_color = int(connection_point.area_color or 0)
-    border_color = int(connection_point.border_color or 0)
-    border_extra = 100_000 if border_color != area_color else 0
-    operations: list[SchGeometryOp] = []
-    if border_extra:
-        operations.extend(
-            _connection_insulator_operations(
-                ctx,
-                connection_point=(x, y),
-                bundles=resolved_bundles,
-                color=border_color,
-                extra_width=border_extra,
-                units_per_px=units_per_px,
-            )
-        )
-    operations.extend(
-        _connection_insulator_operations(
-            ctx,
-            connection_point=(x, y),
-            bundles=resolved_bundles,
-            color=area_color,
-            extra_width=-border_extra,
-            units_per_px=units_per_px,
-        )
-    )
-    return operations
-
-
-def _connection_unconnected_insulator_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    area_color = int(connection_point.area_color or 0)
-    border_color = int(connection_point.border_color or 0)
-    width = _SYMBOL_LINE_WIDTH_INTERNAL[LineWidth.MEDIUM] + 300_000
-    end_point = (_unchecked_i32_offset(x, 700_000), y)
-    operations: list[SchGeometryOp] = []
-    if border_color != area_color:
-        operations.append(
-            _connection_line_operation(
-                ctx,
-                point1=(x, y),
-                point2=end_point,
-                color=border_color,
-                width=width,
-                units_per_px=units_per_px,
-            )
-        )
-        width -= 200_000
-    operations.append(
-        _connection_line_operation(
-            ctx,
-            point1=(x, y),
-            point2=end_point,
-            color=area_color,
-            width=width,
-            units_per_px=units_per_px,
-        )
-    )
-    return operations
-
-
-def _harness_connection_point_operations(
-    connection_point: AltiumSchHarnessLayoutConnectionPoint,
-    ctx: SchSvgRenderContext,
-    *,
-    x: int,
-    y: int,
-    resolved_bundles: tuple[AltiumSchHarnessBundle, ...],
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    if connection_point.style is HarnessLayoutConnectionPointStyle.CIRCLE:
-        return _connection_circle_operations(
-            connection_point,
-            ctx,
-            x=x,
-            y=y,
-            units_per_px=units_per_px,
-        )
-    if connection_point.style is HarnessLayoutConnectionPointStyle.SQUARE:
-        return _connection_square_operations(
-            connection_point,
-            ctx,
-            x=x,
-            y=y,
-            units_per_px=units_per_px,
-        )
-    if connection_point.connected_bundles_unique_ids:
-        return _connection_connected_insulator_operations(
-            connection_point,
-            ctx,
-            x=x,
-            y=y,
-            resolved_bundles=resolved_bundles,
-            units_per_px=units_per_px,
-        )
-    return _connection_unconnected_insulator_operations(
-        connection_point,
-        ctx,
-        x=x,
-        y=y,
-        units_per_px=units_per_px,
-    )
-
-
 def _expand_connection_insulator_bounds(
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
     *,
     location: tuple[int, int],
     direction: tuple[float, float],
     line_width: LineWidth,
-) -> SchGeometryBounds:
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+) -> _NativeSchBounds:
+    from ._sch_native_bounds import _NativeSchBounds
 
     direction_x, direction_y = direction
     start_x = _unchecked_i32_offset(
@@ -3584,7 +1880,7 @@ def _expand_connection_insulator_bounds(
             (start_x, start_y, -perpendicular_x, -perpendicular_y),
         )
     )
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=min(bounds.left, *(point[0] for point in points)),
         top=max(bounds.top, *(point[1] for point in points)),
         right=max(bounds.right, *(point[0] for point in points)),
@@ -3598,17 +1894,17 @@ def _harness_connection_point_bounds(
     x: int,
     y: int,
     resolved_bundles: tuple[AltiumSchHarnessBundle, ...],
-) -> SchGeometryBounds:
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+) -> _NativeSchBounds:
+    from ._sch_native_bounds import _NativeSchBounds
 
     if connection_point.style is not HarnessLayoutConnectionPointStyle.INSULATOR:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(x, -400_000),
             top=_unchecked_i32_offset(y, 400_000),
             right=_unchecked_i32_offset(x, 400_000),
             bottom=_unchecked_i32_offset(y, -400_000),
         )
-    bounds = SchGeometryBounds(left=x, top=y, right=x, bottom=y)
+    bounds = _NativeSchBounds(left=x, top=y, right=x, bottom=y)
     bounds = _expand_connection_insulator_bounds(
         bounds,
         location=(x, y),
@@ -3678,8 +1974,10 @@ class _HarnessLibraryComponentMixin:
         component_kind, _ = serializer.read_int(
             record, Fields.COMPONENT_KIND, default=0
         )
-        validate_record_enum_value("ComponentKind", component_kind, 6)
-        self.component_kind = ComponentKind(component_kind)
+        validate_saved_byte("ComponentKind", component_kind)
+        self.component_kind = saved_byte_enum(
+            ComponentKind, component_kind, "ComponentKind", ComponentKind.STANDARD
+        )
         self._source_use_library_name = self.use_library_name
         self._source_component_kind = self.component_kind
 
@@ -3704,12 +2002,14 @@ class _HarnessLibraryComponentMixin:
             "NotUseLibraryName",
             not self.use_library_name,
         )
-        validate_record_enum_value("ComponentKind", self.component_kind.value, 6)
+        validate_saved_byte("ComponentKind", self.component_kind.value)
         owner._serialize_managed_family_int(
             record,
             serializer,
             Fields.COMPONENT_KIND.canonical,
-            self.component_kind.value,
+            owner._saved_enum_code(
+                Fields.COMPONENT_KIND, self.component_kind, ComponentKind.STANDARD
+            ),
         )
 
 
@@ -3753,8 +2053,10 @@ class AltiumSchHarnessLayoutLabel(_HarnessLibraryComponentMixin, AltiumSchLabel)
         self.area_color = area_color
         self.text_color, _ = serializer.read_color(record, Fields.TEXT_COLOR, default=0)
         alignment, _ = serializer.read_int(record, Fields.ALIGNMENT, default=1)
-        validate_record_enum_value("Alignment", alignment, 2)
-        self.alignment = SchHorizontalAlign(alignment)
+        validate_saved_byte("Alignment", alignment)
+        self.alignment = saved_byte_enum(
+            SchHorizontalAlign, alignment, "Alignment", SchHorizontalAlign.CENTER
+        )
         self.show_only_first_line = serializer.read_bool(
             record, "ShowOnlyFirstLine", default=False
         )[0]
@@ -3854,7 +2156,7 @@ class AltiumSchHarnessLayoutLabel(_HarnessLibraryComponentMixin, AltiumSchLabel)
             ),
         )
 
-    def _display_text(self, ctx: SchSvgRenderContext) -> str:
+    def _display_text(self, ctx: _PaintSourceContext) -> str:
         display_text = ctx.substitute_parameters(self.text)
         if not self.show_only_first_line:
             return display_text
@@ -3869,7 +2171,7 @@ class AltiumSchHarnessLayoutLabel(_HarnessLibraryComponentMixin, AltiumSchLabel)
 
     def _text_layout(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
     ) -> tuple[str, tuple[str, ...], int, int, tuple[str, float, bool, bool, bool]]:
         from .altium_text_metrics import measure_gdi_typographic_bounds
 
@@ -3895,9 +2197,9 @@ class AltiumSchHarnessLayoutLabel(_HarnessLibraryComponentMixin, AltiumSchLabel)
 
     def _own_geometry_bounds(
         self,
-        ctx: SchSvgRenderContext,
-    ) -> SchGeometryBounds:
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        ctx: _PaintSourceContext,
+    ) -> _NativeSchBounds:
+        from ._sch_native_bounds import _NativeSchBounds
 
         _, _, x_size, y_size, _ = self._text_layout(ctx)
         x, y = _harness_internal_location(self.location)
@@ -3909,209 +2211,12 @@ class AltiumSchHarnessLayoutLabel(_HarnessLibraryComponentMixin, AltiumSchLabel)
             bounds = (x - y_size, y, x, y - x_size)
         else:
             bounds = (x, y, x + x_size, y - y_size)
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32_offset(bounds[0], -100_000),
             top=_unchecked_i32_offset(bounds[1], 100_000),
             right=_unchecked_i32_offset(bounds[2], 100_000),
             bottom=_unchecked_i32_offset(bounds[3], -100_000),
         )
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        child_records: Sequence[SchGeometryRecord] = (),
-    ) -> SchGeometryRecord:
-        """Build the managed layout-label background, border, and text geometry."""
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_pen,
-            make_solid_brush,
-            wrap_record_operations,
-        )
-
-        display_text, lines, _, _, font = self._text_layout(ctx)
-        own_bounds = self._own_geometry_bounds(ctx)
-        background = (
-            _unchecked_i32_offset(own_bounds.left, -100_000),
-            _unchecked_i32_offset(own_bounds.top, 200_000),
-            _unchecked_i32_offset(own_bounds.right, 100_000),
-            _unchecked_i32_offset(own_bounds.bottom, -200_000),
-        )
-        center = _harness_geometry_point(
-            ctx,
-            (background[0] + background[2]) / 2.0,
-            (background[1] + background[3]) / 2.0,
-            units_per_px=units_per_px,
-        )
-        from .altium_sch_geometry_oracle import _geometry_item_length
-
-        half_width = _geometry_item_length(
-            abs(float(ctx.scale)) * abs(background[2] - background[0]) / 200_000.0,
-            units_per_px=units_per_px,
-        )
-        half_height = _geometry_item_length(
-            abs(float(ctx.scale)) * abs(background[3] - background[1]) / 200_000.0,
-            units_per_px=units_per_px,
-        )
-
-        operations = [
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=center[0],
-                center_y=center[1],
-                half_width=half_width,
-                half_height=half_height,
-                brush=make_solid_brush(int(self.area_color or 0)),
-            ),
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=center[0],
-                center_y=center[1],
-                half_width=half_width,
-                half_height=half_height,
-                pen=make_pen(
-                    int(self.color or 0),
-                    width=_geometry_item_length(
-                        ctx.get_stroke_scale(), units_per_px=units_per_px
-                    ),
-                ),
-            ),
-        ]
-        if not _is_altium_whitespace(display_text):
-            operations.extend(
-                self._text_geometry_operations(
-                    ctx,
-                    lines=lines,
-                    own_bounds=own_bounds,
-                    font=font,
-                    units_per_px=units_per_px,
-                    brush=make_solid_brush(int(self.text_color or 0)),
-                )
-            )
-        operations.extend(_harness_bundle_child_operations(child_records))
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_layout_label",
-            object_id="eHarnessLayoutLabel",
-            bounds=own_bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
-    def _text_geometry_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        lines: tuple[str, ...],
-        own_bounds: SchGeometryBounds,
-        font: tuple[str, float, bool, bool, bool],
-        units_per_px: int,
-        brush: dict[str, object],
-    ) -> list[SchGeometryOp]:
-        from .altium_sch_geometry_oracle import SchGeometryOp, make_font_payload
-
-        font_name, font_size_px, is_bold, is_italic, is_underline = font
-        font_size_for_width = ctx.get_font_size_for_width(int(self.font_id or 0))
-        anchor = _layout_label_text_anchor(own_bounds, self.orientation)
-        rect_width = _abs_safe_i32(_unchecked_i32(own_bounds.right - own_bounds.left))
-        line_step = (
-            max(int(ctx.get_font_line_height(int(self.font_id or 0))), 0) * 100_000
-        )
-        rotation = self.orientation.value * 90
-        payload = make_font_payload(
-            name=font_name,
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=-float(rotation),
-            underline=is_underline,
-            italic=is_italic,
-            bold=is_bold,
-        )
-        tab_width = _trunc_i32_div(
-            _unchecked_i32(
-                self._line_width_internal(
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-                    font_size_for_width=font_size_for_width,
-                    font_name=font_name,
-                    is_bold=is_bold,
-                    is_italic=is_italic,
-                )
-                * 8
-            ),
-            52,
-        )
-        width_tab_stop = tab_width or 4_000_000
-        operations: list[SchGeometryOp] = []
-        for line_index, raw_line in enumerate(lines):
-            line = raw_line
-            words = _layout_label_words(line)
-            if not words:
-                continue
-            measured_words = tuple(
-                (
-                    word,
-                    has_tab,
-                    self._line_width_internal(
-                        word,
-                        font_size_for_width=font_size_for_width,
-                        font_name=font_name,
-                        is_bold=is_bold,
-                        is_italic=is_italic,
-                    ),
-                )
-                for word, has_tab in words
-            )
-            line_width = _layout_label_tabbed_width(
-                tuple(
-                    (word_width, has_tab) for _, has_tab, word_width in measured_words
-                ),
-                width_tab_stop,
-            )
-            start_x = _layout_label_start_x(
-                self.alignment,
-                rect_x=anchor[0],
-                rect_width=rect_width,
-                line_width=line_width,
-            )
-            cursor_offset = 0
-            for word, has_tab, word_width in measured_words:
-                unrotated = (
-                    _unchecked_i32(start_x + cursor_offset),
-                    _unchecked_i32(anchor[1] - line_index * line_step),
-                )
-                text_point = _rotate_layout_label_point(
-                    unrotated,
-                    anchor=anchor,
-                    orientation=self.orientation,
-                )
-                geometry_x, geometry_y = _harness_geometry_point(
-                    ctx,
-                    text_point[0],
-                    text_point[1],
-                    units_per_px=units_per_px,
-                )
-                operations.append(
-                    SchGeometryOp.string(
-                        x=geometry_x,
-                        y=geometry_y,
-                        text=word,
-                        font=payload,
-                        brush=brush,
-                    )
-                )
-                if has_tab:
-                    cursor_offset = _next_tab_stop(
-                        _unchecked_i32(cursor_offset + word_width),
-                        tab_width,
-                    )
-        return operations
 
     @staticmethod
     def _line_width_internal(
@@ -6002,7 +4107,7 @@ class _HarnessCoveringPaintState:
 
 def _covering_paint_state(
     covering: AltiumSchHarnessLayoutCovering,
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
 ) -> _HarnessCoveringPaintState:
     return _HarnessCoveringPaintState(
         area_color_raw=_harness_drawing_color(
@@ -6016,80 +4121,6 @@ def _covering_paint_state(
             ctx,
         ),
         opacity=25.0 / 51.0 if covering.transparent else 1.0,
-    )
-
-
-def _covering_pattern_brush(
-    path_data: _HarnessCoveringPathData,
-    ctx: SchSvgRenderContext,
-    *,
-    covering_type: HarnessCoveringType,
-    paint_state: _HarnessCoveringPaintState,
-    units_per_px: int,
-) -> tuple[dict[str, object], dict[str, object]]:
-    from .altium_sch_geometry_oracle import make_solid_brush
-    from .altium_sch_harness_patterns import harness_covering_pattern_for_type
-
-    resource = harness_covering_pattern_for_type(int(covering_type))
-    source_width = float(resource.source_width)
-    source_height = float(resource.source_height)
-    height = _float_to_i32_with_min_sentinel(
-        float(round(_covering_apply_zoom(ctx, path_data.height, units_per_px)))
-    )
-    scale = _f32(_f32(height) / _f32(max(source_height, 1.0)))
-    tile_width = _f32(_f32(source_width) * scale)
-    rendered_length = _float_to_i32_with_min_sentinel(
-        float(round(_covering_apply_zoom(ctx, path_data.length, units_per_px)))
-    )
-    repeat_count = _f32(
-        float(round(_f32(_f32(rendered_length) / _f32(max(tile_width, 1.0)))))
-    )
-    tile_width = _f32_ieee_divide(_f32(rendered_length), repeat_count)
-    export_from_x, export_from_y = _harness_geometry_point(
-        ctx,
-        path_data.start[0],
-        path_data.start[1],
-        units_per_px=units_per_px,
-    )
-    origin_x, origin_y = _harness_geometry_point(
-        ctx,
-        path_data.path[0][0],
-        path_data.path[0][1],
-        units_per_px=units_per_px,
-    )
-    brush = _export_covering_pattern_brush(
-        tile_width,
-        float(height),
-        path_data.slope,
-        from_x=_f32(export_from_x),
-        from_y=_f32(export_from_y),
-    )
-    solid = make_solid_brush(paint_state.area_color_raw)
-    portable_pattern: dict[str, object] = {
-        "schema": "altium.harness_covering_pattern.v1",
-        "resource_id": resource.resource_id,
-        "origin_x": _f32(origin_x),
-        "origin_y": _f32(origin_y),
-        "tile_width": tile_width,
-        "tile_height": _f32(height),
-        "slope_radians": _f32(path_data.slope),
-        "opacity": _f32(paint_state.opacity),
-        "color_raw": int(solid["color_raw"]),
-        "color_hex": str(solid["color_hex"]),
-    }
-    return brush, portable_pattern
-
-
-def _covering_apply_zoom(
-    ctx: SchSvgRenderContext,
-    internal_length: int,
-    units_per_px: int,
-) -> float:
-    from .altium_sch_geometry_oracle import _geometry_item_length
-
-    return _geometry_item_length(
-        internal_length * ctx.scale / 100_000,
-        units_per_px=units_per_px,
     )
 
 
@@ -6167,104 +4198,6 @@ def _orient_covering_pattern_vector(
         to_x, to_y = -to_x, -to_y
         return from_x, from_y - to_y, to_x, to_y
     return from_x, from_y, to_x, to_y
-
-
-def _covering_geometry_points(
-    ctx: SchSvgRenderContext,
-    points: Sequence[tuple[int | float, int | float]],
-    *,
-    units_per_px: int,
-) -> list[tuple[float, float]]:
-    result: list[tuple[float, float]] = []
-    for point in points:
-        x, y = _harness_geometry_point(
-            ctx,
-            point[0],
-            point[1],
-            units_per_px=units_per_px,
-        )
-        result.append((_f32(x), _f32(y)))
-    return result
-
-
-def _covering_geometry_operations(
-    covering: AltiumSchHarnessLayoutCovering,
-    projection: _HarnessCoveringProjection,
-    ctx: SchSvgRenderContext,
-    *,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    from .altium_sch_geometry_oracle import SchGeometryOp, make_pen
-
-    paint_state = _covering_paint_state(covering, ctx)
-    operations: list[SchGeometryOp] = []
-    for pattern in projection.pattern_polygons:
-        brush, portable_pattern = _covering_pattern_brush(
-            pattern,
-            ctx,
-            covering_type=covering.covering_type,
-            paint_state=paint_state,
-            units_per_px=units_per_px,
-        )
-        operation = SchGeometryOp.polygons(
-            [
-                _covering_geometry_points(
-                    ctx,
-                    pattern.path,
-                    units_per_px=units_per_px,
-                )
-            ],
-            brush=brush,
-        )
-        operation.payload["portable_pattern"] = portable_pattern
-        operations.append(operation)
-    if covering.draw_border:
-        pen = make_pen(
-            paint_state.border_color_raw,
-            width=_f32(
-                _connection_pen_width(
-                    ctx,
-                    _SYMBOL_LINE_WIDTH_INTERNAL[covering.border],
-                    units_per_px,
-                )
-            ),
-        )
-        operations.extend(
-            SchGeometryOp.polygons(
-                [
-                    _covering_geometry_points(
-                        ctx,
-                        border,
-                        units_per_px=units_per_px,
-                    )
-                ],
-                pen=pen,
-            )
-            for border in projection.border_polygons
-        )
-    if (
-        covering.covering_type is not HarnessCoveringType.HARNESS_BRUSH
-        and covering.covering_closure_type is HarnessCoveringClosureType.SLIT
-    ):
-        slit_pen = make_pen(
-            0xFFFFFF,
-            width=_f32(_connection_pen_width(ctx, 20_000, units_per_px)),
-        )
-        operations.extend(
-            SchGeometryOp.lines(
-                _covering_geometry_points(
-                    ctx,
-                    (
-                        _covering_to_location(line.point1),
-                        _covering_to_location(line.point2),
-                    ),
-                    units_per_px=units_per_px,
-                ),
-                pen=slit_pen,
-            )
-            for line in projection.lines
-        )
-    return operations
 
 
 class AltiumSchHarnessLayoutCovering(
@@ -6353,57 +4286,6 @@ class AltiumSchHarnessLayoutCovering(
         self._draw_compilation_masked = False
         self._draw_editable_in_current_view = True
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        topology: _HarnessCoveringTopologyIndex,
-        projection: _HarnessCoveringProjection | None = None,
-        units_per_px: int = 64,
-        child_records: Sequence[SchGeometryRecord] = (),
-    ) -> SchGeometryRecord | None:
-        """Build the managed covering pattern, border, slit, and children."""
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        if not bool(getattr(self, "enable_draw", True)):
-            return None
-        if projection is None:
-            projection = _covering_projection(self, topology)
-        if projection is None:
-            return None
-        operations = _covering_geometry_operations(
-            self,
-            projection,
-            ctx,
-            units_per_px=units_per_px,
-        )
-        operations.extend(_harness_bundle_child_operations(child_records))
-        points = [point for polygon in projection.border_polygons for point in polygon]
-        bounds = SchGeometryBounds(
-            left=min(point[0] for point in points),
-            top=max(point[1] for point in points),
-            right=max(point[0] for point in points),
-            bottom=min(point[1] for point in points),
-        )
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="harness_layout_covering",
-            object_id="eHarnessCovering",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
     def _capture_covering_source_state(self) -> None:
         self._source_covered_items = self.covered_items
         self._source_border = self.border
@@ -6430,8 +4312,8 @@ class AltiumSchHarnessLayoutCovering(
         self.color = serializer.read_color(record, Fields.COLOR, default=0)[0]
         self.area_color = serializer.read_color(record, Fields.AREA_COLOR, default=0)[0]
         border, _ = serializer.read_int(record, Fields.BORDER_WIDTH, default=1)
-        validate_record_enum_value("BorderWidth", border, 3)
-        self.border = LineWidth(border)
+        validate_saved_byte("BorderWidth", border)
+        self.border = saved_line_width(border, "BorderWidth")
         self.transparent = serializer.read_bool(
             record, Fields.TRANSPARENT, default=True
         )[0]
@@ -6447,18 +4329,30 @@ class AltiumSchHarnessLayoutCovering(
         )[0]
         self.length = serializer.read_int(record, "Length", default=0)[0]
         brush = serializer.read_int(record, "HarnessLayoutBraidBrush", default=0)[0]
-        validate_record_enum_value("HarnessLayoutBraidBrush", brush, 3)
-        self.brush = HarnessBrush(brush)
+        validate_saved_byte("HarnessLayoutBraidBrush", brush)
+        self.brush = saved_byte_enum(
+            HarnessBrush, brush, "HarnessLayoutBraidBrush", HarnessBrush(0)
+        )
         covering_type, has_covering_type = serializer.read_int(
             record, "HarnessLayoutCoveringType", default=0
         )
-        validate_record_enum_value("HarnessLayoutCoveringType", covering_type, 5)
-        self.covering_type = HarnessCoveringType(covering_type)
+        validate_saved_byte("HarnessLayoutCoveringType", covering_type)
+        self.covering_type = saved_byte_enum(
+            HarnessCoveringType,
+            covering_type,
+            "HarnessLayoutCoveringType",
+            HarnessCoveringType(0),
+        )
         closure_type = serializer.read_int(
             record, "HarnessLayoutCoveringClosureType", default=0
         )[0]
-        validate_record_enum_value("HarnessLayoutCoveringClosureType", closure_type, 2)
-        self.covering_closure_type = HarnessCoveringClosureType(closure_type)
+        validate_saved_byte("HarnessLayoutCoveringClosureType", closure_type)
+        self.covering_closure_type = saved_byte_enum(
+            HarnessCoveringClosureType,
+            closure_type,
+            "HarnessLayoutCoveringClosureType",
+            HarnessCoveringClosureType(0),
+        )
         self.designator_locked = serializer.read_bool(
             record, Fields.DESIGNATOR_LOCKED, default=False
         )[0]
@@ -6495,10 +4389,6 @@ class AltiumSchHarnessLayoutCovering(
         count, _ = serializer.read_int(record, "CoveredItemsCount", default=0)
         if count < 0:
             return ()
-        if count > MAX_INDEXED_ITEMS_PER_RECORD:
-            raise ValueError(
-                f"CoveredItemsCount exceeds {MAX_INDEXED_ITEMS_PER_RECORD} entries"
-            )
         object_type = serializer.read_int(record, "CoveredItemType", default=0)[0]
         items: list[HarnessCoveredItem] = []
         for index in range(count):

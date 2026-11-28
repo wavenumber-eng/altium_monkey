@@ -8,11 +8,9 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from altium_monkey import AltiumDesign, PcbLayer, PcbSvgRenderOptions
-from altium_monkey.altium_resolved_layer_stack import (
-    ResolvedLayerStack,
-    resolved_layer_stack_from_pcbdoc,
-)
+from altium_monkey import AltiumDesign, PcbLayer, PcbLayerRef
+from altium_monkey.altium_pcb_layer_context import PcbLayerContext
+from altium_monkey.fab import Fab
 
 
 SCALE_FACTOR = 10.0
@@ -23,6 +21,8 @@ PAD_VIA_BLACK = "#000000"
 HIGHLIGHT_RED = "#D00000"
 DRILL_KNOCKOUT = "#FFFFFF"
 BOARD_OUTLINE_COLOR = "#000000"
+# The Fab view's item kinds of pad and via copper.
+_LAND_KINDS = frozenset({"pad_land", "via_land"})
 
 SAMPLE_DIR = Path(__file__).resolve().parent
 EXAMPLES_DIR = SAMPLE_DIR.parent
@@ -54,10 +54,10 @@ def _safe_filename(value: str) -> str:
     return token.strip("_").lower() or "item"
 
 
-def _display_name_for_layer(layer: PcbLayer, stack: ResolvedLayerStack) -> str:
-    resolved = stack.layer_by_legacy_id(layer.value)
-    if resolved is not None:
-        return resolved.display_name
+def _display_name_for_layer(layer: PcbLayer, layers_ctx: PcbLayerContext) -> str:
+    layer_id = layers_ctx.resolve(PcbLayerRef.from_legacy(layer.value)).found
+    if layer_id is not None:
+        return layers_ctx.layer(layer_id).name
     return layer.to_display_name()
 
 
@@ -175,81 +175,38 @@ def _arc_length_mils(arc: object) -> float:
     return abs(radius_mils * math.radians(delta_degrees))
 
 
-def _copper_layer_colors() -> dict[PcbLayer, str]:
-    return {layer: ROUTING_GREY for layer in PcbLayer if layer.is_copper()}
-
-
-def _render_layer_svg(
-    pcbdoc: object,
-    layer: PcbLayer,
-    net_class_name: str,
-    project_parameters: dict[str, str],
-) -> str:
-    options = PcbSvgRenderOptions(
-        visible_layers={layer},
-        svg_display_scale=SCALE_FACTOR,
-        layer_colors=_copper_layer_colors(),
-        polygon_overlay_color=ROUTING_GREY,
-        board_outline_color=BOARD_OUTLINE_COLOR,
-        board_cutout_color=BOARD_OUTLINE_COLOR,
-        drill_hole_mode="knockout",
+def _render_layer_svg(fab: Fab, layer: PcbLayer, class_nets: set[str]) -> str:
+    """One copper layer with the board outline and the holes, each element
+    named by its item (``metadata``), recoloured for the net class."""
+    key = layer.to_json_name()
+    image = fab.to_svg(
+        layers=(key, "PROFILE", "DRILLS"),
+        metadata=True,
+        scale=SCALE_FACTOR,
+        layer_colours={
+            key: ROUTING_GREY,
+            "PROFILE": BOARD_OUTLINE_COLOR,
+            "DRILLS": DRILL_KNOCKOUT,
+        },
     )
-    layer_svgs = pcbdoc.to_layer_svgs(
-        options=options,
-        project_parameters=project_parameters,
-    )
-    layer_svg = layer_svgs[layer.to_json_name()]
-    return _style_netclass_svg(layer_svg, net_class_name)
+    return _style_netclass_svg(image["board.svg"].text, class_nets)
 
 
-def _style_netclass_svg(svg: str, net_class_name: str) -> str:
+def _style_netclass_svg(svg: str, class_nets: set[str]) -> str:
     lines: list[str] = []
     for line in svg.splitlines():
-        primitive = _svg_attr(line, "data-primitive")
-        if primitive is None:
+        kind = _svg_attr(line, "data-kind")
+        if kind is None or kind.startswith("profile"):
             lines.append(line)
             continue
-
-        styled = line
-        if primitive in {"track", "arc"}:
-            color = (
-                HIGHLIGHT_RED
-                if _svg_element_has_netclass(line, net_class_name)
-                else ROUTING_GREY
-            )
-            styled = _set_existing_svg_color_attrs(styled, stroke=color)
-        elif primitive in {"fill", "region", "shapebased-region", "polygon-outline"}:
-            styled = _set_existing_svg_color_attrs(
-                styled,
-                stroke=ROUTING_GREY,
-                fill=ROUTING_GREY,
-            )
-        elif primitive == "pad":
-            styled = _set_existing_svg_color_attrs(
-                styled,
-                stroke=PAD_VIA_BLACK,
-                fill=PAD_VIA_BLACK,
-            )
-        elif primitive == "via":
-            styled = _set_existing_svg_color_attrs(
-                styled,
-                stroke=PAD_VIA_BLACK,
-                fill=PAD_VIA_BLACK,
-            )
-        elif primitive == "via-hole":
-            color = (
-                HIGHLIGHT_RED
-                if _svg_element_has_netclass(line, net_class_name)
-                else DRILL_KNOCKOUT
-            )
-            styled = _set_existing_svg_color_attrs(styled, stroke=color, fill=color)
-        elif primitive == "pad-hole":
-            styled = _set_existing_svg_color_attrs(
-                styled,
-                stroke=DRILL_KNOCKOUT,
-                fill=DRILL_KNOCKOUT,
-            )
-        lines.append(styled)
+        if kind == "route":
+            in_class = _svg_attr(line, "data-net") in class_nets
+            color = HIGHLIGHT_RED if in_class else ROUTING_GREY
+        elif kind in _LAND_KINDS:
+            color = PAD_VIA_BLACK
+        else:
+            color = ROUTING_GREY
+        lines.append(_set_existing_svg_color_attrs(line, stroke=color, fill=color))
     return _apply_review_draw_order("\n".join(lines))
 
 
@@ -288,14 +245,7 @@ def _apply_review_draw_order(svg: str) -> str:
 
 
 def _is_copper_layer_group_start(line: str) -> bool:
-    layer_id = _svg_attr(line, "data-layer-id")
-    if layer_id is None:
-        return False
-    try:
-        layer = PcbLayer(int(layer_id))
-    except (TypeError, ValueError):
-        return False
-    return layer.is_copper()
+    return line.startswith("<g ") and _svg_attr(line, "data-role") == "conductor"
 
 
 def _sort_review_primitives(lines: list[str]) -> list[str]:
@@ -305,15 +255,13 @@ def _sort_review_primitives(lines: list[str]) -> list[str]:
 
 
 def _review_draw_priority(line: str) -> int:
-    primitive = _svg_attr(line, "data-primitive")
-    if primitive in {"track", "arc"}:
+    kind = _svg_attr(line, "data-kind")
+    if kind == "route":
         return 10
-    if primitive in {"fill", "region", "shapebased-region", "polygon-outline"}:
-        return 20
-    if primitive in {"pad", "via"}:
+    if kind in _LAND_KINDS:
         return 30
-    if primitive in {"pad-hole", "via-hole"}:
-        return 40
+    if kind is not None:
+        return 20
     return 50
 
 
@@ -322,16 +270,6 @@ def _svg_attr(svg_element: str, name: str) -> str | None:
     if match is None:
         return None
     return html.unescape(match.group(1))
-
-
-def _svg_element_has_netclass(svg_element: str, net_class_name: str) -> bool:
-    class_values: set[str] = set()
-    for attr_name in ("data-net-classes", "data-net-class"):
-        value = _svg_attr(svg_element, attr_name)
-        if not value:
-            continue
-        class_values.update(item.strip() for item in value.split(";") if item.strip())
-    return net_class_name in class_values
 
 
 def _replace_svg_attr(svg_element: str, name: str, value: str) -> str:
@@ -432,7 +370,7 @@ def _write_netclass_html(
             f"  <h1>{html.escape(view.name)}</h1>",
             f'  <p class="summary">Members: {nets}</p>',
             '  <div class="legend">',
-            f'    <span><i class="swatch" style="background:{HIGHLIGHT_RED}"></i>highlighted routing / via drills</span>',
+            f'    <span><i class="swatch" style="background:{HIGHLIGHT_RED}"></i>highlighted routing</span>',
             f'    <span><i class="swatch" style="background:{ROUTING_GREY}"></i>other routed copper and pours</span>',
             f'    <span><i class="swatch" style="background:{PAD_VIA_BLACK}"></i>pads and via annular rings</span>',
             "  </div>",
@@ -476,7 +414,7 @@ def _write_manifest(
 def main() -> None:
     design = AltiumDesign.from_prjpcb(PROJECT_FILE)
     pcbdoc = design.load_pcbdoc()
-    stack = resolved_layer_stack_from_pcbdoc(pcbdoc)
+    layers_ctx = pcbdoc.layers()
     project_parameters = design.get_pcb_project_parameters()
 
     if OUTPUT_DIR.exists():
@@ -487,16 +425,18 @@ def main() -> None:
     net_name_by_index = _net_name_by_index(pcbdoc)
     netclass_views = _net_class_views(pcbdoc, net_name_by_index)
     manifest_views: list[dict[str, object]] = []
+    # One Fab for the board: every image shares one draw of the board.
+    fab = pcbdoc.fab(parameters=project_parameters)
 
     for view in netclass_views:
         layer_outputs: list[dict[str, object]] = []
         for layer in view.layers:
-            layer_svg = _render_layer_svg(pcbdoc, layer, view.name, project_parameters)
+            layer_svg = _render_layer_svg(fab, layer, set(view.nets))
             output_path = _write_svg_file(view.name, layer, layer_svg)
             layer_outputs.append(
                 {
                     "key": layer.to_json_name(),
-                    "display_name": _display_name_for_layer(layer, stack),
+                    "display_name": _display_name_for_layer(layer, layers_ctx),
                     "legacy_id": layer.value,
                     "svg": _sample_relative(output_path),
                     "byte_count": output_path.stat().st_size,

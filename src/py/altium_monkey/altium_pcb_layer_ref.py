@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 import re
-from typing import TypeAlias, TypeGuard
+from typing import TYPE_CHECKING, TypeAlias, TypeGuard
 
 from .altium_pcb_enums import (
     PCB_USER_MECHANICAL_LAYER_AUTHORING_MAX,
@@ -18,6 +18,9 @@ _SIGNAL_BOTTOM_V7_SAVED_ID = 0x0100FFFF
 _INTERNAL_PLANE_V7_SAVED_PREFIX = 0x01010000
 _MECHANICAL_V7_SAVED_PREFIX = 0x01020000
 _SYSTEM_V7_SAVED_PREFIX = 0x01030000
+# A stack dielectric row's saved layer id (Rust `PcbV7SavedLayerId::is_stack_dielectric`).
+_DIELECTRIC_V7_SAVED_PREFIX = 0x01040000
+_V7_SAVED_PREFIX_MASK = 0xFFFF0000
 _MAX_AD26_MID_SIGNAL_LAYER = 126
 _MAX_USER_AUTHORING_MECHANICAL_LAYER = PCB_USER_MECHANICAL_LAYER_AUTHORING_MAX
 # Reserved system mechanical numbers used by native board region / split-line
@@ -46,19 +49,19 @@ class PcbLayerFamily(str, Enum):
     UNKNOWN = "unknown"
 
 
+# The layer families a via span may end on: signal layers and internal planes
+# (owner #60).
+VIA_SPAN_ENDPOINT_FAMILIES = frozenset(
+    {PcbLayerFamily.SIGNAL, PcbLayerFamily.INTERNAL_PLANE}
+)
+
+
 class PcbSignalLayerKind(str, Enum):
     """Signal-layer role independent of encoded native integers."""
 
     TOP = "top"
     MID = "mid"
     BOTTOM = "bottom"
-
-
-@dataclass(frozen=True)
-class _PcbLayerIdentityKey:
-    family: PcbLayerFamily
-    token: str
-    native_id: int | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -72,30 +75,36 @@ class PcbLayerRef:
     legacy_layer: PcbLayer | None = None
     v7_saved_layer_id: int | None = None
     runtime_v7_layer_id: int | None = None
+    if TYPE_CHECKING:
+        # Set by `__post_init__`; not a dataclass field.
+        _identity: tuple[PcbLayerFamily, str, int | None]
 
     def __post_init__(self) -> None:
         token = str(self.token or "").strip().upper()
         if not token:
             raise PcbLayerResolutionError("Layer reference token must not be empty")
         object.__setattr__(self, "token", token)
+        # The identity, (family, token, native id), is set once: every field
+        # is frozen, and equality and hashing run millions of times on a
+        # large board. Only an unknown family is told apart by its native id.
+        native_id = (
+            self.v7_saved_layer_id or self.runtime_v7_layer_id
+            if self.family == PcbLayerFamily.UNKNOWN
+            else None
+        )
+        object.__setattr__(self, "_identity", (self.family, token, native_id))
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, PcbLayerRef):
             return NotImplemented
-        return self._identity_key == other._identity_key
+        return self._identity == other._identity
 
     def __hash__(self) -> int:
-        return hash(self._identity_key)
+        return hash(self._identity)
 
     @property
-    def _identity_key(self) -> _PcbLayerIdentityKey:
-        if self.family == PcbLayerFamily.UNKNOWN:
-            return _PcbLayerIdentityKey(
-                self.family,
-                self.token,
-                self.v7_saved_layer_id or self.runtime_v7_layer_id,
-            )
-        return _PcbLayerIdentityKey(self.family, self.token)
+    def _identity_key(self) -> tuple[PcbLayerFamily, str, int | None]:
+        return self._identity
 
     @property
     def legacy_layer_id(self) -> int | None:
@@ -264,6 +273,20 @@ class PcbLayerRef:
                 f"Unknown PCB layer token: {token!r}"
             ) from exc
 
+    def matches(self, other: "PcbLayerLike") -> bool:
+        """
+        Return whether `other` names this layer.
+
+        `==` stays strict between `PcbLayerRef` values, so `ref == PcbLayer.TOP`
+        is always False. This helper does the cross-type comparison: a
+        `PcbLayer`, legacy integer, token, registry entry or ref names the same
+        layer when it coerces to an equal ref.
+        """
+        try:
+            return coerce_pcb_layer_ref(other) == self
+        except ValueError:
+            return False
+
     def require_legacy_layer(self) -> PcbLayer:
         """Return the legacy TV6 enum or raise when this ref is V7-only."""
 
@@ -393,6 +416,11 @@ class PcbLayerRegistry:
         )
 
 
+def is_v7_stack_dielectric(saved_layer_id: int) -> bool:
+    """Whether a V7 saved layer id names a stack dielectric row."""
+    return saved_layer_id & _V7_SAVED_PREFIX_MASK == _DIELECTRIC_V7_SAVED_PREFIX
+
+
 def coerce_pcb_layer_ref(
     value: PcbLayerLike,
     *,
@@ -495,13 +523,8 @@ def resolve_pcb_primitive_layer_state(
         )
 
     if stored_v7_layer_token:
-        ref = (
-            registry.coerce(stored_v7_layer_token, allow_native_tokens=True)
-            if registry is not None
-            else PcbLayerRef.parse(
-                stored_v7_layer_token,
-                allow_native_tokens=True,
-            )
+        ref = _stored_token_layer_ref(
+            stored_v7_layer_token, registry, stored_legacy_layer_id
         )
         return PcbPrimitiveLayerState(
             ref=ref,
@@ -519,7 +542,7 @@ def resolve_pcb_primitive_layer_state(
             else None
         )
         if ref is None:
-            ref = PcbLayerRef.from_legacy(stored_legacy_layer_id)
+            ref = _stored_legacy_layer_ref(stored_legacy_layer_id)
         return PcbPrimitiveLayerState(
             ref=ref,
             stored_legacy_layer_id=stored_legacy_layer_id,
@@ -532,6 +555,85 @@ def resolve_pcb_primitive_layer_state(
     raise PcbLayerResolutionError(
         f"{primitive.__class__.__name__} has no resolvable PCB layer fields"
     )
+
+
+# The system layers Altium's V7_LAYER token parser names after Connect, which
+# its writer saves for legacy layers 77 to 82 (the Layer Identity notes,
+# "Textual V7_LAYER tokens"). PcbLayerRef names none of them, so they stay
+# unknown.
+_ALTIUM_SYSTEM_LAYER_TOKENS = frozenset(
+    {
+        "DRCERRORS",
+        "SELECTIONS",
+        "VISIBLEGRID1X",
+        "VISIBLEGRID10X",
+        "PADHOLES",
+        "VIAHOLES",
+    }
+)
+_ALTIUM_NUMBERED_LAYER_TOKEN = re.compile(r"(?:MECHANICAL|MID|PLANE)[0-9]+")
+
+
+def _stored_token_layer_ref(
+    token: str,
+    registry: PcbLayerRegistry | None,
+    stored_legacy_layer_id: int | None = None,
+) -> PcbLayerRef:
+    """
+    The layer a stored V7_LAYER token names, read as Altium reads it.
+
+    Altium's token parser, which the Region and ComponentBody readers share
+    (the Layer Identity notes, "Textual V7_LAYER tokens"), takes `CURRENT`
+    as the layer the stored legacy byte gave and any token it does not name,
+    `UNKNOWN` included (its writer saves that for No Layer), as the Top
+    Layer. A token Altium names that
+    this reader cannot place (a system layer, a numbered layer past the
+    current ranges, a Monkey diagnostic spelling) stays an unknown-family
+    ref; it is a stored value, not a reason to fail the layer query.
+    """
+    try:
+        if registry is not None:
+            return registry.coerce(token, allow_native_tokens=True)
+        return PcbLayerRef.parse(token, allow_native_tokens=True)
+    except PcbLayerResolutionError:
+        pass
+    upper = str(token).strip().upper()
+    known_to_altium = (
+        ":" in upper
+        or upper in _ALTIUM_SYSTEM_LAYER_TOKENS
+        or _ALTIUM_NUMBERED_LAYER_TOKEN.fullmatch(upper) is not None
+    )
+    if upper == "CURRENT" and stored_legacy_layer_id is not None:
+        ref = (
+            registry.ref_for_legacy_layer(stored_legacy_layer_id)
+            if registry is not None
+            else None
+        )
+        return (
+            ref if ref is not None else _stored_legacy_layer_ref(stored_legacy_layer_id)
+        )
+    if upper != "CURRENT" and not known_to_altium:
+        return PcbLayerRef.top()
+    return PcbLayerRef(
+        family=PcbLayerFamily.UNKNOWN,
+        token=_normalize_layer_token(token) or "UNKNOWN_TOKEN",
+    )
+
+
+def _stored_legacy_layer_ref(layer_id: int) -> PcbLayerRef:
+    """
+    The layer a stored legacy (TV6) layer byte names, or an unknown-family ref.
+
+    Altium's legacy layer byte is not limited to the members `PcbLayer` names
+    (0 is No Layer), so an unnamed byte reads as an unknown layer, not an
+    error.
+    """
+    try:
+        return PcbLayerRef.from_legacy(layer_id)
+    except PcbLayerResolutionError:
+        return PcbLayerRef(
+            family=PcbLayerFamily.UNKNOWN, token=f"UNKNOWN_LEGACY_{layer_id}"
+        )
 
 
 def _coerce_pcb_authoring_layer_storage(
@@ -662,8 +764,12 @@ def _coerce_pcb_via_span_layer_storage(
     field_name: str,
 ) -> _PcbAuthoringLayerStorage:
     ref = coerce_pcb_layer_ref(layer)
-    if ref.family != PcbLayerFamily.SIGNAL:
-        raise PcbLayerResolutionError(f"{field_name} must be a signal layer")
+    # A via span ends on a signal layer or an internal plane; Altium saves a
+    # plane end as the plane's legacy byte.
+    if ref.family not in VIA_SPAN_ENDPOINT_FAMILIES:
+        raise PcbLayerResolutionError(
+            f"{field_name} must be a signal layer or internal plane"
+        )
     if ref.legacy_layer_id is None:
         raise PcbLayerResolutionError(
             f"{field_name} {ref.token} requires registry-backed V7 via-span "

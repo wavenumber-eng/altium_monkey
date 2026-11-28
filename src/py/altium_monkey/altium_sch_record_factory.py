@@ -2,9 +2,8 @@
 Low-level schematic record factory helpers.
 """
 
-from typing import Any, cast
-
 from .altium_record_sch__arc import AltiumSchArc
+from .altium_sch_auxiliary_codec import _try_parse_managed_i32
 from .altium_record_sch__bezier import AltiumSchBezier
 from .altium_record_sch__blanket import AltiumSchBlanket
 from .altium_record_sch__bus import AltiumSchBus
@@ -158,6 +157,10 @@ OBJECT_TYPE_TO_CLASS: dict[SchJsonObjectType, type[Primitive]] = {
 }
 
 
+class SchRecordMalformedError(ValueError):
+    """A raw schematic record that Altium's reader throws on."""
+
+
 def get_record_class(object_type: str) -> type[Primitive] | None:
     """
     Get record class by native ObjectType name.
@@ -280,13 +283,28 @@ def create_record_from_record(record: dict[str, object]) -> Primitive | None:
     RECORD 17 is shared by power ports and cross-sheet connectors, so the raw
     record content decides which object-model class should be instantiated.
     """
-    record_value = record.get("RECORD")
+    # The parameter list ignores case, and Altium's byte read reads
+    # RECORD with int.TryParse (0 when it fails).
+    record_value = next(
+        (value for key, value in record.items() if key.casefold() == "record"), None
+    )
     if record_value is None:
         return None
-
+    parsed = (
+        record_value
+        if isinstance(record_value, int)
+        else _try_parse_managed_i32(str(record_value))
+    )
+    if parsed is None:
+        return None
+    record_code = parsed
+    if not 0 <= record_code <= 0xFF:
+        # Altium's byte read reads RECORD through Convert.ToByte,
+        # which throws outside 0..255.
+        raise SchRecordMalformedError(f"RECORD value {record_code} is outside 0..255")
     try:
-        record_type = SchRecordType(int(cast(Any, record_value)))
-    except (TypeError, ValueError):
+        record_type = SchRecordType(record_code)
+    except ValueError:
         return None
 
     if record_type == SchRecordType.POWER_PORT:

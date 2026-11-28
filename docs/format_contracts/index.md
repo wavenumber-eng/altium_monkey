@@ -1,32 +1,35 @@
 # Format Contracts
 
-These pages define the file, API, and rendering contracts that altium-monkey
-intends downstream users to rely on. They are higher level than the detailed
-binary notes under `docs/canonical_format/` and are written so the same text can
-ship with the public package docs.
+These pages define the stable output-format and wire-interchange contracts that
+`altium-monkey` guarantees for downstream tools, viewers, fabrication pipelines,
+and JSON consumers.
 
-The contracts cover stable behavior, known boundaries, and the test gates that
-protect the behavior. Detailed record layout notes, reverse-engineering logs,
-and case-specific discoveries stay in canonical-format or historical plan docs.
-For PCB primitive authoring and rendering, the public PCB layers guide defines
-the distinction between legacy `PcbLayer` values, V7 saved layer ids, stack
-rows, and mechanical-kind metadata.
+Container-level Python API surfaces, unit conventions, and serialization
+boundaries live directly inside their respective domain guides:
 
-## Contracts
+- **PCB Domain**: [PcbDoc](../pcbdoc.md),
+  [PCB Layers & Stackups](../pcb_layer_stacks.md), [PcbLib](../pcblib.md),
+  [Fab & FabView](../fab.md), [Virtual Fab Layers](../virtual_layers.md)
+- **Schematic Domain**: [SchDoc](../schdoc.md), [SchLib](../schlib.md),
+  [Schematic Rendering & Paint IR](../sch_paint_ir.md)
+- **Projects, Design & Multi-Board**: [PrjPcb](../prjpcb.md),
+  [AltiumDesign & Compiled Design](../altium_design.md),
+  [Multi-Board Systems](../multiboard.md), [IntLib](../intlib.md)
+- **Draftsman**: [Draftsman](../draftsman.md)
 
-1. [SchDoc](schdoc.md)
-2. [SchLib](schlib.md)
-3. [Schematic JSON interoperability](schematic_interop.md)
-4. [PcbDoc](pcbdoc.md)
-5. [PcbLib](pcblib.md)
-6. [PrjPcb](prjpcb.md)
-7. [AltiumDesign](altium_design.md)
-8. [IntLib](intlib.md)
-9. [SVG](svg.md)
-10. [Draftsman](draftsman.md)
+## Output & Wire Format Contracts
 
-## Publication Rule
+1. [JSON Schemas & TypeSpec](../schemas/index.md) — unified TypeSpec rationale,
+   revision policy (`a0`/`b0`/`c0`), wire/adapter boundary, and all 28
+   Draft 2020-12 JSON Schemas
+2. [Gerber Contract](gerber.md) — Ucamco 2026.05 Gerber X2/X1 defaults, file
+   and object attributes, pad forms, contour hygiene, virtual layers, and
+   Altium-matching options
+3. [SVG Contract](svg.md) — shared schematic Paint IR SVG and PCB FabView SVG
+   coordinate rules, layer metadata attributes, and enrichment metadata
+4. [Schematic JSON Interoperability](schematic_interop.md) — ingress validation,
+   resource ceilings, and SchDoc/SchLib JSON interchange schemas
 
-These contract files are copied into the released documentation during release
-preparation. The release signoff check fails if the shipped contract copies
-drift from this source set.
+For deliberate fabrication divergences from Altium Designer (and options to
+reproduce Altium's form), see the standalone
+[Altium Output Differences (AOD)](../altium_output_differences.md) register.

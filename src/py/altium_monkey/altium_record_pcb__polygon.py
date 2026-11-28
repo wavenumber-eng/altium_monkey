@@ -5,8 +5,7 @@ Parse polygon pour definitions from Polygons6/Data stream.
 
 Polygons are stored as:
 - Outline vertices (VX0-VXn, VY0-VYn)
-- Optional cutout vertices (CX0-CXn, CY0-CYn)
-- Arc/curve information (KIND, EA, SA, R for curved segments)
+- Arc/curve information (KIND, CX, CY, EA, SA, R for curved segments)
 - Pour settings (track width, thermal relief, etc.)
 
 The polygon definition is NOT rendered - it's just the outline and settings.
@@ -16,16 +15,23 @@ The actual rendered copper is stored in ShapeBasedRegions6/Data (binary).
 import logging
 from dataclasses import dataclass, field
 from typing import Any, TYPE_CHECKING
-import html
-import math
 
-from .altium_record_types import PcbLayer
-from .altium_svg_arc_helpers import choose_svg_sweep_flag_for_center
+from .altium_pcb_layer_ref import PcbLayerRef
+from .altium_pcb_property_helpers import parse_pcb_int_token
+from .altium_pcb_text_codec import (
+    decode_pcb_code_unit_list,
+    encode_pcb_code_unit_list,
+)
 
 if TYPE_CHECKING:
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
+    pass
 
 log = logging.getLogger(__name__)
+
+
+def _record_int(record: dict[str, Any], key: str, default: int) -> int:
+    value = parse_pcb_int_token(record.get(key, ""))
+    return default if value is None else value
 
 
 @dataclass
@@ -60,7 +66,7 @@ class AltiumPcbPolygon:
         cutouts: List of vertex lists defining cutout regions
 
         # Properties
-        net: Net index (0 = no net)
+        net: Zero-based net index, or None for a pour with no net (no NET key)
         layer: Layer name ("TOP", "BOTTOM", "MID1", etc.)
         polygon_type: "Polygon" or "Cutout"
         name: Polygon name
@@ -101,7 +107,7 @@ class AltiumPcbPolygon:
     cutouts: list[list[PcbPolygonVertex]] = field(default_factory=list)
 
     # Properties
-    net: int = 0
+    net: int | None = None
     layer: str = "TOP"
     polygon_type: str = "Polygon"
     name: str = ""
@@ -140,35 +146,37 @@ class AltiumPcbPolygon:
 
     # Raw record
     _raw_record: dict[str, Any] = field(default_factory=dict)
+    # The record payload this object was read from; unchanged fields are
+    # written back with its bytes.
+    _source_payload: bytes | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> "AltiumPcbPolygon":
+    def from_record(
+        cls, record: dict[str, Any], source: bytes | None = None
+    ) -> "AltiumPcbPolygon":
         """
         Parse polygon from Polygons6/Data text record.
 
         Args:
-            record: Text record dict from get_records_in_section()
+            record: Text record fields from `decode_pcb_text_records`.
+            source: The record payload the fields were read from.
 
         Returns:
             AltiumPcbPolygon instance
         """
-        poly = cls(_raw_record=record.copy())
+        poly = cls(_raw_record=record.copy(), _source_payload=source)
 
-        # Parse basic properties
-        poly.net = int(record.get("NET", 0))
+        # Numeric fields that are not numbers read as their defaults and stay
+        # in the raw record; no evidence Altium drops the polygon for them.
+        # Altium saves NET only for a pour with a net; 0 is the first net.
+        poly.net = parse_pcb_int_token(record.get("NET", ""))
         poly.layer = record.get("LAYER", "TOP")
         poly.polygon_type = record.get("POLYGONTYPE", "Polygon")
 
-        # Decode name (comma-separated ASCII values)
-        name_str = record.get("NAME", "")
-        if name_str and "," in name_str:
-            try:
-                name_bytes = bytes(int(x) for x in name_str.split(","))
-                poly.name = name_bytes.decode("ascii", errors="ignore")
-            except (ValueError, UnicodeDecodeError):
-                poly.name = name_str
-        else:
-            poly.name = name_str
+        # NAME is a list of UTF-16 code units ("97" is "a").
+        name_str = str(record.get("NAME", ""))
+        decoded_name = decode_pcb_code_unit_list(name_str)
+        poly.name = name_str if decoded_name is None else decoded_name
 
         # Parse pour settings
         poly.track_width_mils = cls._parse_dimension(record.get("TRACKWIDTH", "10mil"))
@@ -198,8 +206,8 @@ class AltiumPcbPolygon:
             poly.area_threshold = 250000000000.0
 
         # Parse advanced settings
-        poly.pour_index = int(record.get("POURINDEX", 0))
-        poly.union_index = int(record.get("UNIONINDEX", 0))
+        poly.pour_index = _record_int(record, "POURINDEX", 0)
+        poly.union_index = _record_int(record, "UNIONINDEX", 0)
         poly.keepout = record.get("KEEPOUT", "FALSE") == "TRUE"
         poly.locked = record.get("LOCKED", "FALSE") == "TRUE"
         poly.shelved = record.get("SHELVED", "FALSE") == "TRUE"
@@ -208,20 +216,17 @@ class AltiumPcbPolygon:
         poly.obey_polygon_cutout = record.get("OBEYPOLYGONCUTOUT", "TRUE") == "TRUE"
         poly.user_routed = record.get("USERROUTED", "TRUE") == "TRUE"
         poly.pour_over = record.get("POUROVER", "FALSE") == "TRUE"
-        poly.pour_over_style = int(record.get("POUROVERSTYLE", 2))
+        poly.pour_over_style = _record_int(record, "POUROVERSTYLE", 2)
         poly.use_octagons = record.get("USEOCTAGONS", "FALSE") == "TRUE"
         poly.ignore_violations = record.get("IGNOREVIOLATIONS", "FALSE") == "TRUE"
         poly.selection = record.get("SELECTION", "FALSE") == "TRUE"
         poly.restore_layer = record.get("RESTORELAYER", "UNKNOWN")
         poly.restore_net = record.get("RESTORENET", "")
 
-        # Parse outline vertices (VX0-VXn, VY0-VYn, KIND0-KINDn, etc.)
+        # Parse outline vertices (VX0-VXn, VY0-VYn, KIND0-KINDn, etc.). CXn/CYn are the
+        # same segment's arc centre, not a cutout contour, so a read polygon has no
+        # cutouts.
         poly.outline = cls._parse_vertices(record, prefix="V")
-
-        # Parse cutout vertices (CX0-CXn, CY0-CYn)
-        cutout_verts = cls._parse_vertices(record, prefix="C")
-        if cutout_verts:
-            poly.cutouts = [cutout_verts]  # Single cutout for now
 
         return poly
 
@@ -260,19 +265,13 @@ class AltiumPcbPolygon:
         # Find how many vertices we have
         i = 0
         while f"{prefix}X{i}" in record:
-            x_str = record[f"{prefix}X{i}"]
-            y_str = record[f"{prefix}Y{i}"]
-
-            x_mils = cls._parse_dimension(x_str)
-            y_mils = cls._parse_dimension(y_str)
-
-            # Skip zero vertices (unused slots)
-            if prefix == "C" and x_mils == 0.0 and y_mils == 0.0:
-                i += 1
-                continue
+            # A missing coordinate reads as 0: any indexed field anchors a
+            # row, and no evidence Altium drops the polygon.
+            x_mils = cls._parse_dimension(record.get(f"{prefix}X{i}", ""))
+            y_mils = cls._parse_dimension(record.get(f"{prefix}Y{i}", ""))
 
             # Parse arc information if present
-            kind = int(record.get(f"KIND{i}", 0))
+            kind = _record_int(record, f"KIND{i}", 0)
             radius_mils = cls._parse_dimension(record.get(f"R{i}", "0mil"))
 
             # Parse angles (format: " 0.00000000000000E+0000")
@@ -312,6 +311,20 @@ class AltiumPcbPolygon:
 
         return vertices
 
+    @property
+    def layer_ref(self) -> PcbLayerRef | None:
+        """
+        The polygon's layer: `LAYER_V7` when saved, otherwise `LAYER`.
+
+        Altium saves `LAYER_V7` beside `LAYER=UNKNOWN` when the legacy token
+        cannot name the layer, as on a coverlay outline.
+        None when neither is saved.
+        """
+        token = str(self._raw_record.get("LAYER_V7") or self.layer or "")
+        if not token:
+            return None
+        return PcbLayerRef.parse(token, allow_native_tokens=True)
+
     def to_record(self) -> dict[str, Any]:
         """
         Serialize polygon to Polygons6/Data text record format.
@@ -322,14 +335,16 @@ class AltiumPcbPolygon:
         record = self._raw_record.copy()
 
         # Update basic properties
-        record["NET"] = str(self.net)
+        if self.net is not None:
+            record["NET"] = str(self.net)
+        elif parse_pcb_int_token(record.get("NET", "")) is not None:
+            # Disconnected since load; a value that is not a number stays.
+            record.pop("NET")
         record["LAYER"] = self.layer
         record["POLYGONTYPE"] = self.polygon_type
 
-        # Encode name (to comma-separated ASCII values)
         if self.name:
-            name_bytes = self.name.encode("ascii", errors="ignore")
-            record["NAME"] = ",".join(str(b) for b in name_bytes)
+            record["NAME"] = encode_pcb_code_unit_list(self.name)
 
         # Update pour settings
         record["TRACKWIDTH"] = f"{self.track_width_mils}mil"
@@ -398,218 +413,6 @@ class AltiumPcbPolygon:
             record[f"EA{i}"] = f" {v.end_angle:.14E}"
             record[f"CX{i}"] = f"{v.center_x_mils}mil"
             record[f"CY{i}"] = f"{v.center_y_mils}mil"
-
-    @staticmethod
-    def _vertices_without_closing_duplicate(
-        vertices: list[PcbPolygonVertex],
-    ) -> list[PcbPolygonVertex]:
-        """
-        Remove an explicit duplicate closing vertex if present.
-        """
-        if len(vertices) < 2:
-            return vertices
-
-        first = vertices[0]
-        last = vertices[-1]
-        if math.isclose(first.x_mils, last.x_mils, abs_tol=1e-6) and math.isclose(
-            first.y_mils, last.y_mils, abs_tol=1e-6
-        ):
-            return vertices[:-1]
-
-        return vertices
-
-    @classmethod
-    def _arc_segment_commands(
-        cls,
-        ctx: "PcbSvgRenderContext",
-        previous: PcbPolygonVertex,
-        current: PcbPolygonVertex,
-    ) -> list[str]:
-        """
-        Build SVG arc command(s) for one polygon segment (previous -> current).
-        """
-        sx_svg = ctx.x_to_svg(previous.x_mils)
-        sy_svg = ctx.y_to_svg(previous.y_mils)
-        ex_svg = ctx.x_to_svg(current.x_mils)
-        ey_svg = ctx.y_to_svg(current.y_mils)
-
-        radius_mm = current.radius_mils * 0.0254
-        if radius_mm <= 0.0:
-            return [f"L {ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}"]
-
-        start_deg = float(current.start_angle)
-        end_deg = float(current.end_angle)
-        sweep_ccw = (end_deg - start_deg) % 360.0
-        raw_delta = end_deg - start_deg
-        full_circle = (
-            math.isclose(sweep_ccw, 0.0, abs_tol=1e-9)
-            and not math.isclose(raw_delta, 0.0, abs_tol=1e-9)
-            and math.hypot(ex_svg - sx_svg, ey_svg - sy_svg) <= 1e-6
-        )
-
-        if full_circle and current.has_center:
-            mid_deg = start_deg + 180.0
-            mx_mils = current.center_x_mils + current.radius_mils * math.cos(
-                math.radians(mid_deg)
-            )
-            my_mils = current.center_y_mils + current.radius_mils * math.sin(
-                math.radians(mid_deg)
-            )
-            mx_svg = ctx.x_to_svg(mx_mils)
-            my_svg = ctx.y_to_svg(my_mils)
-            sweep_flag = "1" if raw_delta >= 0.0 else "0"
-            radius = ctx.fmt(radius_mm)
-            return [
-                f"A {radius} {radius} 0 1 {sweep_flag} {ctx.fmt(mx_svg)} {ctx.fmt(my_svg)}",
-                f"A {radius} {radius} 0 1 {sweep_flag} {ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}",
-            ]
-
-        large_arc_int = 1 if sweep_ccw > 180.0 else 0
-        sweep_flag = "1" if raw_delta >= 0.0 else "0"
-
-        if current.has_center:
-            cx_svg = ctx.x_to_svg(current.center_x_mils)
-            cy_svg = ctx.y_to_svg(current.center_y_mils)
-            sweep_flag = str(
-                choose_svg_sweep_flag_for_center(
-                    sx_svg,
-                    sy_svg,
-                    ex_svg,
-                    ey_svg,
-                    radius_mm,
-                    large_arc_int,
-                    cx_svg,
-                    cy_svg,
-                    default_sweep_flag=1 if raw_delta >= 0.0 else 0,
-                )
-            )
-
-        radius = ctx.fmt(radius_mm)
-        return [
-            (
-                f"A {radius} {radius} 0 {large_arc_int} {sweep_flag} "
-                f"{ctx.fmt(ex_svg)} {ctx.fmt(ey_svg)}"
-            )
-        ]
-
-    @classmethod
-    def _path_from_vertices(
-        cls, ctx: "PcbSvgRenderContext", vertices: list[PcbPolygonVertex]
-    ) -> str:
-        """
-        Build a closed SVG path from polygon vertices, preserving arc segments.
-        """
-        vertices = cls._vertices_without_closing_duplicate(vertices)
-        if len(vertices) < 3:
-            return ""
-
-        parts = []
-        first = vertices[0]
-        parts.append(
-            f"M {ctx.fmt(ctx.x_to_svg(first.x_mils))} {ctx.fmt(ctx.y_to_svg(first.y_mils))}"
-        )
-
-        previous = first
-        for current in vertices[1:]:
-            if int(current.kind) == 1 and current.radius_mils > 0.0:
-                parts.extend(cls._arc_segment_commands(ctx, previous, current))
-            else:
-                parts.append(
-                    f"L {ctx.fmt(ctx.x_to_svg(current.x_mils))} {ctx.fmt(ctx.y_to_svg(current.y_mils))}"
-                )
-            previous = current
-
-        # Closing edge is implied by Z unless the first vertex itself carries
-        # an arc segment descriptor.
-        if int(first.kind) == 1 and first.radius_mils > 0.0:
-            parts.extend(cls._arc_segment_commands(ctx, previous, first))
-
-        parts.append("Z")
-        return " ".join(parts)
-
-    def _resolve_layer(self) -> PcbLayer | None:
-        """
-        Resolve polygon layer name string to a PcbLayer enum.
-        """
-        key = self.layer.replace(" ", "").upper()
-        try:
-            return PcbLayer.from_json_name(key)
-        except ValueError:
-            if key.startswith("INTERNALPLANE"):
-                key = key.replace("INTERNALPLANE", "PLANE")
-                try:
-                    return PcbLayer.from_json_name(key)
-                except ValueError:
-                    return None
-        return None
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | None = None,
-    ) -> list[str]:
-        """
-        Render polygon pour definition outline (debug view).
-
-        Note:
-            This renders definition outlines only. Filled copper should use
-            REGION/ShapeBasedRegion primitives.
-        """
-        if ctx is None or len(self.outline) < 3:
-            return []
-
-        layer_enum = self._resolve_layer()
-        if (
-            for_layer is not None
-            and layer_enum is not None
-            and for_layer.value != layer_enum.value
-        ):
-            return []
-        if for_layer is not None and layer_enum is None:
-            return []
-
-        color = stroke
-        if color is None:
-            if layer_enum is not None:
-                color = ctx.layer_color(layer_enum)
-            elif for_layer is not None:
-                color = ctx.layer_color(for_layer)
-            else:
-                color = "#808080"
-
-        main_path = self._path_from_vertices(ctx, self.outline)
-        if not main_path:
-            return []
-
-        attrs = [
-            f'd="{main_path}"',
-            'fill="none"',
-            f'stroke="{html.escape(color)}"',
-            'stroke-width="0.05"',
-            'stroke-dasharray="0.4 0.25"',
-        ]
-        if include_metadata:
-            attrs.append('data-primitive="polygon-outline"')
-            attrs.append(f'data-polygon-net="{self.net}"')
-            attrs.append(f'data-polygon-layer="{html.escape(self.layer)}"')
-            if self.name:
-                attrs.append(f'data-polygon-name="{html.escape(self.name)}"')
-
-        elements = [f"<path {' '.join(attrs)}/>"]
-
-        for cutout in self.cutouts:
-            cutout_path = self._path_from_vertices(ctx, cutout)
-            if cutout_path:
-                elements.append(
-                    f'<path d="{cutout_path}" fill="none" stroke="{html.escape(color)}" '
-                    'stroke-width="0.05" stroke-dasharray="0.4 0.25" '
-                    'data-primitive="polygon-cutout"/>'
-                )
-
-        return elements
 
     def __repr__(self) -> str:
         """

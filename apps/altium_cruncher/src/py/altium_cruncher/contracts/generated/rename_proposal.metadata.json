@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "rename_proposal",
+    "source": "../outputs/naming-review",
+    "title": "Rename proposal",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.rename_proposal.a0"
+}

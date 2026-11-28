@@ -3,31 +3,31 @@
 import hashlib
 import math
 from collections.abc import Iterator, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
-    from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
+    from .altium_font_manager import FontIDManager, _FontSpec
 
+from ._sch_managed_defaults import GRAPHICAL_FILL_COLOR, POWER_COLOR
 from .altium_record_types import (
+    saved_byte_enum,
     SchGraphicalObject,
     SchRecordType,
     TextOrientation,
-    color_to_hex,
-    rgb_to_win32_color,
 )
-from ._sch_managed_defaults import GRAPHICAL_FILL_COLOR, POWER_COLOR
 from .altium_sch_binding import SingleFontBindableRecordMixin
 from .altium_sch_enums import PowerObjectStyle
+from .altium_sch_record_helpers import _RecordFields
 from .altium_serializer import (
     AltiumSerializer,
     CaseMode,
     Fields,
+    read_dotnet_short,
     read_dynamic_string_field,
+    try_parse_dotnet_integer,
     write_dynamic_string_field,
 )
-from .altium_sch_record_helpers import _RecordFields
 from .altium_text_semantics import altium_name_key
 
 
@@ -51,6 +51,7 @@ def _text_from_utf16_code_units(code_units: Sequence[int]) -> str:
     encoded = bytearray(len(code_units) * 2)
     for index, code_unit in enumerate(code_units):
         encoded[index * 2 : index * 2 + 2] = code_unit.to_bytes(2, "little")
+    # codec: UTF-16 code units to text, not file text
     return encoded.decode("utf-16-le", errors="surrogatepass")
 
 
@@ -117,6 +118,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self._has_text = False
         self._used_utf8_text = False
         self._has_font_id = False
+        self._name_font_file_id: int | None = None
         self._has_orientation = False
         self._has_style = False
         self._has_is_cross_sheet_connector = False
@@ -125,11 +127,74 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self._capture_graphical_source_state()
         self._capture_power_source_state()
 
+    @property
+    def style(self) -> PowerObjectStyle:
+        """Effective native drawing; unnamed imported bytes draw as a bar."""
+        return self._power_style
+
+    @style.setter
+    def style(self, value: PowerObjectStyle) -> None:
+        self._power_style = value
+        self._power_style_code = int(value)
+
+    @property
+    def style_code(self) -> int:
+        """Exact native byte, independent of its effective drawing."""
+        return self._power_style_code
+
+    @property
+    def style_is_known(self) -> bool:
+        return self.style_code in PowerObjectStyle._value2member_map_
+
+    @property
+    def font_id(self) -> int:
+        return self._power_font_id
+
+    @font_id.setter
+    def font_id(self, value: int) -> None:
+        self._power_font_id = value
+        self._name_font_assigned = True
+
+    def name_font_request(
+        self,
+    ) -> tuple[Literal["system_horizontal", "file_table", "current_table"], int]:
+        """Keep native import-read success separate from current setter state."""
+        if self._name_font_assigned:
+            return (
+                ("system_horizontal", 0)
+                if self.font_id == 0
+                else ("current_table", self.font_id)
+            )
+        if self._name_font_file_id is None:
+            return "system_horizontal", 0
+        return "file_table", self._name_font_file_id
+
+    def name_font(self, fonts: "FontIDManager") -> "_FontSpec | None":
+        """Resolve an established table font or the native horizontal default."""
+        kind, font_id = self.name_font_request()
+        if kind == "system_horizontal":
+            return {
+                "name": "Times New Roman",
+                "size": 10,
+                "rotation": 0,
+                "bold": False,
+                "italic": False,
+                "underline": False,
+                "strikeout": False,
+            }
+        if kind == "file_table":
+            font_id = fonts.translate_in(font_id)
+        font = fonts.get_font_info(font_id)
+        if font is None:
+            return None
+        return font.copy()
+
     def _capture_power_source_state(self) -> None:
         self._source_text = self.text
         self._source_font_id = self.font_id
         self._source_orientation = self.orientation
         self._source_style = self.style
+        self._source_style_code = self.style_code
         self._source_show_net_name = self.show_net_name
         self._source_is_cross_sheet_connector = self.is_cross_sheet_connector
         self._source_object_definition_id = self.object_definition_id
@@ -184,12 +249,29 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self.font_id, self._has_font_id = s.read_font_id(
             record, Fields.FONT_ID, font_manager, default=0
         )
+        font_value, font_present = Fields.FONT_ID.find_value_in_record(record)
+        parsed_font = (
+            try_parse_dotnet_integer(font_value, -(1 << 31), (1 << 31) - 1)
+            if font_present
+            else None
+        )
+        self._name_font_file_id = (
+            None if parsed_font is None else read_dotnet_short(parsed_font)
+        )
+        self._name_font_assigned = False
         orient_val, self._has_orientation = s.read_int(
             record, Fields.ORIENTATION, default=0
         )
-        self.orientation = TextOrientation(orient_val)
-        style_val, self._has_style = s.read_int(record, Fields.STYLE, default=0)
-        self.style = PowerObjectStyle(style_val)
+        self.orientation = saved_byte_enum(
+            TextOrientation, orient_val, "Orientation", TextOrientation.DEGREES_0
+        )
+        style_val, self._has_style = s.read_byte(record, Fields.STYLE)
+        self.style = (
+            PowerObjectStyle(style_val)
+            if style_val in PowerObjectStyle._value2member_map_
+            else PowerObjectStyle.BAR
+        )
+        self._power_style_code = style_val
         self.show_net_name, self._has_show_net_name = s.read_bool(
             record,
             Fields.SHOW_NET_NAME,
@@ -283,14 +365,19 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
                 was_present=self._has_text,
                 force=self.text != self._source_text,
             )
-        self._serialize_managed_font_id(
-            record,
-            serializer,
-            Fields.FONT_ID.canonical,
-            self.font_id,
-            self._get_fallback_font_manager(),
-            default=0,
-        )
+        if self._name_font_assigned and self.font_id == 0:
+            # Altium's power port export omits current zero; storing file zero would
+            # select imported slot one when reopened.
+            serializer.remove_field(record, Fields.FONT_ID)
+        else:
+            self._serialize_managed_font_id(
+                record,
+                serializer,
+                Fields.FONT_ID.canonical,
+                self.font_id,
+                self._get_fallback_font_manager(),
+                default=0,
+            )
 
     def _serialize_power_style(
         self,
@@ -302,23 +389,27 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             serializer.write_int(
                 record,
                 Fields.ORIENTATION,
-                self.orientation.value,
+                self._saved_enum_code(
+                    Fields.ORIENTATION, self.orientation, TextOrientation.DEGREES_0
+                ),
                 raw_record,
                 force=self.orientation != self._source_orientation,
             )
         else:
             serializer.remove_field(record, Fields.ORIENTATION)
-        if (
+        if raw_record is not None and self.style_code == self._source_style_code:
+            pass  # Keep the untouched native byte's exact stored text.
+        elif (
             self._has_style
-            or self.style != self._source_style
-            or (raw_record is None and int(self.style) != 0)
+            or self.style_code != self._source_style_code
+            or (raw_record is None and self.style_code != 0)
         ):
             serializer.write_int(
                 record,
                 Fields.STYLE,
-                int(self.style),
+                self.style_code,
                 raw_record,
-                force=self.style != self._source_style,
+                force=self.style_code != self._source_style_code,
             )
         else:
             serializer.remove_field(record, Fields.STYLE)
@@ -389,7 +480,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             return "VCC"
         return text
 
-    def _has_visible_display_string(self, ctx: "SchSvgRenderContext") -> bool:
+    def _has_visible_display_string(self, ctx: "_PaintSourceContext") -> bool:
         if self.is_cross_sheet_connector:
             if ctx.options.optimized:
                 return False
@@ -399,13 +490,18 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             enabled = self.show_net_name
         return enabled and bool(self._get_display_string())
 
-    def _display_font_id(self, ctx: "SchSvgRenderContext", *, custom: bool) -> int:
+    def _display_font_id(self, ctx: "_PaintSourceContext", *, custom: bool) -> int:
         if self.is_cross_sheet_connector and not custom:
-            return ctx._horizontal_system_font_id
-        return int(self.font_id or 0) or ctx._horizontal_system_font_id
+            return ctx._painter_system_font_id()
+        kind, font_id = self.name_font_request()
+        if kind == "system_horizontal":
+            return ctx._painter_system_font_id()
+        if kind == "file_table" and ctx.font_manager is not None:
+            return ctx.font_manager.translate_in(font_id)
+        return font_id
 
     @staticmethod
-    def _text_world_transform(ctx: "SchSvgRenderContext") -> tuple[float, float]:
+    def _text_world_transform(ctx: "_PaintSourceContext") -> tuple[float, float]:
         origin_x, origin_y = ctx.transform_point(0.0, 0.0)
         basis_x, basis_y = ctx.transform_point(1.0, 0.0)
         dx = basis_x - origin_x
@@ -428,7 +524,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _custom_power_port_text_layout(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         custom_prims: list[dict],
         font_name: str,
@@ -453,7 +549,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             _unchecked_i32,
             _utf16_code_unit_prefix,
         )
-        from .altium_sch_geometry_oracle import split_overline_text
+        from ._sch_native_text import split_overline_text
         from .altium_text_metrics import (
             measure_gdi_typographic_bounds,
             measure_text_height,
@@ -517,7 +613,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         return ctx.transform_point(source_x, source_y), text_width, text_height
 
     def _custom_bounds_font_info(
-        self, ctx: "SchSvgRenderContext"
+        self, ctx: "_PaintSourceContext"
     ) -> tuple[str, float, bool, bool]:
         if int(self.font_id or 0) != 0:
             name, _, bold, italic, _ = ctx.get_font_info(int(self.font_id))
@@ -532,7 +628,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _native_text_descent_offset_px(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         font_name: str,
         font_size_px: float,
@@ -560,584 +656,9 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
         return float(max(1, round((1 - font_factor) * pt_size + 0.5)))
 
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> Any:
-        """
-        Build an oracle-aligned geometry record for this power-port variant.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_point,
-            _geometry_units_scale,
-            _svg_coord_to_geometry_exact,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            make_text_with_overline_operations,
-            split_overline_text,
-            wrap_record_operations,
-        )
-        from .altium_text_metrics import measure_text_height, measure_text_width
-
-        def split_managed_overline_text(text: str) -> tuple[str, list[int]]:
-            return split_overline_text(
-                text,
-                single_slash_negation=ctx.options.single_slash_negation,
-            )
-
-        custom_prims: list[dict] | None = None
-        if self.object_definition_id:
-            if not getattr(ctx, "object_definitions", None):
-                return None
-            custom_prims = ctx.object_definitions.get(self.object_definition_id)
-            if custom_prims is None:
-                return None
-
-        location_x, location_y = self._cross_sheet_source_point(0, 0)
-        x, y = ctx.transform_point(location_x, location_y)
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-        stroke_raw = int(self.color) if self.color is not None else 0
-        # Bus classification uses stored Text, independently of display aliases.
-        is_bus = (
-            custom_prims is None
-            and not self.is_cross_sheet_connector
-            and _is_bus_string(self.text)
-        )
-        geometry_scale = _geometry_units_scale(units_per_px)
-        ordinary_width = geometry_scale * ctx.get_stroke_scale()
-        bus_width = ordinary_width * (3 if is_bus else 1)
-        symbol_width = bus_width if self.style in (2, 10) else ordinary_width
-        pen = make_pen(stroke_raw, width=symbol_width)
-        bus_pen = make_pen(stroke_raw, width=bus_width)
-        hairline_pen = make_pen(stroke_raw, width=0)
-
-        display_font_id = self._display_font_id(ctx, custom=custom_prims is not None)
-        font_name, font_size_px, is_bold, is_italic, is_underline = ctx.get_font_info(
-            display_font_id
-        )
-        world_scale, render_font_rotation = self._text_world_transform(ctx)
-        render_font_size_px = font_size_px * world_scale
-        font_spec = (
-            ctx.font_manager.get_font_info(display_font_id)
-            if ctx.font_manager
-            else None
-        )
-        font_payload = make_font_payload(
-            name=str(font_spec.get("name", font_name)) if font_spec else str(font_name),
-            size_px=render_font_size_px,
-            units_per_px=units_per_px,
-            rotation=render_font_rotation,
-            underline=bool(font_spec.get("underline", is_underline))
-            if font_spec
-            else bool(is_underline),
-            italic=bool(font_spec.get("italic", is_italic))
-            if font_spec
-            else bool(is_italic),
-            bold=bool(font_spec.get("bold", is_bold)) if font_spec else bool(is_bold),
-            strikeout=bool(font_spec.get("strikeout", False)) if font_spec else False,
-        )
-
-        def geo_point(px: float, py: float) -> tuple[float, float]:
-            return _svg_coord_to_geometry_exact(
-                px,
-                py,
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-
-        def item_geo_point(px: float, py: float) -> tuple[float, float]:
-            return _geometry_item_point(
-                *geo_point(px, py),
-                units_per_px=units_per_px,
-            )
-
-        operations: list[SchGeometryOp] = []
-        min_x = math.inf
-        max_x = -math.inf
-        min_y = math.inf
-        max_y = -math.inf
-
-        def track_point(px: float, py: float) -> None:
-            nonlocal min_x, max_x, min_y, max_y
-            min_x = min(min_x, px)
-            max_x = max(max_x, px)
-            min_y = min(min_y, py)
-            max_y = max(max_y, py)
-
-        def add_line(
-            x1: float,
-            y1: float,
-            x2: float,
-            y2: float,
-            *,
-            line_pen: Any | None = None,
-        ) -> None:
-            track_point(x1, y1)
-            track_point(x2, y2)
-            operations.append(
-                SchGeometryOp.lines(
-                    [item_geo_point(x1, y1), item_geo_point(x2, y2)],
-                    pen=pen if line_pen is None else line_pen,
-                )
-            )
-
-        def add_arc(
-            center_x: float,
-            center_y: float,
-            radius_px: float,
-            start_angle: float,
-            end_angle: float,
-            *,
-            arc_pen: Any | None = None,
-        ) -> None:
-            for bound_x, bound_y in self._arc_bounds_points(
-                center_x,
-                center_y,
-                radius_px,
-                start_angle,
-                end_angle,
-            ):
-                track_point(bound_x, bound_y)
-            geometry_center_x, geometry_center_y = item_geo_point(center_x, center_y)
-            diameter_units = radius_px * 2.0 * geometry_scale
-            operations.append(
-                SchGeometryOp.arc(
-                    center_x=geometry_center_x,
-                    center_y=geometry_center_y,
-                    width=diameter_units,
-                    height=diameter_units,
-                    start_angle=start_angle,
-                    end_angle=end_angle,
-                    pen=pen if arc_pen is None else arc_pen,
-                )
-            )
-
-        def add_rounded_rect(
-            x1: float,
-            y1: float,
-            x2: float,
-            y2: float,
-            *,
-            radius_x_px: float = 0.0,
-            radius_y_px: float = 0.0,
-            rect_pen: Any | None = None,
-        ) -> None:
-            track_point(min(x1, x2), min(y1, y2))
-            track_point(max(x1, x2), max(y1, y2))
-            geometry_center_x, geometry_center_y = item_geo_point(
-                (x1 + x2) / 2.0,
-                (y1 + y2) / 2.0,
-            )
-            half_width_px = abs(x2 - x1) / 2.0
-            half_height_px = abs(y2 - y1) / 2.0
-            operations.append(
-                SchGeometryOp.rounded_rectangle_from_item(
-                    center_x=geometry_center_x,
-                    center_y=geometry_center_y,
-                    half_width=half_width_px * geometry_scale,
-                    half_height=half_height_px * geometry_scale,
-                    corner_x_radius=min(half_width_px, abs(radius_x_px))
-                    * geometry_scale,
-                    corner_y_radius=min(half_height_px, abs(radius_y_px))
-                    * geometry_scale,
-                    pen=pen if rect_pen is None else rect_pen,
-                )
-            )
-
-        def add_native_junction() -> None:
-            if not getattr(ctx, "native_svg_export", False):
-                return
-            if (self.location.x, self.location.y) not in ctx.connection_points:
-                return
-            junction_color_raw = 0x000000
-            add_rounded_rect(
-                x - 2 * ctx.scale,
-                y - 2 * ctx.scale,
-                x + 2 * ctx.scale,
-                y + 2 * ctx.scale,
-                radius_x_px=2 * ctx.scale,
-                radius_y_px=2 * ctx.scale,
-                rect_pen=make_pen(junction_color_raw, width=0),
-            )
-            operations.insert(
-                len(operations) - 1,
-                SchGeometryOp.rounded_rectangle_from_item(
-                    center_x=item_geo_point(x, y)[0],
-                    center_y=item_geo_point(x, y)[1],
-                    half_width=2 * ctx.scale * geometry_scale,
-                    half_height=2 * ctx.scale * geometry_scale,
-                    corner_x_radius=2 * ctx.scale * geometry_scale,
-                    corner_y_radius=2 * ctx.scale * geometry_scale,
-                    brush=make_solid_brush(junction_color_raw),
-                ),
-            )
-
-        def apply_masked_stroke(stub_end_ax: float, stub_end_ay: float) -> None:
-            nonlocal stroke_raw, pen, bus_pen
-            if not ctx.is_segment_fully_under_compile_mask(
-                location_x,
-                location_y,
-                stub_end_ax,
-                stub_end_ay,
-            ):
-                return
-            masked_hex = ctx.apply_compile_mask_color(color_to_hex(stroke_raw), True)
-            stroke_raw = rgb_to_win32_color(
-                int(masked_hex[1:3], 16),
-                int(masked_hex[3:5], 16),
-                int(masked_hex[5:7], 16),
-            )
-            pen = make_pen(stroke_raw, width=symbol_width)
-            bus_pen = make_pen(stroke_raw, width=bus_width)
-            # The style dispatcher already holds this request-local pen.
-            hairline_pen.update(make_pen(stroke_raw, width=0))
-
-        orient = self.orientation
-        text_baseline: tuple[float, float] | None = None
-        text_width = 0.0
-        text_height = 0.0
-        standard_overline_origin: tuple[int, int] | None = None
-        standard_text_height: float | None = None
-
-        if custom_prims is not None:
-            return self._build_custom_power_port_geometry_record(
-                ctx,
-                document_id=document_id,
-                custom_prims=custom_prims,
-                x=x,
-                y=y,
-                orient=orient,
-                sheet_height_px=sheet_height_px,
-                stroke_raw=stroke_raw,
-                font_name=font_name,
-                font_size_px=font_size_px,
-                render_font_size_px=render_font_size_px,
-                render_font_rotation=render_font_rotation,
-                is_bold=is_bold,
-                is_italic=is_italic,
-                font_id=display_font_id,
-                font_payload=font_payload,
-                units_per_px=units_per_px,
-                operations=operations,
-                track_point=track_point,
-                item_geo_point=item_geo_point,
-                geometry_scale=geometry_scale,
-                add_line=add_line,
-                add_native_junction=add_native_junction,
-                begin_group=SchGeometryOp.begin_group,
-                end_group=SchGeometryOp.end_group,
-                make_pen=make_pen,
-                make_text_with_overline_operations=make_text_with_overline_operations,
-                wrap_record_operations=wrap_record_operations,
-                bounds_factory=SchGeometryBounds,
-                record_factory=SchGeometryRecord,
-                min_x_ref=lambda: min_x,
-                min_y_ref=lambda: min_y,
-                max_x_ref=lambda: max_x,
-                max_y_ref=lambda: max_y,
-            )
-
-        if self.is_cross_sheet_connector:
-            object_id, stub_start, stub_end, text_baseline, text_width = (
-                self._build_cross_sheet_geometry(
-                    ctx,
-                    orient=orient,
-                    x=x,
-                    y=y,
-                    font_size_px=font_size_px,
-                    render_font_size_px=render_font_size_px,
-                    render_font_rotation=render_font_rotation,
-                    font_name=font_name,
-                    is_bold=is_bold,
-                    is_italic=is_italic,
-                    font_id=display_font_id,
-                    add_line=add_line,
-                    apply_masked_stroke=apply_masked_stroke,
-                    split_overline_text=split_managed_overline_text,
-                    measure_text_width=measure_text_width,
-                    measure_text_height=measure_text_height,
-                )
-            )
-        else:
-            (
-                object_id,
-                stub_start,
-                stub_end,
-                text_baseline,
-                text_width,
-                standard_overline_origin,
-                standard_text_height,
-            ) = self._build_standard_power_geometry(
-                ctx,
-                orient=orient,
-                x=x,
-                y=y,
-                font_size_px=font_size_px,
-                render_font_size_px=render_font_size_px,
-                render_font_rotation=render_font_rotation,
-                font_name=font_name,
-                is_bold=is_bold,
-                is_italic=is_italic,
-                font_id=display_font_id,
-                add_line=add_line,
-                add_arc=add_arc,
-                add_rounded_rect=add_rounded_rect,
-                apply_masked_stroke=apply_masked_stroke,
-                hairline_pen=hairline_pen,
-                split_overline_text=split_managed_overline_text,
-            )
-
-        if self._has_visible_display_string(ctx) and text_baseline is not None:
-            if text_width <= 0.0 and standard_overline_origin is None:
-                clean_text, _ = split_managed_overline_text(self._get_display_string())
-                text_width = measure_text_width(
-                    clean_text, font_size_px, font_name, is_bold, is_italic
-                )
-            text_height = (
-                standard_text_height
-                if standard_text_height is not None
-                else measure_text_height(
-                    render_font_size_px,
-                    font_name,
-                    bold=is_bold,
-                    italic=is_italic,
-                    use_altium_algorithm=False,
-                )
-            )
-            if standard_overline_origin is None:
-                operations.extend(
-                    make_text_with_overline_operations(
-                        text=self._get_display_string(),
-                        baseline_x_px=text_baseline[0],
-                        baseline_y_px=text_baseline[1],
-                        sheet_height_px=sheet_height_px,
-                        font_payload=font_payload,
-                        font_size_px=render_font_size_px,
-                        font_name=font_name,
-                        bold=is_bold,
-                        italic=is_italic,
-                        brush_color_raw=stroke_raw,
-                        rotation_deg=render_font_rotation,
-                        units_per_px=units_per_px,
-                        overline_pen_width=geometry_scale * world_scale,
-                        single_slash_negation=ctx.options.single_slash_negation,
-                    )
-                )
-            else:
-                operations.extend(
-                    self._standard_power_text_operations(
-                        text=self._get_display_string(),
-                        baseline=text_baseline,
-                        overline_origin_internal=standard_overline_origin,
-                        ctx=ctx,
-                        source_font_size_px=ctx.get_font_size_for_width(
-                            display_font_id
-                        ),
-                        render_font_size_px=render_font_size_px,
-                        render_font_rotation=render_font_rotation,
-                        world_scale=world_scale,
-                        sheet_height_px=sheet_height_px,
-                        font_name=font_name,
-                        is_bold=is_bold,
-                        is_italic=is_italic,
-                        font_payload=font_payload,
-                        stroke_raw=stroke_raw,
-                        units_per_px=units_per_px,
-                        track_point=track_point,
-                    )
-                )
-            self._track_transformed_text_bounds(
-                track_point,
-                baseline=text_baseline,
-                width=text_width,
-                height=text_height,
-                font_size=render_font_size_px,
-                rotation=render_font_rotation,
-            )
-
-        add_line(
-            stub_start[0], stub_start[1], stub_end[0], stub_end[1], line_pen=bus_pen
-        )
-        add_native_junction()
-
-        if math.isinf(min_x) or math.isinf(min_y):
-            track_point(x, y)
-
-        return self._finalize_power_port_geometry_record(
-            document_id=document_id,
-            object_id=object_id,
-            sheet_height_px=sheet_height_px,
-            connection_point=item_geo_point(x, y),
-            min_x=min_x,
-            min_y=min_y,
-            max_x=max_x,
-            max_y=max_y,
-            operations=operations,
-            units_per_px=units_per_px,
-            bounds_factory=SchGeometryBounds,
-            record_factory=SchGeometryRecord,
-            wrap_record_operations=wrap_record_operations,
-        )
-
-    def _build_custom_power_port_geometry_record(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        custom_prims: list[dict],
-        x: float,
-        y: float,
-        orient: TextOrientation,
-        sheet_height_px: float,
-        stroke_raw: int,
-        font_name: str,
-        font_size_px: float,
-        render_font_size_px: float,
-        render_font_rotation: float,
-        is_bold: bool,
-        is_italic: bool,
-        font_id: int,
-        font_payload: Any,
-        units_per_px: int,
-        operations: list[Any],
-        track_point: Any,
-        item_geo_point: Any,
-        geometry_scale: float,
-        add_line: Any,
-        add_native_junction: Any,
-        begin_group: Any,
-        end_group: Any,
-        make_pen: Any,
-        make_text_with_overline_operations: Any,
-        wrap_record_operations: Any,
-        bounds_factory: Any,
-        record_factory: Any,
-        min_x_ref: Any,
-        min_y_ref: Any,
-        max_x_ref: Any,
-        max_y_ref: Any,
-    ) -> Any:
-        visible_custom_prims = self._custom_visible_render_primitives(custom_prims)
-        text_layout = self._custom_power_port_text_layout(
-            ctx,
-            custom_prims=visible_custom_prims,
-            font_name=font_name,
-            font_size_px=font_size_px,
-            is_bold=is_bold,
-            is_italic=is_italic,
-            font_id=font_id,
-        )
-        if text_layout is not None:
-            text_origin, text_width, text_height = text_layout
-            theta = math.radians(render_font_rotation)
-            geometry_step = float(int(render_font_size_px))
-            text_baseline = (
-                text_origin[0] - math.sin(theta) * geometry_step,
-                text_origin[1] + math.cos(theta) * geometry_step,
-            )
-            world_scale = render_font_size_px / font_size_px if font_size_px else 1.0
-            text_width *= world_scale
-            text_height *= world_scale
-            operations.extend(
-                make_text_with_overline_operations(
-                    text=self._get_display_string(),
-                    baseline_x_px=text_baseline[0],
-                    baseline_y_px=text_baseline[1],
-                    sheet_height_px=sheet_height_px,
-                    font_payload=font_payload,
-                    font_size_px=render_font_size_px,
-                    font_name=font_name,
-                    bold=is_bold,
-                    italic=is_italic,
-                    brush_color_raw=stroke_raw,
-                    rotation_deg=render_font_rotation,
-                    units_per_px=units_per_px,
-                    overline_pen_width=geometry_scale * world_scale,
-                    single_slash_negation=ctx.options.single_slash_negation,
-                )
-            )
-            self._track_transformed_text_bounds(
-                track_point,
-                baseline=text_baseline,
-                width=text_width,
-                height=text_height,
-                font_size=render_font_size_px,
-                rotation=render_font_rotation,
-            )
-
-        for idx, rec in enumerate(visible_custom_prims):
-            record_type = self._custom_primitive_record_type(rec)
-            operations.append(
-                begin_group(self._custom_power_port_child_group_id(rec, idx))
-            )
-
-            prim_color_raw = int(rec.get("Color", "0") or 0)
-            prim_pen = (
-                make_pen(
-                    prim_color_raw,
-                    width=self._custom_primitive_pen_width(rec, ctx, units_per_px),
-                )
-                if record_type in {SchRecordType.LINE, SchRecordType.POLYGON}
-                else None
-            )
-
-            if record_type == SchRecordType.LINE:
-                sx1, sy1 = self._custom_primitive_svg_point(
-                    rec, ctx, "Location.X", "Location.Y"
-                )
-                sx2, sy2 = self._custom_primitive_svg_point(
-                    rec, ctx, "Corner.X", "Corner.Y"
-                )
-                add_line(sx1, sy1, sx2, sy2, line_pen=prim_pen)
-            elif record_type == SchRecordType.POLYGON:
-                polygon_points = self._custom_polygon_svg_points(
-                    rec,
-                    ctx=ctx,
-                    track_point=track_point,
-                )
-                if polygon_points:
-                    geometry_polygon = [
-                        item_geo_point(px, py) for px, py in polygon_points
-                    ]
-                    operations.extend(
-                        self._custom_polygon_geometry_ops(
-                            rec,
-                            geometry_polygon,
-                            prim_pen=prim_pen,
-                        )
-                    )
-
-            operations.append(end_group())
-
-        if math.isinf(min_x_ref()) or math.isinf(min_y_ref()):
-            track_point(x, y)
-        add_native_junction()
-
-        return self._finalize_power_port_geometry_record(
-            document_id=document_id,
-            object_id="ePowerObject",
-            sheet_height_px=sheet_height_px,
-            connection_point=item_geo_point(x, y),
-            min_x=min_x_ref(),
-            min_y=min_y_ref(),
-            max_x=max_x_ref(),
-            max_y=max_y_ref(),
-            operations=operations,
-            units_per_px=units_per_px,
-            bounds_factory=bounds_factory,
-            record_factory=record_factory,
-            wrap_record_operations=wrap_record_operations,
-        )
-
     def _custom_power_port_child_group_id(self, record: dict, index: int) -> str:
         seed = f"{self.unique_id}:{index}:{record.get('RECORD', '')}:{record.get('UniqueID', '')}"
+        # codec: hash input for a child group id
         return hashlib.sha1(seed.encode("utf-8")).hexdigest()[:8].upper()
 
     def _custom_primitive_record_type(self, record: dict) -> SchRecordType | None:
@@ -1241,8 +762,10 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     @staticmethod
     def _custom_line_width_inflation_internal(record: dict[str, object]) -> int:
+        from ._altium_record_sch__harness_layout import (
+            _SYMBOL_LINE_WIDTH_INTERNAL as LINE_WIDTH_INTERNAL,
+        )
         from .altium_record_types import LineWidth
-        from .altium_sch_svg_renderer import LINE_WIDTH_INTERNAL
 
         width_value, _ = AltiumSerializer().read_int(
             record, Fields.LINE_WIDTH, default=0
@@ -1300,7 +823,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self,
         record: dict,
         *,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         track_point: Any,
     ) -> list[tuple[float, float]]:
         count, extra_count = self._custom_polygon_counts(record)
@@ -1322,7 +845,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
     def _custom_primitive_svg_point(
         self,
         record: dict[str, object],
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         x_field: str,
         y_field: str,
     ) -> tuple[float, float]:
@@ -1349,63 +872,9 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             _unchecked_i32(origin_y + dy) / 100_000.0,
         )
 
-    def _custom_polygon_geometry_ops(
-        self,
-        record: dict[str, object],
-        geometry_polygon: list[tuple[float, float]],
-        *,
-        prim_pen: dict[str, object] | None,
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import SchGeometryOp, make_solid_brush
-        from .altium_sch_svg_renderer import SEMI_TRANSPARENT_ALPHA
-
-        if len(geometry_polygon) < 2:
-            return []
-        if len(geometry_polygon) == 2:
-            return [SchGeometryOp.lines(geometry_polygon, pen=prim_pen)]
-
-        serializer = AltiumSerializer()
-        is_solid, _ = serializer.read_str(record, Fields.IS_SOLID, default="F")
-        operations: list[SchGeometryOp] = []
-        if is_solid == "T":
-            area_color_raw, _ = serializer.read_color(
-                record, Fields.AREA_COLOR, default=0
-            )
-            assert area_color_raw is not None
-            transparent, _ = serializer.read_str(
-                record, Fields.TRANSPARENT, default="F"
-            )
-            operations.append(
-                SchGeometryOp.polygons(
-                    [geometry_polygon],
-                    brush=make_solid_brush(
-                        area_color_raw,
-                        alpha=SEMI_TRANSPARENT_ALPHA if transparent == "T" else 0xFF,
-                    ),
-                )
-            )
-        operations.append(SchGeometryOp.polygons([geometry_polygon], pen=prim_pen))
-        return operations
-
-    @staticmethod
-    def _custom_primitive_pen_width(
-        record: dict[str, object], ctx: "SchSvgRenderContext", units_per_px: int
-    ) -> float:
-        from .altium_record_types import LineWidth
-        from .altium_sch_geometry_oracle import _geometry_units_scale
-        from .altium_sch_svg_renderer import LINE_WIDTH_INTERNAL
-
-        width, _ = AltiumSerializer().read_int(record, Fields.LINE_WIDTH, default=0)
-        return (
-            LINE_WIDTH_INTERNAL[LineWidth(width)]
-            / 100_000
-            * _geometry_units_scale(units_per_px)
-            * ctx.get_stroke_scale()
-        )
-
     def _build_cross_sheet_geometry(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         orient: TextOrientation,
         x: float,
@@ -1502,7 +971,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _cross_sheet_text_baseline(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         orient: TextOrientation,
         width: float,
         height: float,
@@ -1563,7 +1032,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _measure_clean_power_text(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         split_overline_text: Any,
         measure_text_width: Any,
         font_size_px: float,
@@ -1580,7 +1049,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _build_standard_power_geometry(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         orient: TextOrientation,
         x: float,
@@ -1740,7 +1209,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     @staticmethod
     def _standard_power_arc_angles(
-        ctx: "SchSvgRenderContext", start_angle: float, end_angle: float
+        ctx: "_PaintSourceContext", start_angle: float, end_angle: float
     ) -> tuple[float, float]:
         transformed_start = start_angle
         transformed_end = end_angle
@@ -1781,8 +1250,8 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
                 return candidate <= end
             return True
 
-        # CalcArcBounds receives ArcGeometryItem's stored full width as though it
-        # were a radius. Preserve that managed bounds bug independently of draw size.
+        # Altium's arc bounds receive its arc item's stored full width as though
+        # it were a radius. Preserve that managed bounds bug independently of draw size.
         extent = radius_px * 2.0
 
         def point(angle: float) -> tuple[float, float]:
@@ -2112,7 +1581,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
 
     def _standard_power_text_source_layout(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         orient: TextOrientation,
         font_size_px: float,
@@ -2228,159 +1697,6 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             glyph_height,
         )
 
-    @staticmethod
-    def _standard_power_text_operations(
-        *,
-        text: str,
-        baseline: tuple[float, float],
-        overline_origin_internal: tuple[int, int],
-        ctx: "SchSvgRenderContext",
-        source_font_size_px: float,
-        render_font_size_px: float,
-        render_font_rotation: float,
-        world_scale: float,
-        sheet_height_px: float,
-        font_name: str,
-        is_bold: bool,
-        is_italic: bool,
-        font_payload: dict[str, object],
-        stroke_raw: int,
-        units_per_px: int,
-        track_point: Any,
-    ) -> list[Any]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _apply_single_slash_negation,
-            _geometry_units_scale,
-            make_pen,
-            make_text_with_overline_operations,
-            split_overline_text,
-            svg_coord_to_geometry,
-        )
-        from .altium_text_metrics import measure_text_width
-
-        from ._altium_record_sch__harness_layout import (
-            _f32,
-            _float_to_i32,
-            _unchecked_i32,
-        )
-
-        text = _apply_single_slash_negation(
-            text, enabled=ctx.options.single_slash_negation
-        )
-        clean_text, _ = split_overline_text(text)
-        raw_unit_count = sum(1 for _ in _iter_utf16_code_units(text))
-        clean_unit_count = 0
-        previous_clean_unit = 0
-        measured_clean_units: list[int] = []
-        overline_markers: list[tuple[int, bool, int]] = []
-        for source_index, code_unit in enumerate(_iter_utf16_code_units(text)):
-            if code_unit != ord("\\"):
-                clean_unit_count += 1
-                previous_clean_unit = code_unit
-                if len(measured_clean_units) < 8192:
-                    measured_clean_units.append(code_unit)
-                continue
-            if not clean_unit_count:
-                continue
-            if len(overline_markers) == 8192:
-                raise ValueError("power-port overline operation limit exceeded")
-            overline_markers.append(
-                (
-                    clean_unit_count - 1,
-                    source_index < raw_unit_count - 1,
-                    previous_clean_unit,
-                )
-            )
-        operations: list[Any] = []
-        if overline_markers:
-            line_pen = make_pen(
-                stroke_raw,
-                width=_geometry_units_scale(units_per_px) * world_scale,
-            )
-            prefix_width_cache: dict[tuple[int, bool], float] = {}
-            for character_index, include_extent, character_unit in overline_markers:
-                character = _text_from_utf16_code_units([character_unit])
-                prefix_length = min(character_index + 1, len(measured_clean_units))
-                prefix_key = (prefix_length, include_extent)
-                prefix_width = prefix_width_cache.get(prefix_key)
-                if prefix_width is None:
-                    prefix_width = measure_text_width(
-                        _text_from_utf16_code_units(
-                            measured_clean_units[:prefix_length]
-                        ),
-                        source_font_size_px,
-                        font_name,
-                        bold=is_bold,
-                        italic=is_italic,
-                        include_rsb=include_extent,
-                    )
-                    prefix_width_cache[prefix_key] = prefix_width
-                prefix_width_internal = _float_to_i32(
-                    _f32(prefix_width * 100_000.0),
-                    rounded=False,
-                )
-                character_width_internal = _float_to_i32(
-                    _f32(
-                        measure_text_width(
-                            character,
-                            source_font_size_px,
-                            font_name,
-                            bold=is_bold,
-                            italic=is_italic,
-                            include_rsb=include_extent,
-                        )
-                        * 100_000.0
-                    ),
-                    rounded=False,
-                )
-                endpoint_x = _unchecked_i32(
-                    overline_origin_internal[0] + prefix_width_internal
-                )
-                startpoint_x = _unchecked_i32(endpoint_x - character_width_internal)
-                endpoint = ctx.transform_point(
-                    endpoint_x / 100_000.0,
-                    overline_origin_internal[1] / 100_000.0,
-                )
-                startpoint = ctx.transform_point(
-                    startpoint_x / 100_000.0,
-                    overline_origin_internal[1] / 100_000.0,
-                )
-                track_point(*endpoint)
-                track_point(*startpoint)
-                line_start = svg_coord_to_geometry(
-                    *endpoint,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                line_end = svg_coord_to_geometry(
-                    *startpoint,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                operations.append(
-                    SchGeometryOp.lines([line_start, line_end], pen=line_pen)
-                )
-
-        operations.extend(
-            make_text_with_overline_operations(
-                text=clean_text,
-                baseline_x_px=baseline[0],
-                baseline_y_px=baseline[1],
-                sheet_height_px=sheet_height_px,
-                font_payload=font_payload,
-                font_size_px=render_font_size_px,
-                font_name=font_name,
-                bold=is_bold,
-                italic=is_italic,
-                brush_color_raw=stroke_raw,
-                rotation_deg=render_font_rotation,
-                units_per_px=units_per_px,
-                overline_pen_width=_geometry_units_scale(units_per_px) * world_scale,
-            )
-        )
-        return operations
-
     def _standard_power_symbol_length(self, scale: float) -> float:
         if self.style in [8, 9]:
             return 16 * scale
@@ -2409,50 +1725,4 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         track_point(
             text_baseline[0] + text_width,
             text_baseline[1] - float(int(font_size_px)) + text_height,
-        )
-
-    def _finalize_power_port_geometry_record(
-        self,
-        *,
-        document_id: str,
-        object_id: str,
-        sheet_height_px: float,
-        connection_point: tuple[float, float],
-        min_x: float,
-        min_y: float,
-        max_x: float,
-        max_y: float,
-        operations: list[Any],
-        units_per_px: int,
-        bounds_factory: Any,
-        record_factory: Any,
-        wrap_record_operations: Any,
-    ) -> Any:
-        return record_factory(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="power",
-            object_id=object_id,
-            bounds=bounds_factory(
-                left=int(math.floor(min_x * 100000)),
-                top=int(math.floor((sheet_height_px - min_y) * 100000)),
-                right=int(math.ceil(max_x * 100000)),
-                bottom=int(math.ceil((sheet_height_px - max_y) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras={
-                "connection_points": [
-                    {
-                        "id": "power-port-hotspot",
-                        "kind": "connection",
-                        "role": "ratsnest-anchor",
-                        "point": [connection_point[0], connection_point[1]],
-                        "source_kind": "power_port_hotspot",
-                    }
-                ]
-            },
         )

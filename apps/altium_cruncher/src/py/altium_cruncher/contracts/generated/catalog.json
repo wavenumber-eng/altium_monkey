@@ -1,0 +1,683 @@
+[
+  {
+    "stem": "pcb_svg_config",
+    "model": "PcbSvgConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/pcb-svg.tsp",
+    "schema": "docs/contracts/pcb_svg_config.a1.schema.json",
+    "compatibility_schemas": [
+      "docs/contracts/pcb_svg_config.a0.schema.json"
+    ],
+    "validator": "validate",
+    "slug": "pcb-svg"
+  },
+  {
+    "stem": "schdoc_create_config",
+    "model": "SchdocCreateConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/creation.tsp",
+    "schema": "docs/contracts/schdoc_create_config.a0.schema.json",
+    "validator": "validate-schdoc-create",
+    "slug": "schdoc-create"
+  },
+  {
+    "stem": "pcbdoc_create_config",
+    "model": "PcbdocCreateConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/creation.tsp",
+    "schema": "docs/contracts/pcbdoc_create_config.a0.schema.json",
+    "validator": "validate-pcbdoc-create",
+    "slug": "pcbdoc-create"
+  },
+  {
+    "stem": "project_skeleton_config",
+    "model": "ProjectSkeletonConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/creation.tsp",
+    "schema": "docs/contracts/project_skeleton_config.a0.schema.json",
+    "validator": "validate-project-skeleton",
+    "slug": "project-skeleton"
+  },
+  {
+    "stem": "mco_input",
+    "model": "McoInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/mco/main.tsp",
+    "schema": "docs/contracts/mco_input.a0.schema.json",
+    "validator": "validate-mco",
+    "slug": "mco"
+  },
+  {
+    "stem": "mco_envelope",
+    "model": "McoEnvelopeInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/mco/main.tsp",
+    "schema": "docs/contracts/mco_envelope.a0.schema.json",
+    "validator": "validate-mco-envelope",
+    "slug": "mco-envelope"
+  },
+  {
+    "stem": "bom_pnp_config",
+    "model": "BomPnpConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/bom-pnp-config.tsp",
+    "schema": "docs/contracts/bom_pnp_config.a0.schema.json",
+    "validator": "validate-bom-pnp",
+    "slug": "bom-pnp"
+  },
+  {
+    "stem": "clean_config",
+    "model": "CleanConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/clean-config.tsp",
+    "schema": "docs/contracts/clean_config.a0.schema.json",
+    "validator": "validate-clean",
+    "slug": "clean"
+  },
+  {
+    "stem": "mate_config",
+    "model": "MateConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/mate-config.tsp",
+    "schema": "docs/contracts/mate_config.a0.schema.json",
+    "validator": "validate-mate",
+    "slug": "mate"
+  },
+  {
+    "stem": "pcb_layer_step_config",
+    "model": "PcbLayerStepConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/pcb-layer-step-config.tsp",
+    "schema": "docs/contracts/pcb_layer_step_config.a0.schema.json",
+    "validator": "validate-pcb-layer-step",
+    "slug": "pcb-layer-step"
+  },
+  {
+    "stem": "design_review_manifest",
+    "model": "DesignReviewManifestC2",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/design-review-manifest.tsp",
+    "schema": "docs/contracts/design_review_manifest.c2.schema.json",
+    "compatibility_schemas": [
+      "docs/contracts/design_review_manifest.c1.schema.json",
+      "docs/contracts/design_review_manifest.c0.schema.json",
+      "docs/contracts/design_review_manifest.b1.schema.json",
+      "docs/contracts/design_review_manifest.b0.schema.json"
+    ],
+    "validator": "validate-design-review-manifest",
+    "slug": "design-review-manifest"
+  },
+  {
+    "stem": "schematic_svg_manifest",
+    "model": "SchematicSvgManifestC0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/schematic-svg-manifest.tsp",
+    "schema": "docs/contracts/schematic_svg_manifest.c0.schema.json",
+    "compatibility_schemas": [
+      "docs/contracts/schematic_svg_manifest.b0.schema.json"
+    ],
+    "validator": "validate-schematic-svg-manifest",
+    "slug": "schematic-svg-manifest"
+  },
+  {
+    "stem": "megamaid_manifest",
+    "model": "MegamaidManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/megamaid-manifest.tsp",
+    "schema": "docs/contracts/megamaid_manifest.b0.schema.json",
+    "validator": "validate-megamaid-manifest",
+    "slug": "megamaid-manifest"
+  },
+  {
+    "stem": "schematic_svg_enrichment",
+    "model": "SchematicSvgEnrichment",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/schematic-svg-enrichment.tsp",
+    "schema": "docs/contracts/schematic_svg_enrichment.b0.schema.json",
+    "validator": "validate-schematic-svg-enrichment",
+    "slug": "schematic-svg-enrichment"
+  },
+  {
+    "stem": "pcb_svg_component_layers",
+    "model": "PcbSvgComponentLayers",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-svg-component-layers.tsp",
+    "schema": "docs/contracts/pcb_svg_component_layers.a0.schema.json",
+    "validator": "validate-pcb-svg-component-layers",
+    "slug": "pcb-svg-component-layers"
+  },
+  {
+    "stem": "pcb_svg_timings",
+    "model": "PcbSvgTimings",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-svg-timings.tsp",
+    "schema": "docs/contracts/pcb_svg_timings.a0.schema.json",
+    "validator": "validate-pcb-svg-timings",
+    "slug": "pcb-svg-timings"
+  },
+  {
+    "stem": "toon_warning_report",
+    "model": "ToonWarningReport",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/toon-warning-report.tsp",
+    "schema": "docs/contracts/toon_warning_report.a0.schema.json",
+    "validator": "validate-toon-warning-report",
+    "slug": "toon-warning-report"
+  },
+  {
+    "stem": "bom_array",
+    "model": "BomArray",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/bom_array.a0.schema.json",
+    "validator": "validate-bom-array",
+    "slug": "bom-array"
+  },
+  {
+    "stem": "bom_grouped",
+    "model": "BomGrouped",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/bom_grouped.a0.schema.json",
+    "validator": "validate-bom-grouped",
+    "slug": "bom-grouped"
+  },
+  {
+    "stem": "bom_legacy",
+    "model": "BomLegacy",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/bom_legacy.a0.schema.json",
+    "validator": "validate-bom-legacy",
+    "slug": "bom-legacy"
+  },
+  {
+    "stem": "bom_normalized",
+    "model": "BomNormalized",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/bom_normalized.a0.schema.json",
+    "validator": "validate-bom-normalized",
+    "slug": "bom-normalized"
+  },
+  {
+    "stem": "design_review_report",
+    "model": "DesignReviewReportA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/design-review-manifest.tsp",
+    "schema": "docs/contracts/design_review_report.a0.schema.json",
+    "validator": "validate-design-review-report",
+    "slug": "design-review-report"
+  },
+  {
+    "stem": "easyeda_footprint_report",
+    "model": "EasyedaFootprintReport",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/easyeda.tsp",
+    "schema": "docs/contracts/easyeda_footprint_report.a0.schema.json",
+    "validator": "validate-easyeda-footprint-report",
+    "slug": "easyeda-footprint-report"
+  },
+  {
+    "stem": "easyeda_models",
+    "model": "EasyedaModels",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/easyeda.tsp",
+    "schema": "docs/contracts/easyeda_models.a0.schema.json",
+    "validator": "validate-easyeda-models",
+    "slug": "easyeda-models"
+  },
+  {
+    "stem": "easyeda_symbol_report",
+    "model": "EasyedaSymbolReport",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/easyeda.tsp",
+    "schema": "docs/contracts/easyeda_symbol_report.a0.schema.json",
+    "validator": "validate-easyeda-symbol-report",
+    "slug": "easyeda-symbol-report"
+  },
+  {
+    "stem": "fab_config",
+    "model": "FabConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/fab-config.tsp",
+    "schema": "docs/contracts/fab_config.a0.schema.json",
+    "validator": "validate-fab",
+    "slug": "fab"
+  },
+  {
+    "stem": "fab_report",
+    "model": "FabReportA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/fab-report.tsp",
+    "schema": "docs/contracts/fab_report.a0.schema.json",
+    "validator": "validate-fab-report",
+    "slug": "fab-report"
+  },
+  {
+    "stem": "installs",
+    "model": "Installs",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/installs.a0.schema.json",
+    "validator": "validate-installs",
+    "slug": "installs"
+  },
+  {
+    "stem": "interface_design_manifest",
+    "model": "InterfaceDesignManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/interface_design_manifest.a0.schema.json",
+    "validator": "validate-interface-design-manifest",
+    "slug": "interface-design-manifest"
+  },
+  {
+    "stem": "intlib_extract",
+    "model": "IntlibExtract",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/intlib_extract.a0.schema.json",
+    "validator": "validate-intlib-extract",
+    "slug": "intlib-extract"
+  },
+  {
+    "stem": "json_dump",
+    "model": "JsonDump",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/json-dump.tsp",
+    "schema": "docs/contracts/json_dump.a0.schema.json",
+    "validator": "validate-json-dump",
+    "slug": "json-dump"
+  },
+  {
+    "stem": "json_dump_manifest",
+    "model": "JsonDumpManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/json-dump.tsp",
+    "schema": "docs/contracts/json_dump_manifest.a0.schema.json",
+    "validator": "validate-json-dump-manifest",
+    "slug": "json-dump-manifest"
+  },
+  {
+    "stem": "launch",
+    "model": "Launch",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/launch.a0.schema.json",
+    "validator": "validate-launch",
+    "slug": "launch"
+  },
+  {
+    "stem": "libraries_scan",
+    "model": "LibrariesScan",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/libraries_scan.a0.schema.json",
+    "validator": "validate-libraries-scan",
+    "slug": "libraries-scan"
+  },
+  {
+    "stem": "mate_inspection",
+    "model": "MateInspection",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/mate.tsp",
+    "schema": "docs/contracts/mate_inspection.a0.schema.json",
+    "validator": "validate-mate-inspection",
+    "slug": "mate-inspection"
+  },
+  {
+    "stem": "mate_parts_input",
+    "model": "MatePartsInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/mate-config.tsp",
+    "schema": "docs/contracts/mate_parts_input.a0.schema.json",
+    "validator": "validate-mate-parts-input",
+    "slug": "mate-parts-input"
+  },
+  {
+    "stem": "mate_parts_manifest",
+    "model": "MatePartsManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/mate.tsp",
+    "schema": "docs/contracts/mate_parts_manifest.a0.schema.json",
+    "validator": "validate-mate-parts-manifest",
+    "slug": "mate-parts-manifest"
+  },
+  {
+    "stem": "mco_builtin_result",
+    "model": "McoBuiltinResult",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/mco-builtins.tsp",
+    "schema": "docs/contracts/mco_builtin_result.a0.schema.json",
+    "validator": "validate-mco-builtin-result",
+    "slug": "mco-builtin-result"
+  },
+  {
+    "stem": "mco_execution",
+    "model": "McoExecution",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/mco_execution.a0.schema.json",
+    "validator": "validate-mco-execution",
+    "slug": "mco-execution"
+  },
+  {
+    "stem": "mco_operations",
+    "model": "McoOperations",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/mco_operations.a0.schema.json",
+    "validator": "validate-mco-operations",
+    "slug": "mco-operations"
+  },
+  {
+    "stem": "naming_review",
+    "model": "NamingReviewA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/naming-review.tsp",
+    "schema": "docs/contracts/naming_review.a0.schema.json",
+    "validator": "validate-naming-review",
+    "slug": "naming-review"
+  },
+  {
+    "stem": "native_build_info",
+    "model": "NativeBuildInfoA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/native-build.tsp",
+    "schema": "docs/contracts/native_build_info.a0.schema.json",
+    "validator": "validate-native-build-info",
+    "slug": "native-build-info"
+  },
+  {
+    "stem": "native_build_receipt",
+    "model": "NativeBuildReceiptA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/native-build.tsp",
+    "schema": "docs/contracts/native_build_receipt.a0.schema.json",
+    "validator": "validate-native-build-receipt",
+    "slug": "native-build-receipt"
+  },
+  {
+    "stem": "notes",
+    "model": "Notes",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/notes.a0.schema.json",
+    "validator": "validate-notes",
+    "slug": "notes"
+  },
+  {
+    "stem": "outjob_run",
+    "model": "OutjobRun",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/outjob_run.a0.schema.json",
+    "validator": "validate-outjob-run",
+    "slug": "outjob-run"
+  },
+  {
+    "stem": "pcb_layer_step",
+    "model": "PcbLayerStepManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-layer-step.tsp",
+    "schema": "docs/contracts/pcb_layer_step.a0.schema.json",
+    "validator": "validate-pcb-layer-step-output",
+    "slug": "pcb-layer-step-output"
+  },
+  {
+    "stem": "pcb_routing_context",
+    "model": "PcbRoutingContext",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-routing-context.tsp",
+    "schema": "docs/contracts/pcb_routing_context.a0.schema.json",
+    "validator": "validate-pcb-routing-context",
+    "slug": "pcb-routing-context"
+  },
+  {
+    "stem": "pcb_svg_enrichment",
+    "model": "PcbSvgEnrichment",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-svg-enrichment.tsp",
+    "schema": "docs/contracts/pcb_svg_enrichment.a0.schema.json",
+    "validator": "validate-pcb-svg-enrichment",
+    "slug": "pcb-svg-enrichment"
+  },
+  {
+    "stem": "pcb_svg_manifest",
+    "model": "PcbSvgManifest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/pcb_svg_manifest.a0.schema.json",
+    "validator": "validate-pcb-svg-manifest",
+    "slug": "pcb-svg-manifest"
+  },
+  {
+    "stem": "pcb_svg_report",
+    "model": "PcbSvgReportA1",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/pcb-svg-report.tsp",
+    "schema": "docs/contracts/pcb_svg_report.a1.schema.json",
+    "compatibility_schemas": [
+      "docs/contracts/pcb_svg_report.a0.schema.json"
+    ],
+    "validator": "validate-pcb-svg-report",
+    "slug": "pcb-svg-report"
+  },
+  {
+    "stem": "pnp",
+    "model": "Pnp",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/pnp.a0.schema.json",
+    "validator": "validate-pnp",
+    "slug": "pnp"
+  },
+  {
+    "stem": "profiles",
+    "model": "Profiles",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/profiles.a0.schema.json",
+    "validator": "validate-profiles",
+    "slug": "profiles"
+  },
+  {
+    "stem": "profiles_clean",
+    "model": "ProfilesClean",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/profiles_clean.a0.schema.json",
+    "validator": "validate-profiles-clean",
+    "slug": "profiles-clean"
+  },
+  {
+    "stem": "rename_proposal",
+    "model": "RenameProposalA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/naming-review.tsp",
+    "schema": "docs/contracts/rename_proposal.a0.schema.json",
+    "validator": "validate-rename-proposal",
+    "slug": "rename-proposal"
+  },
+  {
+    "stem": "schematic_page_diagnostics",
+    "model": "SchematicPageDiagnosticsA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/design-review-manifest.tsp",
+    "schema": "docs/contracts/schematic_page_diagnostics.a0.schema.json",
+    "validator": "validate-schematic-page-diagnostics",
+    "slug": "schematic-page-diagnostics"
+  },
+  {
+    "stem": "schematic_svg_report",
+    "model": "SchematicSvgReportA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/schematic-svg-manifest.tsp",
+    "schema": "docs/contracts/schematic_svg_report.a0.schema.json",
+    "validator": "validate-schematic-svg-report",
+    "slug": "schematic-svg-report"
+  },
+  {
+    "stem": "system_net_inspection",
+    "model": "SystemNetInspectionA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/system-net-inspection.tsp",
+    "schema": "docs/contracts/system_net_inspection.a0.schema.json",
+    "validator": "validate-system-net-inspection",
+    "slug": "system-net-inspection"
+  },
+  {
+    "stem": "system_rename_template",
+    "model": "SystemRenameTemplateA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/system-rename-template.tsp",
+    "schema": "docs/contracts/system_rename_template.a0.schema.json",
+    "validator": "validate-system-rename-template",
+    "slug": "system-rename-template"
+  },
+  {
+    "stem": "variants_list",
+    "model": "VariantsList",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/commands.tsp",
+    "schema": "docs/contracts/variants_list.a0.schema.json",
+    "validator": "validate-variants-list",
+    "slug": "variants-list"
+  },
+  {
+    "stem": "vdoc_config",
+    "model": "VdocConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/vdoc-config.tsp",
+    "schema": "docs/contracts/vdoc_config.a0.schema.json",
+    "validator": "validate-vdoc",
+    "slug": "vdoc"
+  },
+  {
+    "stem": "x3_altium_command",
+    "model": "X3AltiumCommand",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
+    "schema": "docs/contracts/x3_altium_command.a0.schema.json",
+    "validator": "validate-x3-altium-command",
+    "slug": "x3-altium-command"
+  },
+  {
+    "stem": "x3_altium_event",
+    "model": "X3AltiumEvent",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
+    "schema": "docs/contracts/x3_altium_event.a0.schema.json",
+    "validator": "validate-x3-altium-event",
+    "slug": "x3-altium-event"
+  },
+  {
+    "stem": "x3_altium_result",
+    "model": "X3AltiumResult",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
+    "schema": "docs/contracts/x3_altium_result.a0.schema.json",
+    "validator": "validate-x3-altium-result",
+    "slug": "x3-altium-result"
+  },
+  {
+    "stem": "x3_bootstrap",
+    "model": "X3Bootstrap",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/host.tsp",
+    "schema": "docs/contracts/x3_bootstrap.a0.schema.json",
+    "validator": "validate-x3-bootstrap",
+    "slug": "x3-bootstrap"
+  },
+  {
+    "stem": "x3_command",
+    "model": "X3Command",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/host.tsp",
+    "schema": "docs/contracts/x3_command.a0.schema.json",
+    "validator": "validate-x3-command",
+    "slug": "x3-command"
+  },
+  {
+    "stem": "x3_event",
+    "model": "X3Event",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/host.tsp",
+    "schema": "docs/contracts/x3_event.a0.schema.json",
+    "validator": "validate-x3-event",
+    "slug": "x3-event"
+  },
+  {
+    "stem": "x3_result",
+    "model": "X3Result",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/host.tsp",
+    "schema": "docs/contracts/x3_result.a0.schema.json",
+    "validator": "validate-x3-result",
+    "slug": "x3-result"
+  },
+  {
+    "stem": "x3_session",
+    "model": "X3Session",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/host.tsp",
+    "schema": "docs/contracts/x3_session.a0.schema.json",
+    "validator": "validate-x3-session",
+    "slug": "x3-session"
+  },
+  {
+    "stem": "x3_socket_client_frame",
+    "model": "X3SocketClientFrame",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/events.tsp",
+    "schema": "docs/contracts/x3_socket_client_frame.a0.schema.json",
+    "validator": "validate-x3-socket-client-frame",
+    "slug": "x3-socket-client-frame"
+  },
+  {
+    "stem": "x3_socket_connect",
+    "model": "X3SocketConnect",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/events.tsp",
+    "schema": "docs/contracts/x3_socket_connect.a0.schema.json",
+    "validator": "validate-x3-socket-connect",
+    "slug": "x3-socket-connect"
+  },
+  {
+    "stem": "x3_socket_server_frame",
+    "model": "X3SocketServerFrame",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/events.tsp",
+    "schema": "docs/contracts/x3_socket_server_frame.a0.schema.json",
+    "validator": "validate-x3-socket-server-frame",
+    "slug": "x3-socket-server-frame"
+  },
+  {
+    "stem": "x3_socket_ticket",
+    "model": "X3SocketTicket",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/events.tsp",
+    "schema": "docs/contracts/x3_socket_ticket.a0.schema.json",
+    "validator": "validate-x3-socket-ticket",
+    "slug": "x3-socket-ticket"
+  },
+  {
+    "stem": "x3_worker_request",
+    "model": "X3WorkerRequest",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/worker.tsp",
+    "schema": "docs/contracts/x3_worker_request.a0.schema.json",
+    "validator": "validate-x3-worker-request",
+    "slug": "x3-worker-request"
+  },
+  {
+    "stem": "x3_worker_response",
+    "model": "X3WorkerResponse",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/x3/worker.tsp",
+    "schema": "docs/contracts/x3_worker_response.a0.schema.json",
+    "validator": "validate-x3-worker-response",
+    "slug": "x3-worker-response"
+  }
+]

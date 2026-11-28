@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import os
 import struct
-import sys
 import tempfile
 import zlib
 from collections.abc import Iterable, Sequence
@@ -17,15 +16,14 @@ from typing import TYPE_CHECKING, Literal
 from ._safe_artifact_name import dedupe_artifact_basename, safe_artifact_basename
 from ._intlib_collation import intlib_name_sort_key
 from .altium_ole import AltiumOleFile, AltiumOleWriter
+from .altium_text_codec import decode_altium_ansi, encode_altium_ansi_lossy
 
 if TYPE_CHECKING:
     from .altium_pcblib import AltiumPcbFootprint
     from .altium_schlib import AltiumSymbol
 
 _COMPRESSED_PREFIX = 0x02
-_RAW_PREFIX = 0x00
 _ZLIB_PREFIX = b"\x78"
-_DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES = 268_435_456
 _SOURCE_STREAM_ROOTS = frozenset({"SchLib", "PCBLib", "PCB3DLib"})
 _METADATA_STREAMS = frozenset({"Version.Txt", "LibCrossRef.Txt", "Parameters   .bin"})
 _ENVELOPED_METADATA_STREAMS = frozenset({"LibCrossRef.Txt", "Parameters   .bin"})
@@ -240,7 +238,7 @@ class _BinaryCursor:
             return ""
         text_length = payload[0]
         text_bytes = payload[1 : 1 + text_length]
-        return _decode_metadata_string(text_bytes)
+        return decode_altium_ansi(text_bytes)
 
     def _read_bytes(self, size: int) -> bytes:
         if size < 0 or self.position + size > len(self._data):
@@ -259,27 +257,22 @@ class AltiumIntLib:
     operations.
     """
 
-    def __init__(
-        self,
-        filepath: str | Path,
-        *,
-        max_decompressed_stream_bytes: int = _DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES,
-    ) -> None:
+    def __init__(self, filepath: str | Path) -> None:
         """
         Open and parse an integrated library file.
 
         Args:
             filepath: Path to the `.IntLib` file.
-            max_decompressed_stream_bytes: Maximum decoded bytes allowed for
-                each compressed stream. Must be positive and less than
-                `sys.maxsize`.
         """
-        self._max_decompressed_stream_bytes = _validate_max_decompressed_stream_bytes(
-            max_decompressed_stream_bytes
-        )
         self.filepath = Path(filepath)
         self._ole = AltiumOleFile(str(self.filepath))
         self._component_parse_error: str | None = None
+        # A LibCrossRef.Txt Altium cannot read lists no component: Altium's
+        # library load returns nothing for a table cut inside a component and keeps
+        # none of the components before the cut (probe runs
+        # 20260928T215854-reader-probes-projects-b1r and
+        # 20260928T185010-reader-probes-projects-b1, ADDevelop 26.10.1.6).
+        # Monkey still opens the container so the sources stay readable.
         try:
             self._components = self._parse_components()
         except ValueError as exc:
@@ -287,28 +280,17 @@ class AltiumIntLib:
             self._components = ()
 
     @classmethod
-    def from_file(
-        cls,
-        filepath: str | Path,
-        *,
-        max_decompressed_stream_bytes: int = _DEFAULT_MAX_DECOMPRESSED_STREAM_BYTES,
-    ) -> "AltiumIntLib":
+    def from_file(cls, filepath: str | Path) -> "AltiumIntLib":
         """
         Open an integrated library from disk.
 
         Args:
             filepath: Path to the `.IntLib` file.
-            max_decompressed_stream_bytes: Maximum decoded bytes allowed for
-                each compressed stream. Must be positive and less than
-                `sys.maxsize`.
 
         Returns:
             Parsed `AltiumIntLib` instance.
         """
-        return cls(
-            filepath,
-            max_decompressed_stream_bytes=max_decompressed_stream_bytes,
-        )
+        return cls(filepath)
 
     @classmethod
     def create_from_libraries(
@@ -440,11 +422,7 @@ class AltiumIntLib:
         data = self._ole.openstream(ole_path)
         if not decompress:
             return data
-        return _decompress_intlib_stream(
-            data,
-            stream_path=ole_path,
-            max_decompressed_bytes=self._max_decompressed_stream_bytes,
-        )
+        return _decompress_intlib_stream(data, stream_path=ole_path)
 
     def extract_sources(
         self,
@@ -504,10 +482,10 @@ class AltiumIntLib:
         data = self.read_stream("LibCrossRef.Txt")
         cursor = _BinaryCursor(data)
         component_count = cursor.read_u32()
-        components = [self._parse_component(cursor) for _ in range(component_count)]
-        if cursor.position != len(data):
-            raise ValueError("IntLib cross-reference stream has trailing data")
-        return tuple(components)
+        # Bytes after the counted records are ignored: Altium's integrated
+        # library reader is not traced, and no Altium evidence refuses them
+        # (issue 134 audit PY-INTLIB-004).
+        return tuple(self._parse_component(cursor) for _ in range(component_count))
 
     def _parse_component(self, cursor: _BinaryCursor) -> IntLibComponent:
         name = cursor.read_altium_string()
@@ -915,10 +893,7 @@ def _build_crossref(facts: _PreparedFacts) -> bytes:
 
 
 def _encode_altium_string(value: str) -> bytes:
-    try:
-        encoded = value.encode("cp1252")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"IntLib metadata is not CP1252 encodable: {value!r}") from exc
+    encoded = _encode_ansi_exact(value, "metadata")
     if len(encoded) > 255:
         raise ValueError("IntLib metadata strings are limited to 255 encoded bytes")
     payload = bytes((len(encoded),)) + encoded
@@ -979,7 +954,7 @@ def _parameter_record(fields: Sequence[tuple[str, str]]) -> bytes:
         f"{_validate_parameter_name(name)}={_validate_parameter_value(value)}"
         for name, value in fields
     )
-    payload = text.encode("cp1252") + b"\x00"
+    payload = _encode_ansi_exact(text, "parameter record") + b"\x00"
     return struct.pack("<I", len(payload)) + payload
 
 
@@ -1000,10 +975,21 @@ def _validate_parameter_value(value: str) -> str:
 
 
 def _require_cp1252(value: str, label: str) -> None:
-    try:
-        value.encode("cp1252")
-    except UnicodeEncodeError as exc:
-        raise ValueError(f"IntLib {label} is not CP1252 encodable: {value!r}") from exc
+    _encode_ansi_exact(value, label)
+
+
+def _encode_ansi_exact(value: str, label: str) -> bytes:
+    """
+    Encode text the Altium ANSI code page holds exactly, or reject it.
+
+    Every Windows-1252 character and the five C1 code points Altium's reader
+    maps its undefined bytes to encode; any other character is rejected
+    rather than replaced.
+    """
+    encoded = encode_altium_ansi_lossy(value)
+    if decode_altium_ansi(encoded) != value:
+        raise ValueError(f"IntLib {label} is not CP1252 encodable: {value!r}")
+    return encoded
 
 
 def _compress_intlib_stream(data: bytes) -> bytes:
@@ -1042,30 +1028,12 @@ def _validate_staged_intlib(
     sources: Sequence[_SourceSnapshot],
     facts: _PreparedFacts,
 ) -> None:
-    with AltiumIntLib(
-        path,
-        max_decompressed_stream_bytes=_staged_validation_stream_limit(
-            sources,
-            facts,
-        ),
-    ) as library:
+    with AltiumIntLib(path) as library:
         _validate_staged_streams(library, sources)
         _validate_staged_components(library, facts)
         records = _read_parameter_records(library.read_stream("Parameters   .bin"))
         if len(records) != _expected_parameter_count(facts):
             raise ValueError("staged IntLib parameter record count differs")
-
-
-def _staged_validation_stream_limit(
-    sources: Sequence[_SourceSnapshot],
-    facts: _PreparedFacts,
-) -> int:
-    return max(
-        1,
-        len(_build_crossref(facts)),
-        len(_build_parameters(facts)),
-        *(len(source.data) for source in sources),
-    )
 
 
 def _validate_staged_streams(
@@ -1142,7 +1110,7 @@ def _read_parameter_records(data: bytes) -> tuple[str, ...]:
         payload = cursor._read_bytes(size)
         if not payload.endswith(b"\x00"):
             raise ValueError("IntLib parameter record is not NUL terminated")
-        records.append(payload[:-1].decode("cp1252"))
+        records.append(decode_altium_ansi(payload[:-1]))
     return tuple(records)
 
 
@@ -1217,77 +1185,57 @@ def _is_source_stream_path(path: str) -> bool:
     return bool(name) and root in _SOURCE_STREAM_ROOTS
 
 
-def _validate_max_decompressed_stream_bytes(value: object) -> int:
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, int)
-        or value <= 0
-        or value >= sys.maxsize
-    ):
-        raise ValueError(
-            "max_decompressed_stream_bytes must be a positive integer "
-            f"less than {sys.maxsize}"
-        )
-    return value
-
-
-def _decompress_intlib_stream(
-    data: bytes,
-    *,
-    stream_path: str,
-    max_decompressed_bytes: int,
-) -> bytes:
+def _decompress_intlib_stream(data: bytes, *, stream_path: str) -> bytes:
     if stream_path == "Version.Txt":
         return data
-    if data.startswith(bytes((_COMPRESSED_PREFIX,)) + _ZLIB_PREFIX):
-        return _decompress_intlib_zlib(
-            data[1:],
-            stream_path=stream_path,
-            max_decompressed_bytes=max_decompressed_bytes,
-        )
-    if data and data[0] == _COMPRESSED_PREFIX:
-        if stream_path not in _ENVELOPED_METADATA_STREAMS:
-            return data
-        raise ValueError(f"IntLib stream {stream_path!r} has an invalid zlib payload")
-    if data and data[0] == _RAW_PREFIX and stream_path in _ENVELOPED_METADATA_STREAMS:
-        return data[1:]
     if stream_path in _ENVELOPED_METADATA_STREAMS:
-        raise ValueError(f"IntLib stream {stream_path!r} has an unknown envelope")
+        return _decode_metadata_envelope(data, stream_path=stream_path)
+    if data.startswith(bytes((_COMPRESSED_PREFIX,)) + _ZLIB_PREFIX):
+        return _decompress_intlib_zlib(data[1:], stream_path=stream_path)
     return data
 
 
-def _decompress_intlib_zlib(
-    compressed: bytes,
-    *,
-    stream_path: str,
-    max_decompressed_bytes: int,
-) -> bytes:
+def _decode_metadata_envelope(data: bytes, *, stream_path: str) -> bytes:
+    """
+    Remove the one-byte envelope of LibCrossRef.Txt or Parameters   .bin.
+
+    Only 0x02 selects zlib, and 0x02 followed by anything but zlib is refused;
+    after any other first byte the raw table follows (Altium lists all of an
+    IntLib's components for 0x01 followed by the raw table). A zero-length
+    stream is refused: Altium's LoadLibrary returns null for it. Probe runs
+    20260928T185010-reader-probes-projects-b1 and
+    20260928T215854-reader-probes-projects-b1r (ADDevelop 26.10.1.6).
+    """
+    if not data:
+        raise ValueError(f"IntLib stream {stream_path!r} is empty")
+    if data[0] == _COMPRESSED_PREFIX:
+        return _decompress_intlib_zlib(data[1:], stream_path=stream_path)
+    return data[1:]
+
+
+def _decompress_intlib_zlib(compressed: bytes, *, stream_path: str) -> bytes:
+    """
+    Inflate one zlib stream, ignoring any bytes after its end.
+
+    A payload that is not zlib, or that ends before its end-of-stream marker,
+    is refused as Altium refuses both (probe runs
+    20260928T215854-reader-probes-projects-b1r and
+    20260928T185010-reader-probes-projects-b1). Neither the decoded size nor
+    bytes after the marker has Altium evidence of a refusal (issue 134 audit
+    PY-INTLIB-008 and PY-INTLIB-012), so neither is checked.
+    """
     if not compressed.startswith(_ZLIB_PREFIX):
         raise ValueError(f"IntLib stream {stream_path!r} has an invalid zlib payload")
     decompressor = zlib.decompressobj()
     try:
-        decoded = decompressor.decompress(compressed, max_decompressed_bytes + 1)
+        decoded = decompressor.decompress(compressed)
     except zlib.error as exc:
         raise ValueError(
             f"IntLib stream {stream_path!r} has an invalid zlib payload"
         ) from exc
-    if len(decoded) > max_decompressed_bytes or decompressor.unconsumed_tail:
-        raise ValueError(
-            f"IntLib stream {stream_path!r} exceeds decompressed limit "
-            f"{max_decompressed_bytes} bytes"
-        )
     if not decompressor.eof:
         raise ValueError(f"IntLib stream {stream_path!r} has a truncated zlib payload")
-    if decompressor.unused_data:
-        raise ValueError(f"IntLib stream {stream_path!r} has trailing zlib data")
     return decoded
-
-
-def _decode_metadata_string(data: bytes) -> str:
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace")
 
 
 def _suggest_filename(stream_path: str, original_path: str | None) -> str:

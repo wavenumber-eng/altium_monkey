@@ -3,19 +3,19 @@
 from __future__ import annotations
 
 import math
+from enum import IntEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 from .altium_record_types import (
+    saved_byte_enum,
     SchGraphicalObject,
     SchRecordType,
     TextJustification,
     TextOrientation,
-    color_to_hex,
 )
 from ._sch_managed_defaults import GRAPHICAL_FILL_COLOR, NET_LABEL_COLOR
 from .altium_sch_binding import SingleFontBindableRecordMixin
@@ -23,14 +23,14 @@ from .altium_sch_record_helpers import rotate_point_about_origin
 from .altium_serializer import (
     AltiumSerializer,
     CaseMode,
+    FieldDef,
     Fields,
     read_dynamic_string_field,
     write_dynamic_string_field,
 )
-from .altium_sch_svg_renderer import SchSvgRenderContext
+from ._sch_paint_source_context import _PaintSourceContext
 from .altium_text_metrics import (
     get_baseline_offset,
-    measure_text_height,
     measure_text_width,
 )
 
@@ -101,9 +101,16 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
             record, Fields.FONT_ID, font_manager, default=1
         )
         orient_val, _ = s.read_int(record, Fields.ORIENTATION, default=0)
-        self.orientation = TextOrientation(orient_val)
+        self.orientation = saved_byte_enum(
+            TextOrientation, orient_val, "Orientation", TextOrientation.DEGREES_0
+        )
         justify_val, _ = s.read_int(record, Fields.JUSTIFICATION, default=0)
-        self.justification = TextJustification(justify_val)
+        self.justification = saved_byte_enum(
+            TextJustification,
+            justify_val,
+            "Justification",
+            TextJustification.BOTTOM_LEFT,
+        )
         self.is_mirrored, _ = s.read_bool(record, Fields.IS_MIRRORED, default=False)
         # V5 net-label import/export has no IsHidden field. Keep this as
         # runtime presentation state, but do not consume stale raw data.
@@ -121,6 +128,41 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
             self.is_mirrored,
             self.is_hidden,
         )
+
+    def _source_unchanged(self, index: int, value: object) -> bool:
+        """
+        Whether a parsed record still holds the value it was read with.
+
+        Altium's net label import reads a missing Orientation, Justification,
+        or IsMirrored as its default, so an unchanged record keeps its stored
+        fields, including explicit defaults such as ORIENTATION=0.
+        """
+        return (
+            self._raw_record is not None
+            and bool(self._source_state)
+            and value == self._source_state[index]
+        )
+
+    def _write_nonzero_int(
+        self,
+        record: dict[str, Any],
+        serializer: AltiumSerializer,
+        index: int,
+        field: FieldDef,
+        value: IntEnum,
+    ) -> None:
+        if self._source_unchanged(index, value):
+            return
+        if value.value != 0:
+            serializer.write_int(
+                record,
+                field,
+                value.value,
+                self._raw_record,
+                force=bool(self._source_state),
+            )
+        else:
+            serializer.remove_field(record, field)
 
     def serialize_to_record(self) -> dict[str, Any]:
         """
@@ -146,7 +188,7 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
         text_changed = bool(source_state) and self.text != source_state[0]
         if text_changed and not self.text:
             self._remove_fields_case_insensitively(record, ["Text", "%UTF8%Text"])
-        else:
+        elif not self._source_unchanged(0, self.text):
             write_dynamic_string_field(
                 s,
                 record,
@@ -164,37 +206,21 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
             self.font_id,
             self._get_fallback_font_manager(),
         )
-        if self.orientation.value != 0:
-            s.write_int(
-                record,
-                Fields.ORIENTATION,
-                self.orientation.value,
-                raw,
-                force=bool(source_state) and self.orientation != source_state[2],
-            )
-        else:
-            s.remove_field(record, Fields.ORIENTATION)
-        if self.justification.value != 0:
-            s.write_int(
-                record,
-                Fields.JUSTIFICATION,
-                self.justification.value,
-                raw,
-                force=bool(source_state) and self.justification != source_state[3],
-            )
-        else:
-            s.remove_field(record, Fields.JUSTIFICATION)
-        if self.is_mirrored:
-            s.write_bool(
-                record,
-                Fields.IS_MIRRORED,
-                self.is_mirrored,
-                raw,
-                force=bool(source_state) and self.is_mirrored != source_state[4],
-            )
-        else:
-            s.remove_field(record, Fields.IS_MIRRORED)
-        s.remove_field(record, Fields.IS_HIDDEN)
+        self._write_nonzero_int(record, s, 2, Fields.ORIENTATION, self.orientation)
+        self._write_nonzero_int(record, s, 3, Fields.JUSTIFICATION, self.justification)
+        if not self._source_unchanged(4, self.is_mirrored):
+            if self.is_mirrored:
+                s.write_bool(
+                    record,
+                    Fields.IS_MIRRORED,
+                    self.is_mirrored,
+                    raw,
+                    force=bool(source_state),
+                )
+            else:
+                s.remove_field(record, Fields.IS_MIRRORED)
+        if not self._source_unchanged(5, self.is_hidden):
+            s.remove_field(record, Fields.IS_HIDDEN)
         self._serialize_family_dynamic_unique_id(record, s)
         return self._order_authored_graphical_fields(
             record,
@@ -213,166 +239,9 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
             ),
         )
 
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build an oracle-aligned geometry record for this net label.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            make_text_with_overline_operations,
-            split_overline_text,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        if getattr(self, "is_hidden", False) or not self.text:
-            return None
-
-        display_text = ctx.substitute_parameters(self.text)
-        if not display_text:
-            return None
-
-        baseline_x, baseline_y = ctx.transform_coord_precise(self.location)
-
-        font_name, font_size_px, is_bold, is_italic, is_underline = ctx.get_font_info(
-            self.font_id
-        )
-        line_height = ctx.get_font_line_height(self.font_id)
-        clean_text, _ = split_overline_text(
-            display_text,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-        if not clean_text:
-            return None
-
-        baseline_x, baseline_y, text_width, rotation_deg = self._compute_text_layout(
-            ctx,
-            clean_text,
-            font_name,
-            font_size_px,
-            line_height,
-            is_bold,
-            is_italic,
-            baseline_x,
-            baseline_y,
-        )
-        text_height = measure_text_height(
-            font_size_px,
-            font_name,
-            bold=is_bold,
-            italic=is_italic,
-            use_altium_algorithm=False,
-        )
-        min_x, max_x, min_y, max_y = self._compute_text_bounds(
-            baseline_x,
-            baseline_y,
-            text_width,
-            text_height,
-            font_size_px,
-            rotation_deg,
-        )
-
-        font_spec = (
-            ctx.font_manager.get_font_info(self.font_id) if ctx.font_manager else None
-        )
-        font_payload = make_font_payload(
-            name=str(font_spec.get("name", font_name)) if font_spec else str(font_name),
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=rotation_deg,
-            underline=bool(font_spec.get("underline", is_underline))
-            if font_spec
-            else bool(is_underline),
-            italic=bool(font_spec.get("italic", is_italic))
-            if font_spec
-            else bool(is_italic),
-            bold=bool(font_spec.get("bold", is_bold)) if font_spec else bool(is_bold),
-            strikeout=bool(font_spec.get("strikeout", False)) if font_spec else False,
-        )
-        fill_color_raw = self._resolve_fill_color(ctx)
-
-        operations = make_text_with_overline_operations(
-            text=display_text,
-            baseline_x_px=baseline_x,
-            baseline_y_px=baseline_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            font_payload=font_payload,
-            font_size_px=font_size_px,
-            font_name=font_name,
-            bold=is_bold,
-            italic=is_italic,
-            brush_color_raw=fill_color_raw,
-            rotation_deg=rotation_deg,
-            units_per_px=units_per_px,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-        connection_point = svg_coord_to_geometry(
-            *ctx.transform_coord_precise(self.location),
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-
-        junction_ops, junction_bounds = self._build_junction_overlay(
-            ctx,
-            units_per_px,
-            SchGeometryOp,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-        if junction_ops and junction_bounds is not None:
-            operations.extend(junction_ops)
-            junction_min_x, junction_max_x, junction_min_y, junction_max_y = (
-                junction_bounds
-            )
-            min_x = min(min_x, junction_min_x)
-            max_x = max(max_x, junction_max_x)
-            min_y = min(min_y, junction_min_y)
-            max_y = max(max_y, junction_max_y)
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="netlabel",
-            object_id="eNetLabel",
-            bounds=SchGeometryBounds(
-                left=math.floor(min_x * 100000),
-                top=math.floor((float(ctx.sheet_height or 0.0) - min_y) * 100000),
-                right=math.ceil(max_x * 100000),
-                bottom=math.ceil((float(ctx.sheet_height or 0.0) - max_y) * 100000),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras={
-                "connection_points": [
-                    {
-                        "id": "net-label-hotspot",
-                        "kind": "connection",
-                        "role": "ratsnest-anchor",
-                        "point": [connection_point[0], connection_point[1]],
-                        "source_kind": "net_label_hotspot",
-                    }
-                ]
-            },
-        )
-
     def _compute_text_layout(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         clean_text: str,
         font_name: str,
         font_size_px: float,
@@ -492,79 +361,4 @@ class AltiumSchNetLabel(SingleFontBindableRecordMixin, SchGraphicalObject):
             max(point[0] for point in corners),
             min(point[1] for point in corners),
             max(point[1] for point in corners),
-        )
-
-    def _resolve_fill_color(self, ctx: "SchSvgRenderContext") -> int:
-        fill_color_raw = int(self.color) if self.color is not None else 0
-        wire_mask_state = ctx.get_connected_wire_mask_state(
-            self.location.x, self.location.y
-        )
-        should_mask = (
-            ctx.is_under_compile_mask(self.location.x, self.location.y)
-            if wire_mask_state is None
-            else wire_mask_state
-        )
-        if not should_mask:
-            return fill_color_raw
-
-        masked_hex = ctx.get_masked_color(color_to_hex(fill_color_raw)).lstrip("#")
-        return (
-            int(masked_hex[0:2], 16)
-            | (int(masked_hex[2:4], 16) << 8)
-            | (int(masked_hex[4:6], 16) << 16)
-        )
-
-    def _build_junction_overlay(
-        self,
-        ctx: "SchSvgRenderContext",
-        units_per_px: int,
-        geometry_op_cls: Any,
-        make_pen: Any,
-        make_solid_brush: Any,
-        svg_coord_to_geometry: Any,
-    ) -> tuple[list[Any], tuple[float, float, float, float] | None]:
-        from .altium_sch_geometry_oracle import _geometry_item_length
-
-        if not (
-            getattr(ctx, "native_svg_export", False)
-            and (self.location.x, self.location.y) in ctx.connection_points
-        ):
-            return [], None
-
-        junction_x, junction_y = ctx.transform_coord_precise(self.location)
-        junction_geometry_x, junction_geometry_y = svg_coord_to_geometry(
-            junction_x,
-            junction_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-        junction_radius = _geometry_item_length(
-            2 * ctx.scale, units_per_px=units_per_px
-        )
-        junction_color_raw = 0x000000
-        ops = [
-            geometry_op_cls.rounded_rectangle_from_item(
-                center_x=junction_geometry_x,
-                center_y=junction_geometry_y,
-                half_width=junction_radius,
-                half_height=junction_radius,
-                corner_x_radius=junction_radius,
-                corner_y_radius=junction_radius,
-                brush=make_solid_brush(junction_color_raw),
-            ),
-            geometry_op_cls.rounded_rectangle_from_item(
-                center_x=junction_geometry_x,
-                center_y=junction_geometry_y,
-                half_width=junction_radius,
-                half_height=junction_radius,
-                corner_x_radius=junction_radius,
-                corner_y_radius=junction_radius,
-                pen=make_pen(junction_color_raw, width=0),
-            ),
-        ]
-        return ops, (
-            junction_x - 2 * ctx.scale,
-            junction_x + 2 * ctx.scale,
-            junction_y - 2 * ctx.scale,
-            junction_y + 2 * ctx.scale,
         )

@@ -9,6 +9,7 @@ from altium_monkey.altium_layer_stack_document import (
     AltiumLayerStackDocument,
     AltiumRigidStackRowSpec,
 )
+from altium_monkey.altium_pcb_layer_context import PcbLayerFace
 
 SAMPLE_DIR = Path(__file__).resolve().parent
 EXAMPLES_ROOT = SAMPLE_DIR.parent
@@ -166,9 +167,8 @@ def build_pcbdoc(
     authored_stack.to_stackup().write(stackup_path)
     authored_stack.to_stackupx().write(stackupx_path)
 
-    readback_stack = AltiumLayerStackDocument.from_pcbdoc(
-        AltiumPcbDoc.from_file(output_path)
-    )
+    readback_pcbdoc = AltiumPcbDoc.from_file(output_path)
+    readback_stack = AltiumLayerStackDocument.from_pcbdoc(readback_pcbdoc)
     stackup_stack = AltiumLayerStackDocument.from_stackup(stackup_path)
     stackupx_stack = AltiumLayerStackDocument.from_stackupx(stackupx_path)
     authored_signature = _semantic_signature(authored_stack)
@@ -184,7 +184,25 @@ def build_pcbdoc(
     if not semantic_match:
         raise RuntimeError("Reparsed PcbDoc layer stack did not match authored stack")
 
-    resolved = readback_stack.to_resolved_layer_stack()
+    layers_ctx = readback_pcbdoc.layers()
+    primary_id = layers_ctx.primary
+    inner_signal_layers = (
+        [
+            layers_ctx.layer(lid).name
+            for lid in layers_ctx.substack(primary_id).layers
+            if layers_ctx.layer(lid).kind.is_copper
+            and layers_ctx.face(lid, primary_id) is PcbLayerFace.INNER
+        ]
+        if primary_id is not None
+        else []
+    )
+    standard_layer_names = {
+        layer.token: layer.name for layer in layers_ctx.layers if layer.physical
+    }
+    drill_pair_layer_names = [
+        f"{layers_ctx.layer(pair.low).name}-{layers_ctx.layer(pair.high).name}"
+        for pair in layers_ctx.drill_pairs
+    ]
     manifest = {
         "output_pcbdoc": _relative_to_examples(output_path),
         "output_stackup": _relative_to_examples(stackup_path),
@@ -195,9 +213,9 @@ def build_pcbdoc(
         "stackup_readback": stackup_signature,
         "stackupx_readback": stackupx_signature,
         "resolved": {
-            "standard_layer_names": dict(resolved.standard_layer_names),
-            "inner_signal_layers": list(resolved.inner_signal_layers),
-            "drill_pair_layer_names": list(resolved.drill_pair_layer_names),
+            "standard_layer_names": standard_layer_names,
+            "inner_signal_layers": inner_signal_layers,
+            "drill_pair_layer_names": drill_pair_layer_names,
         },
     }
     manifest_path.write_text(

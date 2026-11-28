@@ -16,6 +16,7 @@ _COMPRESSED_FLAG = 1
 _VARINT_CONTINUATION_BIT = 0x80
 _VARINT_VALUE_MASK = 0x7F
 _MAX_VARINT_BYTES = 10
+_UINT64_MASK = (1 << 64) - 1
 
 
 class DraftsmanContainerError(ValueError):
@@ -99,13 +100,23 @@ def _decode_lz4_payload(data: bytes) -> bytes:
         chunks.append(data[offset:payload_end])
         offset = payload_end
 
-    xml_bytes = b"".join(chunks)
-    if not is_raw_draftsman_xml(xml_bytes):
-        raise DraftsmanContainerError("Decoded Draftsman payload is not XML")
-    return xml_bytes
+    # The '<Doc' sniff only chooses the container form; the decoded bytes go to
+    # the XML parser as they are (issue 134 audit PY-DWF-005).
+    return b"".join(chunks)
 
 
 def _read_varint(data: bytes, offset: int) -> tuple[int, int]:
+    """
+    Read one K4os LZ4Stream varint as Altium's LZ4 reader does.
+
+    K4os.Compression.LZ4.Legacy LZ4Stream.TryReadVarInt adds each byte's low
+    seven bits into a 64-bit value and stops at a byte without the
+    continuation bit or after the tenth byte (shift 70 >= 64), whatever that
+    byte's continuation bit says. Altium opens a file whose varint is ten
+    bytes that all carry the continuation bit (probe runs
+    20260928T222045-reader-probes-projects-b7 and
+    20260928T185010-reader-probes-projects-b3, ADDevelop 26.10.1.6).
+    """
     result = 0
     shift = 0
 
@@ -113,12 +124,16 @@ def _read_varint(data: bytes, offset: int) -> tuple[int, int]:
         _require_available(data, offset, 1)
         byte_value = data[offset]
         offset += 1
-        result |= (byte_value & _VARINT_VALUE_MASK) << shift
+        # Altium's reader masks a 64-bit shift count to six bits and wraps the
+        # sum.
+        result = (result + ((byte_value & _VARINT_VALUE_MASK) << (shift & 63))) & (
+            _UINT64_MASK
+        )
         if not byte_value & _VARINT_CONTINUATION_BIT:
-            return result, offset
+            break
         shift += 7
 
-    raise DraftsmanContainerError("Draftsman varint is too long")
+    return result, offset
 
 
 def _require_available(data: bytes, offset: int, size: int) -> None:

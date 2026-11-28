@@ -1,0 +1,214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.x3.altium_command.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/OpenCommand"
+    },
+    {
+      "$ref": "#/$defs/ReloadCommand"
+    },
+    {
+      "$ref": "#/$defs/SceneCommand"
+    },
+    {
+      "$ref": "#/$defs/ProjectOpenCommand"
+    },
+    {
+      "$ref": "#/$defs/ProjectReloadCommand"
+    },
+    {
+      "$ref": "#/$defs/ProjectSnapshotCommand"
+    }
+  ],
+  "$defs": {
+    "OpenCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "schdoc.open"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReloadCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "schdoc.reload"
+        },
+        "document_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SceneCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "schdoc.scene"
+        },
+        "document_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "document_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectOpenCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "prjpcb.open"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectReloadCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "prjpcb.reload"
+        },
+        "project_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "project_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectSnapshotCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "altium_cruncher.x3.altium.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "prjpcb.snapshot"
+        },
+        "project_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "project_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string"
+        },
+        "relative_path": {
+          "type": "string",
+          "description": "Path relative to an explicitly granted root. Absolute paths and parent traversal are refused."
+        }
+      },
+      "required": [
+        "root_id",
+        "relative_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/altium.tsp. Do not edit."
+}

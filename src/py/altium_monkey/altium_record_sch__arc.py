@@ -5,9 +5,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
 
 from .altium_record_types import (
+    saved_line_width,
     IntField,
     LineWidth,
     SchGraphicalObject,
@@ -17,10 +17,8 @@ from ._sch_managed_defaults import GRAPHICAL_BORDER_COLOR
 from .altium_serializer import AltiumSerializer, Fields, format_param_n3
 from .altium_sch_record_helpers import (
     detect_case_mode_method_from_dotted_uppercase_fields,
-    _coord_scalar_to_native_units,
     PrimaryRadiusMilsMixin,
 )
-from .altium_sch_svg_renderer import LINE_WIDTH_MILS, SchSvgRenderContext
 
 ARC_FULL_TURN_DEGREES = 360.0
 
@@ -62,7 +60,7 @@ class AltiumSchArc(PrimaryRadiusMilsMixin, SchGraphicalObject):
 
     # Integer fields with type enforcement
     # New objects still follow Altium's default arc radius, but missing Radius
-    # on import must remain 0 per the native SchDataArc importer.
+    # on import must remain 0 per the native Altium's arc importer.
     radius = cast(Any, IntField(default=10))
     radius_frac = cast(Any, IntField(default=0))
 
@@ -119,7 +117,7 @@ class AltiumSchArc(PrimaryRadiusMilsMixin, SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         self._apply_imported_color_defaults(area_color=False)
         if self.record_type in (SchRecordType.ARC, SchRecordType.ELLIPTICAL_ARC):
             self._apply_nonpersisted_area_color_default()
@@ -169,8 +167,8 @@ class AltiumSchArc(PrimaryRadiusMilsMixin, SchGraphicalObject):
             record, s, Fields.END_ANGLE.canonical, self.end_angle, self._end_angle_str
         )
 
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
 
         s.remove_field(record, Fields.IS_SOLID)
@@ -216,142 +214,3 @@ class AltiumSchArc(PrimaryRadiusMilsMixin, SchGraphicalObject):
             )
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build an oracle-aligned geometry record for this arc.
-
-        Native schematic export first resolves missing angle fields, then
-        normalizes angles, then emits a full-circle helper plus an arc for
-        normalized equality/full-turn cases. Non-circle explicit arcs such as
-        ``0 -> 90`` must remain path arcs; this is common in component-child
-        inductor coil graphics.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_arc_angles,
-            _geometry_item_length,
-            make_rounded_rectangle_operation,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        cx, cy = ctx.transform_coord_precise(self.location)
-        radius_units = _coord_scalar_to_native_units(self.radius, self.radius_frac)
-        radius_px = radius_units * ctx.scale
-        pen = make_pen(
-            int(self.color) if self.color is not None else 0,
-            width=0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                LINE_WIDTH_MILS.get(self.line_width, 1.0) * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            ),
-            line_join="pljRound",
-        )
-
-        start_angle = _normalize_native_arc_angle(
-            float(self.start_angle) if self._has_start_angle else 0.0
-        )
-        end_angle = _normalize_native_arc_angle(
-            float(self.end_angle) if self._has_end_angle else 0.0
-        )
-        draws_native_circle = (
-            start_angle == end_angle
-            or (start_angle == 0.0 and end_angle == ARC_FULL_TURN_DEGREES)
-            or (end_angle == 0.0 and start_angle == ARC_FULL_TURN_DEGREES)
-        )
-        is_zero_radius = radius_px <= 0.0
-
-        if is_zero_radius and not draws_native_circle:
-            return None
-
-        operations: list[SchGeometryOp] = []
-        geometry_start_angle, geometry_end_angle = _geometry_item_arc_angles(
-            start_angle,
-            end_angle,
-            rotation=ctx.rotation,
-            mirror_x=ctx.mirror,
-        )
-        if draws_native_circle:
-            if is_zero_radius:
-                operations.append(
-                    make_rounded_rectangle_operation(
-                        x1_px=cx,
-                        y1_px=cy,
-                        x2_px=cx,
-                        y2_px=cy,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                        pen=pen,
-                    )
-                )
-            else:
-                operations.append(
-                    make_rounded_rectangle_operation(
-                        x1_px=cx - radius_px,
-                        y1_px=cy - radius_px,
-                        x2_px=cx + radius_px,
-                        y2_px=cy + radius_px,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                        corner_x_radius_px=radius_px,
-                        corner_y_radius_px=radius_px,
-                        pen=pen,
-                    )
-                )
-
-        if not is_zero_radius:
-            center_x, center_y = svg_coord_to_geometry(
-                cx,
-                cy,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            diameter_units = _geometry_item_length(
-                radius_px * 2.0,
-                units_per_px=units_per_px,
-            )
-            operations.append(
-                SchGeometryOp.arc(
-                    center_x=center_x,
-                    center_y=center_y,
-                    width=diameter_units,
-                    height=diameter_units,
-                    start_angle=geometry_start_angle,
-                    end_angle=geometry_end_angle,
-                    pen=pen,
-                )
-            )
-
-        inflate = float(radius_units) + 2.0
-        center_x_mils = float(self.location.x)
-        center_y_mils = float(self.location.y)
-        unique_id = str(self.unique_id or "")
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="arc",
-            object_id="eArc",
-            bounds=SchGeometryBounds(
-                left=int(round((center_x_mils - inflate) * 100000)),
-                top=int(round((center_y_mils + inflate) * 100000)),
-                right=int(round((center_x_mils + inflate) * 100000)),
-                bottom=int(round((center_y_mils - inflate) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )

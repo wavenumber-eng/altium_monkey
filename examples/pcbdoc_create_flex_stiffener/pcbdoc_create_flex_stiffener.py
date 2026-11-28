@@ -8,7 +8,7 @@ SAMPLE_DIR = Path(__file__).resolve().parent
 EXAMPLES_ROOT = SAMPLE_DIR.parent
 sys.path.insert(0, str(EXAMPLES_ROOT))
 
-from _pcbdoc_rigid_flex_authoring import (  # noqa: E402
+from _helpers._pcbdoc_rigid_flex_authoring import (  # noqa: E402
     add_flex_stiffener_primitives,
     build_flex_stiffener_document,
     flex_stiffener_board_outline_mils,

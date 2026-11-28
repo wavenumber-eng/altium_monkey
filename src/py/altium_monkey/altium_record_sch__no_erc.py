@@ -5,16 +5,17 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 
 from .altium_sch_enums import Rotation90
-from .altium_record_types import SchGraphicalObject, SchRecordType
+from .altium_record_types import (
+    saved_byte_enum,
+    SchGraphicalObject,
+    SchRecordType,
+)
 from ._sch_managed_defaults import DIRECTIVE_COLOR, GRAPHICAL_FILL_COLOR
 from .altium_serializer import AltiumSerializer, CaseMode, Fields
 from .altium_sch_record_helpers import (
     RotatedLocalPointMixin,
-    geometry_coord_list,
 )
 
 
@@ -320,7 +321,9 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
         self._parse_family_dynamic_unique_id(s, record)
 
         orient_val, _ = s.read_int(record, Fields.ORIENTATION, default=0)
-        self.orientation = Rotation90(orient_val)
+        self.orientation = saved_byte_enum(
+            Rotation90, orient_val, "Orientation", Rotation90.DEG_0
+        )
 
         symbol_str, _ = s.read_str(record, Fields.SYMBOL, default="Thin Cross")
         if symbol_str in _SYMBOL_STRING_MAP:
@@ -335,7 +338,7 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
         self.error_kind_set_to_suppress, _ = s.read_str(
             record,
             "ErrorKindSetToSuppress",
-            default=_DEFAULT_ERROR_KIND_SET,
+            default=_DEFAULT_ERROR_KIND_SET if self.suppress_all else "",
         )
         self.connection_pairs_to_suppress, _ = s.read_str(
             record,
@@ -373,11 +376,15 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
     def _write_orientation(
         self, record: dict[str, object], serializer: AltiumSerializer
     ) -> None:
+        if self._unchanged_source_field(0, self.orientation):
+            return
         if self.orientation.value != 0:
             serializer.write_int(
                 record,
                 Fields.ORIENTATION,
-                self.orientation.value,
+                self._saved_enum_code(
+                    Fields.ORIENTATION, self.orientation, Rotation90.DEG_0
+                ),
                 self._raw_record,
                 force=bool(self._source_state)
                 and self.orientation != self._source_state[0],
@@ -423,23 +430,45 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
     def _write_suppression_details(
         self, record: dict[str, object], serializer: AltiumSerializer
     ) -> None:
+        # Altium's no ERC export writes both sets only while SuppressAll is
+        # false, so turning SuppressAll off writes them even when unchanged.
+        suppress_unchanged = self._unchanged_source_field(3, self.suppress_all)
         if self.suppress_all:
-            self._remove_fields_case_insensitively(
-                record,
-                ["ErrorKindSetToSuppress", "ConnectionPairsToSuppress"],
-            )
+            if not suppress_unchanged:
+                self._remove_fields_case_insensitively(
+                    record,
+                    ["ErrorKindSetToSuppress", "ConnectionPairsToSuppress"],
+                )
             return
-        self._write_suppression_detail(
-            record,
-            serializer,
-            "ErrorKindSetToSuppress",
-            self.error_kind_set_to_suppress,
-        )
-        self._write_suppression_detail(
-            record,
-            serializer,
-            "ConnectionPairsToSuppress",
-            self.connection_pairs_to_suppress,
+        errors = self.error_kind_set_to_suppress
+        if not (suppress_unchanged and self._unchanged_source_field(4, errors)):
+            self._write_suppression_detail(
+                record,
+                serializer,
+                "ErrorKindSetToSuppress",
+                self.error_kind_set_to_suppress,
+            )
+        pairs = self.connection_pairs_to_suppress
+        if not (suppress_unchanged and self._unchanged_source_field(5, pairs)):
+            self._write_suppression_detail(
+                record,
+                serializer,
+                "ConnectionPairsToSuppress",
+                self.connection_pairs_to_suppress,
+            )
+
+    def _unchanged_source_field(self, index: int, value: object) -> bool:
+        """
+        Whether a parsed record still holds the value it was read with.
+
+        Imported semantic defaults are separate from source membership, so
+        stored fields, present or absent, are what an unchanged record writes
+        back. A specific marker's missing error-kind payload means no kinds.
+        """
+        return (
+            self._raw_record is not None
+            and bool(self._source_state)
+            and value == self._source_state[index]
         )
 
     def _write_suppression_detail(
@@ -452,8 +481,8 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
         if not value:
             self._remove_fields_case_insensitively(record, [field])
             return
-        # FileFormatV5 always exports initialized detail sets while suppression
-        # is active, even when the source omitted the payload.
+        # Altium's file format reader always exports initialized detail sets while
+        # suppression is active, even when the source omitted the payload.
         serializer.write_str(
             record,
             field,
@@ -492,172 +521,6 @@ class AltiumSchNoErc(RotatedLocalPointMixin, SchGraphicalObject):
                 return -dy, dx
 
         return dx, dy
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_rounded_rectangle_operation,
-            make_pen,
-            make_solid_brush,
-            wrap_record_operations,
-        )
-
-        x, y = ctx.transform_coord_precise(self.location)
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-        if not self.is_active:
-            color_raw = 0x808080
-        elif self.color:
-            color_raw = int(self.color)
-        else:
-            color_raw = 0
-        hairline_pen = make_pen(
-            color_raw,
-            width=_geometry_item_length(
-                self._GEOMETRY_HAIRLINE_WIDTH_PX,
-                units_per_px=units_per_px,
-            ),
-        )
-        directive_pen = make_pen(
-            color_raw,
-            width=_geometry_item_length(
-                self._GEOMETRY_DIRECTIVE_WIDTH_PX,
-                units_per_px=units_per_px,
-            ),
-        )
-        checkbox_stem_pen = make_pen(
-            color_raw,
-            width=_geometry_item_length(
-                self._GEOMETRY_CHECKBOX_STEM_WIDTH_PX,
-                units_per_px=units_per_px,
-            ),
-        )
-        triangle_pen = make_pen(color_raw, width=0)
-        brush = make_solid_brush(color_raw)
-        operations: list = []
-
-        def coord(px: float, py: float) -> list[float]:
-            coords = geometry_coord_list(
-                px,
-                py,
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-            return coords
-
-        def pt(dx: float, dy: float) -> list[float]:
-            px, py = self._transform_local_point(x, y, dx, dy)
-            return coord(px, py)
-
-        def add_line(p1: list[float], p2: list[float]) -> None:
-            operations.append(SchGeometryOp.lines([p1, p2], pen=directive_pen))
-
-        if self.symbol in (NoErcSymbol.CROSS, NoErcSymbol.CROSS_THIN):
-            half = 4.0
-            pen = (
-                hairline_pen if self.symbol == NoErcSymbol.CROSS_THIN else directive_pen
-            )
-            operations.append(
-                SchGeometryOp.lines(
-                    [coord(x - half, y + half), coord(x + half, y - half)],
-                    pen=pen,
-                )
-            )
-            operations.append(
-                SchGeometryOp.lines(
-                    [coord(x - half, y - half), coord(x + half, y + half)],
-                    pen=pen,
-                )
-            )
-        elif self.symbol == NoErcSymbol.CROSS_SMALL:
-            half = 2.0
-            add_line(coord(x - half, y + half), coord(x + half, y - half))
-            add_line(coord(x - half, y - half), coord(x + half, y + half))
-        elif self.symbol == NoErcSymbol.CHECKBOX:
-            stem_x, stem_y = self._transform_local_point(x, y, -2.0, -2.0)
-            operations.append(
-                SchGeometryOp.lines(
-                    [coord(x, y), coord(stem_x, stem_y)], pen=checkbox_stem_pen
-                )
-            )
-
-            rect_points_svg = [
-                self._transform_local_point(x, y, -6.0, -6.0),
-                self._transform_local_point(x, y, -2.0, -6.0),
-                self._transform_local_point(x, y, -2.0, -2.0),
-                self._transform_local_point(x, y, -6.0, -2.0),
-            ]
-            rect_x = min(point_x for point_x, _ in rect_points_svg)
-            rect_y = min(point_y for _, point_y in rect_points_svg)
-            rect_width = max(point_x for point_x, _ in rect_points_svg) - rect_x
-            rect_height = max(point_y for _, point_y in rect_points_svg) - rect_y
-            operations.append(
-                make_rounded_rectangle_operation(
-                    x1_px=rect_x,
-                    y1_px=rect_y,
-                    x2_px=rect_x + rect_width,
-                    y2_px=rect_y + rect_height,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                    source_rotation=ctx.rotation,
-                    pen=directive_pen,
-                )
-            )
-
-            operations.append(
-                SchGeometryOp.lines(
-                    [
-                        coord(rect_x + 0.5, rect_y + 1.6667),
-                        coord(rect_x + 1.5, rect_y + 2.6667),
-                        coord(rect_x + 3.5, rect_y + 0.6667),
-                    ],
-                    pen=directive_pen,
-                )
-            )
-        elif self.symbol == NoErcSymbol.TRIANGLE:
-            triangle_points = [
-                pt(0.0, 0.0),
-                pt(2.6667, -4.6188),
-                pt(-2.6667, -4.6188),
-            ]
-            operations.append(
-                SchGeometryOp.polygons(
-                    [triangle_points],
-                    brush=brush,
-                )
-            )
-            operations.append(
-                SchGeometryOp.polygons(
-                    [triangle_points],
-                    pen=triangle_pen,
-                )
-            )
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="noerc",
-            object_id="eNoERC",
-            bounds=SchGeometryBounds(
-                left=int((self.location.x - 5) * 10000),
-                top=int((self.location.y + 5) * 10000),
-                right=int((self.location.x + 5) * 10000),
-                bottom=int((self.location.y - 5) * 10000),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         return (

@@ -16,6 +16,7 @@ from .altium_compiled_design_support import (
     _CompilerComponentSource,
     _CompilerSheetSymbolSource,
     _compiler_component_sources,
+    _compiler_pin_unique_id,
     _compiler_sheet_symbol_sources,
 )
 from .altium_schdoc_info import SchHarnessInfo, SchPinInfo, SchPortInfo
@@ -89,6 +90,12 @@ class _AdmittedPortSource(SchPortInfo):
     _source_ordinal: int = 0
 
 
+class _AdmittedPinSource(SchPinInfo):
+    @property
+    def unique_id(self) -> str:
+        return _compiler_pin_unique_id(self.pin, self.component)
+
+
 class _CompilerDocumentSource:
     def __init__(self, document: AltiumSchDoc) -> None:
         self._document = document
@@ -101,6 +108,7 @@ class _CompilerDocumentSource:
             self._source_objects, parents=self._parents
         )
         self._hidden_net_names = self._prepare_hidden_net_names()
+        self._pin_unique_ids = self._prepare_pin_unique_ids()
         self._unattached = self._prepare_parameter_membership()
         self._excluded = self._ignored | self._unattached
         self._parameters_by_owner = self._prepare_parameters()
@@ -183,6 +191,7 @@ class _CompilerDocumentSource:
                         id(component.record), ""
                     ),
                     _source_hidden_net_names=self._hidden_net_names,
+                    _source_pin_unique_ids=self._pin_unique_ids,
                     _source_ignored=self._excluded,
                     _source_graphics=tuple(self._admitted(component.record.graphics)),
                 )
@@ -207,6 +216,24 @@ class _CompilerDocumentSource:
             if id(parameter) not in self._ignored:
                 names[id(parent)] = parameter.text
         return names
+
+    def _prepare_pin_unique_ids(self) -> dict[int, str]:
+        from .altium_text_semantics import altium_name_key
+        from .altium_record_sch__pin import AltiumSchPin
+
+        identities: dict[int, str] = {}
+        # Altium's parameter owner update sets each parameter's handle from its text in
+        # import order, including empty text. Pin state is excluded from ordinary
+        # parameter membership, so read it before that exclusion is prepared.
+        for parameter in self._source_parameters:
+            if id(parameter) in self._ignored:
+                continue
+            parent = self._source_parent(parameter)
+            if isinstance(parent, AltiumSchPin) and (
+                altium_name_key(parameter.name) == "PINUNIQUEID"
+            ):
+                identities[id(parent)] = parameter.text
+        return identities
 
     def _prepare_parameter_membership(self) -> frozenset[int]:
         from ._sch_source_projection import _parameter_source_exclusions
@@ -278,7 +305,7 @@ class _CompilerDocumentSource:
     @cached_property
     def _cached_all_pins(self) -> tuple[SchPinInfo, ...]:
         return tuple(
-            SchPinInfo(pin=pin, component=component)
+            _AdmittedPinSource(pin=pin, component=component)
             for component in self.get_components()
             for pin in component.pins
         )

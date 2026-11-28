@@ -14,6 +14,7 @@ from altium_monkey import (
     PinTextRotation,
     Rotation90,
     SchFontSpec,
+    SchPaintSvgOptions,
     SchPointMils,
     SchRectMils,
     make_sch_pin,
@@ -37,7 +38,7 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "UPD",
         "name": "UP_DEFAULT",
         "orientation": Rotation90.DEG_90,
-        "location": SchPointMils.from_mils(-250, 350),
+        "location": SchPointMils.from_mils(-850, 900),
         "expected_name_rotated": True,
         "expected_designator_rotated": True,
         "uses_custom_pin_text_settings": False,
@@ -48,7 +49,7 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "DND",
         "name": "DOWN_DEFAULT",
         "orientation": Rotation90.DEG_270,
-        "location": SchPointMils.from_mils(-50, -350),
+        "location": SchPointMils.from_mils(-850, -900),
         "expected_name_rotated": True,
         "expected_designator_rotated": True,
         "uses_custom_pin_text_settings": False,
@@ -59,9 +60,11 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "UCH",
         "name": "UP_COMPONENT_HORIZONTAL",
         "orientation": Rotation90.DEG_90,
-        "location": SchPointMils.from_mils(150, 350),
+        "location": SchPointMils.from_mils(250, 900),
         "name_rotation": PinTextRotation.HORIZONTAL,
         "designator_rotation": PinTextRotation.HORIZONTAL,
+        "name_margin_mils": 220.0,
+        "designator_margin_mils": 160.0,
         "name_reference_to_component": True,
         "designator_reference_to_component": True,
         "expected_name_rotated": False,
@@ -74,9 +77,11 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "DCH",
         "name": "DOWN_COMPONENT_HORIZONTAL",
         "orientation": Rotation90.DEG_270,
-        "location": SchPointMils.from_mils(350, -350),
+        "location": SchPointMils.from_mils(250, -900),
         "name_rotation": PinTextRotation.HORIZONTAL,
         "designator_rotation": PinTextRotation.HORIZONTAL,
+        "name_margin_mils": 220.0,
+        "designator_margin_mils": 180.0,
         "name_reference_to_component": True,
         "designator_reference_to_component": True,
         "expected_name_rotated": False,
@@ -89,9 +94,11 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "RCV",
         "name": "RIGHT_CUSTOM_VERTICAL",
         "orientation": Rotation90.DEG_0,
-        "location": SchPointMils.from_mils(-550, 100),
+        "location": SchPointMils.from_mils(1600, 0),
         "name_rotation": PinTextRotation.VERTICAL,
         "designator_rotation": PinTextRotation.VERTICAL,
+        "name_margin_mils": 180.0,
+        "designator_margin_mils": 150.0,
         "expected_name_rotated": True,
         "expected_designator_rotated": True,
         "uses_custom_pin_text_settings": True,
@@ -102,9 +109,11 @@ PIN_CASES: tuple[dict[str, Any], ...] = (
         "designator": "LCV",
         "name": "LEFT_CUSTOM_VERTICAL",
         "orientation": Rotation90.DEG_180,
-        "location": SchPointMils.from_mils(550, -100),
+        "location": SchPointMils.from_mils(-1600, 0),
         "name_rotation": PinTextRotation.VERTICAL,
         "designator_rotation": PinTextRotation.VERTICAL,
+        "name_margin_mils": 180.0,
+        "designator_margin_mils": 150.0,
         "expected_name_rotated": True,
         "expected_designator_rotated": True,
         "uses_custom_pin_text_settings": True,
@@ -121,7 +130,10 @@ def _svg_text_element(svg: str, text: str) -> str:
 
 
 def _has_rotate_transform(svg_text_element: str) -> bool:
-    return 'transform="rotate(' in svg_text_element
+    return (
+        'transform="rotate(' in svg_text_element
+        or 'transform="matrix(0 ' in svg_text_element
+    )
 
 
 def build_schlib(output_path: Path = OUTPUT_SCHLIB) -> Path:
@@ -132,7 +144,7 @@ def build_schlib(output_path: Path = OUTPUT_SCHLIB) -> Path:
     symbol.set_description("Vertical pin SVG proof symbol")
     symbol.add_object(
         make_sch_rectangle(
-            bounds_mils=SchRectMils.from_corners_mils(-450, 250, 450, -250),
+            bounds_mils=SchRectMils.from_corners_mils(-1600, 900, 1600, -900),
             color=ColorValue.from_hex("#000000"),
             fill_color=ColorValue.from_hex("#FFF4CC"),
             line_width=LineWidth.SMALL,
@@ -152,12 +164,14 @@ def build_schlib(output_path: Path = OUTPUT_SCHLIB) -> Path:
                 name=str(case["name"]),
                 location_mils=case["location"],
                 orientation=case["orientation"],
-                length_mils=140,
+                length_mils=250,
                 electrical_type=PinElectrical.PASSIVE,
                 owner_part_id=1,
                 owner_part_display_mode=0,
                 name_rotation=case.get("name_rotation"),
                 designator_rotation=case.get("designator_rotation"),
+                name_margin_mils=case.get("name_margin_mils"),
+                designator_margin_mils=case.get("designator_margin_mils"),
                 name_reference_to_component=bool(
                     case.get("name_reference_to_component", False)
                 ),
@@ -168,8 +182,8 @@ def build_schlib(output_path: Path = OUTPUT_SCHLIB) -> Path:
             )
         )
 
-    symbol.add_designator("U?", 0, 350)
-    symbol.add_parameter("Comment", "Vertical pin SVG proof", x=0, y=-350)
+    symbol.add_designator("U?", -1600, 1020)
+    symbol.add_parameter("Comment", "Vertical pin SVG proof", x=-1600, y=-1460)
     schlib.save(output_path)
     return output_path
 
@@ -188,17 +202,17 @@ def build_schdoc(
     )
     component.design_item_id = SYMBOL_NAME
     component.set_designator_style(
-        x=3000,
-        y=3350,
+        x=1400,
+        y=4020,
         font_name="Arial",
-        font_size=12,
+        font_size=14,
         bold=True,
     )
     component.set_comment_style(
-        x=3000,
-        y=2650,
+        x=1400,
+        y=1540,
         font_name="Arial",
-        font_size=10,
+        font_size=11,
         bold=False,
     )
 
@@ -208,7 +222,13 @@ def build_schdoc(
 
 
 def write_svg_proof(schdoc: AltiumSchDoc) -> dict[str, Any]:
-    svg = schdoc.to_svg(include_border=False)
+    svg = schdoc.to_svg(
+        include_border=False,
+        options=SchPaintSvgOptions(
+            viewport_mil=(800.0, 1300.0, 5200.0, 4450.0),
+            background="#FFFFFF",
+        ),
+    )
     OUTPUT_SVG.write_text(svg, encoding="utf-8")
     schdoc_json = schdoc.to_json()
     pin_json_records = [

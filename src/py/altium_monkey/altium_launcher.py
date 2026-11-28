@@ -10,6 +10,18 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+_INSTALLATION_FOLDER = re.compile(r"^AD(\d+|Develop)$", re.IGNORECASE)
+
+
+def _folder_version(match: re.Match[str]) -> tuple[int, ...]:
+    """
+    Version from an installation folder name, for an X2.EXE without one.
+
+    ADnn gives (nn,); ADDevelop gives (), so it ranks below any known version.
+    """
+    number = match.group(1)
+    return (int(number),) if number.isdigit() else ()
+
 
 @dataclass(frozen=True)
 class AltiumProcessInfo:
@@ -34,8 +46,9 @@ class AltiumLauncher:
 
         Args:
             altium_path: Path to X2.exe. If None, auto-detects from Program Files.
-            preferred_version: Preferred Altium version (e.g., 24, 25). If None, prefers
-                `ALTIUM_PREFERRED_VERSION` and otherwise defaults to AD25 for interop lanes.
+            preferred_version: Preferred Altium version (e.g., 24, 25), the number of
+                an ADnn folder. If None, uses `ALTIUM_PREFERRED_VERSION` when set and
+                otherwise the newest installation.
         """
         if platform.system() != "Windows":
             raise OSError("AltiumLauncher is supported on Windows only.")
@@ -67,19 +80,21 @@ class AltiumLauncher:
             except ValueError:
                 log.warning("Ignoring invalid ALTIUM_PREFERRED_VERSION=%r", env_value)
 
-        # Default to AD25 for the current interop/oracle lanes.
-        return 25
+        return None
 
     def _find_altium_installation(
         self, preferred_version: int | None = None
     ) -> Path | None:
         """
         Find Altium Designer installation by searching Program Files.
-        If multiple versions found, returns the preferred version or latest.
+
+        Installations are the ``ADnn`` and ``ADDevelop`` folders that hold
+        X2.EXE. Returns the ``AD<preferred_version>`` one when present, and
+        otherwise the newest by X2.EXE file version.
 
         Args:
-            preferred_version: Preferred Altium version (e.g., 24, 25). If None, uses
-                `_resolve_preferred_version()` and falls back to latest only if needed.
+            preferred_version: Preferred Altium version (e.g., 24, 25), the number of
+                an ADnn folder.
 
         Returns:
             Path to X2.exe or None if not found
@@ -87,64 +102,75 @@ class AltiumLauncher:
         if platform.system() != "Windows":
             return None
 
-        # Search locations
         search_paths = [
             Path(r"C:\Program Files\Altium"),
             Path(r"C:\Program Files (x86)\Altium"),
         ]
-
-        found_installations: list[tuple[int, Path]] = []
-
-        for base_path in search_paths:
-            if not base_path.exists():
-                continue
-
-            # Find all ADxx folders
-            for item in base_path.iterdir():
-                if not item.is_dir():
-                    continue
-
-                # Check if folder name matches ADxx pattern
-                match = re.match(r"^AD(\d+)$", item.name, re.IGNORECASE)
-                if match:
-                    version = int(match.group(1))
-                    exe_path = item / "X2.EXE"
-
-                    if exe_path.exists():
-                        found_installations.append((version, exe_path))
-                        log.info(f"Found Altium Designer {version}: {exe_path}")
-
-        if not found_installations:
+        found = self._installations(search_paths)
+        if not found:
             log.warning("No Altium Designer installations found in Program Files")
             return None
 
-        # Sort by version number (descending)
-        found_installations.sort(key=lambda x: x[0], reverse=True)
-
-        # Try to find preferred version if specified
         if preferred_version is not None:
-            for version, path in found_installations:
-                if version == preferred_version:
-                    log.info(f"Using preferred Altium version: AD{version}")
+            wanted = f"AD{preferred_version}".upper()
+            for _, folder, path in found:
+                if folder.upper() == wanted:
+                    log.info(f"Using preferred Altium version: {folder}")
                     return path
-
-            # Preferred version not found, warn and fall back to latest
             log.warning(f"Preferred Altium version AD{preferred_version} not found")
-            log.info(
-                f"Available versions: {', '.join(f'AD{v}' for v, _ in found_installations)}"
-            )
+            log.info(f"Available versions: {', '.join(f for _, f, _ in found)}")
 
-        # Use latest version
-        latest_version, latest_path = found_installations[0]
+        version, folder, path = found[0]
+        log.info(f"Using newest Altium: {folder} {'.'.join(map(str, version))}")
+        return path
 
-        if len(found_installations) > 1:
-            log.info(
-                f"Multiple Altium versions found, using latest: AD{latest_version}"
-            )
-        else:
-            log.info(f"Found Altium Designer {latest_version}")
+    def _installations(
+        self, search_paths: list[Path]
+    ) -> list[tuple[tuple[int, ...], str, Path]]:
+        """
+        Installations under ``search_paths``, newest first.
+        """
+        found: list[tuple[tuple[int, ...], str, Path]] = []
+        for base_path in search_paths:
+            if not base_path.exists():
+                continue
+            for item in base_path.iterdir():
+                match = _INSTALLATION_FOLDER.match(item.name)
+                exe_path = item / "X2.EXE"
+                if match is None or not exe_path.is_file():
+                    continue
+                version = self._x2_file_version(exe_path) or _folder_version(match)
+                found.append((version, item.name, exe_path))
+                log.info(f"Found Altium Designer {item.name}: {exe_path}")
+        found.sort(key=lambda entry: entry[0], reverse=True)
+        return found
 
-        return latest_path
+    @staticmethod
+    def _x2_file_version(exe_path: Path) -> tuple[int, ...] | None:
+        """
+        X2.EXE's file version from its version resource, or None without one.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        version_dll = ctypes.WinDLL("version")
+        size = version_dll.GetFileVersionInfoSizeW(str(exe_path), None)
+        if not size:
+            return None
+        block = ctypes.create_string_buffer(size)
+        if not version_dll.GetFileVersionInfoW(str(exe_path), 0, size, block):
+            return None
+        info = ctypes.c_void_p()
+        length = wintypes.UINT()
+        if not version_dll.VerQueryValueW(
+            block, "\\", ctypes.byref(info), ctypes.byref(length)
+        ):
+            return None
+        # VS_FIXEDFILEINFO: dwSignature, dwStrucVersion, dwFileVersionMS,
+        # dwFileVersionLS, ...
+        words = ctypes.cast(info, ctypes.POINTER(wintypes.DWORD * 4)).contents
+        high, low = int(words[2]), int(words[3])
+        return (high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF)
 
     def _open_file_impl(self, file_path: Path) -> bool:
         """

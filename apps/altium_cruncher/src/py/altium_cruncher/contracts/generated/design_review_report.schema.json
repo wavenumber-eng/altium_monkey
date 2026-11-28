@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.design_review_report.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.design_review_report.a0"
+    },
+    "input": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pages": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/DesignReviewReportPage"
+      }
+    },
+    "totals": {
+      "$ref": "#/$defs/DesignReviewReportTotals"
+    }
+  },
+  "required": [
+    "schema",
+    "input",
+    "pages",
+    "totals"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "One row per planned schematic page, in manifest order, with diagnostic counts.",
+  "$defs": {
+    "DesignReviewReportPage": {
+      "type": "object",
+      "properties": {
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "realized_page_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "document_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "written"
+            },
+            {
+              "type": "string",
+              "const": "unavailable"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "Why an unavailable page was left out."
+        },
+        "diagnostics": {
+          "type": "string",
+          "minLength": 1
+        },
+        "errors": {
+          "$ref": "#/$defs/Count"
+        },
+        "warnings": {
+          "$ref": "#/$defs/Count"
+        },
+        "infos": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "definition_ref",
+        "instance_path",
+        "realized_page_ref",
+        "document_path",
+        "status",
+        "diagnostics",
+        "errors",
+        "warnings",
+        "infos"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "DesignReviewReportTotals": {
+      "type": "object",
+      "properties": {
+        "pages": {
+          "$ref": "#/$defs/Count"
+        },
+        "written": {
+          "$ref": "#/$defs/Count"
+        },
+        "unavailable": {
+          "$ref": "#/$defs/Count"
+        },
+        "errors": {
+          "$ref": "#/$defs/Count"
+        },
+        "warnings": {
+          "$ref": "#/$defs/Count"
+        },
+        "infos": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "pages",
+        "written",
+        "unavailable",
+        "errors",
+        "warnings",
+        "infos"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/design-review-manifest.tsp. Do not edit."
+}

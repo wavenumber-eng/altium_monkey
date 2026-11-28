@@ -1,9 +1,8 @@
 """Schematic record model for SchRecordType.BLANKET."""
 
-from collections.abc import Callable, Collection, Iterator
-from dataclasses import replace
+from collections.abc import Iterator
 from math import sqrt
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ._altium_sch_bounds_physical import _BoundsPhysicalModelIndex
@@ -11,15 +10,12 @@ if TYPE_CHECKING:
     from ._altium_sch_bounds_traversal import _BoundsTraversalIndex
     from .altium_font_manager import FontIDManager
     from .altium_record_sch__component import AltiumSchHarnessComponent
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryOp,
-        SchGeometryRecord,
-    )
+    from ._sch_native_bounds import _NativeSchBounds
 
 from .altium_record_sch__polygon import AltiumSchPolygon
 from ._sch_managed_defaults import BLANKET_BORDER_COLOR, BLANKET_FILL_COLOR
 from .altium_record_types import (
+    saved_line_style,
     CoordPoint,
     LineStyle,
     LineWidth,
@@ -32,9 +28,8 @@ from .altium_sch_record_helpers import (
     derive_triangle_indicator_colors,
     detect_case_mode_from_uppercase_fields,
     fill_indicator_color_from_area_color,
-    geometry_coord_list,
 )
-from .altium_sch_svg_renderer import LINE_WIDTH_MILS, SchSvgRenderContext
+from ._sch_paint_source_context import LINE_WIDTH_MILS, _PaintSourceContext
 
 
 def _blanket_triangle_color(border_color: int, button_color: int) -> int:
@@ -55,7 +50,7 @@ def _blanket_border_edges(
         return
     for index in range(len(points) - 1):
         yield points[index], points[index + 1]
-    # BlanketDrawGraphObject closes from the first point to the last.
+    # Altium's blanket drawing closes from the first point to the last.
     yield points[0], points[-1]
 
 
@@ -175,7 +170,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
         self._has_corner_y: bool = False
         self._source_line_style: LineStyle = self.line_style
         self._source_collapsed: bool = self.is_collapsed
-        # DrawObjectInfo/editor state is transient and never serialized.
+        # Draw-object and editor state is transient and never serialized.
         self._draw_disabled = False
         self._draw_dimmed = False
         self._draw_compilation_masked = False
@@ -226,10 +221,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
         line_style_ext, _ = s.read_int(record, Fields.LINE_STYLE_EXT, default=0)
 
         # LineStyleExt overrides if > LineStyle (same pattern as Line)
-        if line_style_ext > line_style_val:
-            self.line_style = LineStyle(line_style_ext)
-        else:
-            self.line_style = LineStyle(line_style_val)
+        self.line_style = saved_line_style(line_style_val, line_style_ext)
 
         # Parse collapsed state (field is 'Collapsed', not 'IsCollapsed')
         self.is_collapsed, self._has_collapsed = s.read_bool(
@@ -392,7 +384,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
 
     def _geometry_vertices(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         internal: tuple[list[tuple[int, int]], list[tuple[int, int]]] | None = None,
     ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
         outline, triangle = internal or self._geometry_internal_vertices()
@@ -427,7 +419,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
         elements = []
 
         # Determine pattern based on line style
-        # Altium treats LineStyle > 1 as DOTTED (see BlanketDrawGraphObject.DoDraw)
+        # Altium treats LineStyle > 1 as DOTTED (see Altium's blanket drawing)
         is_dotted = self.line_style.value > 1
 
         # Period base: use stroke_width if > 1, else 1.0 (1 mil in SVG units).
@@ -568,55 +560,9 @@ class AltiumSchBlanket(AltiumSchPolygon):
     def _get_fill_indicator_color(self) -> str:
         return fill_indicator_color_from_area_color(self.area_color)
 
-    def _geometry_border_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        internal_points: list[tuple[int, int]],
-        points: list[tuple[float, float]],
-        coord: Callable[[float, float], list[float]],
-        pen: dict[str, object],
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import SchGeometryOp
-
-        if self.line_style == LineStyle.SOLID:
-            return (
-                [SchGeometryOp.polygons([[coord(x, y) for x, y in points]], pen=pen)]
-                if len(points) > 2
-                else []
-            )
-        if not (ctx.options.is_metafile or ctx._blanket_metafile_line_patterns):
-            operations: list[SchGeometryOp] = []
-            for first, second in _blanket_border_edges(internal_points):
-                first_svg = ctx.transform_point(first[0] / 100_000, first[1] / 100_000)
-                second_svg = ctx.transform_point(
-                    second[0] / 100_000, second[1] / 100_000
-                )
-                operations.append(
-                    SchGeometryOp.lines(
-                        [coord(*first_svg), coord(*second_svg)], pen=pen
-                    )
-                )
-            return operations
-        solid_pen = {**pen, "dash_style": "pdsSolid"}
-        operations: list[SchGeometryOp] = []
-        dotted = self.line_style.value > LineStyle.DASHED.value
-        width = LINE_WIDTH_MILS.get(self.line_width, 1.0) * 100_000
-        for first, second in _blanket_border_edges(internal_points):
-            for start, end in _blanket_pattern_segments(
-                first, second, dotted=dotted, width=width
-            ):
-                start_svg = ctx.transform_point(start[0] / 100_000, start[1] / 100_000)
-                end_svg = ctx.transform_point(end[0] / 100_000, end[1] / 100_000)
-                operations.append(
-                    SchGeometryOp.lines(
-                        [coord(*start_svg), coord(*end_svg)], pen=solid_pen
-                    )
-                )
-        return operations
-
     def _geometry_border_operation_count(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         internal_points: list[tuple[int, int]],
         *,
         maximum: int,
@@ -632,7 +578,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
             maximum=maximum,
         )
 
-    def _geometry_record_bounds(self) -> "SchGeometryBounds":
+    def _geometry_record_bounds(self) -> "_NativeSchBounds":
         from ._altium_sch_component_bounds import _blanket_own_bounds
 
         return _blanket_own_bounds(
@@ -641,7 +587,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
             max_edge_tests=4 * len(self.vertices) ** 2,
         )
 
-    def _geometry_colors(self, ctx: SchSvgRenderContext) -> tuple[int, int]:
+    def _geometry_colors(self, ctx: _PaintSourceContext) -> tuple[int, int]:
         from ._altium_record_sch__harness_layout import _harness_drawing_color
 
         source_line = int(self.color) if self.color is not None else 0x434343
@@ -659,7 +605,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
         return line_color, area_color
 
     def _geometry_fill_styles(
-        self, ctx: SchSvgRenderContext, fill_color: int
+        self, ctx: _PaintSourceContext, fill_color: int
     ) -> tuple[tuple[int, bool], ...]:
         styles: list[tuple[int, bool]] = []
         if not self.transparent and not self.is_collapsed:
@@ -670,15 +616,15 @@ class AltiumSchBlanket(AltiumSchPolygon):
         return tuple(styles)
 
     @staticmethod
-    def _geometry_pen_color(ctx: SchSvgRenderContext, color_raw: int) -> int:
+    def _geometry_pen_color(ctx: _PaintSourceContext, color_raw: int) -> int:
         from ._altium_record_sch__harness_layout import _harness_state_gray_level
-        from .altium_sch_svg_renderer import SchPaintColorMode
+        from ._sch_paint_source_context import _SourcePaintColorMode
 
         options = ctx.options
         if options.is_metafile:
-            if options.paint_color_mode is SchPaintColorMode.GRAYSCALE:
+            if options.paint_color_mode is _SourcePaintColorMode.GRAYSCALE:
                 return _harness_state_gray_level(color_raw)
-            if options.paint_color_mode is SchPaintColorMode.MONOCHROME:
+            if options.paint_color_mode is _SourcePaintColorMode.MONOCHROME:
                 return 0
         if options.emphasize:
             return 0x0000FF
@@ -686,21 +632,21 @@ class AltiumSchBlanket(AltiumSchPolygon):
 
     @staticmethod
     def _geometry_brush_style(
-        ctx: SchSvgRenderContext, color_raw: int, alpha: int
+        ctx: _PaintSourceContext, color_raw: int, alpha: int
     ) -> tuple[int, int]:
         from ._altium_record_sch__harness_layout import _harness_state_gray_level
-        from .altium_sch_svg_renderer import SchPaintColorMode
+        from ._sch_paint_source_context import _SourcePaintColorMode
 
         if not ctx.options.is_metafile:
             return color_raw, alpha
-        if ctx.options.paint_color_mode is SchPaintColorMode.GRAYSCALE:
+        if ctx.options.paint_color_mode is _SourcePaintColorMode.GRAYSCALE:
             return _harness_state_gray_level(color_raw), alpha
-        if ctx.options.paint_color_mode is SchPaintColorMode.MONOCHROME:
+        if ctx.options.paint_color_mode is _SourcePaintColorMode.MONOCHROME:
             return 0xFFFFFF, 0xFF
         return color_raw, alpha
 
     def _geometry_triangle_color(
-        self, ctx: SchSvgRenderContext, stroke_raw: int
+        self, ctx: _PaintSourceContext, stroke_raw: int
     ) -> int:
         from ._altium_record_sch__harness_layout import _harness_drawing_color
 
@@ -709,49 +655,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
             ctx, _blanket_triangle_color(stroke_raw, button_raw)
         )
 
-    def _geometry_inverted_border_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        points: list[tuple[float, float]],
-        coord: Callable[[float, float], list[float]],
-        color_raw: int,
-        units_per_px: int,
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _geometry_item_length,
-            make_pen,
-        )
-
-        operations: list[SchGeometryOp] = []
-        if len(points) > 4:
-            style = "pdsDash" if self.line_style is LineStyle.DASHED else "pdsSolid"
-            if self.line_style.value > LineStyle.DASHED.value:
-                style = "pdsDot"
-            operations.append(
-                SchGeometryOp.lines(
-                    [coord(x, y) for x, y in points[: len(points) - 3]],
-                    pen=make_pen(
-                        color_raw,
-                        width=_geometry_item_length(
-                            LINE_WIDTH_MILS.get(self.line_width, 1.0)
-                            * ctx.get_stroke_scale(),
-                            units_per_px=units_per_px,
-                        ),
-                        dash_style=style,
-                    ),
-                )
-            )
-        closing = [*points[len(points) - 4 :], points[0]]
-        operations.append(
-            SchGeometryOp.lines(
-                [coord(x, y) for x, y in closing],
-                pen=make_pen(color_raw, width=0, dash_style="pdsDash"),
-            )
-        )
-        return operations
-
-    def _geometry_should_draw(self, ctx: SchSvgRenderContext) -> bool:
+    def _geometry_should_draw(self, ctx: _PaintSourceContext) -> bool:
         return ctx.owner_document_present and (
             not ctx.options.is_metafile or ctx.options.metafile_blankets
         )
@@ -760,7 +664,7 @@ class AltiumSchBlanket(AltiumSchPolygon):
         scan_count = 2 if self.is_collapsed else 1
         return scan_count * 4 * len(self.vertices) ** 2
 
-    def _geometry_is_inverted(self, ctx: SchSvgRenderContext) -> bool:
+    def _geometry_is_inverted(self, ctx: _PaintSourceContext) -> bool:
         return (
             ctx.options.inverted_objects_editor
             and not self._draw_original_is_in_container
@@ -768,220 +672,20 @@ class AltiumSchBlanket(AltiumSchPolygon):
             and len(self.vertices) > 3
         )
 
-    def _blanket_geometry_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        border_points_internal: list[tuple[int, int]],
-        border_points_svg: list[tuple[float, float]],
-        triangle_points_svg: list[tuple[float, float]],
-        fill_styles: tuple[tuple[int, bool], ...],
-        *,
-        stroke_raw: int,
-        fill_raw: int,
-        inverted: bool,
-        units_per_px: int,
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-        )
-
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-
-        def coord(px: float, py: float) -> list[float]:
-            return geometry_coord_list(
-                px, py, sheet_height_px=sheet_height_px, units_per_px=units_per_px
-            )
-
-        pen_width = (
-            0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                LINE_WIDTH_MILS.get(self.line_width, 1.0) * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            )
-        )
-        pen_color = self._geometry_pen_color(ctx, stroke_raw)
-        dash_style = "pdsSolid"
-        if self.line_style is LineStyle.DASHED:
-            dash_style = "pdsDash"
-        elif self.line_style.value > LineStyle.DASHED.value:
-            dash_style = "pdsDot"
-        border_pen = make_pen(pen_color, width=pen_width, dash_style=dash_style)
-        operations: list[SchGeometryOp] = []
-        for alpha, transparent_back in fill_styles:
-            brush_color, brush_alpha = self._geometry_brush_style(ctx, fill_raw, alpha)
-            fill = SchGeometryOp.polygons(
-                [[coord(x, y) for x, y in border_points_svg]],
-                brush=make_solid_brush(brush_color, alpha=brush_alpha),
-            )
-            fill.payload["transparent_back"] = transparent_back
-            operations.append(fill)
-        border_operations = (
-            self._geometry_inverted_border_operations(
-                ctx,
-                border_points_svg,
-                coord,
-                pen_color,
-                units_per_px,
-            )
-            if inverted
-            else self._geometry_border_operations(
-                ctx,
-                border_points_internal,
-                border_points_svg,
-                coord,
-                border_pen,
-            )
-        )
-        operations.extend(border_operations)
-        triangle_pen = make_pen(self._geometry_triangle_color(ctx, stroke_raw), width=0)
-        operations.append(
-            SchGeometryOp.polygons(
-                [[coord(x, y) for x, y in triangle_points_svg]], pen=triangle_pen
-            )
-        )
-        return operations
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        if not self._geometry_should_draw(ctx):
-            return None
-
-        stroke_raw, fill_raw = self._geometry_colors(ctx)
-        inverted = self._geometry_is_inverted(ctx)
-        can_draw_polygon = self.is_collapsed or len(self.vertices) > 2
-        fill_styles = (
-            self._geometry_fill_styles(ctx, fill_raw) if can_draw_polygon else ()
-        )
-        if inverted:
-            fill_styles = fill_styles[: int(not self.transparent)]
-        edge_tests = self._geometry_edge_test_count()
-        ctx._blanket_work_budget.preflight_edge_tests(edge_tests)
-        internal_vertices = self._geometry_internal_vertices()
-        border_points_internal, _ = internal_vertices
-        fixed_operations = 9 + len(fill_styles)
-        remaining = max(
-            0,
-            ctx._blanket_work_budget.max_operations
-            - ctx._blanket_work_budget.operations
-            - fixed_operations,
-        )
-        border_operations = (
-            (2 if len(self.vertices) > 4 else 1)
-            if inverted
-            else self._geometry_border_operation_count(
-                ctx,
-                border_points_internal,
-                maximum=remaining,
-            )
-        )
-        ctx._blanket_work_budget.reserve_render_work(
-            edge_tests=edge_tests,
-            operations=fixed_operations + border_operations,
-        )
-        border_points_svg, triangle_points_svg = self._geometry_vertices(
-            ctx, internal_vertices
-        )
-        operations = self._blanket_geometry_operations(
-            ctx,
-            border_points_internal,
-            border_points_svg,
-            triangle_points_svg,
-            fill_styles,
-            stroke_raw=stroke_raw,
-            fill_raw=fill_raw,
-            inverted=inverted,
-            units_per_px=units_per_px,
-        )
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="blanket",
-            object_id="eBlanket",
-            bounds=self._geometry_record_bounds(),
-            operations=wrap_record_operations(
-                self.unique_id, operations, units_per_px=units_per_px
-            ),
-        )
-
     def __repr__(self) -> str:
         vertex_count = len(self.vertices)
         return f"<AltiumSchBlanket vertices={vertex_count} line_style={self.line_style.name}>"
-
-
-def _complete_blanket_record_bounds(
-    records: Collection["SchGeometryRecord"],
-    ctx: SchSvgRenderContext,
-    *,
-    document_kind: Literal["schematic", "harness_layout", "harness_wiring", "library"],
-) -> list["SchGeometryRecord"]:
-    """Apply managed visible-descendant bounds in one bounded source-tree pass."""
-    from ._altium_sch_bounds_source_tree import _build_bounds_source_tree
-    from ._altium_sch_bounds_traversal import _build_bounds_traversal_index
-
-    admission = ctx._source_admission
-    parents = admission.parent_by_source_id
-    sources = admission.source_objects
-    if parents is None or not any(
-        type(source) is AltiumSchBlanket for source in sources
-    ):
-        return list(records)
-    ctx._blanket_work_budget.reserve_bounds_sources(len(sources))
-    tree = _build_bounds_source_tree(sources, parents, max_sources=len(sources))
-    traversal = _build_bounds_traversal_index(tree, document_kind=document_kind)
-    bounds_by_source = _blanket_geometry_bounds_by_source(records)
-    admitted_ids = frozenset(
-        id(source) for source in sources if admission.admits(source)
-    )
-    aggregate = _blanket_aggregate_bounds(
-        sources,
-        tree,
-        traversal,
-        bounds_by_source,
-        admitted_ids,
-    )
-    replacements = _blanket_record_bounds_replacements(
-        records, sources, tree, aggregate, bounds_by_source
-    )
-    return [replacements.get(id(record), record) for record in records]
-
-
-def _blanket_geometry_bounds_by_source(
-    records: Collection["SchGeometryRecord"],
-) -> dict[int, "SchGeometryBounds | None"]:
-    result: dict[int, SchGeometryBounds | None] = {}
-    for record in records:
-        source_id, bounds = record.render_source_id, record.bounds
-        if source_id is None or bounds is None:
-            continue
-        result[source_id] = _enclose_blanket_bounds(
-            result.get(source_id), _valid_blanket_bounds(bounds)
-        )
-    return result
 
 
 def _blanket_aggregate_bounds(
     sources: tuple[object, ...],
     tree: "_BoundsSourceTree",
     traversal: "_BoundsTraversalIndex",
-    bounds_by_source: dict[int, "SchGeometryBounds | None"],
+    bounds_by_source: dict[int, "_NativeSchBounds | None"],
     admitted_ids: frozenset[int],
-) -> list["SchGeometryBounds | None"]:
+) -> list["_NativeSchBounds | None"]:
     physical_models = _blanket_physical_model_index(sources, tree)
-    aggregate: list[SchGeometryBounds | None] = [None] * len(sources)
+    aggregate: list[_NativeSchBounds | None] = [None] * len(sources)
     for index in _blanket_bounds_postorder(tree.parents, tree.children):
         if not _blanket_bounds_candidate_passes(index, traversal, admitted_ids):
             continue
@@ -1017,9 +721,9 @@ def _blanket_source_own_bounds(
     index: int,
     sources: tuple[object, ...],
     physical_models: "_BoundsPhysicalModelIndex | None",
-    bounds_by_source: dict[int, "SchGeometryBounds | None"],
+    bounds_by_source: dict[int, "_NativeSchBounds | None"],
     admitted_ids: frozenset[int],
-) -> "SchGeometryBounds | None":
+) -> "_NativeSchBounds | None":
     from .altium_record_sch__component import (
         AltiumSchComponent,
         AltiumSchHarnessComponent,
@@ -1046,9 +750,9 @@ def _blanket_harness_component_bounds(
     source: "AltiumSchHarnessComponent",
     sources: tuple[object, ...],
     physical_models: "_BoundsPhysicalModelIndex | None",
-    bounds_by_source: dict[int, "SchGeometryBounds | None"],
+    bounds_by_source: dict[int, "_NativeSchBounds | None"],
     admitted_ids: frozenset[int],
-) -> "SchGeometryBounds | None":
+) -> "_NativeSchBounds | None":
     from .altium_record_sch__parameter import AltiumSchImageParameter
 
     assert physical_models is not None
@@ -1072,8 +776,8 @@ def _blanket_harness_component_bounds(
 def _blanket_harness_model_bounds(
     parameter: object,
     model: object,
-    bounds_by_source: dict[int, "SchGeometryBounds | None"],
-) -> "SchGeometryBounds":
+    bounds_by_source: dict[int, "_NativeSchBounds | None"],
+) -> "_NativeSchBounds":
     bounds = bounds_by_source.get(id(parameter))
     if bounds is None:
         bounds = bounds_by_source.get(id(model))
@@ -1086,15 +790,15 @@ def _blanket_harness_model_bounds(
 
 def _blanket_harness_component_fallback_bounds(
     source: "AltiumSchHarnessComponent",
-) -> "SchGeometryBounds":
+) -> "_NativeSchBounds":
     from ._altium_record_sch__harness_layout import (
         _harness_internal_location,
         _unchecked_i32,
     )
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+    from ._sch_native_bounds import _NativeSchBounds
 
     x, y = _harness_internal_location(source.location)
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=_unchecked_i32(x - 5),
         bottom=_unchecked_i32(y - 5),
         right=_unchecked_i32(x + 5),
@@ -1102,42 +806,15 @@ def _blanket_harness_component_fallback_bounds(
     )
 
 
-def _blanket_record_bounds_replacements(
-    records: Collection["SchGeometryRecord"],
-    sources: tuple[object, ...],
-    tree: "_BoundsSourceTree",
-    aggregate: list["SchGeometryBounds | None"],
-    bounds_by_source: dict[int, "SchGeometryBounds | None"],
-) -> dict[int, "SchGeometryRecord"]:
-    replacements: dict[int, SchGeometryRecord] = {}
-    source_indexes = {id(source): index for index, source in enumerate(sources)}
-    for record in records:
-        source_id = record.render_source_id
-        if source_id is None:
-            continue
-        index = source_indexes.get(source_id)
-        if index is None or type(sources[index]) is not AltiumSchBlanket:
-            continue
-        blanket = sources[index]
-        assert isinstance(blanket, AltiumSchBlanket)
-        bounds = bounds_by_source.get(source_id)
-        for child in tree.children[index]:
-            bounds = _enclose_blanket_bounds(bounds, aggregate[child])
-        if bounds is None:
-            bounds = _blanket_fallback_bounds(blanket)
-        replacements[id(record)] = replace(record, bounds=bounds)
-    return replacements
-
-
-def _blanket_fallback_bounds(blanket: AltiumSchBlanket) -> "SchGeometryBounds":
+def _blanket_fallback_bounds(blanket: AltiumSchBlanket) -> "_NativeSchBounds":
     from ._altium_record_sch__harness_layout import (
         _harness_internal_location,
         _unchecked_i32,
     )
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+    from ._sch_native_bounds import _NativeSchBounds
 
     x, y = _harness_internal_location(blanket.location)
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=_unchecked_i32(x - 500_000),
         bottom=_unchecked_i32(y - 500_000),
         right=_unchecked_i32(x + 500_000),
@@ -1204,8 +881,8 @@ def _blanket_is_complex_text_source(source: object) -> bool:
 
 
 def _valid_blanket_bounds(
-    bounds: "SchGeometryBounds",
-) -> "SchGeometryBounds | None":
+    bounds: "_NativeSchBounds",
+) -> "_NativeSchBounds | None":
     if (
         bounds.left == 2_147_483_647
         and bounds.bottom == 2_147_483_647
@@ -1217,16 +894,16 @@ def _valid_blanket_bounds(
 
 
 def _enclose_blanket_bounds(
-    first: "SchGeometryBounds | None", second: "SchGeometryBounds | None"
-) -> "SchGeometryBounds | None":
-    from .altium_sch_geometry_oracle import SchGeometryBounds
+    first: "_NativeSchBounds | None", second: "_NativeSchBounds | None"
+) -> "_NativeSchBounds | None":
+    from ._sch_native_bounds import _NativeSchBounds
 
     if second is None:
         return first
     second_left, second_right = sorted((second.left, second.right))
     second_bottom, second_top = sorted((second.bottom, second.top))
     if first is None:
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=second_left,
             bottom=second_bottom,
             right=second_right,
@@ -1236,7 +913,7 @@ def _enclose_blanket_bounds(
     bottom = min(first.bottom, second_bottom)
     right = max(first.right, second_right)
     top = max(first.top, second_top)
-    return SchGeometryBounds(
+    return _NativeSchBounds(
         left=min(left, right),
         bottom=min(bottom, top),
         right=max(left, right),

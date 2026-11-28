@@ -28,35 +28,39 @@ compiled-schematic BOM, but it now projects directly from the compiled design
 without constructing an intermediate netlist.
 
 Use `to_bom(use_pcb_data=True)` for a faster no-compile view of physical parts
-placed on the board. PCB mode uses Texts6 designators, component footprint and
-description fields, source library references, `PrimitiveParameters` metadata,
-and PCB `ComponentKind` filtering. It applies project-variant DNP state but does
-not join or compare schematic data.
+placed on the board. PCB mode reads through the board's `FabView` (matching
+Altium's PcbDoc BOM): `value` comes from the component's comment Text (falling
+back to `Value` or `Comment` parameters), `description` uses the component's
+own description under the selected variant, blank-designator parts are kept,
+and PCB `ComponentKind` filtering applies. Project variant fitting and parameter
+variations match by component `UniqueId` (not designator alone) and do not
+mutate the footprint. It does not join or compare schematic data.
 
 The PCB option assumes the board is synchronized. It may omit schematic-only
 or unplaced components, returns an empty `sheet` value, and can expose cached
 PCB parameters that differ from evaluated schematic parameters. It is
 available from `AltiumProjectLoadMode.METADATA_ONLY`.
 
-`AltiumDesign.compile(force=False)` returns the beta compiled schematic model.
-Project netlist, design JSON, and physical schematic rendering now derive from
-this compiled model instead of a separate legacy hierarchy rewriter.
+`AltiumDesign.compile(force=False)` returns the lower-level compiled schematic
+model (`AltiumCompiledDesign`). Project netlist, design JSON, and physical
+schematic rendering derive from this compiled model. For checked C0
+compilation, recursive electrical membership, and Paint IR source bindings, use
+`AltiumCompilation` and `AltiumCompiledView` (see [C0 Compilation](#c0-compilation-and-compiled-view) below).
 
-`AltiumDesign.to_physical_ir(page_occurrence_ref)` and
+`AltiumDesign.to_physical_paint_ir(page_occurrence_ref)` and
 `AltiumDesign.to_physical_svg(page_occurrence_ref)` render one compiled physical
 schematic page. Use these APIs for repeated sheets and multi-channel projects
 where one logical `.SchDoc` appears multiple times with different resolved
 designators such as `R1.1`, `R1.2`, `R1A`, or `R1B`.
 
 `AltiumDesign.to_pnp(...)` returns pick-and-place entries from the project
-PcbDoc. The board is the default manufacturing authority: Texts6 supplies the
-physical designator and display-value comment; the component record supplies
-placement, layer, footprint, and description; and PCB `PrimitiveParameters`
-supply other metadata. The returned parameters include a canonical `Comment`
-copied from the component-owned Texts6 comment. `exclude_no_bom=True` uses the
-PCB component kind. Project variant DNP filtering still comes from the
-PrjPcb. If a board has no owned comment record, cached `Value` or `Comment`
-metadata provides the fallback.
+PcbDoc's `FabView`. The board is the default manufacturing authority: panel
+embedded board copies are expanded under their child board designators,
+component-owned Texts6 records supply physical designators and display-value
+comments, and `exclude_no_bom=True` uses the PCB component kind. Project
+variant Not-Fitted filtering matches by component `UniqueId` and parameter
+overrides apply by designator. Rotations format to `0.001` degrees and
+positions derive from whole nanometres.
 
 The default does not compile or join the schematic. If logical metadata is
 explicitly required, pass `use_schematic_metadata=True`; matching components
@@ -86,16 +90,99 @@ identities. Design b0 owns a separate embedded-net compatibility projection;
 its root `nets` retain filename-only `source_sheets` and must not be interpreted
 as standalone Netlist b0 rows.
 
-Use `SchematicContractLimits` to lower the reviewed JSON resource ceilings.
+Use `SchematicContractLimits` to lower JSON resource ceilings (all count and
+byte ceilings default to uncapped `2^63 - 1`, matching Altium, while
+`max_recursion_depth` stays `128` for stack safety).
 `SchematicContractError` provides a stable error code and JSON Pointer path for
-invalid Netlist b0 or schematic-BOM a0 payloads.
+invalid Netlist b0, schematic-BOM a0, or C0 compilation payloads.
 
-See [schema contracts](schemas/index.md) for field-level contract notes.
-See [compiled design migration](api_patterns/compiled_design.md) for guidance
-when moving strict validators or SVG/component consumers from Design a2 to
-Design b0. The retained `altium_monkey.design.a2` schema describes archived
-physical-page payloads, and `altium_monkey.design.a1` describes the earlier
-project contract. Neither predecessor is emitted by the current API.
+## C0 Compilation And Compiled View
+
+Alongside `AltiumDesign.to_json()` (`altium_monkey.design.b0`), `altium-monkey`
+provides the checked C0 compilation surface for strict electrical, source-field,
+and Paint IR binding workflows:
+
+```python
+from altium_monkey import AltiumCompilation
+
+compilation = AltiumCompilation.from_file("board.PrjPcb")
+view = compilation.compiled_view
+graph = view.structural_graph()  # altium_monkey.structural_graph.c0
+
+payload_bytes = compilation.to_json()  # altium_monkey.compilation.c0
+reloaded = AltiumCompilation.from_json(payload_bytes)
+```
+
+Key C0 contracts and types:
+
+1. **`AltiumCompilation` (`altium_monkey.compilation.c0`)**: immutable checked
+   compilation from `.PrjPcb` or `.SchDoc` (`from_file`, `from_json`,
+   `to_json`, `to_dto`). Exposes `compiled_view`, `effective_component(...)`,
+   realized-page source queries (`select_source`, `realized_sources_for_net`),
+   retained source inspection (`schematic_source_json`,
+   `schematic_text_records`), and live Paint IR bindings via
+   `schematic_graphics(realized_page_ref)` /
+   `schematic_graphics_with_options(...)`.
+2. **`AltiumCompiledView` (`altium_monkey.compiled_view.c0`)**: detached
+   electrical and source relationship view embedding
+   `altium_monkey.compiled_schematic_graph.b0` (`pages`, authored `fields`,
+   exact `source_bindings`, `naming_gaps`, `issues`). Provides
+   `structural_graph()`, `select_source(...)`, `explain_net(...)`,
+   `sources_for_net(...)`, and `impacts_for_field(...)`.
+3. **`AltiumStructuralGraph` (`altium_monkey.structural_graph.c0`)**: recursive
+   electrical membership (`definitions`, `instances`, `terminals`, `nets`) plus
+   explicit `net_bridges` (Altium Net Ties of kinds 3 and 4) and transitive
+   `bridged_groups` without merging bridged nets.
+4. **Paint IR Bindings (`altium_monkey.paint_bindings.c0`)**: produced by
+   `compilation.schematic_graphics(page_id)` (`PreparedSchematicGraphics`),
+   linking every Paint IR group `occurrence_id` (checked by `paint_sha256`) to
+   exact compiled source keys and nets via `select_occurrence(...)` and
+   `occurrences_for_net(...)`.
+
+Use `AltiumCompilation` / `AltiumCompiledView` (`compilation.c0`) for all new
+consumers — it provides strict recursive electrical membership
+(`structural_graph.c0`), Net Tie bridges, authored field-impact tracing
+(`compiled_schematic_graph.b0`, a narrower source-incidence sub-schema rather
+than a drop-in v2 of `a0`), and Paint IR occurrence-to-net bindings
+(`paint_bindings.c0`).
+
+> **Removal Warning (`2026.12.25` / "santy claws"):** `AltiumDesign.to_json()`
+> (`altium_monkey.design.b0`) and `AltiumCompiledSchematicGraph`
+> (`altium_monkey.compiled_schematic_graph.a0`) remain schema-stable in
+> `2026.11.26` as a compatibility surface and **will be removed in the next
+> release (targeting `2026.12.25`, codename "santy claws")**. Migrate consumers
+> to `AltiumCompilation.from_file()` (`compilation.c0`).
+
+### Comparing Design b0 vs. Compilation C0
+
+| Concern | Design b0 (`AltiumDesign.to_json()`) | Compilation C0 (`AltiumCompilation`) |
+| --- | --- | --- |
+| Root contract | `altium_monkey.design.b0` | `altium_monkey.compilation.c0` |
+| Electrical graph | Embedded `compiled_schematic_graph.a0` + flat `nets` | `structural_graph.c0` (`definitions`, `instances`, `terminals`, `nets`, `net_bridges`, `bridged_groups`) |
+| Schematic graph | `compiled_schematic_graph.a0` (10 collections + `graphical_artifact_links`) | `compiled_schematic_graph.b0` inside `compiled_view.c0` (`pages`, `fields`, `source_bindings`, `naming_gaps`, `issues`) |
+| Drawing linkage | `(page_occurrence_ref, "sch.dwg_scene", element_id)` | `paint_bindings.c0` keyed by Paint IR group `occurrence_id` + `paint_sha256` |
+| Queries | Dict traversal over JSON payload | Checked query methods (`select_source`, `explain_net`, `sources_for_net`, `realized_sources_for_net`, `impacts_for_field`, `select_occurrence`, `occurrences_for_net`) |
+| Legacy UID-less objects | Partial or unadmitted in older projects | Keyed deterministically by file slot (`slot:<stream>:<index>`) alongside persisted UIDs |
+
+### Migrating From Design a2 & Raw Compiler Diagnostics
+
+- **Design a2 to Design b0:** Design b0 replaces the duplicated Design a2
+  `physical_pages` projection with the required `compiled_schematic_graph`
+  (`a0`) and narrow `physical_page_metadata`. Archived schemas
+  (`altium_monkey.design.a2`, `altium_monkey.design.a1`) remain bundled for
+  stored payloads but are not emitted by the current API.
+- **Raw compiler diagnostics:** `AltiumDesign.compile()` returns the
+  lower-level `AltiumCompiledDesign` model (`to_dict()`). Use it for
+  Altium-specific compiler investigation; use `AltiumCompilation` (C0) or
+  Design b0's embedded graph for application and visualization workflows.
+- **BOM & PnP authority:** `to_bom()` compiles schematic occurrences by default
+  (`use_pcb_data=True` reads placed PCB parts through `FabView` without
+  compiling schematics). `to_pnp()` reads placed PCB parts through `FabView` by
+  default (`use_schematic_metadata=True` joins schematic metadata by physical
+  designator).
+
+See [JSON Schemas & TypeSpec](schemas/index.md) for field-level contract
+definitions and `SchematicContractLimits` resource-ceiling rules.
 
 ## Project Load Modes
 
@@ -148,13 +235,13 @@ model:
 
 1. `AltiumDesign.to_json(...)`
 2. `AltiumDesign.to_netlist()`
-3. `AltiumDesign.to_physical_ir(page_occurrence_ref)`
+3. `AltiumDesign.to_physical_paint_ir(page_occurrence_ref)`
 4. `AltiumDesign.to_physical_svg(page_occurrence_ref)`
 
 This means repeated sheets, channel instances, annotation-driven designator
 changes, and project net naming are resolved before data is emitted.
 
-Use `AltiumSchDoc.to_ir()` or `AltiumSchDoc.to_svg()` when you intentionally
+Use `AltiumSchDoc.to_paint_ir()` or `AltiumSchDoc.to_svg()` when you intentionally
 want the raw logical source sheet without project compile context. Those
 single-sheet renderers do not know which physical page instance they represent,
 so they do not substitute channel-resolved designators.
@@ -227,8 +314,17 @@ name contributors when available.
 The net `name` is the compiled winner. `aliases` are useful when a schematic
 wire has multiple labels, when a port/sheet-entry name differs from a local net
 label, or when different pages contribute different candidate names to the same
-compiled net. Consumers should display or key on `name` unless they explicitly
-need provenance or search over alternate names.
+compiled net. Note that `aliases` are **scoped per-net contributor names, not
+globally unique net keys** — distinct compiled nets on different sheets or in
+different harness/channel instances legitimately share the same alias token
+(such as a local port name `IN` or harness member name `SDA`). Consumers should
+display or key nets by `uid` (or compiled `name`), using `aliases` only for
+provenance or non-unique search.
+
+For multi-part components (such as a quad op-amp split across `U1A`..`U1D`),
+compiled physical component rows collapse all parts into one physical component
+entry whose `classification.pin_count` reflects the total physical package pin
+count across all parts rather than a single sub-part's pins.
 
 ## Current Boundaries
 
@@ -260,10 +356,7 @@ Use schematic SVG rendering directly when you only need page-level drawings.
 Use `AltiumDesign` when you need project context such as parameters, variants,
 the compiled schematic graph, resolved designators, or netlist data.
 
-WireList output is removed from the public output path. WireList can lose
-information that exists in the compiled model, especially for repeated sheets,
-long generated names, aliases, name-source provenance, and zero-pin interface
-nets. Use `AltiumDesign.to_json(...)`, `AltiumDesign.compile().to_dict()`, or
+Use `AltiumDesign.to_json(...)`, `AltiumDesign.compile().to_dict()`, or
 `AltiumDesign.to_netlist().to_json(...)` for programmatic consumers.
 
 Use `design.to_bom(use_pcb_data=True)` when a PCB-backed BOM should reflect the
@@ -275,11 +368,12 @@ shows how to build a richer custom PCB component and grouped-BOM projection.
 Start with:
 
 1. [`hello_altium_design`](../examples/hello_altium_design/README.md)
-2. [`pcbdoc_bom`](../examples/pcbdoc_bom/README.md)
-3. [`pcbdoc_pick_n_place`](../examples/pcbdoc_pick_n_place/README.md)
-4. [`schdoc_svg`](../examples/schdoc_svg/README.md)
-5. [`pcbdoc_stats`](../examples/pcbdoc_stats/README.md)
-6. [`prjpcb_make_project`](../examples/prjpcb_make_project/README.md)
+2. [`compiled_design_c0_and_paint_bindings`](../examples/compiled_design_c0_and_paint_bindings/README.md)
+3. [`pcbdoc_bom`](../examples/pcbdoc_bom/README.md)
+4. [`pcbdoc_pick_n_place`](../examples/pcbdoc_pick_n_place/README.md)
+5. [`schdoc_svg`](../examples/schdoc_svg/README.md)
+6. [`pcbdoc_stats`](../examples/pcbdoc_stats/README.md)
+7. [`prjpcb_make_project`](../examples/prjpcb_make_project/README.md)
 
 `hello_altium_design` is the canonical project-design example for this release.
 It writes full Design b0 JSON, a compiled-graph summary, compiled net-name

@@ -36,6 +36,50 @@ That order is preserved when a symbol is inserted into a SchDoc through
 `AltiumSchDoc.add_component_from_library(...)` and when placed symbols are
 extracted back to SchLib.
 
+### Designator vs. Parameters
+
+In Altium `.SchLib` files, a symbol's default designator (such as `R?` or `U?`)
+is stored in a dedicated `AltiumSchDesignator` record, **not** as a normal
+`AltiumSchParameter`. Read or mutate it through `symbol.designators` (or add
+one with `symbol.add_designator("U?", ...)`) rather than adding a `Parameter`
+named `"Designator"` (which creates a separate custom parameter instead of
+changing the symbol's default designator).
+
+Note that `AltiumSchDesignator` subclasses `AltiumSchParameter` in Python, so
+`symbol.parameters` includes designator records alongside regular parameters.
+To iterate only regular parameters, filter out designators:
+
+```python
+from altium_monkey import AltiumSchDesignator
+
+regular_params = [
+    p for p in symbol.parameters if not isinstance(p, AltiumSchDesignator)
+]
+```
+
+### Multi-Function Pin Authoring
+
+`make_sch_pin(...)` and `AltiumSchPin(...)` accept optional
+`defined_functions: Sequence[str] = ()` and
+`selected_functions: Sequence[str] = ()` keyword arguments for Altium's
+`PinFunctionData` (multi-function / pin-swap function lists):
+
+```python
+pin = make_sch_pin(
+    name="PA0",
+    designator="1",
+    location=(0, 0),
+    defined_functions=["GPIO_A0", "SPI1_MOSI", "TIM2_CH1"],
+    selected_functions=["SPI1_MOSI"],
+)
+symbol.add_object(pin)
+```
+
+Pass a sequence of function name strings (for example `list[str]` or
+`tuple[str, ...]`); passing a bare `str` or `bytes` raises `TypeError` to avoid
+iterating single characters. Existing library reads remain Altium-tolerant and
+preserve whatever function lists are authored in source `.SchLib` files.
+
 ## Units
 
 Public SchLib authoring APIs use mils for geometry. Use public helpers and
@@ -108,21 +152,53 @@ selected.schlib.save("selected_symbol.SchLib")
 ```
 
 For the shared reference and JSON contract, see
-[extractable assets](api_patterns/extractable_assets.md).
+[Asset & Library Extraction](api_patterns/assets.md).
 
-## SVG Rendering
+## SVG & Paint IR Rendering
 
-`AltiumSchLib.symbol_to_svg(...)` and `to_svg(...)` accept
-`SchSvgRenderOptions`. Normal symbol SVG output includes a root `viewBox` in
-schematic pixel-canvas coordinates. Pass
-`SchSvgRenderOptions(include_view_box=False)` to omit only that root attribute
-while keeping the same geometry and symbol rendering path.
+`AltiumSchLib.symbol_to_svg(...)`, `to_svg(...)`, `symbol_to_paint_ir(...)`,
+and `symbol_to_paint_png(...)` render library symbols through **Schematic
+Paint IR A0**:
 
-Bundled fallback font payloads are omitted by default. Pass
-`SchSvgRenderOptions(embed_bundled_fallback_fonts=True)` for self-contained
-symbol SVGs when package fallbacks are selected. The option embeds only used
-package-owned fallback faces. Bulk `to_svg(output_dir=...)` still writes only
-the requested SVG artifacts; it does not copy font sidecars.
+```python
+from altium_monkey import AltiumSchLib, SchPaintSvgOptions
+
+schlib = AltiumSchLib("parts.SchLib")
+
+svg = schlib.symbol_to_svg(
+    "OPAMP_DUAL",
+    part_id=1,
+    display_mode=0,
+    options=SchPaintSvgOptions(text_mode="paths"),
+)
+scene = schlib.symbol_to_paint_ir("OPAMP_DUAL", part_id=1, display_mode=0)
+png_bytes = schlib.symbol_to_paint_png("OPAMP_DUAL", part_id=1, display_mode=0)
+```
+
+Key rules:
+
+- Normal output includes a root `viewBox`; set `include_view_box=False` to omit
+  only that attribute.
+- `embed_bundled_fallback_fonts=True` is not supported and raises
+  `SchPaintRenderError`; use `text_mode="paths"` for portable self-contained
+  SVGs that do not depend on viewer fonts.
+- `to_svg(output_dir=...)` renders every symbol/part in the library using safe,
+  collision-resolved filenames. Pass explicit `part_id` and `display_mode` to
+  `symbol_to_svg(...)` or `symbol_to_paint_ir(...)` to target a specific view.
+
+See the [Schematic Rendering & Paint IR guide](sch_paint_ir.md) (including
+[legacy GOTIR migration](sch_paint_ir.md#migrating-from-legacy-gotir)).
+
+## Guarantees & Stability Boundaries
+
+- **Child draw order:** Symbol child order is part of the visible contract;
+  `AltiumSchDoc.add_component_from_library(...)` preserves symbol order and
+  `extract_schlib(...)` writes children back in placed order.
+- **Editor display option:** `AltiumSchLib(show_comments_designators=True)`
+  writes `AlwaysShowCD=T` in `FileHeader`; the default remains `False`.
+- **Auxiliary streams:** `PinTextData` and embedded-image `Storage` use bounded
+  declared-prefix semantics; clean `PinTextData` saves preserve source bytes
+  unless explicitly synchronized.
 
 ## Examples
 

@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.command.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ListCommand"
+    },
+    {
+      "$ref": "#/$defs/StatCommand"
+    },
+    {
+      "$ref": "#/$defs/ReadTextCommand"
+    },
+    {
+      "$ref": "#/$defs/CloseCommand"
+    }
+  ],
+  "$defs": {
+    "ListCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.list"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "StatCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.stat"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReadTextCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.read_text"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "CloseCommand": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "session.close"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string"
+        },
+        "relative_path": {
+          "type": "string",
+          "description": "Path relative to an explicitly granted root. Absolute paths and parent traversal are refused."
+        }
+      },
+      "required": [
+        "root_id",
+        "relative_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/host.tsp. Do not edit."
+}

@@ -186,6 +186,7 @@ def semantic_asset_key(kind: AssetKind, *parts: object) -> str:
     encoded = [kind]
     for part in parts:
         text = "" if part is None else str(part)
+        # codec: length prefix of an in-memory key, not file text
         encoded.append(f"{len(text.encode('utf-8'))}:{text}")
     return "|".join(encoded)
 

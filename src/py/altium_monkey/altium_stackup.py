@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 import uuid
 
+from .altium_layer_stack_document import _native_dielectric_type_id
+
 from .altium_pcb_stream_helpers import format_bool_text as _format_bool_text
 from .altium_pcb_stream_helpers import format_mil_value as _format_mil_value
 from .altium_record_types import PcbLayer
@@ -137,6 +139,7 @@ class AltiumStackupDocument:
         *,
         source_path: str = "",
     ) -> "AltiumStackupDocument":
+        # codec: stackup file text, not record text
         return cls.from_text(data.decode("utf-8-sig"), source_path=source_path)
 
     @classmethod
@@ -527,7 +530,11 @@ def _v8_layer_ids(layers: tuple[object, ...]) -> tuple[int, ...]:
         elif family == "surface_finish":
             result.append(_LAYER_ID_SURFACE_FINISH)
         else:
-            result.append(_synthetic_mask_overlay_layer_id(layer))
+            # A mask or overlay row with no layer of its own takes the face
+            # nearer its place: before the copper rows the top, after them
+            # the bottom; never its name.
+            top = copper_seen * 2 < max(copper_count, 1)
+            result.append(_synthetic_mask_overlay_layer_id(layer, top=top))
     return tuple(result)
 
 
@@ -1502,11 +1509,7 @@ def _type_id_for_layer(layer: object) -> str:
         return _TYPE_ID_COPPER_SIGNAL
     if family == "dielectric":
         dielectric_type = getattr(layer, "dielectric_type", None)
-        if dielectric_type == 2:
-            return _TYPE_ID_PREPREG
-        if dielectric_type == 0:
-            return _TYPE_ID_CORE
-        return _TYPE_ID_DIELECTRIC
+        return "{" + _native_dielectric_type_id(dielectric_type) + "}"
     if family == "overlay":
         return _TYPE_ID_OVERLAY
     if family == "solder_mask":
@@ -1542,17 +1545,13 @@ def _synthetic_copper_v7_layer_id(index: int, copper_count: int) -> int:
     return 0x01000001 + index
 
 
-def _synthetic_mask_overlay_layer_id(layer: object) -> int:
-    name = str(getattr(layer, "display_name", "") or "").upper()
+def _synthetic_mask_overlay_layer_id(layer: object, *, top: bool) -> int:
     family = str(getattr(layer, "family", "")).strip().lower()
-    if family == "overlay" and "BOTTOM" in name:
-        return 0x01030007
     if family == "overlay":
-        return 0x01030006
-    if family == "solder_mask" and "BOTTOM" in name:
-        return 0x0103000B
+        return 0x01030006 if top else 0x01030007
     if family == "solder_mask":
-        return 0x0103000A
+        return 0x0103000A if top else 0x0103000B
+    name = str(getattr(layer, "display_name", "") or "")
     raise ValueError(f"Cannot synthesize V7 layer id for layer {name!r}")
 
 

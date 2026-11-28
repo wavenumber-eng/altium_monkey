@@ -122,8 +122,9 @@ parameters.
 `AltiumSchDoc` preserves embedded IMAGE payloads in the schematic Storage
 stream. When Altium stores an image as a BMP preview plus a native payload such
 as `TdxPNGImage`, SVG rendering and `extract_embedded_images(...)` prefer the
-native payload so PNG alpha is preserved. Plain 32-bit BMP alpha is preserved
-when present; plain 24-bit BMP remains opaque.
+native payload so PNG alpha is preserved. Plain 24-bit and 32-bit BMP
+payloads are opaque, as Altium draws them: the fourth byte of a 32-bit BMP
+pixel is reserved, not alpha.
 
 The Storage reader also accepts Altium-tolerated legacy streams whose physical
 rows extend beyond the effective declared count. Only rows selected by the
@@ -161,39 +162,62 @@ extracted.schlib.save("selected_symbol.SchLib")
 ```
 
 For the shared reference and JSON contract, see
-[extractable assets](api_patterns/extractable_assets.md).
+[Asset & Library Extraction](api_patterns/assets.md).
 
-## SVG Rendering
+## SVG & Paint IR Rendering
 
-`AltiumSchDoc.to_svg(...)` accepts `SchSvgRenderOptions`. Normal review output
-includes a root `viewBox` in schematic pixel-canvas coordinates. Strict
-native/oracle output from `SchSvgRenderOptions.native_altium()` omits the root
-viewBox by default so comparison lanes can preserve the native export shape.
+`AltiumSchDoc.to_svg(...)`, `to_paint_ir(...)`, and `to_paint_png(...)` render
+schematics through **Schematic Paint IR A0**:
 
-Set `SchSvgRenderOptions(include_view_box=False)` when a caller needs the
-normal renderer profile without a root viewBox.
+```python
+from altium_monkey import AltiumSchDoc, SchPaintSvgOptions, SchPaintView
 
-`SchSvgRenderOptions.paint_color_mode` accepts the public `SchPaintColorMode`
-values `COLOR`, `GRAYSCALE`, and `MONOCHROME` for managed painter color policy.
+schdoc = AltiumSchDoc("sheet.SchDoc")
 
-Schematic SVG rendering resolves text fonts before measuring and placing text.
-Installed system fonts are preferred. On macOS, the resolver searches the
-standard system font directories, including Supplemental fonts; callers can add
-directories through `ALTIUM_FONT_DIRS`.
+# Standard SVG (text elements, static view, root viewBox included)
+svg = schdoc.to_svg(options=SchPaintSvgOptions())
 
-When a requested Altium/Windows family is unavailable, common families fall
-back to bundled open-source fonts: Arimo for Arial and Microsoft Sans
-Serif-style fonts, Tinos for Times New Roman-style fonts, and Cousine for
-Courier New or monospace fonts. The fallback remains automatic for resolution
-and measurement, but its font bytes are not embedded by default. Use
-`SchSvgRenderOptions(embed_bundled_fallback_fonts=True)` when the output must be
-self-contained. Only package-owned Arimo, Tinos, or Cousine faces actually used
-by painted SVG text are eligible; system and configured fonts are never
-embedded, and no font sidecars are written. Without embedding, a viewer that
-lacks the fallback face may lay out text differently.
+# Self-contained SVG with outlined text (no viewer font dependency)
+outlined_svg = schdoc.to_svg(options=SchPaintSvgOptions(text_mode="paths"))
 
-`AltiumSchDoc.to_ir(profile="onscreen")` includes font-resolution diagnostics
-for substitutions and fallbacks. Exact system matches are intentionally quiet.
+# Editor presentation with grid/hotspots or Paint IR A0 JSON export
+editor_view = SchPaintView.editor()
+scene = schdoc.to_paint_ir(view=editor_view)
+scene.write_json("sheet.paint-ir.json")
+```
+
+Key rules:
+
+- Normal SVG output includes a root `viewBox`; set `include_view_box=False` to
+  omit only that attribute. `scale=1.0` is currently required for SchDoc SVG.
+- The default view is `SchPaintView.static_scene()` (no editor grid or pin
+  hotspots). Pass `view=SchPaintView.editor()` plus
+  `SchPaintSvgOptions(include_editor_grid=True, include_editor_hotspots=True)`
+  to include editor adornments in SVG.
+- Font resolution prefers installed or `ALTIUM_FONT_DIRS` fonts and falls back
+  to bundled Arimo, Tinos, and Cousine faces. `embed_bundled_fallback_fonts=True`
+  is not supported and raises `SchPaintRenderError`; use `text_mode="paths"`
+  for portable self-contained SVGs.
+- Public `to_svg(...)` retains supported drawing when a reviewed unsupported
+  appearance is encountered, logging diagnostics rather than aborting the
+  sheet. Use `to_paint_ir(...)` when strict A0 validation is required.
+
+See the [Schematic Rendering & Paint IR guide](sch_paint_ir.md) for full
+rendering workflows and [legacy GOTIR migration](sch_paint_ir.md#migrating-from-legacy-gotir).
+
+## Guarantees & Stability Boundaries
+
+- **Preservation:** Unknown or unsupported records and properties are preserved
+  during normal read/write round trips.
+- **Netlist hotspot projection:** Sheet-entry and harness-entry connectivity
+  composes `DistanceFromTop * 10 + DistanceFromTop_Frac1 / 100000` (rounded
+  half-away-from-zero to native 10-mil schematic units) before endpoint
+  matching, while SVG geometry and low-level record round-tripping preserve the
+  source fields independently.
+- **Embedded Storage compatibility:** Root `Storage` reads use bounded
+  declared-prefix semantics; stale effective counts, missing header
+  terminators, or case-insensitive duplicate names are regenerated canonically
+  on save.
 
 ## Examples
 

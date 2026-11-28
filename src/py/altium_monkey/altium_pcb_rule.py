@@ -44,7 +44,9 @@ def _parse_int(value: str) -> int | None:
         return None
     try:
         return int(float(text))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # `inf`, `nan` or `1e999` read as absent, as a non-number does
+        # (Appz #739).
         return None
 
 
@@ -709,7 +711,9 @@ class AltiumSolderMaskExpansionRule(AltiumPcbRule):
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("EXPANSION", "top_expansion"),
         AltiumRuleFieldSpec("EXPANSIONBOTTOM", "bottom_expansion"),
-        AltiumRuleFieldSpec("FROMHOLEEDGE", "from_hole_edge"),
+        # Altium saves the from-hole-edge flag as SOLDERMASKFROMHOLE (the
+        # Rules6 record notes, "Mask expansion rules").
+        AltiumRuleFieldSpec("SOLDERMASKFROMHOLE", "from_hole_edge"),
         AltiumRuleFieldSpec(
             "USESEPARATEEXPANSIONS",
             "use_separate_expansions",
@@ -737,16 +741,14 @@ class AltiumPasteMaskExpansionRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "PasteMaskExpansion"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("EXPANSION", "expansion"),
-        AltiumRuleFieldSpec("PERCENTS", "percents"),
+        # A saved PERCENT selects the percent measure; Altium writes it only
+        # for a percent rule (the Rules6 record notes, "Mask expansion rules").
+        AltiumRuleFieldSpec("PERCENT", "percent"),
         AltiumRuleFieldSpec("USEPASTE", "use_paste", _parse_bool, _serialize_bool),
-        AltiumRuleFieldSpec(
-            "USEPERCENTS", "use_percents", _parse_bool, _serialize_bool
-        ),
     )
     expansion: str = ""
-    percents: str = ""
+    percent: str | None = None
     use_paste: bool | None = None
-    use_percents: bool | None = None
 
 
 @_register_rule
@@ -1143,7 +1145,7 @@ class AltiumRoomDefinitionRule(AltiumPcbRule):
         values, consumed = super()._parse_specific_fields(record)
         indices: set[int] = set()
         for key in record:
-            match = re.match(r"^(?:KIND|VX|VY|CX|CY|SA|EA|R)(\d+)$", key)
+            match = re.match(r"^(?:KIND|VX|VY|CX|CY|SA|EA|R)([0-9]{1,9})$", key)
             if match:
                 indices.add(int(match.group(1)))
         outline = []

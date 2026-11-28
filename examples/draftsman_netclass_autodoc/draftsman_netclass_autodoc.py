@@ -6,7 +6,6 @@ import shutil
 from pathlib import Path
 
 from altium_monkey import AltiumDesign
-from altium_monkey.altium_resolved_layer_stack import resolved_layer_stack_from_pcbdoc
 
 from assembly_highlight import build_group_output, sample_relative
 from autodoc_config import AutodocConfig
@@ -37,14 +36,14 @@ def _process_config(config_path: Path) -> dict[str, object]:
 
     design = AltiumDesign.from_prjpcb(config.source_project)
     pcbdoc = design.load_pcbdoc()
-    stack = resolved_layer_stack_from_pcbdoc(pcbdoc)
+    layers_ctx = pcbdoc.layers()
 
     groups = [
         build_group_output(
             config=config,
             group=group,
             pcbdoc=pcbdoc,
-            stack=stack,
+            stack=layers_ctx,
             output_dir=output_dir,
         )
         for group in config.groups

@@ -5,14 +5,14 @@ from typing import Any, Protocol
 from ._sch_managed_defaults import BOX_BORDER_COLOR, RECT_FILL_COLOR
 from .altium_sch_enums import Rotation90
 from .altium_record_types import (
+    saved_byte_enum,
+    saved_line_width,
     ColorValue,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
     SchRectMils,
     SchRecordType,
-    color_to_hex,
-    rgb_to_win32_color,
 )
 from .altium_serializer import (
     AltiumSerializer,
@@ -34,7 +34,6 @@ from .altium_sch_record_helpers import (
     CornerMilsMixin,
     detect_case_mode_method_from_dotted_uppercase_fields,
 )
-from .altium_sch_svg_renderer import SchSvgRenderContext
 
 
 class _RgbaImageBuffer(Protocol):
@@ -211,6 +210,14 @@ def _save_rgba_image_as_stable_png(img: _RgbaImageBuffer) -> bytes:
     return _encode_rgba_png_pillow_style(img.tobytes(), int(width), int(height))
 
 
+def _internal_units(whole: int, fraction: int) -> int:
+    return whole * 100_000 + fraction
+
+
+def _coord_point(x: int, y: int) -> CoordPoint:
+    return CoordPoint(x // 100_000, y // 100_000, x % 100_000, y % 100_000)
+
+
 class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
     """
     IMAGE record.
@@ -380,7 +387,9 @@ class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
         orient_val, self._has_orientation = s.read_int(
             record, Fields.ORIENTATION, default=0
         )
-        self.orientation = Rotation90(orient_val)
+        self.orientation = saved_byte_enum(
+            Rotation90, orient_val, "Orientation", Rotation90.DEG_0
+        )
 
         # Existing SchDoc/SchLib image records can omit IsSolid while still
         # semantically behaving as borderless images in the Altium oracle.
@@ -390,7 +399,7 @@ class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
 
         unique_id, self._has_unique_id, self._used_utf8_unique_id = (
             read_dynamic_string_field(s, record, self._record, "UniqueID", default="")
@@ -406,7 +415,8 @@ class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
         except (TypeError, ValueError):
             self.rotation_angle = 0.0
 
-        # Import_Color overwrites its local initializer with zero when Color is absent.
+        # Altium's colour import overwrites its local initializer with zero when Color
+        # is absent.
         if not self._has_color:
             self.color = 0
         self._area_color = RECT_FILL_COLOR
@@ -955,7 +965,10 @@ class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
         index_in_sheet = getattr(self, "index_in_sheet", None)
         if index_in_sheet is not None:
             try:
-                return f"{document_id}\\image:{int(index_in_sheet)}"
+                index = int(index_in_sheet)
+                if index >= 0:
+                    owner = int(getattr(self, "owner_index", 0))
+                    return f"{document_id}\\image:{owner}:{index}"
             except (TypeError, ValueError):
                 pass
 
@@ -973,125 +986,33 @@ class AltiumSchImage(CornerMilsMixin, SchGraphicalObject):
             f"{getattr(self, 'filename', '') or ''}"
         )
 
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> Any:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryRecord,
-            _geometry_item_length,
-            _make_image_operations,
-            make_rounded_rectangle_operation,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
+    def _drawn_box(
+        self, image_size: tuple[int, int] | None
+    ) -> tuple[CoordPoint, CoordPoint]:
+        """Return the location and corner Altium draws this image between.
 
-        if ctx is None:
-            ctx = SchSvgRenderContext()
-
-        x1, y1 = ctx.transform_coord_precise(self.location)
-        x2, y2 = ctx.transform_coord_precise(self.corner)
-        left_px = min(x1, x2)
-        top_px = min(y1, y2)
-        right_px = max(x1, x2)
-        bottom_px = max(y1, y2)
-
-        dest_x1, dest_y1 = svg_coord_to_geometry(
-            left_px,
-            top_px,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-        dest_x2, dest_y2 = svg_coord_to_geometry(
-            right_px,
-            bottom_px,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-
-        image_size = self._get_preferred_source_image_size_px(ctx.document_path)
-        if image_size is None:
-            source_x2 = max(1, int(round(abs(right_px - left_px) * units_per_px / 5)))
-            source_y2 = max(1, int(round(abs(bottom_px - top_px) * units_per_px / 5)))
-        else:
-            source_x2, source_y2 = image_size
-
-        geometry_rotation = float(-ctx.rotation)
-        if ctx.mirror:
-            geometry_rotation = float(180 - ctx.rotation)
-        operations = _make_image_operations(
-            source=(0.0, 0.0, float(source_x2), float(source_y2)),
-            dest=(dest_x1, dest_y1, dest_x2, dest_y2),
-            alpha=1.0,
-            draw_rect=ctx._geometry_draw_rect,
-            rotation=geometry_rotation,
-        )
-
-        if self.is_solid:
-            border_color_raw = int(self.color) if self.color is not None else 0
-            border_hex = ctx.apply_compile_mask_color(
-                color_to_hex(border_color_raw),
-                ctx.component_compile_masked is True,
+        Mirrors Altium's image force corner position: a keep-aspect image whose
+        box has two positive sides is rescaled by the smaller image-to-box
+        ratio, truncating, from the box's lower-left corner.
+        """
+        if not self.keep_aspect or image_size is None or min(image_size) <= 0:
+            return self.location, self.corner
+        left, right = sorted(
+            (
+                _internal_units(self.location.x, self.location.x_frac),
+                _internal_units(self.corner.x, self.corner.x_frac),
             )
-            border_color_raw = rgb_to_win32_color(
-                int(border_hex[1:3], 16),
-                int(border_hex[3:5], 16),
-                int(border_hex[5:7], 16),
-            )
-            pen_width_mils = {
-                LineWidth.SMALLEST: 0.0,
-                LineWidth.SMALL: 1.0,
-                LineWidth.MEDIUM: 3.0,
-                LineWidth.LARGE: 5.0,
-            }.get(self.line_width, 1.0)
-            pen_width = _geometry_item_length(
-                pen_width_mils * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            )
-            operations.append(
-                make_rounded_rectangle_operation(
-                    x1_px=left_px,
-                    y1_px=top_px,
-                    x2_px=right_px,
-                    y2_px=bottom_px,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                    source_rotation=ctx.rotation,
-                    pen=make_pen(
-                        border_color_raw,
-                        width=pen_width,
-                    ),
-                )
-            )
-
-        location_x = self.location.x * 100_000 + self.location.x_frac
-        location_y = self.location.y * 100_000 + self.location.y_frac
-        corner_x = self.corner.x * 100_000 + self.corner.x_frac
-        corner_y = self.corner.y * 100_000 + self.corner.y_frac
-        unique_id = str(self.unique_id or "")
-        extras = (
-            {"image_key": self.runtime_image_key(document_id)} if not unique_id else {}
         )
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="image",
-            object_id="eImage",
-            bounds=SchGeometryBounds(
-                left=min(location_x, corner_x) - 200_000,
-                top=max(location_y, corner_y) + 200_000,
-                right=max(location_x, corner_x) + 200_000,
-                bottom=min(location_y, corner_y) - 200_000,
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras=extras,
+        bottom, top = sorted(
+            (
+                _internal_units(self.location.y, self.location.y_frac),
+                _internal_units(self.corner.y, self.corner.y_frac),
+            )
+        )
+        if right == left or top == bottom:
+            return self.location, self.corner
+        image_width, image_height = image_size
+        ratio = min(image_width / (right - left), image_height / (top - bottom))
+        return _coord_point(left, bottom), _coord_point(
+            left + int(image_width / ratio), bottom + int(image_height / ratio)
         )

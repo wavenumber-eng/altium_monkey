@@ -2,14 +2,15 @@
 
 import math
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 from .altium_record_types import (
+    saved_byte_enum,
+    saved_line_width,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
@@ -31,7 +32,6 @@ from .altium_serializer import (
     read_dynamic_string_field,
     write_dynamic_string_field,
 )
-from .altium_text_metrics import measure_text_width
 
 
 class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
@@ -186,11 +186,15 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             record, Fields.FONT_ID, font_manager, default=1
         )
         io_val, self._has_io_type = s.read_int(record, Fields.IO_TYPE, default=0)
-        self.io_type = PortIOType(io_val)
+        self.io_type = saved_byte_enum(
+            PortIOType, io_val, "IOType", PortIOType.UNSPECIFIED
+        )
         alignment_val, self._has_alignment = s.read_int(
             record, Fields.ALIGNMENT, default=0
         )
-        self.alignment = SchHorizontalAlign(alignment_val)
+        self.alignment = saved_byte_enum(
+            SchHorizontalAlign, alignment_val, "Alignment", SchHorizontalAlign.CENTER
+        )
         self.width, self._width_frac, self._has_width = s.read_coord(record, "Width")
         imported_height, imported_height_frac, self._has_height = s.read_coord(
             record, "Height"
@@ -211,7 +215,7 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         border_width_val, self._has_border_width = s.read_int(
             record, Fields.BORDER_WIDTH, default=0
         )
-        self.border_width = LineWidth(border_width_val)
+        self.border_width = saved_line_width(border_width_val, "BorderWidth")
 
         # Additional ISch_Port interface properties
         style_val, self._has_style = s.read_int(record, Fields.STYLE, default=0)
@@ -480,15 +484,19 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         serializer: AltiumSerializer,
         raw_record: _RecordFields | None,
     ) -> None:
-        if self._has_style or self.style != self._source_style:
+        # Altium's port import reads any stored Style 0-3 as None and
+        # anything else as ePortNoneVertical, so an unchanged style keeps its
+        # stored value (for example 3) rather than the normalized one.
+        style_changed = self.style != self._source_style
+        if style_changed or (self._has_style and raw_record is None):
             serializer.write_int(
                 record,
                 Fields.STYLE,
                 int(self.style),
                 raw_record,
-                force=self.style != self._source_style,
+                force=style_changed,
             )
-        else:
+        elif not self._has_style:
             serializer.remove_field(record, Fields.STYLE)
         if self._has_auto_size or self.auto_size:
             serializer.write_bool(
@@ -593,132 +601,6 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self.height = point.x
         self._height_frac = point.x_frac
 
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for a standard port.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            make_text_with_overline_operations,
-            split_overline_text,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        x, y = ctx.transform_coord_precise(self.location)
-        width = self.width * ctx.scale
-        height = self.height * ctx.scale
-        arrow_depth = height / 2
-        is_vertical = self._is_vertical_style()
-        harness_color = ctx.harness_port_colors.get(str(self.unique_id or ""))
-        is_harness_port = bool(self.harness_type) or harness_color is not None
-        effective_harness_color = (
-            int(harness_color)
-            if harness_color is not None
-            else int(self.harness_color or 0)
-        )
-
-        arrow_style = self._resolve_arrow_style(is_harness_port, ctx)
-        polygon_points = self._build_polygon_points(
-            x, y, width, arrow_depth, arrow_style
-        )
-        geometry_polygon = self._geometry_polygon(
-            polygon_points,
-            svg_coord_to_geometry,
-            ctx,
-            units_per_px,
-        )
-        connection_x, connection_y = self._connection_anchor_from_polygon(
-            polygon_points, x, y, width, is_vertical
-        )
-        connection_point = svg_coord_to_geometry(
-            connection_x,
-            connection_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-        operations = self._build_port_shape_operations(
-            ctx,
-            polygon_points,
-            geometry_polygon,
-            is_harness_port,
-            effective_harness_color,
-            units_per_px,
-            SchGeometryOp,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-
-        text_to_render = self.display_text
-        if text_to_render:
-            operations.extend(
-                self._build_port_text_operations(
-                    ctx,
-                    text_to_render,
-                    x,
-                    y,
-                    width,
-                    arrow_depth,
-                    is_vertical,
-                    is_harness_port,
-                    units_per_px,
-                    make_font_payload,
-                    make_text_with_overline_operations,
-                    split_overline_text,
-                )
-            )
-
-        half_height = float(self.height) / 2.0
-        if is_vertical:
-            bounds = SchGeometryBounds(
-                left=int(round((float(self.location.x) - half_height) * 100000)),
-                top=int(round((float(self.location.y) + float(self.width)) * 100000)),
-                right=int(round((float(self.location.x) + half_height) * 100000)),
-                bottom=int(round(float(self.location.y) * 100000)),
-            )
-        else:
-            bounds = SchGeometryBounds(
-                left=int(round(float(self.location.x) * 100000)),
-                top=int(round((float(self.location.y) + half_height) * 100000)),
-                right=int(round((float(self.location.x) + float(self.width)) * 100000)),
-                bottom=int(round((float(self.location.y) - half_height) * 100000)),
-            )
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="port",
-            object_id="ePort",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras={
-                "connection_points": [
-                    {
-                        "id": "port-hotspot",
-                        "kind": "connection",
-                        "role": "ratsnest-anchor",
-                        "point": [connection_point[0], connection_point[1]],
-                        "source_kind": "port_hotspot",
-                    }
-                ]
-            },
-        )
-
     def _connection_anchor_from_polygon(
         self,
         polygon_points: list[tuple[float, float]],
@@ -760,14 +642,14 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         }
 
     def _resolve_arrow_style(
-        self, is_harness_port: bool, ctx: "SchSvgRenderContext"
+        self, is_harness_port: bool, ctx: "_PaintSourceContext"
     ) -> PortStyle:
         if self._is_vertical_style():
             return self._resolve_vertical_arrow_style(is_harness_port, ctx)
         return self._resolve_horizontal_arrow_style(is_harness_port, ctx)
 
     def _resolve_horizontal_arrow_style(
-        self, is_harness_port: bool, ctx: "SchSvgRenderContext"
+        self, is_harness_port: bool, ctx: "_PaintSourceContext"
     ) -> PortStyle:
         if is_harness_port:
             return PortStyle.LEFT_RIGHT
@@ -778,28 +660,35 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             return PortStyle.LEFT_RIGHT
         if self.io_type == PortIOType.INPUT and ce == 3:
             return PortStyle.LEFT_RIGHT
-        if self.io_type == PortIOType.OUTPUT and ce == 1:
+        if (
+            getattr(ctx, "_paint_ir_staging", False)
+            and ctx._paint_ir_unconnected_ports_left_to_right
+            and ce == 0
+        ):
             return PortStyle.RIGHT
-        if self.io_type == PortIOType.INPUT and ce == 2:
-            return PortStyle.RIGHT
-        if self.io_type == PortIOType.OUTPUT and ce == 0 and not is_on_left:
-            return PortStyle.RIGHT
-        if self.io_type == PortIOType.INPUT and ce == 0 and is_on_left:
-            return PortStyle.RIGHT
-        if self.io_type == PortIOType.INPUT and ce == 1:
-            return PortStyle.LEFT
-        if self.io_type == PortIOType.OUTPUT and ce == 2:
-            return PortStyle.LEFT
-        if self.io_type == PortIOType.INPUT and ce == 0 and not is_on_left:
-            return PortStyle.LEFT
-        if self.io_type == PortIOType.OUTPUT and ce == 0 and is_on_left:
-            return PortStyle.LEFT
-        if self.io_type == PortIOType.OUTPUT and ce == 3:
-            return PortStyle.NONE_HORIZONTAL
+        return self._horizontal_connected_arrow_style(ce, is_on_left)
+
+    def _horizontal_connected_arrow_style(
+        self, connected_end: int, is_on_left: bool
+    ) -> PortStyle:
+        if self.io_type == PortIOType.INPUT:
+            if connected_end == 0:
+                return PortStyle.RIGHT if is_on_left else PortStyle.LEFT
+            style = {1: PortStyle.LEFT, 2: PortStyle.RIGHT}.get(connected_end)
+            return self.style if style is None else style
+        if self.io_type == PortIOType.OUTPUT:
+            if connected_end == 0:
+                return PortStyle.LEFT if is_on_left else PortStyle.RIGHT
+            style = {
+                1: PortStyle.RIGHT,
+                2: PortStyle.LEFT,
+                3: PortStyle.NONE_HORIZONTAL,
+            }.get(connected_end)
+            return self.style if style is None else style
         return self.style
 
     def _resolve_vertical_arrow_style(
-        self, is_harness_port: bool, ctx: "SchSvgRenderContext"
+        self, is_harness_port: bool, ctx: "_PaintSourceContext"
     ) -> PortStyle:
         if is_harness_port:
             return PortStyle.TOP_BOTTOM
@@ -810,24 +699,31 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             return PortStyle.TOP_BOTTOM
         if self.io_type == PortIOType.INPUT and ce == 3:
             return PortStyle.TOP_BOTTOM
-        if self.io_type == PortIOType.OUTPUT and ce == 1:
-            return PortStyle.TOP
-        if self.io_type == PortIOType.INPUT and ce == 2:
-            return PortStyle.TOP
-        if self.io_type == PortIOType.OUTPUT and ce == 0 and is_on_top:
-            return PortStyle.TOP
-        if self.io_type == PortIOType.INPUT and ce == 0 and not is_on_top:
-            return PortStyle.TOP
-        if self.io_type == PortIOType.INPUT and ce == 1:
+        if (
+            getattr(ctx, "_paint_ir_staging", False)
+            and ctx._paint_ir_unconnected_ports_left_to_right
+            and ce == 0
+        ):
             return PortStyle.BOTTOM
-        if self.io_type == PortIOType.OUTPUT and ce == 2:
-            return PortStyle.BOTTOM
-        if self.io_type == PortIOType.INPUT and ce == 0 and is_on_top:
-            return PortStyle.BOTTOM
-        if self.io_type == PortIOType.OUTPUT and ce == 0 and not is_on_top:
-            return PortStyle.BOTTOM
-        if self.io_type == PortIOType.OUTPUT and ce == 3:
-            return PortStyle.NONE_VERTICAL
+        return self._vertical_connected_arrow_style(ce, is_on_top)
+
+    def _vertical_connected_arrow_style(
+        self, connected_end: int, is_on_top: bool
+    ) -> PortStyle:
+        if self.io_type == PortIOType.INPUT:
+            if connected_end == 0:
+                return PortStyle.BOTTOM if is_on_top else PortStyle.TOP
+            style = {1: PortStyle.BOTTOM, 2: PortStyle.TOP}.get(connected_end)
+            return self.style if style is None else style
+        if self.io_type == PortIOType.OUTPUT:
+            if connected_end == 0:
+                return PortStyle.TOP if is_on_top else PortStyle.BOTTOM
+            style = {
+                1: PortStyle.TOP,
+                2: PortStyle.BOTTOM,
+                3: PortStyle.NONE_VERTICAL,
+            }.get(connected_end)
+            return self.style if style is None else style
         return self.style
 
     def _build_polygon_points(
@@ -902,180 +798,14 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
             (x + width - arrow_depth, y + arrow_depth),
         ]
 
-    def _geometry_polygon(
-        self,
-        polygon_points: list[tuple[float, float]],
-        svg_coord_to_geometry: Any,
-        ctx: "SchSvgRenderContext",
-        units_per_px: int,
-    ) -> list[tuple[float, float]]:
-        return [
-            svg_coord_to_geometry(
-                px,
-                py,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            for px, py in polygon_points
-        ]
-
-    def _build_port_shape_operations(
-        self,
-        ctx: "SchSvgRenderContext",
-        polygon_points: list[tuple[float, float]],
-        geometry_polygon: list[tuple[float, float]],
-        is_harness_port: bool,
-        harness_color: int,
-        units_per_px: int,
-        geometry_op_cls: Any,
-        make_pen: Any,
-        make_solid_brush: Any,
-        svg_coord_to_geometry: Any,
-    ) -> list[Any]:
-        from .altium_sch_geometry_oracle import _geometry_item_length
-
-        if not is_harness_port:
-            return [
-                geometry_op_cls.polygons(
-                    [geometry_polygon],
-                    brush=make_solid_brush(int(self.area_color or 0)),
-                ),
-                geometry_op_cls.polygons(
-                    [geometry_polygon],
-                    pen=make_pen(
-                        int(self.color or 0),
-                        width=_geometry_item_length(
-                            {0: 0.0, 1: 1.0, 2: 3.0, 3: 5.0}.get(
-                                self.border_width, 1.0
-                            ),
-                            units_per_px=units_per_px,
-                        ),
-                    ),
-                ),
-            ]
-
-        from .altium_sch_svg_renderer import apply_dark, apply_light, modify_color
-
-        main_fill_int = apply_light(harness_color, 40)
-        main_stroke_int = apply_dark(main_fill_int, 100)
-        shadow_base_int = modify_color(60, main_fill_int, 0)
-        shadow_fill_int = apply_light(shadow_base_int, 100)
-        shadow_stroke_int = apply_light(shadow_base_int, 80)
-        shadow_polygon = [
-            svg_coord_to_geometry(
-                px + 0.5,
-                py + 1.0,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            for px, py in polygon_points
-        ]
-        return [
-            geometry_op_cls.polygons(
-                [shadow_polygon],
-                brush=make_solid_brush(shadow_fill_int, alpha=125),
-            ),
-            geometry_op_cls.polygons(
-                [shadow_polygon],
-                pen=make_pen(shadow_stroke_int),
-            ),
-            geometry_op_cls.polygons(
-                [geometry_polygon],
-                brush=make_solid_brush(main_fill_int),
-            ),
-            geometry_op_cls.polygons(
-                [geometry_polygon],
-                pen=make_pen(main_stroke_int),
-            ),
-        ]
-
-    def _build_port_text_operations(
-        self,
-        ctx: "SchSvgRenderContext",
-        text_to_render: str,
-        x: float,
-        y: float,
-        width: float,
-        arrow_depth: float,
-        is_vertical: bool,
-        is_harness_port: bool,
-        units_per_px: int,
-        make_font_payload: Any,
-        make_text_with_overline_operations: Any,
-        split_overline_text: Any,
-    ) -> list[Any]:
-        font_name, font_size_px, is_bold, is_italic, is_underline = ctx.get_font_info(
-            self.font_id
-        )
-        font_size_for_width = (
-            ctx.get_font_size_for_width(self.font_id)
-            if hasattr(ctx, "get_font_size_for_width")
-            else font_size_px
-        )
-        baseline_font_size = ctx.get_baseline_font_size(font_size_px)
-        text_y = self._port_text_y(ctx, y, baseline_font_size)
-        clean_text, _ = split_overline_text(
-            text_to_render,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-        text_width = measure_text_width(
-            clean_text, font_size_for_width, font_name, bold=is_bold, italic=is_italic
-        )
-        font_spec = (
-            ctx.font_manager.get_font_info(self.font_id) if ctx.font_manager else None
-        )
-        geometry_step = float(int(font_size_px))
-        rotation_deg = -90.0 if is_vertical else 0.0
-        if is_vertical:
-            native_font_size = (
-                float(font_spec.get("size", font_size_px))
-                if font_spec
-                else font_size_px
-            )
-            text_x = x - float(int(native_font_size) // 2) + geometry_step
-            text_y = self._vertical_port_text_y(y, width, text_width, ctx.scale)
-        else:
-            text_x = self._port_text_x(x, width, text_width, ctx.scale)
-
-        font_payload = make_font_payload(
-            name=str(font_spec.get("name", font_name)) if font_spec else str(font_name),
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=rotation_deg,
-            underline=bool(font_spec.get("underline", is_underline))
-            if font_spec
-            else bool(is_underline),
-            italic=bool(font_spec.get("italic", is_italic))
-            if font_spec
-            else bool(is_italic),
-            bold=bool(font_spec.get("bold", is_bold)) if font_spec else bool(is_bold),
-            strikeout=bool(font_spec.get("strikeout", False)) if font_spec else False,
-        )
-        return make_text_with_overline_operations(
-            text=text_to_render,
-            baseline_x_px=text_x,
-            baseline_y_px=text_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            font_payload=font_payload,
-            font_size_px=font_size_px,
-            font_name=font_name,
-            bold=is_bold,
-            italic=is_italic,
-            brush_color_raw=int(self.text_color or 0),
-            units_per_px=units_per_px,
-            rotation_deg=rotation_deg,
-            geometry_step_px=geometry_step,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-
     def _port_text_y(
-        self, ctx: "SchSvgRenderContext", y: float, baseline_font_size: float
+        self, ctx: "_PaintSourceContext", y: float, baseline_font_size: float
     ) -> float:
         vertical_center_offset = int(baseline_font_size / 2)
         native_baseline_px = int(baseline_font_size)
-        native_odd_baseline = getattr(ctx, "native_svg_export", False) and (
-            native_baseline_px % 2 == 1
-        )
+        native_odd_baseline = (
+            getattr(ctx, "_paint_ir_staging", False)
+        ) and native_baseline_px % 2 == 1
         return y + vertical_center_offset - (0 if native_odd_baseline else 1)
 
     def _port_text_x(

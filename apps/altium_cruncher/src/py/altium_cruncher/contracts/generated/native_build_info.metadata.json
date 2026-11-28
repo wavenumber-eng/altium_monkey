@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "native_build_info",
+    "title": "Native compiled build identity",
+    "source": "../outputs/native-build",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.native_build_info.a0"
+}

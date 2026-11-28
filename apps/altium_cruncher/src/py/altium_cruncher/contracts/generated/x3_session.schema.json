@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.session.a0",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "string",
+      "const": "x3.a0"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "activity": {
+      "type": "string"
+    },
+    "startup_resource": {
+      "$ref": "#/$defs/Resource",
+      "description": "Optional initial resource for the selected activity; no CAD-specific shape."
+    },
+    "roots": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RootGrant"
+      }
+    },
+    "closed": {
+      "type": "boolean"
+    },
+    "sequence": {
+      "$ref": "#/$defs/Count"
+    }
+  },
+  "required": [
+    "protocol",
+    "session_id",
+    "activity",
+    "roots",
+    "closed",
+    "sequence"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string"
+        },
+        "relative_path": {
+          "type": "string",
+          "description": "Path relative to an explicitly granted root. Absolute paths and parent traversal are refused."
+        }
+      },
+      "required": [
+        "root_id",
+        "relative_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RootGrant": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root_id",
+        "label"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/host.tsp. Do not edit."
+}

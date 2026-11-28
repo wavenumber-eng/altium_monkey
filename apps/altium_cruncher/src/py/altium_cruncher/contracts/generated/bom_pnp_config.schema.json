@@ -1,0 +1,345 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/bom_pnp_config.a0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "altium_cruncher.bom.config.a0"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "altium_cruncher.bom.config.a0"
+    },
+    "field_aliases": {
+      "$ref": "#/$defs/BomPnpConfigInputFieldAliases"
+    },
+    "variants": {
+      "$ref": "#/$defs/BomPnpConfigInputVariants"
+    },
+    "bom": {
+      "$ref": "#/$defs/BomPnpConfigInputBom"
+    },
+    "pnp": {
+      "$ref": "#/$defs/BomPnpConfigInputPnp"
+    },
+    "output": {
+      "$ref": "#/$defs/BomPnpConfigInputOutput"
+    }
+  },
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "title": "Altium Cruncher BOM/PnP Config",
+  "$defs": {
+    "BomPnpConfigInputFieldAliases": {
+      "type": "object",
+      "properties": {},
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordArrayString"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomPnpConfigInputVariants": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "base"
+            },
+            {
+              "type": "string",
+              "const": "all"
+            },
+            {
+              "type": "string",
+              "const": "named"
+            }
+          ],
+          "default": "all"
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include_base": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomPnpConfigInputBom": {
+      "type": "object",
+      "properties": {
+        "source_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "schematic"
+            },
+            {
+              "type": "string",
+              "const": "pcb"
+            },
+            {
+              "type": "string",
+              "const": "merged"
+            }
+          ],
+          "default": "schematic"
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "raw-json"
+              },
+              {
+                "type": "string",
+                "const": "legacy-json"
+              },
+              {
+                "type": "string",
+                "const": "grouped-json"
+              },
+              {
+                "type": "string",
+                "const": "grouped-csv"
+              },
+              {
+                "type": "string",
+                "const": "grouped-xlsx"
+              },
+              {
+                "type": "string",
+                "const": "jlc-csv"
+              },
+              {
+                "type": "string",
+                "const": "jlc-xlsx"
+              }
+            ]
+          }
+        },
+        "group_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "output_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include_dnp": {
+          "type": "boolean",
+          "default": true
+        },
+        "split_dnp": {
+          "type": "boolean",
+          "default": true
+        },
+        "dnp_placement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "inline"
+            },
+            {
+              "type": "string",
+              "const": "end"
+            },
+            {
+              "type": "string",
+              "const": "separate"
+            }
+          ],
+          "default": "end"
+        },
+        "highlight_dnp_rows": {
+          "type": "boolean",
+          "default": true
+        },
+        "prefix_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pcb_line_item": {
+          "$ref": "#/$defs/BomPnpConfigInputBomPcbLineItem"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomPnpConfigInputPnp": {
+      "type": "object",
+      "properties": {
+        "outputs": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "json"
+              },
+              {
+                "type": "string",
+                "const": "csv"
+              },
+              {
+                "type": "string",
+                "const": "xlsx"
+              },
+              {
+                "type": "string",
+                "const": "jlc-cpl"
+              },
+              {
+                "type": "string",
+                "const": "jlc-cpl-xlsx"
+              }
+            ]
+          }
+        },
+        "output_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "mm"
+            },
+            {
+              "type": "string",
+              "const": "mils"
+            }
+          ],
+          "default": "mm"
+        },
+        "position_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "altium-pick-place"
+            },
+            {
+              "type": "string",
+              "const": "component-origin"
+            }
+          ],
+          "default": "altium-pick-place"
+        },
+        "exclude_no_bom": {
+          "type": "boolean",
+          "default": false
+        },
+        "layer_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "prefix_order": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomPnpConfigInputOutput": {
+      "type": "object",
+      "properties": {
+        "dir_template": {
+          "type": "string",
+          "default": "{Command}"
+        },
+        "name_template": {
+          "type": "string",
+          "default": "{SourceStem}_{VariantName}{OutputKindSuffix}"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordArrayString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "BomPnpConfigInputBomPcbLineItem": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "designator": {
+          "type": "string",
+          "default": "PCB"
+        },
+        "fields": {
+          "$ref": "#/$defs/BomPnpConfigInputBomPcbLineItemFields"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomPnpConfigInputBomPcbLineItemFields": {
+      "type": "object",
+      "properties": {},
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordString"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordString": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "string"
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/bom-pnp-config.tsp. Do not edit."
+}

@@ -49,13 +49,16 @@ from .altium_netlist_wire_connectivity import (
     _power_bus_net_label_text,
 )
 from .altium_compiled_design_support import (
+    _compiler_entry_rows,
     _compiler_source_rows,
     _compiler_hidden_net_name,
     _compiler_sheet_symbol_sources,
     _harness_connector_master_entry_point,
     _compiler_component_sources,
     _compiler_source_pins,
+    _compiler_pin_unique_id,
 )
+from ._sch_source_projection import _source_object_key
 from .altium_text_semantics import altium_name_key, utf16_code_units
 from .altium_alpha_numeric import altium_alpha_numeric_compare
 from .altium_sch_record_helpers import (
@@ -97,27 +100,20 @@ class _NetNameCandidate:
     kind: str
 
 
-def _managed_name_priority(kind: str, options: NetlistOptions) -> int:
+def _managed_name_priority(
+    kind: str, options: NetlistOptions, *, include_disabled: bool = False
+) -> int:
     power_mode = options.power_port_names_take_priority
+    ports_enabled = include_disabled or options.allow_ports_to_name_nets
+    entries_enabled = include_disabled or options.allow_sheet_entries_to_name_nets
     priority_by_kind = {
         "net_label": (10, 8)[power_mode],
         "power_port": (6, 10)[power_mode],
         "offsheet_connector": (8, 6)[power_mode],
-        "port": (
-            4
-            if options.allow_ports_to_name_nets
-            else 2
-            if not options.allow_sheet_entries_to_name_nets
-            else 0
-        ),
-        "sheet_entry": (
-            2
-            if options.allow_sheet_entries_to_name_nets
-            and not options.allow_ports_to_name_nets
-            else 0
-        ),
-        "pin": 2 if options.allow_ports_to_name_nets else 4,
-        "hidden_pin": 2 if options.allow_ports_to_name_nets else 4,
+        "port": (4 if ports_enabled else 2 if not entries_enabled else 0),
+        "sheet_entry": (2 if entries_enabled and not ports_enabled else 0),
+        "pin": 2 if ports_enabled else 4,
+        "hidden_pin": 2 if ports_enabled else 4,
     }
     return priority_by_kind.get(kind, priority_by_kind["pin"])
 
@@ -316,7 +312,7 @@ class _CreateNetFn(Protocol):
 
 
 def _managed_local_net_compare(left: Net, right: Net) -> int:
-    """Compare logical/physical local nets like managed ``NetAdapter.Compare``."""
+    """Compare logical/physical local nets as Altium's net comparison does."""
 
     name_order = altium_alpha_numeric_compare(left.name, right.name)
     if name_order:
@@ -449,7 +445,6 @@ class AltiumNetlistSingleSheetCompiler:
         self,
         schdoc: AltiumSchDoc,
         tolerance: int = 0,
-        strict: bool = True,
         options: NetlistOptions | None = None,
     ) -> None:
         """
@@ -458,14 +453,12 @@ class AltiumNetlistSingleSheetCompiler:
         Args:
             schdoc: Parsed AltiumSchDoc object
             tolerance: Optional connection tolerance in parsed coordinate units.
-                The default is exact connectivity, matching Altium wire-list
-                output for off-grid wire crossings without explicit junctions.
-            strict: If True, normalize special chars to ASCII (default: True)
+                The default follows Altium connectivity for off-grid wire
+                crossings without explicit junctions.
             options: Netlist generation options (default: free document defaults)
         """
         self.schdoc: AltiumSchDoc = _compiler_document_source(schdoc)
         source = self.schdoc
-        self.strict = strict
         self.options = options or NetlistOptions()
 
         self.tolerance = tolerance
@@ -497,6 +490,8 @@ class AltiumNetlistSingleSheetCompiler:
         self._sheet_symbol_uids_by_info_id: dict[int, str] = {}
         self._sheet_entry_names_by_element_id: dict[str, str] = {}
         self._sheet_entry_object_ids_by_element_id: dict[str, str] = {}
+        self._sheet_entry_source_occurrences: dict[int, str] = {}
+        self._sheet_entry_occurrences_by_element_id: dict[str, str] = {}
         self._sheet_entry_connection_points_by_element_id: dict[
             str, tuple[int, int]
         ] = {}
@@ -698,12 +693,9 @@ class AltiumNetlistSingleSheetCompiler:
         """
         Extract components using clean SchDoc API.
 
-                Filters out components that should not appear in netlist:
-                - GRAPHICAL: Visual-only components (logos, notes, etc.)
-                - MECHANICAL: Non-electrical components (mounting holes, standoffs)
-                - STANDARD_NO_BOM: Standard components excluded from BOM/netlist
-                - NET_TIE_NO_BOM: Net ties excluded from netlist
-                - Components inside compile masks (masked from compilation)
+                Leaves out GRAPHICAL components and components inside compile
+                masks. Every other kind is netlisted, net ties of both kinds
+                included: each tie pin stays on its own net.
         """
         masked_count = 0
         for comp in _compiler_component_sources(self.schdoc):
@@ -735,7 +727,7 @@ class AltiumNetlistSingleSheetCompiler:
         masked_count = 0
         for pin in _compiler_source_pins(self.schdoc):
             # A component mask removes the whole part. Pin-level masks retain hidden
-            # pins because the managed PartsProcessor admits them before masking.
+            # pins because Altium's part processing admits them before masking.
             comp = pin.component
             if not pin_is_managed_part_member(pin):
                 continue
@@ -968,7 +960,12 @@ class AltiumNetlistSingleSheetCompiler:
                 ss.location.y - ss.y_size,
                 getattr(ss.location, "y_frac", 0) - getattr(ss, "y_size_frac", 0),
             )
-            for entry in sheet_sym_info.entries:
+            for entry_index, entry in _compiler_entry_rows(
+                sheet_sym_info, sheet_sym_info.entries
+            ):
+                self._sheet_entry_source_occurrences[id(entry)] = (
+                    f"sheet_symbol:{symbol_index}:entry:{entry_index}"
+                )
                 entry_name = entry.display_name or ""
                 if not entry_name:
                     continue
@@ -1186,7 +1183,7 @@ class AltiumNetlistSingleSheetCompiler:
     ) -> None:
         if _parse_bus_range(name) is None:
             return
-        raw_object_id = str(getattr(source, "unique_id", "") or "")
+        raw_object_id = _source_object_key(source)
         resolved_element_id = raw_object_id if element_id is None else element_id
         self._bus_range_items.append(
             _BusRangeItem(
@@ -1220,8 +1217,13 @@ class AltiumNetlistSingleSheetCompiler:
                 sources_by_root[root].append(item)
         for root, sources in sources_by_root.items():
             link_id = link_ids[root]
-            for item in sources:
-                self._expand_bus_source(nets, item, link_id)
+            bus_range = self._selected_bus_range(sources)
+            member_names = bus_range.members() if bus_range is not None else ()
+            carriers = [
+                self._expand_bus_source(nets, item, link_id, member_names=member_names)
+                for item in sources
+            ]
+            self._attach_ports_to_bus_carrier(sources, carriers)
         self._attach_bus_entry_evidence(
             nets,
             wire_connectivity,
@@ -1291,7 +1293,7 @@ class AltiumNetlistSingleSheetCompiler:
             if not points:
                 continue
             root = connectivity.find(points[0])
-            bus_id = str(getattr(bus, "unique_id", "") or "")
+            bus_id = _source_object_key(bus)
             if bus_id and bus_id not in ids_by_root[root]:
                 ids_by_root[root].append(bus_id)
         link_ids = {
@@ -1322,15 +1324,34 @@ class AltiumNetlistSingleSheetCompiler:
                 return connectivity.find(matches[0])
         return None
 
+    def _attach_ports_to_bus_carrier(
+        self, sources: Sequence[_BusRangeItem], carriers: Sequence[Net | None]
+    ) -> None:
+        """A port on a bus belongs to that bus link's wide signal.
+
+        Altium's local signal trace follows a bus link's connected pins, ports
+        among them, so the port joins the carrier the
+        link's labels and entries name.
+        """
+        carrier = next((net for net in carriers if net is not None), None)
+        if carrier is None:
+            return
+        for item in sources:
+            if item.kind == "port":
+                self._append_bus_endpoint(carrier, item, "port", item.name)
+
     def _expand_bus_source(
         self,
         nets: list[Net],
         item: _BusRangeItem,
         link_id: str,
-    ) -> None:
+        *,
+        member_names: tuple[str, ...] | None = None,
+    ) -> Net | None:
         bus_range = _parse_bus_range(item.name)
         if bus_range is None:
-            return
+            return None
+        carrier: Net | None = None
         if item.kind != "port":
             carrier = self._ensure_bus_carrier(nets, item)
             carrier._contains_bus = True
@@ -1344,14 +1365,18 @@ class AltiumNetlistSingleSheetCompiler:
                 link_id,
                 wide_or_bus_creation=True,
             )
-        for bus_signal_index, member_name in enumerate(bus_range.members()):
+        # Altium's local signal trace takes one connection link at an ordinal;
+        # each connected interface resolves that ordinal in its own range.
+        for bus_signal_index, source_member_name, member_name in self._bus_member_names(
+            bus_range, member_names
+        ):
             member = self._ensure_bus_net(nets, member_name)
             member._contains_bus = True
             if item.kind == "port" and all(
-                altium_name_key(existing) != altium_name_key(member_name)
+                altium_name_key(existing) != altium_name_key(source_member_name)
                 for existing in member._port_bus_member_names
             ):
-                member._port_bus_member_names += (member_name,)
+                member._port_bus_member_names += (source_member_name,)
             if item.name != member.name and item.name not in member.aliases:
                 member.aliases.append(item.name)
             self._append_bus_endpoint(
@@ -1365,10 +1390,54 @@ class AltiumNetlistSingleSheetCompiler:
                 member,
                 item,
                 bus_range,
-                member_name[len(bus_range.prefix) :],
+                source_member_name[len(bus_range.prefix) :],
                 link_id,
                 wide_or_bus_creation=False,
             )
+        return carrier
+
+    @staticmethod
+    def _bus_member_names(
+        bus_range: _BusRange, member_names: tuple[str, ...] | None
+    ) -> Iterable[tuple[int, str, str]]:
+        source_names = bus_range.members()
+        target_names = source_names if member_names is None else member_names
+        # Altium's signal naming, index range and connected-name checks require
+        # the same ordinal to exist in both the link and interface ranges.
+        return (
+            (index, source_name, target_name)
+            for index, (source_name, target_name) in enumerate(
+                zip(source_names, target_names, strict=False)
+            )
+        )
+
+    def _selected_bus_range(self, sources: Sequence[_BusRangeItem]) -> _BusRange | None:
+        """Resolve the physical link's range using Altium's bus name ordering."""
+        selected: _BusRangeItem | None = None
+        selected_range: _BusRange | None = None
+        selected_priority = -1
+        for item in sources:
+            bus_range = _parse_bus_range(item.name)
+            if bus_range is None:
+                continue
+            # Altium's bus name keeps disabled naming providers; disabled
+            # interface naming still participates in physical range selection.
+            priority = (
+                _managed_name_priority(item.kind, self.options, include_disabled=True)
+                + 1
+            )
+            if (
+                selected is None
+                or priority > selected_priority
+                or (
+                    priority == selected_priority
+                    and altium_alpha_numeric_compare(item.name, selected.name) < 0
+                )
+            ):
+                selected = item
+                selected_range = bus_range
+                selected_priority = priority
+        return selected_range
 
     @staticmethod
     def _ensure_bus_net(nets: list[Net], name: str) -> Net:
@@ -1677,7 +1746,6 @@ class AltiumNetlistSingleSheetCompiler:
             for component in self._components
         )
         for index, comp in enumerate(self._components):
-            # Wire List uses Comment field with parameter evaluation.
             # If expression resolves to empty, fall back to raw Comment text
             # (Altium shows "=Value" literally when the Value param is empty).
             # Resolve the display value the same way downstream views will.
@@ -1857,7 +1925,7 @@ class AltiumNetlistSingleSheetCompiler:
         self._geo_index = wire_index
         self._wire_sort_keys_by_element_id.clear()
         for wire in self._wires:
-            element_id = str(getattr(wire, "unique_id", "") or "")
+            element_id = _source_object_key(wire)
             if not element_id or element_id in self._wire_sort_keys_by_element_id:
                 continue
             key = self._source_wire_sort_key(wire, element_id)
@@ -2322,8 +2390,8 @@ class AltiumNetlistSingleSheetCompiler:
                 continue
             if id(nl_obj) in self._nonwire_net_label_object_ids:
                 scalar_merge_name_sources[precise_location].append(("net_label", name))
-                if nl_obj.unique_id:
-                    floating_net_labels[name].append(nl_obj.unique_id)
+                if _source_object_key(nl_obj):
+                    floating_net_labels[name].append(_source_object_key(nl_obj))
                 else:
                     floating_net_labels.setdefault(name, [])
                 floating_label_roots[name].append(precise_location)
@@ -2334,8 +2402,8 @@ class AltiumNetlistSingleSheetCompiler:
                 scalar_merge_name_sources[root].append(("net_label", name))
                 net_label_roots[altium_name_key(name)].append(root)
                 root_to_label_names[root].append(name)
-                if nl_obj.unique_id:
-                    net_label_ids_by_root[root].append(nl_obj.unique_id)
+                if _source_object_key(nl_obj):
+                    net_label_ids_by_root[root].append(_source_object_key(nl_obj))
             else:
                 # No wire connection - check direct pin connection
                 pin_root = self._find_pin_root_for_precise_location(
@@ -2352,8 +2420,8 @@ class AltiumNetlistSingleSheetCompiler:
                     scalar_merge_name_sources[precise_location].append(
                         ("net_label", name)
                     )
-                    if nl_obj.unique_id:
-                        floating_net_labels[name].append(nl_obj.unique_id)
+                    if _source_object_key(nl_obj):
+                        floating_net_labels[name].append(_source_object_key(nl_obj))
                     else:
                         floating_net_labels.setdefault(name, [])
                     floating_label_roots[name].append(precise_location)
@@ -2361,8 +2429,8 @@ class AltiumNetlistSingleSheetCompiler:
                 scalar_merge_name_sources[pin_root].append(("net_label", name))
                 net_label_roots[altium_name_key(name)].append(pin_root)
                 root_to_label_names[pin_root].append(name)
-                if nl_obj.unique_id:
-                    net_label_ids_by_root[pin_root].append(nl_obj.unique_id)
+                if _source_object_key(nl_obj):
+                    net_label_ids_by_root[pin_root].append(_source_object_key(nl_obj))
 
         floating_net_labels, floating_label_roots = self._coalesce_floating_labels(
             floating_net_labels,
@@ -2477,8 +2545,8 @@ class AltiumNetlistSingleSheetCompiler:
                     self._name_candidate(name, kind),
                 )
                 name_to_root[name] = root
-                if pp_obj.unique_id:
-                    power_port_ids_by_root[root].append(pp_obj.unique_id)
+                if _source_object_key(pp_obj):
+                    power_port_ids_by_root[root].append(_source_object_key(pp_obj))
 
         # Merge same-named power ports
         for _name, roots in power_port_roots.items():
@@ -2510,6 +2578,7 @@ class AltiumNetlistSingleSheetCompiler:
         emitted_element_ids: set[str] = set()
         self._sheet_entry_names_by_element_id.clear()
         self._sheet_entry_object_ids_by_element_id.clear()
+        self._sheet_entry_occurrences_by_element_id.clear()
 
         for precise_location, entry_name, sheet_sym_info, entry in self._sheet_entries:
             if not entry_name or entry_name.isspace():
@@ -2541,7 +2610,10 @@ class AltiumNetlistSingleSheetCompiler:
                 )
                 self._sheet_entry_names_by_element_id[element_id] = entry_name
                 self._sheet_entry_object_ids_by_element_id[element_id] = str(
-                    getattr(entry, "unique_id", "") or element_id
+                    _source_object_key(entry) or element_id
+                )
+                self._sheet_entry_occurrences_by_element_id[element_id] = (
+                    self._sheet_entry_source_occurrences.get(id(entry), "")
                 )
                 self._sheet_entry_connection_points_by_element_id[element_id] = (
                     precise_location[0],
@@ -2594,7 +2666,7 @@ class AltiumNetlistSingleSheetCompiler:
         for precise_location, name, port_obj in self._ports:
             if not name or name.isspace():
                 continue
-            port_uid = port_obj.unique_id
+            port_uid = _source_object_key(port_obj)
             root, _pin_found = self._find_ordinary_item_root(
                 precise_location,
                 uf,
@@ -2889,7 +2961,7 @@ class AltiumNetlistSingleSheetCompiler:
                     _source_component_uid=str(
                         getattr(pin, "component_unique_id", "") or ""
                     ),
-                    _source_pin_uid=str(getattr(pin, "unique_id", "") or ""),
+                    _source_pin_uid=_compiler_pin_unique_id(pin),
                     _source_pin_object_id=id(getattr(pin, "pin", pin)),
                     _source_owner_part_id=int(
                         getattr(getattr(pin, "pin", None), "owner_part_id", None) or 1
@@ -2898,7 +2970,10 @@ class AltiumNetlistSingleSheetCompiler:
                 )
             )
 
-            pin_svg_id = pin.unique_id
+            # Runtime PinUniqueId is semantic identity; drawing ids still name
+            # the original record used by the renderer.
+            pin_uid = _compiler_pin_unique_id(pin)
+            pin_svg_id = str(getattr(getattr(pin, "pin", pin), "unique_id", "") or "")
             if pin_svg_id:
                 graphical.pins.append(
                     GraphicalPinRef(
@@ -2910,7 +2985,7 @@ class AltiumNetlistSingleSheetCompiler:
                 )
             endpoint_id = f"pin:{comp_des}:{pin_des}"
             if display_pin_counts[(comp_des, pin_des)] > 1:
-                source_suffix = pin_svg_id or str(
+                source_suffix = pin_uid or str(
                     getattr(pin, "component_unique_id", "") or ""
                 )
                 if source_suffix:
@@ -2923,7 +2998,7 @@ class AltiumNetlistSingleSheetCompiler:
                     role="pin",
                     _source_pin_object_id=id(getattr(pin, "pin", pin)),
                     element_id=pin_svg_id,
-                    object_id=pin_svg_id,
+                    object_id=pin_uid,
                     name=pin_name,
                     designator=comp_des,
                     pin=pin_des,
@@ -2958,6 +3033,9 @@ class AltiumNetlistSingleSheetCompiler:
             ids=final_se_ids.get(root, []),
             name_for_id=self._sheet_entry_name_for_id,
             object_id_for_id=self._sheet_entry_object_id_for_id,
+            source_occurrence_for_id=lambda value: (
+                self._sheet_entry_occurrences_by_element_id.get(value, "")
+            ),
             connection_point_for_id=self._sheet_entry_connection_point_for_id,
         )
 
@@ -3055,7 +3133,7 @@ class AltiumNetlistSingleSheetCompiler:
     ) -> tuple[int, int, int, int, str]:
         """Order equal-type label objects like AD's compiled SignalContext."""
         for location, _name, obj in self._net_labels:
-            if getattr(obj, "unique_id", "") == element_id:
+            if _source_object_key(obj) == element_id:
                 x, y, x_frac, y_frac = location
                 return (x, x_frac, y, y_frac, element_id)
         return (2**31 - 1, 2**31 - 1, 2**31 - 1, 2**31 - 1, element_id)
@@ -3101,6 +3179,7 @@ class AltiumNetlistSingleSheetCompiler:
         name_for_id: Callable[[str], str],
         role_for_id: Callable[[str], str] | None = None,
         object_id_for_id: Callable[[str], str] | None = None,
+        source_occurrence_for_id: Callable[[str], str] | None = None,
         connection_point_for_id: Callable[[str], tuple[int, int] | None] | None = None,
     ) -> None:
         for element_id in ids:
@@ -3117,6 +3196,9 @@ class AltiumNetlistSingleSheetCompiler:
                     role=endpoint_role,
                     element_id=clean_id,
                     object_id=object_id,
+                    _source_occurrence_id=source_occurrence_for_id(clean_id)
+                    if source_occurrence_for_id
+                    else "",
                     name=name_for_id(clean_id),
                     connection_point=(
                         connection_point_for_id(clean_id)
@@ -3128,13 +3210,13 @@ class AltiumNetlistSingleSheetCompiler:
 
     def _power_like_name_for_id(self, element_id: str) -> str:
         for _location, _name, obj in self._power_ports:
-            if getattr(obj, "unique_id", "") == element_id:
+            if _source_object_key(obj) == element_id:
                 return str(getattr(obj, "text", "") or "")
         return ""
 
     def _power_like_role_for_id(self, element_id: str) -> str:
         for _location, _name, obj in self._power_ports:
-            if getattr(obj, "unique_id", "") != element_id:
+            if _source_object_key(obj) != element_id:
                 continue
             if obj.__class__.__name__ == "SchCrossSheetConnectorInfo":
                 return "offsheet_connector"
@@ -3145,19 +3227,19 @@ class AltiumNetlistSingleSheetCompiler:
         self, element_id: str
     ) -> tuple[int, int] | None:
         for location, _name, obj in self._power_ports:
-            if getattr(obj, "unique_id", "") == element_id:
+            if _source_object_key(obj) == element_id:
                 return (location[0], location[1])
         return None
 
     def _port_name_for_id(self, element_id: str) -> str:
         for _location, _name, obj in self._ports:
-            if getattr(obj, "unique_id", "") == element_id:
+            if _source_object_key(obj) == element_id:
                 return str(getattr(obj, "name", "") or "")
         return ""
 
     def _port_connection_point_for_id(self, element_id: str) -> tuple[int, int] | None:
         for location, _name, obj in self._ports:
-            if getattr(obj, "unique_id", "") == element_id:
+            if _source_object_key(obj) == element_id:
                 return (location[0], location[1])
         return None
 
@@ -3168,7 +3250,7 @@ class AltiumNetlistSingleSheetCompiler:
         for _location, entry_name, sheet_sym_info, entry in self._sheet_entries:
             if f"{self._sheet_symbol_uid(sheet_sym_info)}_{entry_name}" == element_id:
                 return entry_name
-            if getattr(entry, "unique_id", "") == element_id:
+            if _source_object_key(entry) == element_id:
                 return entry_name
         return ""
 
@@ -3179,7 +3261,7 @@ class AltiumNetlistSingleSheetCompiler:
         for _location, entry_name, sheet_sym_info, entry in self._sheet_entries:
             if f"{self._sheet_symbol_uid(sheet_sym_info)}_{entry_name}" != element_id:
                 continue
-            return str(getattr(entry, "unique_id", "") or element_id)
+            return _source_object_key(entry) or element_id
         return element_id
 
     def _sheet_entry_connection_point_for_id(

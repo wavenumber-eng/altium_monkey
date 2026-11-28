@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.result.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ListResult"
+    },
+    {
+      "$ref": "#/$defs/StatResult"
+    },
+    {
+      "$ref": "#/$defs/TextResult"
+    },
+    {
+      "$ref": "#/$defs/CloseResult"
+    },
+    {
+      "$ref": "#/$defs/ErrorResult"
+    }
+  ],
+  "$defs": {
+    "ListResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.list"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Entry"
+          }
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "entries"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "StatResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.stat"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "entry_kind": {
+          "$ref": "#/$defs/EntryKind"
+        },
+        "size_bytes": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource",
+        "entry_kind",
+        "size_bytes"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "TextResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "fs.read_text"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "resource",
+        "text"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "CloseResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "session.closed"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ErrorResult": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "error"
+        },
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "code",
+        "message"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Entry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "resource": {
+          "$ref": "#/$defs/Resource"
+        },
+        "entry_kind": {
+          "$ref": "#/$defs/EntryKind"
+        }
+      },
+      "required": [
+        "name",
+        "resource",
+        "entry_kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Resource": {
+      "type": "object",
+      "properties": {
+        "root_id": {
+          "type": "string"
+        },
+        "relative_path": {
+          "type": "string",
+          "description": "Path relative to an explicitly granted root. Absolute paths and parent traversal are refused."
+        }
+      },
+      "required": [
+        "root_id",
+        "relative_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "EntryKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "file"
+        },
+        {
+          "type": "string",
+          "const": "directory"
+        },
+        {
+          "type": "string",
+          "const": "other"
+        }
+      ]
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "ErrorCode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "invalid_resource"
+        },
+        {
+          "type": "string",
+          "const": "not_found"
+        },
+        {
+          "type": "string",
+          "const": "permission_denied"
+        },
+        {
+          "type": "string",
+          "const": "limit_exceeded"
+        },
+        {
+          "type": "string",
+          "const": "not_text"
+        },
+        {
+          "type": "string",
+          "const": "io_failed"
+        },
+        {
+          "type": "string",
+          "const": "session_closed"
+        }
+      ]
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/host.tsp. Do not edit."
+}

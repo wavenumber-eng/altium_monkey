@@ -166,14 +166,6 @@ def merge_schlib_fonts(
     return font_id_map
 
 
-def belongs_to_part(obj: object, part_id: int) -> bool:
-    """
-    Return whether a symbol child belongs to the requested multipart section.
-    """
-    owner_part_id = getattr(obj, "owner_part_id", -1)
-    return owner_part_id == -1 or owner_part_id == part_id
-
-
 def _ordered_symbol_children(symbol: object) -> list[object]:
     """
     Return symbol children in source order with typed-view fallbacks.
@@ -313,12 +305,8 @@ def _clone_symbol_child(
     component: "AltiumSchComponent",
     *,
     designator: str,
-    part_id: int,
     font_id_map: dict[int, int],
-) -> object | None:
-    if kind != "parameter" and not belongs_to_part(source_child, part_id):
-        return None
-
+) -> object:
     if kind == "image":
         transformed_image = to_schematic_space(
             source_child,
@@ -368,11 +356,16 @@ def clone_symbol_children(
     component: "AltiumSchComponent",
     *,
     designator: str,
-    part_id: int,
     font_id_map: dict[int, int],
 ) -> ClonedSymbolChildren:
     """
     Clone and transform library symbol children into schematic space.
+
+    Every child is cloned, whatever its part: Altium stores a placed
+    multi-part component with the bodies and pins of all its parts plus the
+    part-zero children (OwnerPartId 0, common to every part, such as power
+    pins), and the component's CurrentPartId and DisplayMode select what is
+    drawn and compiled.
     """
     index = _symbol_child_index(symbol)
     buckets = _CloneBuckets.empty()
@@ -386,11 +379,9 @@ def clone_symbol_children(
             source_child,
             component,
             designator=designator,
-            part_id=part_id,
             font_id_map=font_id_map,
         )
-        if transformed is not None:
-            buckets.append(kind, transformed)
+        buckets.append(kind, transformed)
 
     _ensure_designator(buckets, component, designator)
     return buckets.to_public()

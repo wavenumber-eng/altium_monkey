@@ -2,29 +2,60 @@
 Parse PCB fill primitive records.
 """
 
-import html
 import logging
 import struct
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_record_pcb__svg_support import (
-    svg_layer_ref,
-    svg_matches_requested_layer,
+from .altium_pcb_keepout import pcb_keepout_reader_default
+from .altium_arithmetic import round_half_away
+from .altium_pcb_subrecord import (
+    pcb_primitive_reader_template,
+    read_pcb_subrecord,
+    template_filled,
 )
-from .altium_record_types import PcbGraphicalObject, PcbLayer, PcbRecordType
+from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
+from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
+    PcbGraphicalObject,
+    PcbRecordType,
+)
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import (
         PcbLayerRegistry,
         PcbPrimitiveLayerState,
     )
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
 
 
 _MIL_TO_MM = 0.0254
 
 log = logging.getLogger(__name__)
+
+
+# A Fill main record through its rotation (offsets 0-36).
+_FILL_READER_TEMPLATE = pcb_primitive_reader_template(37)
+
+
+def moved_fill_corners(
+    first: tuple[int, int],
+    opposite: tuple[int, int],
+    centre: Callable[[float, float], tuple[float, float]],
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """
+    A Fill's corners after `centre` moves its centre (internal units).
+
+    Altium saves a Fill as its corners about its centre, unrotated, with its
+    rotation about that centre: a
+    placement or an extraction moves the centre, and both corners move by the
+    centre's offset to the nearest internal unit, so the extents stay exact
+    where the centre falls between units. The corners keep their order.
+    """
+    doubled_x, doubled_y = first[0] + opposite[0], first[1] + opposite[1]
+    moved_x, moved_y = centre(doubled_x / 2.0, doubled_y / 2.0)
+    dx = round_half_away(moved_x - doubled_x / 2.0)
+    dy = round_half_away(moved_y - doubled_y / 2.0)
+    return (first[0] + dx, first[1] + dy), (opposite[0] + dx, opposite[1] + dy)
 
 
 class AltiumPcbFill(PcbGraphicalObject):
@@ -40,9 +71,9 @@ class AltiumPcbFill(PcbGraphicalObject):
         pos2_y: Opposite corner Y position (internal units)
         rotation: Rotation angle (degrees, around center)
         layer: Layer number (1=TOP, 32=BOTTOM, etc.)
-        component_index: Links to component (uint16, 0xFFFF=unlinked)
-        net_index: Links to net (uint16, 0xFFFF=unlinked)
-        polygon_index: Polygon index (uint16, always 0xFFFF for fills)
+        component_index: Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
+        net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
+        polygon_index: Polygon index (uint16, always PCB_UNLINKED_INDEX for fills)
         union_index: Union membership (uint32, 0xFFFFFFFF=none)
         is_locked: Locked for editing
         is_keepout: Keepout fill region
@@ -62,7 +93,9 @@ class AltiumPcbFill(PcbGraphicalObject):
         self.pos2_x: int = 0
         self.pos2_y: int = 0
         self.rotation: float = 0.0  # Degrees
-        self.polygon_index: int = 0xFFFF  # Always 0xFFFF for fills
+        self.polygon_index: int = (
+            PCB_UNLINKED_INDEX  # Always PCB_UNLINKED_INDEX for fills
+        )
         self.union_index: int = 0xFFFFFFFF  # No union sentinel
         self.user_routed: bool = True
         self.solder_mask_expansion: int = 0
@@ -126,27 +159,13 @@ class AltiumPcbFill(PcbGraphicalObject):
             )
         cursor += 1
 
-        # Parse SubRecord 1: Main data
-        if len(data) < cursor + 4:
-            raise ValueError("Data too short for SubRecord length")
-
-        subrecord_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-
-        if len(data) < cursor + subrecord_len:
-            raise ValueError(
-                f"SubRecord truncated: expected {subrecord_len} bytes, got {len(data) - cursor}"
-            )
-
-        content = data[cursor : cursor + subrecord_len]
-        cursor += subrecord_len
+        # Parse SubRecord 1: Main data. A subrecord shorter than 37 bytes, or
+        # one cut by the stream end, is read from the bytes present over
+        # Altium's reader template, as Altium loads it: an omitted link index
+        # is unlinked.
+        content, cursor, subrecord_len = read_pcb_subrecord(data, cursor)
         self._original_content_len = subrecord_len
-
-        # Parse SubRecord content
-        if len(content) < 37:
-            log.warning(
-                f"FILL SubRecord shorter than expected: {len(content)} bytes (expected >=37)"
-            )
+        content = template_filled(content, _FILL_READER_TEMPLATE)
 
         pos = 0
 
@@ -169,17 +188,17 @@ class AltiumPcbFill(PcbGraphicalObject):
 
         # Net index (offset 3-4)
         self.net_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.net_index == 0xFFFF:
+        if self.net_index == PCB_UNLINKED_INDEX:
             self.net_index = None
         pos += 2
 
-        # Polygon index (offset 5-6): always 0xFFFF for fills
+        # Polygon index (offset 5-6): always PCB_UNLINKED_INDEX for fills
         self.polygon_index = struct.unpack("<H", content[pos : pos + 2])[0]
         pos += 2
 
         # Component index (offset 7-8)
         self.component_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.component_index == 0xFFFF:
+        if self.component_index == PCB_UNLINKED_INDEX:
             self.component_index = None
         pos += 2
 
@@ -225,6 +244,9 @@ class AltiumPcbFill(PcbGraphicalObject):
         if pos < len(content):
             self.keepout_restrictions = content[pos]
             pos += 1
+        else:
+            # Saved before the field existed: Altium reads its prefilled value.
+            self.keepout_restrictions = pcb_keepout_reader_default(self.is_keepout)
 
         # Reserved tail (offset 47-49, always 0)
         self._reserved_tail = (
@@ -256,7 +278,8 @@ class AltiumPcbFill(PcbGraphicalObject):
             int(self.pos1_y),
             int(self.pos2_x),
             int(self.pos2_y),
-            float(self.rotation),
+            # Cache identity follows serialized bits, including signed zero and NaN.
+            struct.pack("<d", self.rotation),
             int(self.solder_mask_expansion),
             int(self.paste_mask_expansion),
             int(self.v7_layer_id),
@@ -302,14 +325,18 @@ class AltiumPcbFill(PcbGraphicalObject):
         content.append(flags2)
 
         # Net index (offset 3-4)
-        net_idx = self.net_index if self.net_index is not None else 0xFFFF
+        net_idx = self.net_index if self.net_index is not None else PCB_UNLINKED_INDEX
         content.extend(struct.pack("<H", net_idx))
 
         # Polygon index (offset 5-6)
         content.extend(struct.pack("<H", self.polygon_index))
 
         # Component index (offset 7-8)
-        comp_idx = self.component_index if self.component_index is not None else 0xFFFF
+        comp_idx = (
+            self.component_index
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX
+        )
         content.extend(struct.pack("<H", comp_idx))
 
         # Union index (offset 9-12)
@@ -429,79 +456,6 @@ class AltiumPcbFill(PcbGraphicalObject):
         Get height in internal units.
         """
         return abs(self.pos2_y - self.pos1_y)
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | PcbLayerRef | None = None,
-    ) -> list[str]:
-        """
-        Render fill primitive as a rectangle (with optional rotation).
-        """
-        if ctx is None:
-            return []
-
-        layer_ref = svg_layer_ref(self)
-        if not svg_matches_requested_layer(self, for_layer, layer_ref):
-            return []
-
-        width_mils = abs(self.pos2_x_mils - self.pos1_x_mils)
-        height_mils = abs(self.pos2_y_mils - self.pos1_y_mils)
-        if width_mils <= 0 or height_mils <= 0:
-            return []
-
-        cx = ctx.x_to_svg(self._from_internal_units(self.center_x))
-        cy = ctx.y_to_svg(self._from_internal_units(self.center_y))
-        width_mm = width_mils * _MIL_TO_MM
-        height_mm = height_mils * _MIL_TO_MM
-        color = stroke
-        if color is None:
-            try:
-                color = ctx.layer_color(PcbLayer(int(self.layer)))
-            except ValueError:
-                color = "#808080"
-
-        attrs = [
-            f'x="{ctx.fmt(cx - width_mm / 2.0)}"',
-            f'y="{ctx.fmt(cy - height_mm / 2.0)}"',
-            f'width="{ctx.fmt(width_mm)}"',
-            f'height="{ctx.fmt(height_mm)}"',
-            f'fill="{html.escape(color)}"',
-        ]
-
-        rotation = -float(self.rotation or 0.0)
-        if abs(rotation) > 1e-9:
-            attrs.append(
-                f'transform="rotate({ctx.fmt(rotation)} {ctx.fmt(cx)} {ctx.fmt(cy)})"'
-            )
-
-        if include_metadata:
-            attrs.append('data-primitive="fill"')
-            if layer_ref is not None:
-                attrs.extend(ctx.layer_metadata_attrs_for_ref(layer_ref))
-                layer_identifier = ctx.layer_identifier_for_ref(layer_ref)
-            else:
-                attrs.extend(ctx.layer_metadata_attrs(int(self.layer)))
-                layer_identifier = int(self.layer)
-            attrs.extend(
-                ctx.relationship_metadata_attrs(
-                    net_index=self.net_index,
-                    component_index=self.component_index,
-                )
-            )
-            element_id_attr = ctx.primitive_id_attr(
-                "fill",
-                self,
-                layer_id=layer_identifier,
-                role="main",
-            )
-            if element_id_attr:
-                attrs.append(element_id_attr)
-
-        return [f"<rect {' '.join(attrs)}/>"]
 
     def __repr__(self) -> str:
         return (

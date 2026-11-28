@@ -16,7 +16,8 @@ from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any, Callable, Iterable, cast
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Literal, TypeVar, cast
 
 from .altium_api_markers import public_api
 from .altium_extractable_assets import (
@@ -42,7 +43,6 @@ from .altium_sch_display_mode import (
     pin_belongs_to_component_view,
     pin_is_managed_part_member,
     pin_is_runtime_hidden,
-    record_belongs_to_display_mode,
 )
 from .altium_sch_enums import PortStyle
 from . import (
@@ -117,19 +117,12 @@ from ._altium_record_sch__harness_layout import (
     _HarnessCompileMaskIndex,
     _HarnessComponentIndex,
     _HarnessConnectionBundleIndex,
-    _HarnessCoveringProjection,
     _HarnessCoveringTopologyIndex,
     _abs_safe_i32,
     _float_to_i32,
-    _harness_bundle_child_operations,
     _harness_internal_location,
     _unchecked_i32_offset,
     _utf16_code_unit_prefix,
-)
-from ._altium_sch_covering_cache import (
-    _MAX_COVERING_RENDER_CACHE_WORK,
-    _CoveringCacheBudget,
-    _prepare_covering_render,
 )
 from .altium_sch_harness_connection_points import (
     HarnessConnectionPointConnectorData,
@@ -169,23 +162,33 @@ from .altium_sch_image_payload import (
     decode_sch_embedded_image_payload,
     resolve_embedded_image_group,
 )
+from .altium_serializer import _read_param_boolean, try_parse_dotnet_integer
+from .altium_sch_read_report import SchReadDiagnostic, describe_error
 from .altium_schdoc_container import (
+    SCHDOC_IGNORED_RECORD_CODES,
     SchDocContainerError,
-    _SchDocBudget,
-    _SchDocReadLimits,
+    _SchDocWarehouse,
+    _SchJsonLimits,
     _header_value,
     _parse_storage,
     _parse_warehouse,
-    _record_id,
+    _record_code,
     _record_owner_index,
     _record_uses_additional_owner,
+    _require_schdoc_file_kind,
     _root_stream,
     _root_stream_path,
     _snapshot_container,
     _storage_weight_is_stale,
-    _validate_fileheader_records,
-    _validate_modeled_root_paths,
-    _validate_stream_record_families,
+    _validate_root_entry_names,
+)
+from .altium_sch_auxiliary_codec import _row_length
+from .altium_schlib_container import (
+    ALTIUM_OBJECT_CODES,
+    _parse_instruction_stream,
+    _read_int,
+    _record_reading,
+    _reuse_stored_records,
 )
 from .altium_schdoc_info import (
     SchComponentInfo,
@@ -201,24 +204,137 @@ from .altium_utilities import as_dynamic as _as_dynamic
 from .altium_utilities import get_records_in_section
 
 
+def _display_document_path(path: str) -> str:
+    """A host path as Altium shows it: ``\\\\?\\C:\\x`` reads ``C:\\x`` and
+    ``\\\\?\\UNC\\server\\share`` reads ``\\\\server\\share``."""
+    if path.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + path[8:]
+    if path.startswith("\\\\?\\") and path[5:6] == ":":
+        return path[4:]
+    return path
+
+
 def _shorten_managed_title_block_path(file_path: str) -> str:
-    """Mirror the managed title-block path shortening rule."""
+    """Mirror the managed title-block path shortening rule (Windows '\\' and POSIX '/')."""
     utf16_units = sum(2 if ord(character) > 0xFFFF else 1 for character in file_path)
     if utf16_units < 40:
         return file_path
-    first = file_path.find("\\")
+    sep = "\\" if "\\" in file_path else "/"
+    first = file_path.find(sep)
     if first < 0 or first >= len(file_path) - 1:
         return file_path
-    second = file_path.find("\\", first + 1)
-    last = file_path.rfind("\\")
+    second = file_path.find(sep, first + 1)
+    last = file_path.rfind(sep)
     if second > 0 and second != last:
-        return file_path[:second] + "\\.." + file_path[last:]
+        return file_path[:second] + f"{sep}.." + file_path[last:]
     return file_path
 
 
-_MANAGED_SCHDOC_IGNORED_RECORD_IDS = frozenset({220, 221, 222, 223, 240, 241})
+_WarehouseSlot = Literal["null", "document", "none", "unread", "opaque"]
+
+
+class _SchDocUnloadedRecord:
+    """
+    A stored warehouse record Altium's document reader makes no object from.
+
+    Altium's importer document V5 adds a null warehouse slot for a code
+    Altium's object by binary code creation has no object for (slot
+    ``"null"``), adds the document itself for a document record in Additional
+    (``"document"``), takes no slot for an ignored code (``"none"``), and
+    never reads a record after the Weight records (``"unread"``). Monkey keeps
+    the record so an unchanged stream is written back as stored.
+
+    An ``"opaque"`` slot is an object Altium does create that Monkey keeps
+    only as its stored record: a kind with no Monkey model, or a record whose
+    fields could not be read. It holds its warehouse index, can own children
+    (so they stay in the document), and is written back as stored.
+    """
+
+    def __init__(
+        self, record: dict[str, object], stream: str, slot: _WarehouseSlot
+    ) -> None:
+        self._raw_record = dict(record)
+        self._source_stream = stream
+        self.slot: _WarehouseSlot = slot
+        self.record_code = _stored_record_code(record)
+
+    def serialize_to_record(self) -> dict[str, object]:
+        return dict(self._raw_record)
+
+
+def _stored_record_code(record: dict[str, object]) -> int | None:
+    for key, value in record.items():
+        if key.casefold() == "record":
+            return try_parse_dotnet_integer(value, -(1 << 31), (1 << 31) - 1)
+    return None
+
+
+def _warehouse_slots(objects: Iterable[object]) -> list[object]:
+    """
+    The objects that hold a warehouse index in Altium's reader
+    (Altium's object list positions that OwnerIndex names), in order.
+    """
+    return [
+        obj
+        for obj in objects
+        if not (
+            isinstance(obj, _SchDocUnloadedRecord) and obj.slot in ("none", "unread")
+        )
+    ]
+
+
+def _unread_tail_length(objects: list[object]) -> int:
+    """The number of records after the Weight records at the end of a stream."""
+    count = 0
+    for obj in reversed(objects):
+        if not (isinstance(obj, _SchDocUnloadedRecord) and obj.slot == "unread"):
+            break
+        count += 1
+    return count
+
+
+def _first_frame(stream: bytes) -> bytes:
+    """A stream's first record as stored, length word included."""
+    if len(stream) < 4:
+        return stream
+    return stream[: 4 + _row_length(stream, 0, int.from_bytes(stream[:4], "little"))]
+
+
+def _records_read_as_stored(
+    source: bytes, stream: str, staged_records: tuple[bytes, ...]
+) -> bool:
+    """Whether each staged record reads as the stored record in its place."""
+    stored = _parse_instruction_stream(source, stream)[1:]
+    candidate = _parse_instruction_stream(b"".join(staged_records), stream)
+    return len(stored) == len(candidate) and all(
+        _record_reading(left) == _record_reading(right)
+        for left, right in zip(stored, candidate, strict=True)
+    )
+
+
+class _OwnerDomain:
+    """One warehouse's filled slots and each object's physical position."""
+
+    def __init__(self, stream: str, objects: list[object], slots: list[object]) -> None:
+        self.stream = stream
+        self.slots = slots
+        self._positions = {id(obj): index for index, obj in enumerate(objects)}
+
+    def position(self, obj: object) -> int:
+        return self._positions[id(obj)]
+
 
 if TYPE_CHECKING:
+    from .sch_paint_ir._diagnostics import SchPaintDiagnostic, SchPaintReport
+    from ._prepared_graphics_metadata import CapturedModifiedDate
+    from .sch_paint_ir._producer_schdoc import DirectDocumentResult
+    from .altium_design import _LogicalPaintRequest, _PhysicalPaintRequest
+    from .sch_paint_ir._producer_parameters import PublicOrdinaryParameters
+    from .sch_paint_ir._producer_sheetowners import SheetOwnerRequest
+    from .sch_paint_ir._producer_wires import (
+        EffectiveJunctionColors,
+        EffectiveJunctionSettings,
+    )
     from ._altium_sch_component_project_state import _ComponentProjectRenderState
     from ._altium_sch_component_bounds_query import _ComponentBoundsQueries
     from ._altium_sch_component_bounds_query import (
@@ -229,14 +345,15 @@ if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager, _FontSpec
     from .altium_sch_enums import Rotation90
     from .altium_schlib import AltiumSchLib, AltiumSymbol
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryDocument,
-        SchGeometryOp,
-        SchGeometryRecord,
-        SchIrRenderProfile,
+    from ._sch_native_bounds import _NativeSchBounds
+    from ._sch_paint_source_context import _PaintSourceContext
+    from .sch_paint_ir import (
+        SchPaintIR,
+        SchPaintPngOptions,
+        SchPaintSvgOptions,
+        SchPaintView,
     )
-    from .altium_sch_svg_renderer import SchSvgRenderContext, SchSvgRenderOptions
+    from .sch_paint_ir._artwork import SheetWatermark
 
 _MISSING_SYNC_VALUE = object()
 
@@ -339,34 +456,26 @@ def _optional_float(value: object) -> float | None:
         return None
 
 
-def _with_template_render_identity(
-    record: "SchGeometryRecord",
-    *,
-    document_id: str,
-    template_index: int,
-    source_index: int,
-    units_per_px: int,
-) -> "SchGeometryRecord":
-    """Give a UID-less template child a deterministic render-local identity."""
-    if record.unique_id:
-        return record
+def _apply_sheet_parameter_overrides(
+    parameters: dict[str, str], overrides: Mapping[str, str] | None
+) -> None:
+    """Apply project-context values that outrank sheet parameters.
 
-    from .altium_sch_geometry_oracle import (
-        unwrap_record_operations,
-        wrap_record_operations,
-    )
+    Altium's project sheet numbering updates existing SheetNumber/SheetTotal
+    parameters only; it never adds them to a sheet. Project special strings
+    apply whether or not the sheet defines them.
+    """
+    for name, value in (overrides or {}).items():
+        existing = [key for key in parameters if key.lower() == name.lower()]
+        if not existing and name.lower() not in _ROW_ONLY_OVERRIDES:
+            existing = [name]
+        for key in existing:
+            parameters[key] = value
 
-    unique_id = f"TPL{template_index:05d}C{source_index:05d}"
-    return replace(
-        record,
-        handle=f"{document_id}\\{unique_id}",
-        unique_id=unique_id,
-        operations=wrap_record_operations(
-            unique_id,
-            unwrap_record_operations(record),
-            units_per_px=units_per_px,
-        ),
-    )
+
+_SHEET_NUMBERING_PARAMETERS = frozenset({"sheetnumber", "sheettotal"})
+# Altium's parameter override lookup replaces these only on a sheet's own row.
+_ROW_ONLY_OVERRIDES = _SHEET_NUMBERING_PARAMETERS | {"projectname"}
 
 
 @dataclass(frozen=True)
@@ -376,7 +485,7 @@ class _PreparedProjectComponentBounds:
 
 
 @dataclass(frozen=True)
-class _SchGeometryOwnershipState:
+class _SchSourceOwnershipState:
     template_obj: AltiumSchTemplate | None
     template_idx: int | None
     show_template_graphics: bool
@@ -431,46 +540,6 @@ class _SchGeometryOwnershipState:
             return isinstance(parent, AltiumSchPin)
         owner_index = self.owner_index_of(obj)
         return owner_index is not None and owner_index in self.pin_owner_indexes
-
-
-@dataclass(frozen=True)
-class _HarnessPhysicalModelProjection:
-    parameter: AltiumSchImageParameter
-    model: SchPrimitive | None
-    model_record: "SchGeometryRecord | None"
-    bounds: "SchGeometryBounds"
-
-
-@dataclass(frozen=True)
-class _SchSheetGeometrySetup:
-    sheet_width_mils: float
-    sheet_height_mils: float
-    sheet_unique_id: str
-    area_color: int
-    use_custom_sheet: bool
-    border_on: bool
-    margin: float
-    reference_zones_on: bool
-    reference_zone_style: int
-    title_block_on: bool
-    x_zones: int
-    y_zones: int
-    units_per_px: int
-    workspace_bottom_units: int
-    outer_top_units: float
-    outer_right_units: float
-    has_explicit_border_on: bool
-
-    @property
-    def render_border_rects(self) -> bool:
-        return self.border_on and (
-            self.has_explicit_border_on
-            or not (self.reference_zones_on and self.reference_zone_style == 1)
-        )
-
-    @property
-    def working_margin(self) -> float:
-        return self.margin if (self.reference_zones_on or self.title_block_on) else 0
 
 
 COMPONENT_GRAPHIC_CHILD_TYPES = (
@@ -624,6 +693,7 @@ def _schdoc_binary_json_object(
             object_type.value if object_type is not None else f"Unknown_{record_type}"
         ),
         "ObjectIndex": object_index,
+        # codec: base64 text is ASCII
         "BinaryData": base64.b64encode(zlib.compress(binary_data)).decode("ascii"),
         "_binary_record_type": record_type,
     }
@@ -700,7 +770,54 @@ def _schdoc_json_fonts(
     return result
 
 
+_T = TypeVar("_T")
+_NO_PHYSICAL_TEXTS: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+
+
+def _first_keyed(mapping: Mapping[str, _T], keys: Iterable[str]) -> _T | None:
+    """Return the value of the first key present in ``mapping``."""
+    return next((mapping[key] for key in keys if key in mapping), None)
+
+
 # Clean SchDoc API - wrapper classes and helper functions
+
+
+_ASCII_SCHDOC_HEADER = b"|HEADER=Protel for Windows - Schematic Capture Ascii File"
+_PROTEL_BINARY_SCHDOC_HEADER = (
+    b"Protel for Windows - Schematic Capture Binary File Version "
+)
+
+
+def _refuse_ascii_schdoc(filepath: Path) -> None:
+    """
+    Altium can also save a schematic as ASCII text. Altium Monkey does not
+    read that format (owner decision); it is refused clearly.
+    """
+    with filepath.open("rb") as handle:
+        prefix = handle.read(256)
+    _refuse_protel_binary_schdoc(prefix, filepath.name)
+    if not prefix.startswith(_ASCII_SCHDOC_HEADER):
+        return
+    header = prefix[len(b"|HEADER=") :].split(b"|")[0].splitlines()[0]
+    raise ValueError(
+        f"ASCII SchDoc is not supported: {header.decode('latin-1')} ({filepath.name})"
+    )
+
+
+def _refuse_protel_binary_schdoc(prefix: bytes, name: str) -> None:
+    """
+    Protel for Windows 1.x and 2.x wrote a schematic as one binary stream that
+    starts with its header as a length-prefixed string, not as a compound
+    file. Altium Monkey does not read that format (owner decision); it is
+    refused clearly.
+    """
+    if not prefix[1:].startswith(_PROTEL_BINARY_SCHDOC_HEADER):
+        return
+    header = prefix[1 : 1 + prefix[0]].decode("latin-1")
+    raise ValueError(
+        "Protel for Windows binary schematic (1.x/2.x) is not supported: "
+        f"{header} ({name})"
+    )
 
 
 @public_api
@@ -731,7 +848,6 @@ class AltiumSchDoc(JsonApplyMixin):
         *,
         create_sheet: bool = True,
         debug: bool = False,
-        _read_limits: _SchDocReadLimits | None = None,
     ) -> None:
         """
         Create an AltiumSchDoc.
@@ -763,16 +879,21 @@ class AltiumSchDoc(JsonApplyMixin):
         self._fileheader_raw_records: list[dict[str, object]] = []
         self._additional_raw_records: list[dict[str, object]] = []
         self._object_definition_objects: list[object] = []
+        # Stored records and detached objects kept only for writing streams
+        # back (see `_detach_objects_outside_document`).
+        self._unloaded_objects: list[object] = []
+        self._read_diagnostics: list[SchReadDiagnostic] = []
         self._normalized_owner_refs: dict[int, tuple[str, int] | None] = {}
         self._bounds_import_accessibility: dict[
             SchPrimitive, _BoundsImportedAccessibility
         ] = {}
-        self._read_limits = (_read_limits or _SchDocReadLimits()).validate()
+        self._json_limits = _SchJsonLimits()
         self._schlib_cache: dict[Path, Any] = {}
         self._connection_points_cache: dict[
             tuple[
                 bool,
                 tuple[tuple[tuple[int, int], ...], ...],
+                tuple[tuple[int, int], ...],
                 tuple[tuple[int, int], ...],
             ],
             frozenset[tuple[int, int]],
@@ -1299,80 +1420,70 @@ class AltiumSchDoc(JsonApplyMixin):
         if not filepath.exists():
             raise FileNotFoundError(f"SchDoc file not found: {filepath}")
 
-        size = filepath.stat().st_size
-        if size > self._read_limits.max_container_bytes:
-            raise SchDocContainerError(
-                "limit", "SchDoc exceeds the reviewed container byte limit"
-            )
         log.debug("Parsing SchDoc file: %s", filepath.name)
         self.filepath = filepath
+        _refuse_ascii_schdoc(filepath)
         with AltiumOleFile(filepath) as ole:
-            self._source_streams, self._source_storages = _snapshot_container(
-                ole, size, self._read_limits
-            )
-        _validate_modeled_root_paths(self._source_streams, self._source_storages)
+            self._source_streams, self._source_storages = _snapshot_container(ole)
+        _validate_root_entry_names(self._source_streams, self._source_storages)
 
-        budget = _SchDocBudget(self._read_limits)
+        # Altium's base warehouse reader opens FileHeader with
+        # StartStream, which throws when the stream is missing.
         fileheader_data = _root_stream(self._source_streams, "FileHeader")
         if fileheader_data is None:
             raise SchDocContainerError(
                 "missing", "SchDoc is missing FileHeader", stream="FileHeader"
             )
-        fileheader = _parse_warehouse(
-            fileheader_data, "FileHeader", budget, weight_required=True
-        )
-        _validate_fileheader_records(fileheader.records)
+        fileheader = _parse_warehouse(fileheader_data, "FileHeader")
+        _require_schdoc_file_kind(fileheader.header)
 
         additional_data = _root_stream(self._source_streams, "Additional")
-        additional = None
-        if additional_data is not None:
-            additional = _parse_warehouse(
-                additional_data, "Additional", budget, weight_required=False
-            )
-
-        storage_entries = _parse_storage(
-            _root_stream(self._source_streams, "Storage"), budget
+        additional = (
+            None
+            if additional_data is None
+            else _parse_warehouse(additional_data, "Additional")
         )
+
+        storage_error: SchDocContainerError | None = None
+        try:
+            storage_entries = _parse_storage(
+                _root_stream(self._source_streams, "Storage")
+            )
+        except SchDocContainerError as exc:
+            # The stream stays as stored; the document loads without images.
+            storage_entries, storage_error = (), exc
 
         definitions_data = _root_stream(self._source_streams, "ObjectDefinitions")
-        definitions = None
-        if definitions_data is not None:
-            definitions = _parse_warehouse(
-                definitions_data,
-                "ObjectDefinitions",
-                budget,
-                weight_required=False,
-            )
-
-        fileheader_records = self._managed_import_records(
-            fileheader.records, stream="FileHeader"
-        )
-        additional_records = self._managed_import_records(
-            additional.records if additional is not None else (),
-            stream="Additional",
-        )
-        _validate_stream_record_families(
-            tuple(fileheader_records),
-            tuple(additional_records),
-            definitions.records if definitions is not None else (),
+        definitions = (
+            None
+            if definitions_data is None
+            else _parse_warehouse(definitions_data, "ObjectDefinitions")
         )
 
         self._fileheader_header = fileheader.header
         self._file_weight = fileheader.stored_weight
         unique_id = _header_value(fileheader.header, "UniqueID")
         self._file_unique_id = str(unique_id) if unique_id else None
-        self._parse_records(fileheader_records, debug, source_stream="FileHeader")
-        self._fileheader_raw_records = [dict(record) for record in fileheader_records]
-        self._fileheader_objects = list(self.all_objects)
-
+        self._unloaded_objects = []
+        self._read_diagnostics = []
+        if storage_error is not None:
+            self._read_diagnostics.append(
+                SchReadDiagnostic(
+                    "error",
+                    "storage_unreadable",
+                    "Storage",
+                    0,
+                    describe_error(storage_error),
+                )
+            )
+        self._fileheader_objects, self._fileheader_raw_records = (
+            self._load_warehouse_objects(fileheader, "FileHeader")
+        )
         if additional is not None:
             self._additional_header = additional.header
-            start = len(self.all_objects)
-            self._parse_records(additional_records, debug, source_stream="Additional")
-            self._additional_raw_records = [
-                dict(record) for record in additional_records
-            ]
-            self._additional_objects = list(self.all_objects)[start:]
+            self._additional_objects, self._additional_raw_records = (
+                self._load_warehouse_objects(additional, "Additional")
+            )
 
         self._hydrate_harness_connection_point_connectors()
 
@@ -1384,11 +1495,10 @@ class AltiumSchDoc(JsonApplyMixin):
 
         if definitions is not None:
             self._object_definitions_header = definitions.header
-            self._parse_object_definition_records(
-                list(definitions.records), debug=debug
-            )
+            self._parse_object_definition_records(definitions, debug=debug)
 
         self._validate_and_assign_owner_refs()
+        self._detach_objects_outside_document()
         self._capture_base_bounds_accessibility()
         self._hydrate_pin_state_parameters()
 
@@ -1419,17 +1529,110 @@ class AltiumSchDoc(JsonApplyMixin):
             f"{len(self.components)} components"
         )
 
-    @staticmethod
-    def _managed_import_records(
-        records: Iterable[dict[str, object]], *, stream: str
-    ) -> list[dict[str, object]]:
-        """Apply the managed document importer's context-only record skip."""
-        return [
-            record
-            for index, record in enumerate(records)
-            if _record_id(record, stream, index)
-            not in _MANAGED_SCHDOC_IGNORED_RECORD_IDS
+    def _load_warehouse_objects(
+        self, warehouse: _SchDocWarehouse, stream: str
+    ) -> tuple[list[object], list[dict[str, object]]]:
+        """
+        Load one warehouse's records in stream order, as
+        Altium's base warehouse reader (FileHeader) and
+        Altium's additional warehouse reader (Additional) do, and return the physical
+        object vector with each record as stored. Records Altium makes no
+        object from are `_SchDocUnloadedRecord` entries.
+        """
+        objects: list[object] = [
+            self._load_warehouse_record(record, stream, index)
+            for index, record in enumerate(warehouse.records)
         ]
+        objects.extend(
+            _SchDocUnloadedRecord(record, stream, "unread")
+            for record in warehouse.unread
+        )
+        for index, obj in enumerate(objects):
+            _as_dynamic(obj)._stream_record_index = index
+            if isinstance(obj, _SchDocUnloadedRecord):
+                self._unloaded_objects.append(obj)
+        records = [dict(record) for record in (*warehouse.records, *warehouse.unread)]
+        return objects, records
+
+    def _load_warehouse_record(
+        self, record: dict[str, object], stream: str, index: int
+    ) -> object:
+        try:
+            code = _record_code(record, stream)
+        except SchDocContainerError as exc:
+            # Altium's the byte read refuses a RECORD outside a byte; Monkey keeps
+            # the record as stored in a null slot and reads on.
+            self._read_diagnostics.append(
+                SchReadDiagnostic(
+                    "error", "record_unreadable", stream, index, describe_error(exc)
+                )
+            )
+            return _SchDocUnloadedRecord(record, stream, "null")
+        # The FileHeader and Additional loops skip ignoredObjects without a
+        # slot; Additional adds the document itself for the document record.
+        if code in SCHDOC_IGNORED_RECORD_CODES:
+            return _SchDocUnloadedRecord(record, stream, "none")
+        if code == SchRecordType.SHEET and stream == "Additional":
+            return _SchDocUnloadedRecord(record, stream, "document")
+        try:
+            obj = self._parse_record(record, code, stream, index)
+        except Exception as exc:  # noqa: BLE001 - one record never stops a read
+            return self._unreadable_record(record, code, stream, index, exc)
+        if obj is None:
+            if code in ALTIUM_OBJECT_CODES:
+                # Altium creates an object for this code
+                # (Altium's object by binary code internal creation); Monkey has
+                # no model for it, so it is kept as stored with its children.
+                self._read_diagnostics.append(
+                    SchReadDiagnostic(
+                        "warning",
+                        "record_kind_not_modelled",
+                        stream,
+                        index,
+                        f"RECORD {code} is kept as stored and not drawn",
+                    )
+                )
+                return _SchDocUnloadedRecord(record, stream, "opaque")
+            return _SchDocUnloadedRecord(record, stream, "null")
+        # Altium's data object import reads IgnoreOnLoad, and the warehouse
+        # adds a null slot for such an object (Altium's ignore-on-load flag).
+        # A document record has already imported its values into the document.
+        if _read_param_boolean(record, "IgnoreOnLoad"):
+            if obj is not self.sheet:
+                self._objects.remove(obj)
+            return _SchDocUnloadedRecord(record, stream, "null")
+        return obj
+
+    def _unreadable_record(
+        self,
+        record: dict[str, object],
+        code: int,
+        stream: str,
+        index: int,
+        error: Exception,
+    ) -> _SchDocUnloadedRecord:
+        """Keep a record whose fields cannot be read as stored; it costs only itself."""
+        self._read_diagnostics.append(
+            SchReadDiagnostic(
+                "error",
+                "record_unreadable",
+                stream,
+                index,
+                f"RECORD {code}: {describe_error(error)}",
+            )
+        )
+        slot: _WarehouseSlot = "document" if code == SchRecordType.SHEET else "opaque"
+        return _SchDocUnloadedRecord(record, stream, slot)
+
+    @property
+    def read_diagnostics(self) -> tuple[SchReadDiagnostic, ...]:
+        """Problems met while reading the file, in the order they were met.
+
+        A record that could not be read is kept as stored (an unchanged save
+        writes it back) and costs only itself; a record kind Monkey has no
+        model for is kept the same way, with a warning.
+        """
+        return tuple(self._read_diagnostics)
 
     def _hydrate_harness_connection_point_connectors(self) -> None:
         stream = _root_stream(
@@ -1438,33 +1641,51 @@ class AltiumSchDoc(JsonApplyMixin):
         )
         if stream is None:
             return
+        known: dict[str, AltiumSchHarnessLayoutConnectionPoint] = {}
+
+        def known_points() -> Collection[str]:
+            known.update(self._harness_connection_points_by_uid())
+            return known
+
         try:
-            rows = decode_harness_connection_point_stream(stream)
+            rows = decode_harness_connection_point_stream(stream, known_points)
         except HarnessConnectionPointDataError as exc:
-            raise SchDocContainerError(
-                "malformed",
-                str(exc),
-                stream="HarnessConnectionPointConnector",
-            ) from exc
-        if not rows:
+            # The stream stays as stored (a save writes it back); only its
+            # connector-pin links are left out.
+            self._read_diagnostics.append(
+                SchReadDiagnostic(
+                    "error",
+                    "stream_unreadable",
+                    "HarnessConnectionPointConnector",
+                    0,
+                    describe_error(exc),
+                )
+            )
             return
-        by_uid = self._harness_connection_points_by_uid()
-        self._apply_harness_connection_point_rows(by_uid, rows)
+        self._apply_harness_connection_point_rows(known, rows)
 
     def _harness_connection_points_by_uid(
         self,
     ) -> dict[str, AltiumSchHarnessLayoutConnectionPoint]:
+        # Altium's harness layout connection point reader
+        # ConnectorsData looks points up among the FileHeader objects.
         by_uid: dict[str, AltiumSchHarnessLayoutConnectionPoint] = {}
-        for obj in self.all_objects:
+        for obj in self._fileheader_objects:
             if type(obj) is not AltiumSchHarnessLayoutConnectionPoint:
                 continue
             unique_id = str(obj.unique_id or "")
             if unique_id in by_uid:
-                raise SchDocContainerError(
-                    "malformed",
-                    f"duplicate connection-point UniqueID {unique_id!r}",
-                    stream="HarnessConnectionPointConnector",
+                # The first point keeps the UniqueID; no Altium refusal is known.
+                self._read_diagnostics.append(
+                    SchReadDiagnostic(
+                        "warning",
+                        "duplicate_connection_point_unique_id",
+                        "HarnessConnectionPointConnector",
+                        0,
+                        f"UniqueID {unique_id!r}",
+                    )
                 )
+                continue
             by_uid[unique_id] = obj
         return by_uid
 
@@ -1529,113 +1750,69 @@ class AltiumSchDoc(JsonApplyMixin):
 
     def _parse_object_definition_records(
         self,
-        records: list[dict[str, object]],
+        warehouse: _SchDocWarehouse,
         *,
         debug: bool = False,
     ) -> None:
-        """Parse the isolated ObjectDefinitions warehouse without opaque fallback."""
+        """
+        Load ObjectDefinitions as Altium's custom warehouse import
+        does: every Weight record whose code has an object is imported and
+        attached through Altium's owner update to an earlier container of
+        the warehouse (an OwnerIndex naming no earlier container leaves it
+        unowned), and a code with no object is a null slot. Each definition's
+        children are the records its definition owns directly or through
+        other children (Altium's post-import definition update).
+        """
         self.object_definitions = {}
         self._object_definition_records = []
         self._object_definition_objects = []
-        current_definition: AltiumSchObjectDefinition | None = None
-        current_children: list[dict[str, Any]] = []
-        current_root_index: int | None = None
-        depths: list[int] = []
-
-        for index, record in enumerate(records):
-            record_id = _record_id(record, "ObjectDefinitions", index)
-            obj = self._parse_definition_object(record, record_id, index)
-
-            if record_id == SchRecordType.OBJECT_DEFINITION:
-                self._validate_definition_root(record, index)
-                self._remember_object_definition(current_definition, current_children)
-                current_definition = cast(AltiumSchObjectDefinition, obj)
-                current_children = []
-                current_root_index = index
-                depths.append(0)
-                self._normalized_owner_refs[id(obj)] = None
-            else:
-                parent, owner, depth = self._definition_child_parent(
-                    record, index, current_root_index, depths
-                )
-                depths.append(depth)
-                self._normalized_owner_refs[id(obj)] = ("ObjectDefinitions", owner)
-                if hasattr(obj, "parent"):
-                    _as_dynamic(obj).parent = parent
-                current_children.append(dict(record))
+        slots: list[object | None] = []
+        positions: dict[int, int] = {}
+        definition_of: dict[int, AltiumSchObjectDefinition] = {}
+        children: dict[int, list[dict[str, object]]] = {}
+        for index, record in enumerate(warehouse.records):
+            obj = self._parse_definition_object(record, index)
+            slots.append(obj)
+            if obj is None:
+                continue
+            positions[id(obj)] = len(self._object_definition_objects)
             self._object_definition_objects.append(obj)
-
-        self._remember_object_definition(current_definition, current_children)
+            owner = _record_owner_index(record)
+            parent = slots[owner] if 0 <= owner < index else None
+            if parent is not None and not self._is_valid_owner_target(parent):
+                parent = None
+            self._normalized_owner_refs[id(obj)] = (
+                None if parent is None else ("ObjectDefinitions", positions[id(parent)])
+            )
+            if parent is not None and hasattr(obj, "parent"):
+                _as_dynamic(obj).parent = parent
+            if isinstance(obj, AltiumSchObjectDefinition):
+                definition_of[id(obj)] = obj
+                children[id(obj)] = []
+                continue
+            definition = definition_of.get(id(parent)) if parent is not None else None
+            if definition is not None:
+                definition_of[id(obj)] = definition
+                children[id(definition)].append(dict(record))
+        for obj in self._object_definition_objects:
+            if isinstance(obj, AltiumSchObjectDefinition):
+                self._remember_object_definition(obj, children[id(obj)])
         if debug and self.object_definitions:
             log.debug("    Found %d object definitions", len(self.object_definitions))
 
     def _parse_definition_object(
-        self, record: dict[str, object], record_id: int, index: int
-    ) -> object:
-        obj = create_record_from_record(record)
+        self, record: dict[str, object], index: int
+    ) -> object | None:
+        """An ObjectDefinitions record's object, or None for a null slot."""
+        code = _record_code(record, "ObjectDefinitions")
+        obj = create_record_from_record(record) if code in ALTIUM_OBJECT_CODES else None
         if obj is None:
-            raise SchDocContainerError(
-                "unsupported",
-                f"unsupported ObjectDefinitions RECORD {record_id}",
-                stream="ObjectDefinitions",
-                record_index=index,
-            )
-        try:
-            obj.parse_from_record(record, font_manager=self.font_manager)
-        except Exception as exc:
-            raise SchDocContainerError(
-                "malformed",
-                f"unable to parse ObjectDefinitions object: {exc}",
-                stream="ObjectDefinitions",
-                record_index=index,
-            ) from exc
+            return None
+        self._parse_record_object(obj, record, "ObjectDefinitions", index)
         _as_dynamic(obj)._source_stream = "ObjectDefinitions"
         _as_dynamic(obj)._stream_record_index = index
         _as_dynamic(obj)._record_index = index
         return obj
-
-    @staticmethod
-    def _validate_definition_root(record: dict[str, object], index: int) -> None:
-        owner = _record_owner_index(record, "ObjectDefinitions", index, default=-1)
-        if owner != -1:
-            raise SchDocContainerError(
-                "owner",
-                "ObjectDefinition root OwnerIndex must be absent or -1",
-                stream="ObjectDefinitions",
-                record_index=index,
-            )
-
-    def _definition_child_parent(
-        self,
-        record: dict[str, object],
-        index: int,
-        current_root_index: int | None,
-        depths: list[int],
-    ) -> tuple[object, int, int]:
-        owner = _record_owner_index(record, "ObjectDefinitions", index, default=0)
-        if owner < 0 or owner >= index or current_root_index is None:
-            raise SchDocContainerError(
-                "owner",
-                "ObjectDefinitions child must reference an earlier local object",
-                stream="ObjectDefinitions",
-                record_index=index,
-            )
-        if owner < current_root_index:
-            raise SchDocContainerError(
-                "owner",
-                "ObjectDefinitions child crosses definition groups",
-                stream="ObjectDefinitions",
-                record_index=index,
-            )
-        depth = depths[owner] + 1
-        if depth > self._read_limits.max_ownership_depth:
-            raise SchDocContainerError(
-                "limit",
-                "ObjectDefinitions ownership depth exceeds the reviewed limit",
-                stream="ObjectDefinitions",
-                record_index=index,
-            )
-        return self._object_definition_objects[owner], owner, depth
 
     def _capture_base_bounds_accessibility(self) -> None:
         """Capture the validated Base phase before combined hierarchy binding."""
@@ -1660,137 +1837,163 @@ class AltiumSchDoc(JsonApplyMixin):
                 if stream != "FileHeader":
                     raise ValueError("Base bounds ownership crosses physical streams")
                 parents[id(source)] = sources[index]
-        limit = self._read_limits.max_total_records_per_document
-        tree = _build_bounds_source_tree(sources, parents, max_sources=limit)
+        tree = _build_bounds_source_tree(sources, parents, max_sources=len(sources))
         self._bounds_import_accessibility = _capture_bounds_import_accessibility(
-            tree, calls, max_calls=limit
+            tree, calls, max_calls=len(calls)
         )
 
     def _validate_and_assign_owner_refs(self) -> None:
-        """Validate the two physical owner domains and retain normalized references."""
+        """Resolve both physical owner domains and retain normalized references."""
         definition_ids = {id(obj) for obj in self._object_definition_objects}
         self._normalized_owner_refs = {
             object_id: reference
             for object_id, reference in self._normalized_owner_refs.items()
             if object_id in definition_ids
         }
-        base_depths = self._validate_owner_vector(
+        self._assign_owner_vector(
             self._fileheader_objects,
             self._fileheader_raw_records,
             stream="FileHeader",
             base_objects=None,
-            base_depths=None,
         )
-        self._validate_owner_vector(
+        self._assign_owner_vector(
             self._additional_objects,
             self._additional_raw_records,
             stream="Additional",
             base_objects=self._fileheader_objects,
-            base_depths=base_depths,
         )
 
-    def _validate_owner_vector(
+    def _assign_owner_vector(
         self,
         objects: list[object],
         records: list[dict[str, object]],
         *,
         stream: str,
         base_objects: list[object] | None,
-        base_depths: list[int] | None,
-    ) -> list[int]:
+    ) -> None:
+        """
+        Attach each object as Altium's owner update does: OwnerIndex
+        (the integer read) names a slot of the FileHeader warehouse, or of Additional
+        when OwnerIndexAdditionalList is set, and the object joins that slot's
+        container (Altium's owner lookup). An index outside the slots filled so far,
+        a null slot, or an object that is not a container leaves the object
+        unowned; a slot holding the document makes it a top-level object.
+        """
         if len(objects) != len(records):
             raise SchDocContainerError(
                 "malformed", f"{stream} object and frame counts differ", stream=stream
             )
-        depths: list[int] = []
+        local = _OwnerDomain(stream, objects, [])
+        base = (
+            None
+            if base_objects is None
+            else _OwnerDomain(
+                "FileHeader", base_objects, _warehouse_slots(base_objects)
+            )
+        )
         for index, (obj, record) in enumerate(zip(objects, records, strict=True)):
             _as_dynamic(obj)._stream_record_index = index
-            if stream == "FileHeader" and index == 0:
-                self._validate_sheet_owner(record, index)
+            if isinstance(obj, AltiumSchSheet) or (
+                isinstance(obj, _SchDocUnloadedRecord) and obj.slot != "opaque"
+            ):
                 self._normalized_owner_refs[id(obj)] = None
-                depths.append(0)
-                continue
-
-            owner = _record_owner_index(record, stream, index, default=0)
-            target_objects, target_depths, target_stream, upper_bound = (
-                self._owner_target_domain(
-                    stream,
-                    record,
-                    index,
-                    objects,
-                    depths,
-                    base_objects,
-                    base_depths,
+            else:
+                in_additional_list = (
+                    stream == "Additional" and _record_uses_additional_owner(record)
                 )
-            )
-            self._validate_owner_position(
-                owner, upper_bound, stream, target_stream, index
-            )
-            parent = target_objects[owner]
-            if not self._is_valid_owner_target(parent):
-                raise SchDocContainerError(
-                    "owner",
-                    f"{stream} OwnerIndex targets a non-container object",
-                    stream=stream,
-                    record_index=index,
-                )
-            depth = target_depths[owner] + 1
-            if depth > self._read_limits.max_ownership_depth:
-                raise SchDocContainerError(
-                    "limit",
-                    f"{stream} ownership depth exceeds the reviewed limit",
-                    stream=stream,
-                    record_index=index,
-                )
-            depths.append(depth)
-            self._normalized_owner_refs[id(obj)] = (target_stream, owner)
-            if hasattr(obj, "parent") and not isinstance(parent, AltiumSchSheet):
-                _as_dynamic(obj).parent = parent
-        return depths
+                domain = local if base is None or in_additional_list else base
+                self._assign_object_owner(obj, _record_owner_index(record), domain)
+            if _warehouse_slots((obj,)):
+                local.slots.append(obj)
 
-    @staticmethod
-    def _validate_sheet_owner(record: dict[str, object], index: int) -> None:
-        owner = _record_owner_index(record, "FileHeader", index, default=0)
-        if owner not in (-1, 0):
-            raise SchDocContainerError(
-                "owner",
-                "Sheet OwnerIndex must be absent, -1, or 0",
-                stream="FileHeader",
-                record_index=index,
-            )
-
-    @staticmethod
-    def _owner_target_domain(
-        stream: str,
-        record: dict[str, object],
-        index: int,
-        objects: list[object],
-        depths: list[int],
-        base_objects: list[object] | None,
-        base_depths: list[int] | None,
-    ) -> tuple[list[object], list[int], str, int]:
-        if stream == "Additional" and _record_uses_additional_owner(record):
-            return objects, depths, "Additional", index
-        target_objects = objects if base_objects is None else base_objects
-        target_depths = depths if base_depths is None else base_depths
-        upper_bound = index if base_objects is None else len(target_objects)
-        return target_objects, target_depths, "FileHeader", upper_bound
-
-    @staticmethod
-    def _validate_owner_position(
-        owner: int,
-        upper_bound: int,
-        stream: str,
-        target_stream: str,
-        index: int,
+    def _assign_object_owner(
+        self, obj: object, owner: int, domain: "_OwnerDomain"
     ) -> None:
-        if owner < 0 or owner >= upper_bound:
-            raise SchDocContainerError(
-                "owner",
-                f"{stream} OwnerIndex does not resolve in {target_stream}",
-                stream=stream,
-                record_index=index,
-            )
+        # Altium's base warehouse reader adds an object before Altium's owner update, so
+        # a FileHeader object can name its own slot; a container cannot own itself, so
+        # Monkey leaves such an object unowned (the slot is not filled yet).
+        parent = domain.slots[owner] if 0 <= owner < len(domain.slots) else None
+        if parent is None or not self._is_owner_slot(parent):
+            self._normalized_owner_refs[id(obj)] = None
+            return
+        self._normalized_owner_refs[id(obj)] = (
+            domain.stream,
+            domain.position(parent),
+        )
+        if hasattr(obj, "parent") and not self._is_document_slot(parent):
+            _as_dynamic(obj).parent = parent
+
+    def _is_owner_slot(self, obj: object) -> bool:
+        if isinstance(obj, _SchDocUnloadedRecord):
+            # An object Monkey keeps only as stored may be a container in
+            # Altium; its children stay with it.
+            return obj.slot in ("document", "opaque")
+        return self._is_document_slot(obj) or self._is_valid_owner_target(obj)
+
+    @staticmethod
+    def _is_document_slot(obj: object) -> bool:
+        """
+        A slot that holds the document: a FileHeader document record, which Altium's
+        base warehouse reader imports into the document itself, or an Additional one,
+        which Altium's additional warehouse reader adds as the document.
+        """
+        return isinstance(obj, AltiumSchSheet) or (
+            isinstance(obj, _SchDocUnloadedRecord) and obj.slot == "document"
+        )
+
+    def _owner_object(self, reference: tuple[str, int]) -> object | None:
+        stream, index = reference
+        objects = (
+            self._fileheader_objects
+            if stream == "FileHeader"
+            else self._additional_objects
+        )
+        return objects[index] if 0 <= index < len(objects) else None
+
+    def _is_document_owner_ref(self, reference: tuple[str, int] | None) -> bool:
+        return reference is not None and self._is_document_slot(
+            self._owner_object(reference)
+        )
+
+    def _detach_objects_outside_document(self) -> None:
+        """
+        Keep in the document only what Altium's reader places in it.
+
+        An object reaches the document through its owner chain
+        (Altium's owner update); one with no owner, or owned by such an
+        object, is in no container, so Altium neither shows nor saves it
+        (Altium's additional warehouse reader even replaces an unowned Additional object
+        with a null slot). Only the last document record's values remain in
+        the document (each one is imported into the same document object), so
+        earlier document records leave the object collection too. Detached
+        objects stay in the physical vectors, so an unchanged stream is written
+        back as stored. A FileHeader with no document record still loads into
+        a document, whose properties are the empty record's.
+        """
+        attached: set[int] = {id(self.sheet)} if self.sheet is not None else set()
+        for obj in (*self._fileheader_objects, *self._additional_objects):
+            reference = self._normalized_owner_refs.get(id(obj))
+            if reference is None or (
+                isinstance(obj, _SchDocUnloadedRecord) and obj.slot != "opaque"
+            ):
+                continue
+            owner = self._owner_object(reference)
+            if self._is_document_slot(owner) or id(owner) in attached:
+                attached.add(id(obj))
+        detached = [obj for obj in self._objects if id(obj) not in attached]
+        if detached:
+            detached_ids = {id(obj) for obj in detached}
+            retained = [obj for obj in self._objects if id(obj) not in detached_ids]
+            self._objects.clear()
+            self._objects.extend(retained)
+            self._unloaded_objects.extend(detached)
+        if self.sheet is None:
+            sheet = AltiumSchSheet()
+            sheet.parse_from_record({"RECORD": str(int(SchRecordType.SHEET))})
+            _as_dynamic(sheet)._source_stream = "FileHeader"
+            self.sheet = sheet
+            self._font_manager = None
+            self._objects.insert(0, sheet)
 
     @staticmethod
     def _is_valid_owner_target(obj: object) -> bool:
@@ -1817,6 +2020,9 @@ class AltiumSchDoc(JsonApplyMixin):
             SchRecordType.HARNESS_BUNDLE,
             SchRecordType.HARNESS_LAYOUT_COVERING,
             SchRecordType.HARNESS_CAVITY_COMPONENT,
+            SchRecordType.NOTE,
+            # Altium's object definition is a data container.
+            SchRecordType.OBJECT_DEFINITION,
         } or isinstance(obj, AltiumSchImageParameter)
 
     def _remember_object_definition(
@@ -1831,130 +2037,66 @@ class AltiumSchDoc(JsonApplyMixin):
         if definition.definition_id:
             self.object_definitions[definition.definition_id] = preserved_children
 
-    def _parse_records(
-        self,
-        records: list[dict[str, Any]],
-        debug: bool = False,
-        source_stream: str = "FileHeader",
+    def _parse_record(
+        self, record: dict[str, object], code: int, stream: str, index: int
+    ) -> object | None:
+        """
+        Import one FileHeader or Additional record, or return None when Altium's object
+        by binary code creation has no object for its code (a null warehouse slot:
+        Altium's base warehouse reader, Altium's additional warehouse reader). A
+        document record imports into the document (Altium's imported-document lookup
+        BinaryCode); the last one read holds the document's values.
+        """
+        if code != SchRecordType.SHEET and code not in ALTIUM_OBJECT_CODES:
+            return None
+        try:
+            record_type = SchRecordType(code)
+        except ValueError:
+            return None
+        obj: object | None
+        if record_type == SchRecordType.SHEET:
+            sheet = AltiumSchSheet()
+            sheet.parse_from_record(record)
+            _as_dynamic(sheet)._raw_record_index = index + 1
+            self.sheet = sheet
+            # The document's font table is the last document record's (Altium's file
+            # format reader sets the serializer's font id translator on import).
+            self._font_manager = None
+            if sheet.fonts:
+                self.font_manager.setup_in_translator(sheet.fonts)
+            obj = sheet
+        else:
+            obj = create_record_from_record(record)
+            if obj is None:
+                return None
+            self._parse_record_object(obj, record, stream, index)
+            if record_type == SchRecordType.IMAGE:
+                # The stored record classifies the image type.
+                _as_dynamic(obj)._raw_record = record
+        _as_dynamic(obj)._record_index = len(self._objects)
+        _as_dynamic(obj)._source_stream = stream
+        self._objects.append(obj)
+        return obj
+
+    def _parse_record_object(
+        self, obj: object, record: dict[str, object], stream: str, index: int
     ) -> None:
         """
-        Parse records and categorize by type.
-
-        This is a first pass that parses all records. The component
-        hierarchy is built in a second pass (_build_component_hierarchy).
-
-        Args:
-            records: List of record dictionaries
-            debug: Enable debug output
-            source_stream: Which stream these records came from ('FileHeader' or 'Additional')
+        Read an object's fields. The record readers read every field as Altium's file
+        format reader does and raise only where Altium's reader throws (a byte field
+        outside 0 to 255, Convert.ToByte), which refuses the file.
         """
-        for _idx, record in enumerate(records):
-            try:
-                record_type_id = _record_id(record, source_stream, _idx)
-                try:
-                    record_type = SchRecordType(record_type_id)
-                except ValueError as exc:
-                    raise SchDocContainerError(
-                        "unsupported",
-                        f"unsupported SchDoc RECORD {record_type_id}",
-                        stream=source_stream,
-                        record_index=_idx,
-                    ) from exc
-
-                # Parse based on record type
-                if record_type == SchRecordType.SHEET:
-                    # SHEET record (root container)
-                    sheet = AltiumSchSheet()
-                    sheet.parse_from_record(record)
-                    _as_dynamic(sheet)._record_index = len(self._objects)
-                    _as_dynamic(sheet)._raw_record_index = (
-                        _idx + 1
-                    )  # +1 because we skip header record
-                    _as_dynamic(
-                        sheet
-                    )._source_stream = (
-                        source_stream  # Track which stream this came from
-                    )
-                    self.sheet = sheet
-                    self._objects.append(sheet)
-
-                    # Set up font ID translation for deduplication
-                    # This maps file font IDs to internal IDs
-                    if self.sheet.fonts:
-                        self.font_manager.setup_in_translator(self.sheet.fonts)
-
-                elif record_type == SchRecordType.COMPONENT:
-                    # Component instance - parse as OOP object
-                    component = AltiumSchComponent()
-                    component.parse_from_record(record, font_manager=self.font_manager)
-                    _as_dynamic(component)._record_index = len(self._objects)
-                    _as_dynamic(component)._source_stream = source_stream
-                    self._objects.append(component)
-
-                elif record_type == SchRecordType.PIN:
-                    # PIN instance - parse into AltiumSchPin object
-                    pin = AltiumSchPin()
-                    pin.parse_from_record(record, font_manager=self.font_manager)
-                    _as_dynamic(pin)._record_index = len(self._objects)
-                    _as_dynamic(pin)._source_stream = source_stream
-                    self._objects.append(pin)
-
-                elif record_type == SchRecordType.WIRE:
-                    wire = AltiumSchWire()
-                    wire.parse_from_record(record, font_manager=self.font_manager)
-                    _as_dynamic(wire)._record_index = len(self._objects)
-                    _as_dynamic(wire)._source_stream = source_stream
-                    self._objects.append(wire)
-
-                elif record_type == SchRecordType.BUS:
-                    bus = AltiumSchBus()
-                    bus.parse_from_record(record, font_manager=self.font_manager)
-                    _as_dynamic(bus)._record_index = len(self._objects)
-                    _as_dynamic(bus)._source_stream = source_stream
-                    self._objects.append(bus)
-
-                elif record_type == SchRecordType.IMAGE:
-                    image = AltiumSchImage()
-                    image.parse_from_record(record, font_manager=self.font_manager)
-                    _as_dynamic(image)._record_index = len(self._objects)
-                    _as_dynamic(image)._source_stream = source_stream
-                    # Store raw record for image type classification
-                    image._raw_record = record
-                    self._objects.append(image)
-
-                else:
-                    # Try to create OOP record object
-                    obj = create_record_from_record(record)
-
-                    if obj:
-                        # Parse using OOP class with font translation support
-                        obj.parse_from_record(record, font_manager=self.font_manager)
-                        _as_dynamic(obj)._record_index = len(self._objects)
-                        _as_dynamic(obj)._source_stream = source_stream
-                        self._objects.append(obj)
-
-                        # Typed access is provided via properties; no separate lists are maintained.
-
-                    else:
-                        raise SchDocContainerError(
-                            "unsupported",
-                            f"unsupported SchDoc RECORD {record_type_id}",
-                            stream=source_stream,
-                            record_index=_idx,
-                        )
-
-            except Exception as e:
-                if debug:
-                    log.error(f"    Error parsing record: {e}")
-                    log.error(f"      Record: {record}")
-                if isinstance(e, SchDocContainerError):
-                    raise
-                raise SchDocContainerError(
-                    "malformed",
-                    f"unable to parse SchDoc object: {e}",
-                    stream=source_stream,
-                    record_index=_idx,
-                ) from e
+        try:
+            _as_dynamic(obj).parse_from_record(record, font_manager=self.font_manager)
+        except SchDocContainerError:
+            raise
+        except ValueError as exc:
+            raise SchDocContainerError(
+                "malformed",
+                f"{stream} record {index}: {exc}",
+                stream=stream,
+                record_index=index,
+            ) from exc
 
     def _build_component_hierarchy(self, debug: bool = False) -> None:
         """
@@ -2907,9 +3049,10 @@ class AltiumSchDoc(JsonApplyMixin):
         from .altium_font_manager import FontIDManager
 
         if not hasattr(self, "_font_manager") or self._font_manager is None:
-            if self.sheet is None:
-                raise ValueError("Cannot access font_manager without a Sheet record")
-            self._font_manager = FontIDManager(self.sheet)
+            # Records read before any document record translate their font
+            # IDs through a default document's table.
+            sheet = self.sheet if self.sheet is not None else AltiumSchSheet()
+            self._font_manager = FontIDManager(sheet)
         return self._font_manager
 
     # =========================================================================
@@ -3225,10 +3368,20 @@ class AltiumSchDoc(JsonApplyMixin):
         component: AltiumSchComponent,
     ) -> list[object]:
         ordered: list[object] = []
+        # A pin keeps no children list; its parameters (PinUniqueId,
+        # HiddenNetName, DefaultNet) are found by their parent instead.
+        owned: dict[int, list[object]] = {}
+        for obj in self.all_objects:
+            parent = getattr(obj, "parent", None)
+            if parent is not None and not hasattr(parent, "children"):
+                owned.setdefault(id(parent), []).append(obj)
 
         def _append_child_tree(obj: object) -> None:
             ordered.append(obj)
-            for child in list(getattr(obj, "children", [])):
+            children = getattr(obj, "children", None)
+            for child in list(
+                children if children is not None else owned.get(id(obj), ())
+            ):
                 _append_child_tree(child)
 
         for child in self._iter_component_children(component):
@@ -3796,6 +3949,9 @@ class AltiumSchDoc(JsonApplyMixin):
 
         # Typed query views recompute from self.objects automatically.
         self._categorize_object(obj)
+        if isinstance(obj, AltiumSchParameter):
+            # A pin's HiddenNetName or DefaultNet sets its state, as on load.
+            _apply_pin_state_parameters((obj,))
         component_owner = self._owning_component_for_object(owner)
         if component_owner is None and isinstance(obj, AltiumSchComponent):
             component_owner = obj
@@ -3858,6 +4014,9 @@ class AltiumSchDoc(JsonApplyMixin):
 
         # Typed query views recompute from self.objects automatically.
         self._categorize_object(obj)
+        if isinstance(obj, AltiumSchParameter):
+            # A pin's HiddenNetName or DefaultNet sets its state, as on load.
+            _apply_pin_state_parameters((obj,))
         component_owner = self._owning_component_for_object(owner)
         if component_owner is None and isinstance(obj, AltiumSchComponent):
             component_owner = obj
@@ -3899,7 +4058,14 @@ class AltiumSchDoc(JsonApplyMixin):
 
         if isinstance(
             obj,
-            (AltiumSchComponent, AltiumSchImplementationList, AltiumSchImplementation),
+            (
+                AltiumSchComponent,
+                AltiumSchImplementationList,
+                AltiumSchImplementation,
+                AltiumSchParameterSet,
+                AltiumSchPort,
+                AltiumSchNote,
+            ),
         ):
             owned_children = [
                 child
@@ -4073,6 +4239,12 @@ class AltiumSchDoc(JsonApplyMixin):
     ) -> AltiumSchComponent:
         """
         Place a component from a SchLib symbol and return the live component record.
+
+        A multi-part symbol is placed the way Altium stores it: the component
+        carries the bodies and pins of every part plus the part-zero children
+        (OwnerPartId 0, common to all parts, such as power pins), ``part_id``
+        selects the shown part (CurrentPartId), and the stored PartCount is
+        the number of parts plus one (part zero).
         """
         from .altium_symbol_transform import generate_unique_id
 
@@ -4100,7 +4272,8 @@ class AltiumSchDoc(JsonApplyMixin):
             component.location = CoordPoint.from_mils(x, y)
             component.orientation = resolved_orientation
             component.is_mirrored = is_mirrored
-            component.part_count = resolved_part_count
+            # Stored PartCount counts part zero: parts are 1..PartCount-1.
+            component.part_count = resolved_part_count + 1
             component.current_part_id = resolved_part_id
             component.display_mode = display_mode
             component.display_mode_count = int(
@@ -4118,7 +4291,6 @@ class AltiumSchDoc(JsonApplyMixin):
                 symbol,
                 component,
                 designator=designator,
-                part_id=resolved_part_id,
                 font_id_map=font_id_map,
             )
 
@@ -4249,7 +4421,7 @@ class AltiumSchDoc(JsonApplyMixin):
                 continue
             identity = id(param)
             if identity in self._normalized_owner_refs:
-                if self._normalized_owner_refs[identity] == ("FileHeader", 0):
+                if self._is_document_owner_ref(self._normalized_owner_refs[identity]):
                     yield param
                 continue
             owner_index = getattr(param, "owner_index", 0)
@@ -4794,41 +4966,6 @@ class AltiumSchDoc(JsonApplyMixin):
 
         return "\n".join(lines)
 
-    def _append_top_level_geometry_records(
-        self,
-        records: list[Any],
-        objects: Any,
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        is_component_owned: Any,
-        is_template_owned: Any,
-    ) -> None:
-        """
-        Append top-level geometry records for a sorted object collection.
-        """
-        for obj in sorted(
-            geometry_ctx._source_admission.admitted(objects),
-            key=lambda item: str(getattr(item, "unique_id", "")),
-        ):
-            if is_component_owned(obj) or is_template_owned(obj):
-                continue
-            if _is_parent_bound_geometry_child(obj):
-                continue
-            geometry_record = obj.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(
-                        cast("SchGeometryRecord", geometry_record),
-                        obj,
-                    )
-                )
-
     def _source_object_index(self, source_object: object) -> int | None:
         # Use the authoritative store directly: the all_objects live view
         # re-filters the whole store on every len()/index access, which made
@@ -4855,42 +4992,6 @@ class AltiumSchDoc(JsonApplyMixin):
                 if candidate is source_object
             ),
             None,
-        )
-
-    def _tag_source_geometry_record(
-        self,
-        record: "SchGeometryRecord",
-        source_object: object,
-    ) -> "SchGeometryRecord":
-        """Attach render-local source correspondence without changing public IR."""
-        render_group_id = str(
-            record.unique_id or ""
-        ) or self._geometry_render_group_ids.get(
-            id(source_object),
-            "",
-        )
-        from .altium_sch_geometry_oracle import (
-            _source_render_group_identity,
-            _with_private_record_group_identity,
-        )
-
-        if not render_group_id:
-            return replace(
-                record,
-                source_object_index=self._source_object_index(source_object),
-            )
-        tagged = _with_private_record_group_identity(
-            record,
-            render_source_id=id(source_object),
-            render_group_id=render_group_id,
-            render_group_identity=_source_render_group_identity(
-                source_object,
-                render_group_id,
-            ),
-        )
-        return replace(
-            tagged,
-            source_object_index=self._source_object_index(source_object),
         )
 
     def _refresh_harness_bundle_field_identities(
@@ -4940,185 +5041,9 @@ class AltiumSchDoc(JsonApplyMixin):
             selected.extend(_harness_bundle_field_objects(children))
         return tuple(selected)
 
-    def _append_callable_geometry_records(
-        self,
-        records: list[Any],
-        objects: Any,
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        should_skip: Any,
-    ) -> None:
-        """
-        Append geometry for a sorted collection with optional ownership filtering.
-        """
-        for obj in sorted(
-            geometry_ctx._source_admission.admitted(objects),
-            key=lambda item: str(getattr(item, "unique_id", "")),
-        ):
-            if should_skip(obj):
-                continue
-            if _is_parent_bound_geometry_child(obj):
-                continue
-            to_geometry = getattr(obj, "to_geometry", None)
-            if not callable(to_geometry):
-                continue
-            geometry_record = to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(
-                        cast("SchGeometryRecord", geometry_record),
-                        obj,
-                    )
-                )
-
-    def _append_image_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-        native_svg_hidden_image_ids: set[str],
-        image_parameter_owned_ids: Collection[int],
-    ) -> None:
-        """
-        Append image geometry while tracking hidden template-owned image ids.
-        """
-        for image in sorted(
-            geometry_ctx._source_admission.admitted(self.images),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if ownership.is_component_owned(image):
-                continue
-            if ownership.is_template_owned(image):
-                if not ownership.show_template_graphics:
-                    native_svg_hidden_image_ids.add(
-                        str(getattr(image, "unique_id", "") or "")
-                    )
-                continue
-            if (
-                ownership.template_idx is not None
-                and getattr(image, "owner_index", None) == ownership.template_idx
-                and not ownership.show_template_graphics
-            ):
-                native_svg_hidden_image_ids.add(
-                    str(getattr(image, "unique_id", "") or "")
-                )
-            geometry_record = image.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_independent_image_geometry_record(
-                        geometry_record,
-                        image,
-                        image_parameter_owned_ids,
-                    )
-                )
-
-    def _tag_independent_image_geometry_record(
-        self,
-        record: "SchGeometryRecord",
-        image: AltiumSchImage,
-        image_parameter_owned_ids: Collection[int],
-    ) -> "SchGeometryRecord":
-        tagged = self._tag_source_geometry_record(record, image)
-        if id(image) not in image_parameter_owned_ids:
-            return tagged
-        return replace(tagged, extras={**tagged.extras, "skip_svg": True})
-
-    def _append_image_parameter_model_target_records(
-        self,
-        records: list[SchGeometryRecord],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        image_parameter_owned_ids: Collection[int],
-    ) -> None:
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        model_types = {
-            SchRecordType.IMAGE,
-            SchRecordType.LINE_VIEW,
-            SchRecordType.HARNESS_CAVITY_COMPONENT,
-        }
-        emitted_ids = {
-            record.render_source_id
-            for record in records
-            if record.render_source_id is not None
-        }
-        for source in geometry_ctx._source_admission.admitted(self.all_objects):
-            if id(source) in emitted_ids:
-                continue
-            if (
-                not isinstance(source, AltiumSchImageParameter)
-                and getattr(source, "record_type", None) not in model_types
-            ):
-                continue
-            if id(source) not in image_parameter_owned_ids:
-                continue
-            to_geometry = getattr(source, "to_geometry", None)
-            if not callable(to_geometry):
-                continue
-            raw_record = to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if not isinstance(raw_record, SchGeometryRecord):
-                continue
-            tagged = self._tag_source_geometry_record(raw_record, source)
-            records.append(replace(tagged, extras={**tagged.extras, "skip_svg": True}))
-
-    def _append_special_graphic_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-    ) -> None:
-        """
-        Append note/text-frame/no-erc/parameter-set geometry records.
-        """
-        special_graphics = (
-            obj
-            for obj in self.objects
-            if isinstance(
-                obj,
-                (
-                    AltiumSchTextFrame,
-                    AltiumSchNote,
-                    AltiumSchNoErc,
-                    AltiumSchParameterSet,
-                ),
-            )
-        )
-        self._append_callable_geometry_records(
-            records,
-            special_graphics,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            should_skip=lambda obj: (
-                ownership.is_component_owned(obj) or ownership.is_template_owned(obj)
-            ),
-        )
-
-    def _build_geometry_ownership_state(
+    def _build_source_ownership_state(
         self, geometry_ctx: Any
-    ) -> _SchGeometryOwnershipState:
+    ) -> _SchSourceOwnershipState:
         """
         Collect ownership and multipart component metadata for geometry export.
         """
@@ -5189,7 +5114,7 @@ class AltiumSchDoc(JsonApplyMixin):
                 except (TypeError, ValueError):
                     continue
 
-        return _SchGeometryOwnershipState(
+        return _SchSourceOwnershipState(
             template_obj=template_obj,
             template_idx=template_idx,
             show_template_graphics=show_template_graphics,
@@ -5197,205 +5122,6 @@ class AltiumSchDoc(JsonApplyMixin):
             component_owner_indexes=component_owner_indexes,
             pin_owner_indexes=pin_owner_indexes,
             source_admission=geometry_ctx._source_admission,
-        )
-
-    def _append_passive_top_level_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-        requested_render_options: Any,
-        native_svg_hidden_image_ids: set[str],
-    ) -> None:
-        """
-        Append top-level non-component records that do not need part-aware handling.
-        """
-        image_parameter_owned_ids = (
-            geometry_ctx._source_admission.descendant_ids_of_type(
-                geometry_ctx._source_admission.source_objects,
-                AltiumSchImageParameter,
-            )
-        )
-        self._append_callable_geometry_records(
-            records,
-            self.buses,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            should_skip=lambda _obj: False,
-        )
-        self._append_callable_geometry_records(
-            records,
-            self.graphics,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            should_skip=lambda obj: (
-                ownership.is_component_owned(obj) or ownership.is_template_owned(obj)
-            ),
-        )
-        self._append_image_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-            native_svg_hidden_image_ids=native_svg_hidden_image_ids,
-            image_parameter_owned_ids=image_parameter_owned_ids,
-        )
-        self._append_image_parameter_model_target_records(
-            records,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            image_parameter_owned_ids=image_parameter_owned_ids,
-        )
-        self._append_special_graphic_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-        )
-
-        self._append_template_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-            requested_render_options=requested_render_options,
-        )
-
-        self._append_top_level_geometry_records(
-            records,
-            self.labels,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            is_component_owned=ownership.is_component_owned,
-            is_template_owned=ownership.is_template_owned,
-        )
-        self._append_top_level_geometry_records(
-            records,
-            self.net_labels,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            is_component_owned=ownership.is_component_owned,
-            is_template_owned=ownership.is_template_owned,
-        )
-
-    def _append_template_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-        requested_render_options: Any,
-    ) -> None:
-        """
-        Append template-owned geometry and the wrapper template record.
-        """
-        if not (
-            ownership.show_template_graphics
-            and ownership.template_obj is not None
-            and ownership.template_idx is not None
-        ):
-            return
-
-        template_geometry_ctx = geometry_ctx
-        if (
-            requested_render_options.truncate_font_size_for_baseline
-            and not requested_render_options.fallback_project_parameters_for_star
-        ):
-            template_geometry_ctx = geometry_ctx.copy()
-            template_geometry_ctx.options = replace(
-                requested_render_options,
-                fallback_project_parameters_for_star=True,
-            )
-
-        template_child_records = []
-        for source_position, obj in enumerate(self.all_objects):
-            if not geometry_ctx._source_admission.admits(obj):
-                continue
-            if getattr(obj, "owner_index", None) != ownership.template_idx:
-                continue
-            geometry_record = self._template_child_geometry_record(
-                obj,
-                template_geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                template_index=ownership.template_idx,
-                source_position=source_position,
-                fallback_project_parameters_for_star=(
-                    requested_render_options.fallback_project_parameters_for_star
-                ),
-            )
-            if geometry_record is None:
-                continue
-            geometry_record = self._tag_source_geometry_record(geometry_record, obj)
-            records.append(geometry_record)
-            template_child_records.append(geometry_record)
-
-        template_record = ownership.template_obj.to_geometry(
-            template_geometry_ctx,
-            document_id=document_id,
-            child_records=template_child_records,
-            unique_id_override=f"TPL{int(ownership.template_idx):05d}",
-            units_per_px=units_per_px,
-        )
-        if template_record is not None:
-            records.append(
-                self._tag_source_geometry_record(
-                    template_record,
-                    ownership.template_obj,
-                )
-            )
-
-    def _template_child_geometry_record(
-        self,
-        obj: object,
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        template_index: int,
-        source_position: int,
-        fallback_project_parameters_for_star: bool,
-    ) -> "SchGeometryRecord | None":
-        """Build one renderable template child with a render-local identity."""
-        if (
-            isinstance(obj, AltiumSchLabel)
-            and str(getattr(obj, "text", "") or "").startswith("=PCB_")
-            and not fallback_project_parameters_for_star
-        ):
-            return None
-        # These children need parent-relative arguments unavailable here and
-        # should never be direct template primitives.
-        if isinstance(obj, (AltiumSchHarnessEntry, AltiumSchSheetEntry)):
-            return None
-        to_geometry = getattr(obj, "to_geometry", None)
-        if not callable(to_geometry):
-            return None
-        geometry_record = to_geometry(
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        if geometry_record is None:
-            return None
-        return _with_template_render_identity(
-            cast("SchGeometryRecord", geometry_record),
-            document_id=document_id,
-            template_index=template_index,
-            source_index=int(getattr(obj, "_record_index", None) or source_position),
-            units_per_px=units_per_px,
         )
 
     @staticmethod
@@ -5416,7 +5142,7 @@ class AltiumSchDoc(JsonApplyMixin):
 
     def _prepare_project_component_bounds(
         self,
-        geometry_ctx: SchSvgRenderContext,
+        geometry_ctx: _PaintSourceContext,
         project_states: Mapping[int, _ComponentProjectRenderState],
     ) -> _PreparedProjectComponentBounds | None:
         if not any(state.variation_kind == 1 for state in project_states.values()):
@@ -5470,7 +5196,7 @@ class AltiumSchDoc(JsonApplyMixin):
     @staticmethod
     def _project_bounds_text_captures(
         sources: tuple[object, ...],
-        geometry_ctx: SchSvgRenderContext,
+        geometry_ctx: _PaintSourceContext,
     ) -> tuple[dict[int, _BoundsLabelText], dict[int, _BoundsParameterSetText]]:
         from ._altium_sch_component_bounds_query import (
             _BoundsLabelText,
@@ -5511,10 +5237,10 @@ class AltiumSchDoc(JsonApplyMixin):
     def _apply_component_project_render_state(
         self,
         component: AltiumSchComponent,
-        component_ctx: SchSvgRenderContext,
+        component_ctx: _PaintSourceContext,
         state: _ComponentProjectRenderState,
         bounds_state: _PreparedProjectComponentBounds | None,
-    ) -> SchSvgRenderContext:
+    ) -> _PaintSourceContext:
         from ._altium_sch_component_overlay import (
             _ComponentDrawingColorState,
             _ComponentOverlayCapture,
@@ -5600,7 +5326,7 @@ class AltiumSchDoc(JsonApplyMixin):
     @staticmethod
     def _logical_designator_display(
         designator: AltiumSchDesignator,
-        component_ctx: SchSvgRenderContext,
+        component_ctx: _PaintSourceContext,
         component_parameters: Mapping[str, str],
     ) -> str:
         from .altium_netlist_common import _evaluate_altium_expression
@@ -5615,7 +5341,7 @@ class AltiumSchDoc(JsonApplyMixin):
     @staticmethod
     def _managed_component_part_suffix(
         component: AltiumSchComponent,
-        component_ctx: SchSvgRenderContext,
+        component_ctx: _PaintSourceContext,
         *,
         show_multipart_suffix: bool,
     ) -> str:
@@ -5640,18 +5366,17 @@ class AltiumSchDoc(JsonApplyMixin):
     def _with_component_designator_display(
         cls,
         component: AltiumSchComponent,
-        component_ctx: SchSvgRenderContext,
+        component_ctx: _PaintSourceContext,
         source_parameters: list[AltiumSchParameter],
         component_parameters: Mapping[str, str],
         *,
         show_multipart_suffix: bool,
-    ) -> SchSvgRenderContext:
+    ) -> _PaintSourceContext:
         designator = cls._component_designator_record(source_parameters)
         if designator is None:
             return component_ctx
         keys = cls._component_designator_override_keys(component, designator)
-        if any(key in component_ctx.designator_text_overrides for key in keys):
-            return component_ctx
+        override = _first_keyed(component_ctx.designator_text_overrides, keys)
         display = cls._logical_designator_display(
             designator, component_ctx, component_parameters
         ) + cls._managed_component_part_suffix(
@@ -5659,562 +5384,48 @@ class AltiumSchDoc(JsonApplyMixin):
             component_ctx,
             show_multipart_suffix=show_multipart_suffix,
         )
-        if display == designator.text:
+        superscript = cls._designator_superscript(
+            component_ctx, keys, display, override
+        )
+        relabel = override is None and display != designator.text
+        if not relabel and superscript is None:
             return component_ctx
         prepared = component_ctx.copy()
-        prepared.designator_text_overrides = dict(
-            component_ctx.designator_text_overrides
-        )
-        for key in keys:
-            prepared.designator_text_overrides[key] = display
+        if relabel:
+            prepared.designator_text_overrides = dict(
+                component_ctx.designator_text_overrides
+            ) | {key: display for key in keys}
+        if superscript is not None:
+            prepared._designator_superscripts = dict(
+                component_ctx._designator_superscripts
+            ) | {key: superscript for key in keys}
         return prepared
 
-    def _append_component_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-        component_project_states: Mapping[int, _ComponentProjectRenderState] | None,
-    ) -> None:
+    @staticmethod
+    def _designator_superscript(
+        component_ctx: _PaintSourceContext,
+        keys: tuple[str, ...],
+        logical_display: str,
+        physical_display: str | None,
+    ) -> str | None:
+        """Return the other project view's designator, as Altium shows it.
+
+        A physical page shows the logical designator. A logical sheet shows
+        its part's physical designator, or the first one followed by ", ..."
+        when the sheet is placed more than once.
         """
-        Append component wrappers plus their part-aware child geometry.
-        """
-        from .altium_sch_paint_order import _component_bound_children
-
-        image_parameter_owned_ids = (
-            geometry_ctx._source_admission.descendant_ids_of_type(
-                geometry_ctx._source_admission.source_objects,
-                AltiumSchImageParameter,
-            )
-        )
-
-        project_states = component_project_states or {}
-        bounds_state = self._prepare_project_component_bounds(
-            geometry_ctx,
-            project_states,
-        )
-        for comp in sorted(
-            geometry_ctx._source_admission.admitted(self.components),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if id(comp) in image_parameter_owned_ids:
-                continue
-            source_parameters = [
-                parameter
-                for parameter in _component_bound_children(
-                    comp,
-                    self._component_render_parameters(
-                        comp, geometry_ctx._source_admission
-                    ),
-                )
-                if isinstance(parameter, AltiumSchParameter)
-            ]
-            comp_ctx = geometry_ctx
-            if getattr(comp, "override_colors", False):
-                comp_ctx = comp_ctx.with_color_overrides(
-                    area_color=getattr(comp, "area_color", None),
-                    line_color=getattr(comp, "color", None),
-                    pin_color=getattr(comp, "pin_color", None),
-                )
-            comp_ctx = comp_ctx.with_component_masking(
-                self._component_is_compile_masked(
-                    comp, geometry_ctx.compile_mask_bounds
-                )
-            )
-
-            project_state = project_states.get(id(comp))
-            if project_state is not None:
-                comp_ctx = self._apply_component_project_render_state(
-                    comp,
-                    comp_ctx,
-                    project_state,
-                    bounds_state,
-                )
-
-            comp_params = {
-                "LibReference": comp.lib_reference,
-                "ComponentDescription": comp.component_description,
-            }
-            if not getattr(comp_ctx, "native_svg_export", False):
-                comp_params["Value"] = comp.lib_reference
-            for param in source_parameters:
-                if (
-                    hasattr(param, "name")
-                    and hasattr(param, "text")
-                    and not param.text.startswith("=")
-                ):
-                    comp_params[param.name] = param.text
-
-            has_explicit_value_param = any(
-                hasattr(param, "name")
-                and isinstance(getattr(param, "name", None), str)
-                and param.name.lower() == "value"
-                for param in source_parameters
-            )
-
-            def resolve_component_param_value(name: str) -> str | None:
-                name_lower = name.lower()
-                for key, value in comp_params.items():
-                    if key.lower() == name_lower:
-                        return value
-                return None
-
-            show_multipart_suffix = id(
-                comp
-            ) in ownership.multipart_suffix_component_ids or isinstance(
-                comp, AltiumSchHarnessComponent
-            )
-
-            comp_ctx = self._with_component_designator_display(
-                comp,
-                comp_ctx,
-                source_parameters,
-                comp_params,
-                show_multipart_suffix=show_multipart_suffix,
-            )
-            text_restores: list[tuple[object, str]] = []
-            for param in source_parameters:
-                param_text = getattr(param, "text", None)
-                if isinstance(param_text, str) and param_text.startswith("="):
-                    param_name = param_text[1:]
-                    resolved_text = resolve_component_param_value(param_name)
-                    if resolved_text is not None:
-                        text_restores.append((param, param_text))
-                        _as_dynamic(param).text = resolved_text
-                    elif (
-                        getattr(comp_ctx, "native_svg_export", False)
-                        and param_name.lower() == "value"
-                        and not has_explicit_value_param
-                    ):
-                        text_restores.append((param, param_text))
-                        _as_dynamic(param).text = ""
-            try:
-                self._append_single_component_geometry_records(
-                    records,
-                    comp,
-                    comp_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-            finally:
-                for param, original_text in reversed(text_restores):
-                    _as_dynamic(param).text = original_text
-
-    def _append_single_component_geometry_records(
-        self,
-        records: list[Any],
-        comp: Any,
-        comp_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        """
-        Append geometry for one component and its nested children.
-        """
-        geometry_record = comp.to_geometry(
-            comp_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        if geometry_record is not None:
-            records.append(self._tag_source_geometry_record(geometry_record, comp))
-
-        for impl_list in sorted(
-            (
-                param
-                for param in comp_ctx._source_admission.admitted(
-                    getattr(comp, "parameters", [])
-                )
-                if isinstance(param, AltiumSchImplementationList)
-            ),
-            key=lambda obj: str(getattr(obj, "_record_index", "")),
-        ):
-            for implementation in sorted(
-                comp_ctx._source_admission.admitted(getattr(impl_list, "children", [])),
-                key=lambda obj: str(getattr(obj, "_record_index", "")),
-            ):
-                geometry_record = implementation.to_geometry(
-                    comp_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-                if geometry_record is not None:
-                    records.append(
-                        self._tag_source_geometry_record(
-                            geometry_record,
-                            implementation,
-                        )
-                    )
-
-                for child in sorted(
-                    comp_ctx._source_admission.admitted(
-                        getattr(implementation, "children", [])
-                    ),
-                    key=lambda obj: str(getattr(obj, "_record_index", "")),
-                ):
-                    if not isinstance(child, AltiumSchMapDefinerList):
-                        continue
-                    geometry_record = child.to_geometry(
-                        comp_ctx,
-                        document_id=document_id,
-                        units_per_px=units_per_px,
-                    )
-                    if geometry_record is not None:
-                        records.append(
-                            self._tag_source_geometry_record(
-                                cast("SchGeometryRecord", geometry_record),
-                                child,
-                            )
-                        )
-
-        self._append_component_graphics_parameters_and_pins(
-            records,
-            comp,
-            comp_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-
-    def _append_component_graphics_parameters_and_pins(
-        self,
-        records: list[SchGeometryRecord],
-        comp: AltiumSchComponent,
-        comp_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        """
-        Append geometry for component graphics, parameters, and pins.
-        """
-        from .altium_sch_paint_order import (
-            _component_field_objects,
-        )
-
-        parameters = self._component_render_parameters(comp, comp_ctx._source_admission)
-        field_sources = parameters
-        field_ids = {
-            id(field) for field in _component_field_objects(comp, field_sources)
-        }
-        if comp.show_hidden_fields:
-            comp_ctx = comp_ctx.copy()
-            comp_ctx._visible_hidden_parameter_ids = frozenset(
-                id(parameter)
-                for parameter in parameters
-                if isinstance(parameter, AltiumSchParameter)
-                and not isinstance(parameter, AltiumSchImageParameter)
-            )
-        component_display_mode = int(getattr(comp, "display_mode", 0) or 0)
-        self._append_component_graphic_records(
-            records,
-            comp,
-            comp_ctx,
-            component_display_mode=component_display_mode,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        self._append_component_parameter_records(
-            records,
-            comp,
-            comp_ctx,
-            parameters=parameters,
-            field_ids=field_ids,
-            component_display_mode=component_display_mode,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        self._append_component_pin_records(
-            records,
-            comp,
-            comp_ctx,
-            component_display_mode=component_display_mode,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-
-    def _append_component_graphic_records(
-        self,
-        records: list[SchGeometryRecord],
-        comp: AltiumSchComponent,
-        comp_ctx: SchSvgRenderContext,
-        *,
-        component_display_mode: int,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        for graphic in sorted(
-            comp_ctx._source_admission.admitted(getattr(comp, "graphics", [])),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if _is_parent_bound_geometry_child(graphic):
-                continue
-            if not record_belongs_to_display_mode(graphic, component_display_mode):
-                continue
-            owner_part = getattr(graphic, "owner_part_id", None)
-            oracle_only_record = (
-                owner_part is not None
-                and owner_part > 0
-                and owner_part != comp.current_part_id
-            )
-            to_geometry = getattr(graphic, "to_geometry", None)
-            if not callable(to_geometry):
-                continue
-            geometry_record = to_geometry(
-                comp_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                geometry_record = cast("SchGeometryRecord", geometry_record)
-                if oracle_only_record:
-                    geometry_record = replace(
-                        geometry_record,
-                        extras={
-                            **dict(getattr(geometry_record, "extras", {}) or {}),
-                            "skip_svg": True,
-                        },
-                    )
-                records.append(
-                    self._tag_source_geometry_record(geometry_record, graphic)
-                )
-                if isinstance(
-                    graphic, (AltiumSchHarnessConnector, AltiumSchSheetSymbol)
-                ):
-                    self._append_hierarchy_child_target_records(
-                        records,
-                        graphic,
-                        comp_ctx,
-                        document_id=document_id,
-                        units_per_px=units_per_px,
-                    )
-
-    def _append_component_parameter_records(
-        self,
-        records: list[SchGeometryRecord],
-        comp: AltiumSchComponent,
-        comp_ctx: SchSvgRenderContext,
-        *,
-        parameters: list[AltiumSchParameter],
-        field_ids: set[int],
-        component_display_mode: int,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        from .altium_sch_paint_order import _component_field_role
-
-        for param in sorted(
-            parameters,
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if _component_field_role(param) is not None and id(param) not in field_ids:
-                continue
-            if not isinstance(param, AltiumSchImageParameter):
-                if isinstance(param, AltiumSchParameter):
-                    if param.is_hidden and not comp.show_hidden_fields:
-                        continue
-                elif not record_belongs_to_display_mode(param, component_display_mode):
-                    continue
-            to_geometry = getattr(param, "to_geometry", None)
-            if (
-                isinstance(param, AltiumSchImageParameter)
-                and _component_field_role(param) == "comment"
-                and id(param) in field_ids
-            ):
-                to_geometry = param._to_component_comment_geometry
-            if not callable(to_geometry):
-                continue
-            geometry_record = to_geometry(
-                comp_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(
-                        cast("SchGeometryRecord", geometry_record),
-                        param,
-                    )
-                )
-
-    def _append_component_pin_records(
-        self,
-        records: list[SchGeometryRecord],
-        comp: AltiumSchComponent,
-        comp_ctx: SchSvgRenderContext,
-        *,
-        component_display_mode: int,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        for pin in sorted(
-            comp_ctx._source_admission.admitted(getattr(comp, "pins", [])),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if not record_belongs_to_display_mode(pin, component_display_mode):
-                continue
-            owner_part = getattr(pin, "owner_part_id", None)
-            oracle_only_record = (
-                owner_part is not None
-                and owner_part > 0
-                and owner_part != comp.current_part_id
-            )
-            if getattr(pin, "is_hidden", False) and not getattr(
-                comp, "show_hidden_pins", False
-            ):
-                continue
-            geometry_record = pin.to_geometry(
-                comp_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                if oracle_only_record:
-                    geometry_record = replace(
-                        geometry_record,
-                        extras={
-                            **dict(getattr(geometry_record, "extras", {}) or {}),
-                            "skip_svg": True,
-                        },
-                    )
-                records.append(self._tag_source_geometry_record(geometry_record, pin))
-
-    def _restore_oracle_hidden_component_parameter_records(
-        self,
-        records: list[SchGeometryRecord],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-    ) -> None:
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        # An isolated target never inherits its owner's show-hidden override.
-        # Component records already hold their independently drawn child ops.
-        targets = {
-            self._source_object_index(parameter): parameter
-            for parameter in geometry_ctx._source_admission.admitted(self.parameters)
-            if type(parameter) in (AltiumSchParameter, AltiumSchDesignator)
-            and parameter.is_hidden
-            and ownership.is_component_owned(parameter)
-        }
-        emitted = {
-            record.source_object_index: index
-            for index, record in enumerate(records)
-            if record.source_object_index in targets
-        }
-        for source_index, parameter in targets.items():
-            record = parameter.to_geometry(
-                geometry_ctx, document_id=document_id, units_per_px=units_per_px
-            )
-            assert isinstance(record, SchGeometryRecord)
-            record = self._tag_source_geometry_record(record, parameter)
-            existing_index = emitted.get(source_index)
-            if existing_index is None:
-                emitted[source_index] = len(records)
-                records.append(record)
-            else:
-                records[existing_index] = record
-
-    def _append_parameter_and_connector_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-    ) -> None:
-        """
-        Append top-level parameters plus port/power/cross-sheet geometry.
-        """
-        emitted_parameter_ids: set[str] = set()
-        for param in sorted(
-            geometry_ctx._source_admission.admitted(self.parameters),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if not self._is_document_parameter_source(
-                param, geometry_ctx._source_admission
-            ):
-                continue
-            if (
-                ownership.is_component_owned(param)
-                or ownership.is_template_owned(param)
-                or ownership.is_pin_owned(param)
-            ):
-                continue
-            geometry_record = param.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(self._tag_source_geometry_record(geometry_record, param))
-            emitted_parameter_ids.add(str(getattr(param, "unique_id", "") or ""))
-
-        for parameter_set in sorted(
-            (
-                obj
-                for obj in geometry_ctx._source_admission.admitted(self.parameter_sets)
-                if not ownership.is_component_owned(obj)
-                and not ownership.is_template_owned(obj)
-            ),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            for child_param in sorted(
-                geometry_ctx._source_admission.admitted(
-                    getattr(parameter_set, "parameters", [])
-                ),
-                key=lambda obj: str(getattr(obj, "unique_id", "")),
-            ):
-                child_unique_id = str(getattr(child_param, "unique_id", "") or "")
-                if child_unique_id in emitted_parameter_ids:
-                    continue
-                emitted_parameter_ids.add(child_unique_id)
-                geometry_record = child_param.to_geometry(
-                    geometry_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-                if geometry_record is not None:
-                    records.append(
-                        self._tag_source_geometry_record(
-                            geometry_record,
-                            child_param,
-                        )
-                    )
-
-        self._append_top_level_geometry_records(
-            records,
-            self.ports,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            is_component_owned=ownership.is_component_owned,
-            is_template_owned=ownership.is_template_owned,
-        )
-        self._append_top_level_geometry_records(
-            records,
-            self.power_ports,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            is_component_owned=ownership.is_component_owned,
-            is_template_owned=ownership.is_template_owned,
-        )
-        self._append_top_level_geometry_records(
-            records,
-            self.cross_sheet_connectors,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            is_component_owned=ownership.is_component_owned,
-            is_template_owned=ownership.is_template_owned,
-        )
+        shown = logical_display
+        if component_ctx._designator_superscript_logical:
+            candidate = logical_display
+            shown = physical_display or logical_display
+        else:
+            texts = _first_keyed(component_ctx._designator_physical_texts, keys) or ()
+            candidate = f"{texts[0]}, ..." if len(texts) > 1 else "".join(texts)
+        # Altium's default Smart mode hides a superscript that matches the
+        # displayed text, ignoring case.
+        if not candidate or candidate.upper() == shown.upper():
+            return None
+        return candidate
 
     @staticmethod
     def _hierarchy_geometry_children(
@@ -6224,343 +5435,6 @@ class AltiumSchDoc(JsonApplyMixin):
         from ._sch_source_projection import _hierarchy_render_children
 
         return _hierarchy_render_children(owner, admission)
-
-    def _append_hierarchy_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-    ) -> None:
-        """
-        Append harness connector and sheet symbol geometry.
-        """
-        admission = geometry_ctx._source_admission
-        for harness_connector in sorted(
-            geometry_ctx._source_admission.admitted(self.harness_connectors),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if ownership.is_component_owned(
-                harness_connector
-            ) or ownership.is_template_owned(harness_connector):
-                continue
-            connector_children = self._hierarchy_geometry_children(
-                harness_connector,
-                admission,
-            )
-            geometry_record = harness_connector.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(
-                        geometry_record,
-                        harness_connector,
-                    )
-                )
-            self._append_hierarchy_child_target_records(
-                records,
-                harness_connector,
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                children=connector_children,
-            )
-
-        for sheet_symbol in sorted(
-            geometry_ctx._source_admission.admitted(self.sheet_symbols),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if ownership.is_component_owned(sheet_symbol):
-                continue
-            symbol_children = self._hierarchy_geometry_children(
-                sheet_symbol,
-                admission,
-            )
-            geometry_record = sheet_symbol.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(geometry_record, sheet_symbol)
-                )
-            self._append_hierarchy_child_target_records(
-                records,
-                sheet_symbol,
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                children=symbol_children,
-            )
-
-    def _append_hierarchy_child_target_records(
-        self,
-        records: list[SchGeometryRecord],
-        owner: AltiumSchHarnessConnector | AltiumSchSheetSymbol,
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        children: list[object] | None = None,
-    ) -> None:
-        from ._sch_source_projection import _hierarchy_bound_children
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        if children is None:
-            children = self._hierarchy_geometry_children(
-                owner, geometry_ctx._source_admission
-            )
-        if isinstance(owner, AltiumSchHarnessConnector):
-            parent_x, parent_y = geometry_ctx.transform_point(
-                owner.location.x, owner.location.y
-            )
-            child_records = owner._child_geometry_records(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                parent_x=parent_x,
-                parent_y=parent_y,
-                parent_width=owner.xsize * geometry_ctx.scale,
-                parent_height=owner.ysize * geometry_ctx.scale,
-            )
-        else:
-            child_records = []
-            parent_x, parent_y = geometry_ctx.transform_point(
-                owner.location.x, owner.location.y
-            )
-            for child in _hierarchy_bound_children(
-                owner,
-                children,
-                parent_by_source_id=geometry_ctx._source_admission.parent_by_source_id,
-            ):
-                kwargs: dict[str, object] = {}
-                if isinstance(child, AltiumSchSheetEntry):
-                    kwargs = {
-                        "parent_x": parent_x,
-                        "parent_y": parent_y,
-                        "parent_width": owner.x_size * geometry_ctx.scale,
-                        "parent_height": owner.y_size * geometry_ctx.scale,
-                    }
-                to_geometry = getattr(child, "to_geometry", None)
-                if not callable(to_geometry):
-                    continue
-                child_record = to_geometry(
-                    geometry_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                    **kwargs,
-                )
-                if isinstance(child_record, SchGeometryRecord):
-                    child_records.append((child, child_record))
-        records.extend(
-            self._tag_source_geometry_record(record, child)
-            for child, record in child_records
-        )
-
-    def _append_signal_and_wire_geometry_records(
-        self,
-        records: list[Any],
-        geometry_ctx: Any,
-        *,
-        document_id: str,
-        units_per_px: int,
-        ownership: _SchGeometryOwnershipState,
-    ) -> None:
-        """
-        Append signal harness and wire geometry.
-        """
-        for signal_harness in sorted(
-            geometry_ctx._source_admission.admitted(self.signal_harnesses),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if ownership.is_component_owned(
-                signal_harness
-            ) or ownership.is_template_owned(signal_harness):
-                continue
-            if isinstance(
-                geometry_ctx._source_admission.parent(signal_harness),
-                AltiumSchHarnessBundle,
-            ):
-                continue
-            geometry_record = signal_harness.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._tag_source_geometry_record(geometry_record, signal_harness)
-                )
-
-        for wire in sorted(
-            geometry_ctx._source_admission.admitted(self.wires),
-            key=lambda obj: str(getattr(obj, "unique_id", "")),
-        ):
-            if isinstance(
-                geometry_ctx._source_admission.parent(wire), AltiumSchHarnessBundle
-            ):
-                continue
-            geometry_record = wire.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if geometry_record is not None:
-                records.append(self._tag_source_geometry_record(geometry_record, wire))
-
-    @classmethod
-    def _append_harness_layout_geometry_records_for_source_objects(
-        cls,
-        records: list[SchGeometryRecord],
-        source_objects: Collection[object],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        eligible_source_ids: Collection[int] | None = None,
-        parent_by_source_id: Mapping[int, object | None] | None = None,
-        refresh_compile_mask_state: bool = False,
-    ) -> None:
-        """Apply the SchDoc harness runtime to another schematic container."""
-        source_list = list(source_objects)
-        projection = cls(create_sheet=False)
-        # The adapter owns only the shallow membership list; source objects and
-        # their container relationships remain owned by the caller.
-        projection._objects = ObjectCollection(source_list)
-        projection._geometry_source_positions = {
-            id(source_object): index for index, source_object in enumerate(source_list)
-        }
-        projection._geometry_render_group_ids = dict(geometry_ctx.render_group_ids)
-        projection._geometry_parent_by_source_id = (
-            dict(parent_by_source_id) if parent_by_source_id is not None else None
-        )
-        projection._geometry_refresh_compile_mask_state = refresh_compile_mask_state
-        projection._append_harness_layout_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            eligible_source_ids=eligible_source_ids,
-        )
-
-    def _append_harness_layout_geometry_records(
-        self,
-        records: list[SchGeometryRecord],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        eligible_source_ids: Collection[int] | None = None,
-    ) -> None:
-        """Append supported first-level harness-layout painter records."""
-        admission = geometry_ctx._source_admission
-        if (
-            self._geometry_parent_by_source_id is None
-            and admission.parent_by_source_id is not None
-        ):
-            self._append_harness_layout_geometry_records_for_source_objects(
-                records,
-                admission.source_objects,
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                eligible_source_ids=eligible_source_ids,
-                parent_by_source_id=admission.parent_by_source_id,
-                refresh_compile_mask_state=self._geometry_refresh_compile_mask_state,
-            )
-            return
-        source_objects = self._eligible_harness_layout_source_objects(
-            tuple(geometry_ctx._source_admission.admitted(self.all_objects)),
-            eligible_source_ids,
-        )
-        owner_children = self._harness_layout_owner_children(
-            source_objects,
-            self._geometry_parent_by_source_id,
-        )
-        runtime_owners = self._harness_layout_root_reachable_owners(
-            source_objects,
-            owner_children,
-        )
-        bundle_index = self._harness_connection_bundle_index(
-            source_objects,
-            runtime_owners,
-            self._geometry_parent_by_source_id,
-        )
-        component_index = self._harness_component_index(
-            source_objects,
-            runtime_owners,
-            self._geometry_parent_by_source_id,
-            geometry_ctx._source_admission,
-        )
-        covering_topology = self._harness_covering_topology_index(
-            source_objects,
-            runtime_owners,
-            self._geometry_parent_by_source_id,
-        )
-        compile_mask_index = (
-            self._harness_compile_mask_index(
-                source_objects,
-                runtime_owners,
-            )
-            if self._geometry_refresh_compile_mask_state
-            else None
-        )
-        records_by_source_id = self._geometry_records_by_source_id(records)
-        parameter_models = self._harness_image_parameter_projections(
-            records,
-            records_by_source_id,
-            geometry_ctx,
-            source_objects=source_objects,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        physical_models = self._harness_physical_model_records(
-            parameter_models,
-            source_objects,
-        )
-        owner_children = self._without_explicit_main_physical_model_children(
-            owner_children,
-            physical_models,
-        )
-        shadowed_fields = self._shadowed_harness_owner_field_ids(source_objects)
-        shadowed_record_ids = {
-            id(records_by_source_id.pop(source_id))
-            for source_id in shadowed_fields
-            if source_id in records_by_source_id
-        }
-        model_child_ids = self._harness_physical_model_child_ids(
-            source_objects, geometry_ctx._source_admission
-        )
-        shadowed_record_ids.update(
-            id(records_by_source_id[source_id])
-            for source_id in model_child_ids
-            if source_id in records_by_source_id
-        )
-        if shadowed_record_ids:
-            records[:] = [
-                record for record in records if id(record) not in shadowed_record_ids
-            ]
-        self._append_harness_layout_owner_geometry_records(
-            records,
-            records_by_source_id,
-            owner_children,
-            source_objects,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            bundle_index=bundle_index,
-            component_index=component_index,
-            covering_topology=covering_topology,
-            physical_models=physical_models,
-            parameter_models=parameter_models,
-            compile_mask_index=compile_mask_index,
-        )
 
     @staticmethod
     def _eligible_harness_layout_source_objects(
@@ -6783,235 +5657,10 @@ class AltiumSchDoc(JsonApplyMixin):
             for field in _harness_bundle_field_objects(children)
         )
 
-    def _append_harness_layout_owner_geometry_records(
-        self,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        owner_children: Mapping[int, tuple[object, ...]],
-        source_objects: Collection[object],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        bundle_index: _HarnessConnectionBundleIndex | None,
-        component_index: _HarnessComponentIndex | None,
-        covering_topology: _HarnessCoveringTopologyIndex | None,
-        physical_models: Mapping[int, _HarnessPhysicalModelProjection],
-        parameter_models: Mapping[int, _HarnessPhysicalModelProjection],
-        compile_mask_index: _HarnessCompileMaskIndex | None,
-    ) -> None:
-        owners = [
-            source_object
-            for source_object in source_objects
-            if type(source_object) in HARNESS_LAYOUT_DRAW_WITH_CHILDREN_TYPES
-        ]
-        self._harness_layout_owner_postorder(owners, owner_children)
-        roots = [
-            owner for owner in owners if self._harness_layout_parent(owner) is None
-        ]
-        postorder = self._harness_layout_owner_postorder(roots, owner_children)
-        self._append_harness_layout_owner_own_records(
-            records,
-            records_by_source_id,
-            postorder,
-            owner_children,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            bundle_index=bundle_index,
-            component_index=component_index,
-            covering_topology=covering_topology,
-            physical_models=physical_models,
-            parameter_models=parameter_models,
-            compile_mask_index=compile_mask_index,
-        )
-        self._replace_harness_layout_root_operations(
-            records,
-            records_by_source_id,
-            roots,
-            owner_children,
-            units_per_px=units_per_px,
-        )
-
-    def _append_harness_layout_owner_own_records(
-        self,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        owners: Collection[object],
-        owner_children: Mapping[int, tuple[object, ...]],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        bundle_index: _HarnessConnectionBundleIndex | None,
-        component_index: _HarnessComponentIndex | None,
-        covering_topology: _HarnessCoveringTopologyIndex | None,
-        physical_models: Mapping[int, _HarnessPhysicalModelProjection],
-        parameter_models: Mapping[int, _HarnessPhysicalModelProjection],
-        compile_mask_index: _HarnessCompileMaskIndex | None,
-    ) -> None:
-        suppressed_coverings: list[object] = []
-        record_positions = {id(record): index for index, record in enumerate(records)}
-        covering_cache_budget = _CoveringCacheBudget(
-            max_work=_MAX_COVERING_RENDER_CACHE_WORK
-        )
-        covering_geometry_ctx = (
-            geometry_ctx
-            if covering_topology is None
-            else self._harness_covering_render_context(geometry_ctx)
-        )
-        for owner in owners:
-            covering_projection = self._prepare_harness_covering_autoposition(
-                owner,
-                owner_children.get(id(owner), ()),
-                covering_topology,
-                records,
-                records_by_source_id,
-                record_positions,
-                covering_geometry_ctx,
-                covering_cache_budget,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            child_records = self._harness_layout_child_records(
-                records,
-                records_by_source_id,
-                owner_children.get(id(owner), ()),
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                parameter_models=parameter_models,
-            )
-            geometry_record = self._harness_layout_geometry_record(
-                cast(
-                    AltiumSchHarnessLayoutConnectionPoint
-                    | AltiumSchHarnessLayoutCovering
-                    | AltiumSchHarnessLayoutLabel
-                    | AltiumSchHarnessSplice
-                    | AltiumSchHarnessBundle,
-                    owner,
-                ),
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                bundle_index=bundle_index,
-                component_index=component_index,
-                covering_topology=covering_topology,
-                covering_projection=covering_projection,
-                physical_model=physical_models.get(id(owner)),
-                compile_mask_index=compile_mask_index,
-                child_records=(),
-                emit_empty=bool(child_records),
-            )
-            self._store_harness_layout_owner_record(
-                owner,
-                geometry_record,
-                records,
-                records_by_source_id,
-                record_positions,
-                suppressed_coverings,
-            )
-        records[:] = [record for record in records if record is not None]
-        suppressed_record_ids = self._suppressed_harness_covering_record_ids(
-            suppressed_coverings,
-            owner_children,
-            records_by_source_id,
-        )
-        if suppressed_record_ids:
-            records[:] = [
-                record for record in records if id(record) not in suppressed_record_ids
-            ]
-
-    def _store_harness_layout_owner_record(
-        self,
-        owner: object,
-        geometry_record: "SchGeometryRecord | None",
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        record_positions: dict[int, int],
-        suppressed_coverings: list[object],
-    ) -> None:
-        existing = records_by_source_id.pop(id(owner), None)
-        existing_position = None
-        if existing is not None:
-            existing_position = record_positions.pop(id(existing))
-            # Stable positions are required until the owner pass finishes; the
-            # caller removes these temporary tombstones before returning.
-            cast("list[SchGeometryRecord | None]", records)[existing_position] = None
-        if geometry_record is None:
-            if type(owner) is AltiumSchHarnessLayoutCovering:
-                suppressed_coverings.append(owner)
-            return
-        tagged = self._tag_source_geometry_record(geometry_record, owner)
-        if existing_position is None:
-            records.append(tagged)
-            record_positions[id(tagged)] = len(records) - 1
-        else:
-            records[existing_position] = tagged
-            record_positions[id(tagged)] = existing_position
-        records_by_source_id[id(owner)] = tagged
-
-    def _prepare_harness_covering_autoposition(
-        self,
-        owner: object,
-        children: tuple[object, ...],
-        topology: _HarnessCoveringTopologyIndex | None,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        record_positions: dict[int, int],
-        geometry_ctx: SchSvgRenderContext,
-        covering_cache_budget: _CoveringCacheBudget,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> _HarnessCoveringProjection | None:
-        if type(owner) is not AltiumSchHarnessLayoutCovering or topology is None:
-            return None
-        covering = cast(AltiumSchHarnessLayoutCovering, owner)
-        if not bool(getattr(covering, "enable_draw", True)):
-            return None
-        from .altium_sch_paint_order import _harness_named_owner_field_objects
-
-        fields = _harness_named_owner_field_objects(covering, children)
-        designator, comment = self._covering_autoposition_fields(fields)
-        prepared = _prepare_covering_render(
-            covering,
-            topology,
-            designator,
-            comment,
-            comment_y_size=lambda: self._harness_covering_comment_y_size(
-                comment if comment is not None and comment.auto_position else None,
-                geometry_ctx,
-            ),
-            budget=covering_cache_budget,
-        )
-        if prepared is None:
-            return None
-        moved: list[
-            tuple[
-                AltiumSchDesignator | AltiumSchParameter,
-                AltiumSchDesignator | AltiumSchParameter,
-            ]
-        ] = []
-        if designator is not None and prepared.designator is not None:
-            moved.append((designator, prepared.designator))
-        if comment is not None and prepared.comment is not None:
-            moved.append((comment, prepared.comment))
-        self._refresh_harness_autoposition_records(
-            moved,
-            records,
-            records_by_source_id,
-            record_positions,
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        return prepared.projection
-
     @staticmethod
     def _harness_covering_render_context(
-        geometry_ctx: SchSvgRenderContext,
-    ) -> SchSvgRenderContext:
+        geometry_ctx: _PaintSourceContext,
+    ) -> _PaintSourceContext:
         render_geometry_ctx = geometry_ctx.copy()
         font_manager = geometry_ctx.font_manager
         if font_manager is not None:
@@ -7036,38 +5685,10 @@ class AltiumSchDoc(JsonApplyMixin):
         )
         return designator, comment
 
-    def _refresh_harness_autoposition_records(
-        self,
-        fields: Collection[
-            tuple[
-                AltiumSchDesignator | AltiumSchParameter,
-                AltiumSchDesignator | AltiumSchParameter,
-            ]
-        ],
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        record_positions: dict[int, int],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> None:
-        for source_field, render_field in fields:
-            self._refresh_harness_autoposition_record(
-                render_field,
-                records,
-                records_by_source_id,
-                record_positions,
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                source_field=source_field,
-            )
-
     @staticmethod
     def _harness_covering_comment_y_size(
         comment: AltiumSchParameter | None,
-        geometry_ctx: SchSvgRenderContext,
+        geometry_ctx: _PaintSourceContext,
     ) -> int:
         if comment is None:
             return 0
@@ -7087,53 +5708,10 @@ class AltiumSchDoc(JsonApplyMixin):
         del width_px
         return _abs_safe_i32(_float_to_i32(height_px * 100_000, rounded=True))
 
-    def _refresh_harness_autoposition_record(
-        self,
-        field: AltiumSchDesignator | AltiumSchParameter,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        record_positions: dict[int, int],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        source_field: AltiumSchDesignator | AltiumSchParameter | None = None,
-    ) -> bool:
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        self._set_harness_field_horizontal_font(field, geometry_ctx)
-        raw_record = field.to_geometry(
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        source = source_field if source_field is not None else field
-        replacement = (
-            self._tag_source_geometry_record(raw_record, source)
-            if isinstance(raw_record, SchGeometryRecord)
-            else None
-        )
-        existing = records_by_source_id.pop(id(source), None)
-        if existing is None:
-            if replacement is not None:
-                records.append(replacement)
-                record_positions[id(replacement)] = len(records) - 1
-                records_by_source_id[id(source)] = replacement
-            return False
-        position = record_positions.pop(id(existing))
-        # Keep downstream positions stable until the enclosing owner pass
-        # removes temporary tombstones.
-        cast(list[SchGeometryRecord | None], records)[position] = replacement
-        if replacement is None:
-            return True
-        record_positions[id(replacement)] = position
-        records_by_source_id[id(source)] = replacement
-        return False
-
     @staticmethod
     def _set_harness_field_horizontal_font(
         field: AltiumSchDesignator | AltiumSchParameter,
-        geometry_ctx: SchSvgRenderContext,
+        geometry_ctx: _PaintSourceContext,
     ) -> None:
         font_manager = geometry_ctx.font_manager
         if font_manager is None:
@@ -7150,188 +5728,6 @@ class AltiumSchDoc(JsonApplyMixin):
             underline=font["underline"],
             strikeout=font["strikeout"],
         )
-
-    @staticmethod
-    def _suppressed_harness_covering_record_ids(
-        owners: Collection[object],
-        owner_children: Mapping[int, tuple[object, ...]],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-    ) -> set[int]:
-        suppressed_record_ids: set[int] = set()
-        seen: set[int] = set()
-        stack = [
-            child
-            for owner in owners
-            for child in reversed(owner_children.get(id(owner), ()))
-        ]
-        while stack:
-            child = stack.pop()
-            child_id = id(child)
-            if child_id in seen:
-                continue
-            seen.add(child_id)
-            descendant_record = records_by_source_id.pop(child_id, None)
-            if descendant_record is not None:
-                suppressed_record_ids.add(id(descendant_record))
-            stack.extend(reversed(owner_children.get(child_id, ())))
-        return suppressed_record_ids
-
-    def _replace_harness_layout_root_operations(
-        self,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        roots: Collection[object],
-        owner_children: Mapping[int, tuple[object, ...]],
-        *,
-        units_per_px: int,
-    ) -> None:
-        from .altium_sch_geometry_oracle import wrap_record_operations
-
-        replacements = self._harness_layout_descendant_record_replacements(
-            roots,
-            owner_children,
-            records_by_source_id,
-        )
-        for root in roots:
-            root_record = records_by_source_id.get(id(root))
-            if root_record is None:
-                continue
-            operations = self._harness_layout_tree_operations(
-                root,
-                owner_children,
-                records_by_source_id,
-            )
-            replacement = replace(
-                root_record,
-                operations=wrap_record_operations(
-                    root_record.unique_id,
-                    operations,
-                    units_per_px=units_per_px,
-                ),
-            )
-            replacements[id(root_record)] = replacement
-            records_by_source_id[id(root)] = replacement
-        if replacements:
-            records[:] = [replacements.get(id(record), record) for record in records]
-
-    @staticmethod
-    def _harness_layout_descendant_record_replacements(
-        roots: Collection[object],
-        owner_children: Mapping[int, tuple[object, ...]],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-    ) -> dict[int, "SchGeometryRecord"]:
-        replacements: dict[int, SchGeometryRecord] = {}
-        seen: set[int] = set()
-        stack = [
-            child
-            for root in roots
-            for child in reversed(owner_children.get(id(root), ()))
-        ]
-        while stack:
-            child = stack.pop()
-            child_id = id(child)
-            if child_id in seen:
-                continue
-            seen.add(child_id)
-            record = records_by_source_id.get(child_id)
-            if record is not None and record.extras.get("skip_svg") is not True:
-                replacement = replace(
-                    record,
-                    extras={**record.extras, "skip_svg": True},
-                )
-                replacements[id(record)] = replacement
-                records_by_source_id[child_id] = replacement
-            stack.extend(reversed(owner_children.get(child_id, ())))
-        return replacements
-
-    @staticmethod
-    def _harness_layout_tree_operations(
-        root: object,
-        owner_children: Mapping[int, tuple[object, ...]],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import SchGeometryOp, unwrap_record_operations
-
-        root_record = records_by_source_id[id(root)]
-        operations = list(
-            unwrap_record_operations(root_record, unique_id=root_record.unique_id)
-        )
-        stack: list[tuple[object | None, int]] = [
-            (child, -1) for child in reversed(owner_children.get(id(root), ()))
-        ]
-        while stack:
-            child, group_index = stack.pop()
-            if child is None:
-                AltiumSchDoc._finish_harness_layout_group(operations, group_index)
-                continue
-            child_data = AltiumSchDoc._harness_layout_child_tree_data(
-                child,
-                owner_children,
-                records_by_source_id,
-            )
-            if child_data is None:
-                continue
-            child_record, child_operations, nested = child_data
-            group_index = len(operations)
-            operations.append(
-                SchGeometryOp.begin_group(
-                    child_record.unique_id,
-                    render_group_id=child_record.render_group_id,
-                    render_group_identity=child_record.render_group_identity,
-                    render_source_id=child_record.render_source_id,
-                )
-            )
-            operations.extend(child_operations)
-            if nested:
-                stack.append((None, group_index))
-                stack.extend((item, -1) for item in reversed(nested))
-            else:
-                AltiumSchDoc._finish_harness_layout_group(operations, group_index)
-        return operations
-
-    @staticmethod
-    def _harness_layout_child_tree_data(
-        child: object,
-        owner_children: Mapping[int, tuple[object, ...]],
-        records_by_source_id: Mapping[int, "SchGeometryRecord"],
-    ) -> tuple["SchGeometryRecord", list["SchGeometryOp"], tuple[object, ...]] | None:
-        from .altium_sch_geometry_oracle import unwrap_record_operations
-
-        child_record = records_by_source_id.get(id(child))
-        if child_record is None:
-            return None
-        child_operations = [
-            operation
-            for operation in unwrap_record_operations(
-                child_record,
-                unique_id=child_record.unique_id,
-            )
-            if operation.payload.get("transparent_back") is not True
-        ]
-        nested = owner_children.get(id(child), ())
-        if type(child) in (AltiumSchHarnessConnector, AltiumSchSheetSymbol):
-            embedded_ids = {
-                operation.render_source_id
-                for operation in child_operations
-                if operation.render_source_id is not None
-            }
-            nested = tuple(
-                nested_child
-                for nested_child in nested
-                if id(nested_child) not in embedded_ids
-            )
-        return child_record, child_operations, nested
-
-    @staticmethod
-    def _finish_harness_layout_group(
-        operations: list["SchGeometryOp"], group_index: int
-    ) -> None:
-        from .altium_sch_geometry_oracle import SchGeometryOp
-
-        if len(operations) == group_index + 1:
-            operations.pop()
-        else:
-            operations.append(SchGeometryOp.end_group())
 
     @staticmethod
     def _harness_layout_owner_postorder(
@@ -7366,126 +5762,13 @@ class AltiumSchDoc(JsonApplyMixin):
                 stack.extend((child, False) for child in reversed(nested))
         return tuple(ordered)
 
-    def _geometry_records_by_source_id(
-        self,
-        records: Collection["SchGeometryRecord"],
-    ) -> dict[int, "SchGeometryRecord"]:
-        # The authoritative store gives O(1) len/index; the all_objects live
-        # view would rescan the whole store per record (public issue 60).
-        objects = self._objects
-        result: dict[int, SchGeometryRecord] = {}
-        for record in records:
-            source_index = record.source_object_index
-            if source_index is None or not 0 <= source_index < len(objects):
-                continue
-            result.setdefault(id(objects[source_index]), record)
-        return result
-
-    def _harness_image_parameter_projections(
-        self,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        source_objects: Collection[object],
-        document_id: str,
-        units_per_px: int,
-    ) -> dict[int, _HarnessPhysicalModelProjection]:
-        result: dict[int, _HarnessPhysicalModelProjection] = {}
-        for parameters in self._harness_connection_image_parameters(
-            source_objects
-        ).values():
-            for parameter in parameters:
-                if parameter.is_hidden:
-                    continue
-                model = parameter._model_source(geometry_ctx._source_admission)
-                model_record = self._harness_physical_model_geometry_record(
-                    model,
-                    records,
-                    records_by_source_id,
-                    geometry_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-                result[id(parameter)] = _HarnessPhysicalModelProjection(
-                    parameter=parameter,
-                    model=model,
-                    model_record=model_record,
-                    bounds=self._harness_physical_model_bounds(
-                        parameter,
-                        model,
-                        geometry_ctx,
-                    ),
-                )
-        return result
-
-    def _harness_physical_model_geometry_record(
-        self,
-        model: object | None,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> "SchGeometryRecord | None":
-        if model is None or not geometry_ctx._source_admission.admits(model):
-            return None
-        existing = records_by_source_id.get(id(model))
-        if existing is not None:
-            return existing
-        if not isinstance(
-            model,
-            (_AltiumSchLineView, _AltiumSchHarnessCavityComponent),
-        ):
-            return None
-        generated = model.to_geometry(
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        tagged = self._tag_source_geometry_record(generated, model)
-        records.append(tagged)
-        records_by_source_id[id(model)] = tagged
-        return tagged
-
-    def _harness_physical_model_records(
-        self,
-        parameter_models: Mapping[int, _HarnessPhysicalModelProjection],
-        source_objects: Collection[object],
-    ) -> dict[int, _HarnessPhysicalModelProjection]:
-        candidates = self._harness_connection_image_parameters(source_objects)
-        result: dict[int, _HarnessPhysicalModelProjection] = {}
-        for owner_id, parameters in candidates.items():
-            selected = self._visible_main_image_parameter(parameters)
-            if selected is None:
-                continue
-            projection = parameter_models.get(id(selected))
-            if projection is not None:
-                result[owner_id] = projection
-        return result
-
-    @staticmethod
-    def _without_explicit_main_physical_model_children(
-        owner_children: Mapping[int, tuple[object, ...]],
-        physical_models: Mapping[int, _HarnessPhysicalModelProjection],
-    ) -> dict[int, tuple[object, ...]]:
-        result = dict(owner_children)
-        for owner_id, projection in physical_models.items():
-            result[owner_id] = tuple(
-                child
-                for child in result.get(owner_id, ())
-                if child is not projection.parameter
-            )
-        return result
-
     @staticmethod
     def _harness_physical_model_bounds(
         parameter: AltiumSchImageParameter,
         model: SchPrimitive | None,
-        geometry_ctx: SchSvgRenderContext,
-    ) -> "SchGeometryBounds":
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        geometry_ctx: _PaintSourceContext,
+    ) -> "_NativeSchBounds":
+        from ._sch_native_bounds import _NativeSchBounds
 
         own_bounds = AltiumSchDoc._harness_graphical_own_bounds(
             model,
@@ -7537,7 +5820,7 @@ class AltiumSchDoc(JsonApplyMixin):
             return bounds
         if isinstance(model, _AltiumSchLineView):
             x, y = _harness_internal_location(parameter.location)
-            return SchGeometryBounds(
+            return _NativeSchBounds(
                 left=_unchecked_i32_offset(x, -500_000),
                 top=_unchecked_i32_offset(y, 500_000),
                 right=_unchecked_i32_offset(x, 500_000),
@@ -7547,14 +5830,14 @@ class AltiumSchDoc(JsonApplyMixin):
 
     @staticmethod
     def _union_optional_harness_bounds(
-        first: "SchGeometryBounds | None",
-        second: "SchGeometryBounds",
-    ) -> "SchGeometryBounds":
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        first: "_NativeSchBounds | None",
+        second: "_NativeSchBounds",
+    ) -> "_NativeSchBounds":
+        from ._sch_native_bounds import _NativeSchBounds
 
         if first is None:
             return second
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=min(first.left, second.left),
             top=max(first.top, second.top),
             right=max(first.right, second.right),
@@ -7564,9 +5847,9 @@ class AltiumSchDoc(JsonApplyMixin):
     @staticmethod
     def _harness_graphical_own_bounds(
         graphical_object: object | None,
-        geometry_ctx: SchSvgRenderContext,
-    ) -> "SchGeometryBounds | None":
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        geometry_ctx: _PaintSourceContext,
+    ) -> "_NativeSchBounds | None":
+        from ._sch_native_bounds import _NativeSchBounds
 
         if graphical_object is None or not geometry_ctx._source_admission.admits(
             graphical_object
@@ -7579,7 +5862,7 @@ class AltiumSchDoc(JsonApplyMixin):
         get_bounds = getattr(graphical_object, "own_bounds_internal", None)
         if callable(get_bounds):
             bounds = get_bounds()
-            if bounds is None or isinstance(bounds, SchGeometryBounds):
+            if bounds is None or isinstance(bounds, _NativeSchBounds):
                 return bounds
         location = getattr(graphical_object, "location", None)
         if not isinstance(location, CoordPoint):
@@ -7588,13 +5871,13 @@ class AltiumSchDoc(JsonApplyMixin):
         corner = getattr(graphical_object, "corner", None)
         if isinstance(corner, CoordPoint):
             corner_x, corner_y = _harness_internal_location(corner)
-            return SchGeometryBounds(
+            return _NativeSchBounds(
                 left=min(location_x, corner_x),
                 top=max(location_y, corner_y),
                 right=max(location_x, corner_x),
                 bottom=min(location_y, corner_y),
             )
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=location_x - 5,
             top=location_y + 5,
             right=location_x + 5,
@@ -7604,8 +5887,8 @@ class AltiumSchDoc(JsonApplyMixin):
     @staticmethod
     def _harness_parameter_text_bounds(
         parameter: AltiumSchImageParameter,
-        geometry_ctx: SchSvgRenderContext,
-    ) -> "SchGeometryBounds":
+        geometry_ctx: _PaintSourceContext,
+    ) -> "_NativeSchBounds":
         from ._altium_sch_component_bounds import _label_own_bounds_from_size
         from .altium_text_metrics import measure_gdi_typographic_bounds
 
@@ -7695,146 +5978,6 @@ class AltiumSchDoc(JsonApplyMixin):
             None,
         )
         return None if selected is None or selected.is_hidden else selected
-
-    def _harness_layout_child_records(
-        self,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        children: Iterable[object],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        parameter_models: Mapping[int, _HarnessPhysicalModelProjection],
-    ) -> tuple["SchGeometryRecord", ...]:
-        child_records: list[SchGeometryRecord] = []
-        for child in children:
-            child_record = self._resolve_harness_layout_child_record(
-                child,
-                records,
-                records_by_source_id,
-                parameter_models,
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if child_record is None:
-                continue
-            child_records.append(child_record)
-        return tuple(child_records)
-
-    def _resolve_harness_layout_child_record(
-        self,
-        child: object,
-        records: list[SchGeometryRecord],
-        records_by_source_id: dict[int, "SchGeometryRecord"],
-        parameter_models: Mapping[int, _HarnessPhysicalModelProjection],
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> "SchGeometryRecord | None":
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        existing = records_by_source_id.get(id(child))
-        if existing is not None:
-            return existing
-        if isinstance(child, AltiumSchImageParameter):
-            record = self._resolve_harness_image_parameter_child_record(
-                child,
-                records,
-                parameter_models.get(id(child)),
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-        elif type(child) is AltiumSchHarnessBundle or _is_parent_bound_geometry_child(
-            child
-        ):
-            return None
-        else:
-            to_geometry = getattr(child, "to_geometry", None)
-            if not callable(to_geometry):
-                return None
-            raw_record = to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            record = (
-                self._tag_source_geometry_record(raw_record, child)
-                if isinstance(raw_record, SchGeometryRecord)
-                else None
-            )
-            if record is not None:
-                records.append(record)
-        if record is not None:
-            records_by_source_id[id(child)] = record
-        return record
-
-    def _resolve_harness_image_parameter_child_record(
-        self,
-        parameter: AltiumSchImageParameter,
-        records: list[SchGeometryRecord],
-        projection: _HarnessPhysicalModelProjection | None,
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> "SchGeometryRecord | None":
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        if projection is not None:
-            return self._harness_image_parameter_record(
-                parameter,
-                projection,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-        raw_record = parameter.to_geometry(
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        if not isinstance(raw_record, SchGeometryRecord):
-            return None
-        record = self._tag_source_geometry_record(raw_record, parameter)
-        records.append(record)
-        return record
-
-    def _harness_image_parameter_record(
-        self,
-        parameter: AltiumSchImageParameter,
-        projection: _HarnessPhysicalModelProjection | None,
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> "SchGeometryRecord | None":
-        from .altium_sch_geometry_oracle import (
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        if projection is None:
-            return None
-        model_operations = (
-            _harness_bundle_child_operations((projection.model_record,))
-            if projection.model_record is not None
-            else []
-        )
-        record = SchGeometryRecord(
-            handle=f"{document_id}\\{parameter.unique_id or ''}",
-            unique_id=str(parameter.unique_id or ""),
-            kind="image_parameter",
-            object_id="eImageParameter",
-            bounds=projection.bounds,
-            operations=wrap_record_operations(
-                str(parameter.unique_id or ""),
-                model_operations,
-                units_per_px=units_per_px,
-            ),
-        )
-        return self._tag_source_geometry_record(record, parameter)
 
     @staticmethod
     def _harness_connection_bundle_index(
@@ -7960,169 +6103,6 @@ class AltiumSchDoc(JsonApplyMixin):
         return _HarnessCompileMaskIndex(compile_masks())
 
     @staticmethod
-    def _harness_layout_geometry_record(
-        source_object: (
-            AltiumSchHarnessLayoutConnectionPoint
-            | AltiumSchHarnessLayoutCovering
-            | AltiumSchHarnessLayoutLabel
-            | AltiumSchHarnessSplice
-            | AltiumSchHarnessBundle
-        ),
-        geometry_ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int,
-        bundle_index: _HarnessConnectionBundleIndex | None,
-        component_index: _HarnessComponentIndex | None,
-        covering_topology: _HarnessCoveringTopologyIndex | None,
-        covering_projection: _HarnessCoveringProjection | None,
-        physical_model: _HarnessPhysicalModelProjection | None,
-        compile_mask_index: _HarnessCompileMaskIndex | None,
-        child_records: Collection["SchGeometryRecord"],
-        emit_empty: bool = False,
-    ) -> "SchGeometryRecord | None":
-        if type(source_object) is AltiumSchHarnessLayoutConnectionPoint:
-            return source_object.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                document_bundles=bundle_index or (),
-                document_components=component_index,
-                physical_model_active=physical_model is not None,
-                physical_model_record=(
-                    physical_model.model_record if physical_model else None
-                ),
-                physical_model_unique_id=(
-                    str(physical_model.parameter.unique_id or "")
-                    if physical_model is not None
-                    else ""
-                ),
-                physical_model_bounds=(
-                    physical_model.bounds if physical_model is not None else None
-                ),
-                child_records=tuple(child_records),
-            )
-        if type(source_object) is AltiumSchHarnessBundle:
-            return source_object.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                compile_mask_index=compile_mask_index,
-                child_records=tuple(child_records),
-                emit_empty=emit_empty,
-            )
-        if type(source_object) is AltiumSchHarnessLayoutCovering:
-            if covering_topology is None or covering_projection is None:
-                return None
-            return source_object.to_geometry(
-                geometry_ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-                topology=covering_topology,
-                projection=covering_projection,
-                child_records=tuple(child_records),
-            )
-        spatial_owner = cast(
-            AltiumSchHarnessLayoutLabel | AltiumSchHarnessSplice,
-            source_object,
-        )
-        return spatial_owner.to_geometry(
-            geometry_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            child_records=tuple(child_records),
-        )
-
-    def _build_sheet_geometry_setup(
-        self,
-        *,
-        doc_unique_id: str,
-        units_per_px: int,
-        workspace_bottom_units: int,
-    ) -> _SchSheetGeometrySetup:
-        """
-        Resolve sheet-size and border settings for geometry export.
-        """
-        from .altium_record_sch__sheet import ONSCREEN_SHEET_ZONES
-
-        if self.sheet:
-            sheet_raw = getattr(self.sheet, "_raw_record", {}) or {}
-            has_explicit_border_on = any(
-                str(key).lower() == "borderon" for key in sheet_raw
-            )
-            sheet_width_mils, sheet_height_mils = self.sheet.get_sheet_size_units()
-            sheet_unique_id = getattr(self.sheet, "unique_id", "") or doc_unique_id
-            area_color = int(self.sheet.area_color)
-            margin = self.sheet.get_margin_units()
-            reference_zones_on = bool(self.sheet.reference_zones_on)
-            reference_zone_style = int(self.sheet.reference_zone_style)
-            title_block_on = bool(self.sheet.title_block_on)
-            border_on = (
-                bool(self.sheet.border_on)
-                if (has_explicit_border_on or reference_zones_on or title_block_on)
-                else False
-            )
-            default_x_zones, default_y_zones, _default_margin = (
-                ONSCREEN_SHEET_ZONES.get(
-                    self.sheet.sheet_style,
-                    (4, 4, 20),
-                )
-            )
-            if self.sheet.use_custom_sheet:
-                x_zones = (
-                    self.sheet.custom_x_zones
-                    if self.sheet.custom_x_zones > 0
-                    else default_x_zones
-                )
-                y_zones = (
-                    self.sheet.custom_y_zones
-                    if self.sheet.custom_y_zones > 0
-                    else default_y_zones
-                )
-            else:
-                x_zones = default_x_zones
-                y_zones = default_y_zones
-        else:
-            sheet_width_mils = 1100
-            sheet_height_mils = 850
-            sheet_unique_id = doc_unique_id
-            area_color = 16317695
-            border_on = True
-            margin = 20
-            reference_zones_on = False
-            reference_zone_style = 0
-            title_block_on = False
-            x_zones = 4
-            y_zones = 4
-            has_explicit_border_on = True
-
-        outer_top_units = (
-            (workspace_bottom_units // units_per_px) - sheet_height_mils
-        ) * units_per_px
-        outer_right_units = sheet_width_mils * units_per_px
-        return _SchSheetGeometrySetup(
-            sheet_width_mils=sheet_width_mils,
-            sheet_height_mils=sheet_height_mils,
-            sheet_unique_id=sheet_unique_id,
-            area_color=area_color,
-            use_custom_sheet=bool(self.sheet.use_custom_sheet)
-            if self.sheet is not None
-            else False,
-            border_on=border_on,
-            margin=margin,
-            reference_zones_on=reference_zones_on,
-            reference_zone_style=reference_zone_style,
-            title_block_on=title_block_on,
-            x_zones=x_zones,
-            y_zones=y_zones,
-            units_per_px=units_per_px,
-            workspace_bottom_units=workspace_bottom_units,
-            outer_top_units=outer_top_units,
-            outer_right_units=outer_right_units,
-            has_explicit_border_on=has_explicit_border_on,
-        )
-
-    @staticmethod
     def _is_document_parameter_source(
         parameter: AltiumSchParameter, source_admission: _SourceAdmission
     ) -> bool:
@@ -8148,508 +6128,6 @@ class AltiumSchDoc(JsonApplyMixin):
                 continue
             param_dict[param.name] = param.text
         return param_dict
-
-    def _append_reference_zone_geometry(
-        self,
-        sheet_operations: list[Any],
-        setup: _SchSheetGeometrySetup,
-        *,
-        parameters: dict[str, str],
-        project_parameters: dict[str, str] | None,
-    ) -> None:
-        """
-        Append reference-zone primitives to the sheet record.
-        """
-        from .altium_sch_svg_renderer import SchSvgRenderContext, SchSvgRenderOptions
-        from .altium_text_metrics import measure_text_height, measure_text_width
-
-        if not (
-            setup.reference_zones_on
-            and setup.x_zones > 0
-            and setup.y_zones > 0
-            and self.sheet is not None
-        ):
-            return
-
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-
-        def coord(x: float, y: float) -> tuple[float, float]:
-            return svg_coord_to_geometry(
-                x,
-                y,
-                sheet_height_px=setup.sheet_height_mils,
-                units_per_px=setup.units_per_px,
-            )
-
-        ctx = SchSvgRenderContext(
-            scale=1.0,
-            flip_y=True,
-            sheet_height=setup.sheet_height_mils,
-            sheet_width=setup.sheet_width_mils,
-            font_manager=self.font_manager,
-            options=SchSvgRenderOptions.native_altium(),
-            parameters=parameters,
-            project_parameters=project_parameters or {},
-        )
-        if ctx.font_manager is None:
-            raise ValueError("Reference zone geometry requires a font manager")
-
-        font_id = int(self.sheet.system_font or 0)
-        if font_id <= 0:
-            font_id = ctx.font_manager.get_default_font_id()
-
-        font_spec = ctx.font_manager.get_font_info(font_id)
-        if font_spec is None:
-            raise ValueError(
-                f"Reference zone font ID {font_id} is not present in the document font table"
-            )
-
-        font_name, font_size_px, is_bold, is_italic, is_underline = ctx.get_font_info(
-            font_id
-        )
-        render_font_size = ctx.get_baseline_font_size(font_size_px)
-        text_height_px = measure_text_height(
-            font_size_px,
-            font_name,
-            bold=is_bold,
-            italic=is_italic,
-        )
-        text_height_int = max(1, int(text_height_px))
-        text_height_box_int = max(1, math.ceil(text_height_px))
-        zone_text_baseline_offset = (text_height_int - 1) // 2
-        zone_w = setup.sheet_width_mils / setup.x_zones
-        zone_h = setup.sheet_height_mils / setup.y_zones
-        zone_pen = make_pen(0x000000)
-        zone_brush = make_solid_brush(0x000000)
-        zone_font = make_font_payload(
-            name=str(font_spec.get("name", font_name)),
-            size_px=font_size_px,
-            units_per_px=setup.units_per_px,
-            rotation=float(font_spec.get("rotation", 0) or 0.0),
-            underline=bool(font_spec.get("underline", is_underline)),
-            italic=bool(font_spec.get("italic", is_italic)),
-            bold=bool(font_spec.get("bold", is_bold)),
-            strikeout=bool(font_spec.get("strikeout", False)),
-        )
-
-        def append_zone_line(x1: float, y1: float, x2: float, y2: float) -> None:
-            sheet_operations.append(
-                SchGeometryOp.lines(
-                    [
-                        coord(x1, y1),
-                        coord(x2, y2),
-                    ],
-                    pen=zone_pen,
-                )
-            )
-
-        def append_zone_text(label: str, x_text: float, y_baseline: float) -> None:
-            text_x, text_y = coord(x_text, y_baseline - render_font_size)
-            sheet_operations.append(
-                SchGeometryOp.string(
-                    x=text_x,
-                    y=text_y,
-                    text=label,
-                    font=zone_font,
-                    brush=zone_brush,
-                )
-            )
-
-        if setup.reference_zone_style == 1:
-            column_specs = [
-                (
-                    setup.sheet_width_mils - zone_index * zone_w,
-                    str(zone_index),
-                    setup.sheet_width_mils - (zone_index - 0.5) * zone_w,
-                )
-                for zone_index in range(1, setup.x_zones + 1)
-            ]
-            row_specs = [
-                (
-                    zone_index * zone_h,
-                    chr(ord("A") + setup.y_zones - zone_index),
-                    (zone_index - 0.5) * zone_h
-                    + zone_text_baseline_offset
-                    + text_height_box_int
-                    + (1 if setup.use_custom_sheet else 0),
-                )
-                for zone_index in range(1, setup.y_zones + 1)
-            ]
-        else:
-            column_specs = [
-                (
-                    zone_index * zone_w,
-                    str(zone_index),
-                    (zone_index - 0.5) * zone_w,
-                )
-                for zone_index in range(1, setup.x_zones + 1)
-            ]
-            row_specs = [
-                (
-                    (setup.y_zones - zone_index) * zone_h,
-                    chr(ord("A") + setup.y_zones - zone_index),
-                    (setup.y_zones - zone_index + 0.5) * zone_h
-                    + zone_text_baseline_offset,
-                )
-                for zone_index in range(1, setup.y_zones + 1)
-            ]
-
-        for x_divider, label, x_center in column_specs:
-            text_width = measure_text_width(
-                label,
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            x_text = (
-                x_center + text_width
-                if setup.reference_zone_style == 1
-                else x_center - text_width
-            )
-            append_zone_line(
-                x_divider,
-                setup.sheet_height_mils,
-                x_divider,
-                setup.sheet_height_mils - setup.margin,
-            )
-            append_zone_text(
-                label,
-                x_text,
-                setup.sheet_height_mils - setup.margin / 2 + zone_text_baseline_offset,
-            )
-            append_zone_line(x_divider, 0, x_divider, setup.margin)
-            append_zone_text(
-                label, x_text, setup.margin / 2 + zone_text_baseline_offset
-            )
-
-        for y_divider, letter, y_center in row_specs:
-            text_width = measure_text_width(
-                letter,
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            append_zone_line(0, y_divider, setup.margin, y_divider)
-            append_zone_text(letter, setup.margin / 2 - text_width / 2, y_center)
-            append_zone_line(
-                setup.sheet_width_mils,
-                y_divider,
-                setup.sheet_width_mils - setup.margin,
-                y_divider,
-            )
-            append_zone_text(
-                letter,
-                setup.sheet_width_mils - setup.margin / 2 - text_width / 2,
-                y_center,
-            )
-
-    def _build_sheet_operations(
-        self,
-        setup: _SchSheetGeometrySetup,
-        *,
-        parameters: dict[str, str],
-        project_parameters: dict[str, str] | None,
-        doc_unique_id: str,
-    ) -> list[Any]:
-        """
-        Build the sheet wrapper operations for the geometry document.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _geometry_item_length,
-            _geometry_item_point,
-            make_pen,
-            make_solid_brush,
-        )
-
-        def rectangle_operation(
-            x1: float,
-            y1: float,
-            x2: float,
-            y2: float,
-            *,
-            brush: dict[str, object] | None = None,
-            pen: dict[str, object] | None = None,
-        ) -> SchGeometryOp:
-            center_x, center_y = _geometry_item_point(
-                (x1 + x2) / 2.0,
-                (y1 + y2) / 2.0,
-                units_per_px=setup.units_per_px,
-            )
-            return SchGeometryOp.rounded_rectangle_from_item(
-                center_x=center_x,
-                center_y=center_y,
-                half_width=_geometry_item_length(
-                    abs(x2 - x1) / (2.0 * setup.units_per_px),
-                    units_per_px=setup.units_per_px,
-                ),
-                half_height=_geometry_item_length(
-                    abs(y2 - y1) / (2.0 * setup.units_per_px),
-                    units_per_px=setup.units_per_px,
-                ),
-                brush=brush,
-                pen=pen,
-            )
-
-        sheet_operations = [
-            SchGeometryOp.push_transform(
-                [1, 0, 0, 1, 0, -setup.workspace_bottom_units]
-            ),
-            SchGeometryOp.begin_group(),
-            SchGeometryOp.begin_group("DocumentMainGroup"),
-            SchGeometryOp.begin_group(doc_unique_id),
-            rectangle_operation(
-                0,
-                setup.outer_top_units,
-                setup.outer_right_units,
-                setup.workspace_bottom_units,
-                brush=make_solid_brush(setup.area_color),
-            ),
-        ]
-
-        if setup.render_border_rects:
-            sheet_operations.append(
-                rectangle_operation(
-                    0,
-                    setup.outer_top_units,
-                    setup.outer_right_units,
-                    setup.workspace_bottom_units,
-                    pen=make_pen(0x000000),
-                )
-            )
-        elif not setup.border_on and setup.working_margin == 0:
-            sheet_operations.append(
-                rectangle_operation(
-                    0,
-                    setup.outer_top_units,
-                    setup.outer_right_units,
-                    setup.workspace_bottom_units,
-                    brush=make_solid_brush(setup.area_color),
-                )
-            )
-
-        if setup.border_on or setup.working_margin > 0:
-            inset_units = setup.working_margin * setup.units_per_px
-            sheet_operations.append(
-                rectangle_operation(
-                    inset_units,
-                    setup.outer_top_units + inset_units,
-                    setup.outer_right_units - inset_units,
-                    setup.workspace_bottom_units - inset_units,
-                    brush=make_solid_brush(setup.area_color),
-                )
-            )
-            if setup.render_border_rects:
-                sheet_operations.append(
-                    rectangle_operation(
-                        inset_units,
-                        setup.outer_top_units + inset_units,
-                        setup.outer_right_units - inset_units,
-                        setup.workspace_bottom_units - inset_units,
-                        pen=make_pen(0x000000),
-                    )
-                )
-
-        self._append_reference_zone_geometry(
-            sheet_operations,
-            setup,
-            parameters=parameters,
-            project_parameters=project_parameters,
-        )
-
-        if setup.title_block_on and self.sheet is not None:
-            self._append_title_block_geometry(
-                sheet_operations,
-                sheet_width_mils=setup.sheet_width_mils,
-                sheet_height_mils=setup.sheet_height_mils,
-                margin=setup.margin,
-                units_per_px=setup.units_per_px,
-                parameters=parameters,
-                project_parameters=project_parameters,
-            )
-
-        sheet_operations.extend(
-            [
-                SchGeometryOp.begin_group("DocumentItemsGroup"),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.pop_transform(),
-            ]
-        )
-        return sheet_operations
-
-    def _resolve_geometry_render_options(
-        self,
-        *,
-        render_options: SchSvgRenderOptions | None,
-        ir_profile: str | SchIrRenderProfile | None,
-    ) -> tuple[Any, Any, Any]:
-        """
-        Resolve geometry profile and render options for IR generation.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchIrRenderProfile,
-            normalize_sch_ir_render_profile,
-        )
-        from .altium_sch_svg_renderer import SchSvgRenderOptions
-
-        if ir_profile is None:
-            resolved_ir_profile = (
-                SchIrRenderProfile.ONSCREEN
-                if render_options is not None
-                else SchIrRenderProfile.ORACLE
-            )
-        else:
-            resolved_ir_profile = normalize_sch_ir_render_profile(ir_profile)
-
-        if resolved_ir_profile == SchIrRenderProfile.ONSCREEN:
-            base_render_options = SchSvgRenderOptions.onscreen_compiled()
-        else:
-            base_render_options = replace(
-                SchSvgRenderOptions.onscreen(),
-                image_background_to_alpha=False,
-                fallback_project_parameters_for_star=False,
-            )
-
-        requested_render_options = render_options or base_render_options
-        geometry_render_options = replace(requested_render_options)
-        return resolved_ir_profile, requested_render_options, geometry_render_options
-
-    def _build_geometry_context(
-        self,
-        setup: _SchSheetGeometrySetup,
-        *,
-        source_admission: _SourceAdmission = _SourceAdmission(),
-        geometry_render_options: Any,
-        requested_render_options: Any,
-        parameters: dict[str, str],
-        project_parameters: dict[str, str] | None,
-        connection_points: set[tuple[int, int]],
-        explicit_junction_points: set[tuple[int, int]],
-        harness_junction_points: set[tuple[int, int]],
-        harness_port_colors: dict[str, int],
-        harness_sheet_entry_colors: dict[str, int],
-        wire_segments: list[Any],
-        designator_text_overrides: dict[str, str] | None = None,
-        blanket_metafile_line_patterns: bool = False,
-    ) -> Any:
-        """
-        Build the shared rendering context used by geometry exporters.
-        """
-        from .altium_sch_svg_renderer import SchSvgRenderContext
-        from ._sch_source_projection import _source_compile_mask_bounds
-
-        context = SchSvgRenderContext(
-            scale=1.0,
-            flip_y=True,
-            sheet_height=setup.sheet_height_mils,
-            sheet_width=setup.sheet_width_mils,
-            font_manager=self.font_manager,
-            _horizontal_system_font_id=int(getattr(self.sheet, "system_font", 1) or 1),
-            options=geometry_render_options,
-            sheet_area_color=setup.area_color
-            if setup.area_color is not None
-            else 0xFFFFFF,
-            parameters=parameters,
-            project_parameters=project_parameters or {},
-            designator_text_overrides=dict(designator_text_overrides or {}),
-            render_group_ids=dict(self._geometry_render_group_ids),
-            connection_points=connection_points,
-            explicit_junction_points=explicit_junction_points,
-            harness_junction_points=harness_junction_points,
-            harness_port_colors=harness_port_colors,
-            harness_sheet_entry_colors=harness_sheet_entry_colors,
-            compile_mask_bounds=_source_compile_mask_bounds(
-                source_admission.admitted(self.all_objects), precise=False
-            ),
-            wire_segments=wire_segments,
-            document_path=str(self.filepath) if self.filepath else None,
-            object_definitions=self.object_definitions,
-            native_svg_export=bool(
-                requested_render_options.truncate_font_size_for_baseline
-            ),
-        )
-        context._source_admission = source_admission
-        context._capture_parameter_set_state()
-        context._blanket_metafile_line_patterns = blanket_metafile_line_patterns
-        return context
-
-    def _build_sheet_geometry_record(
-        self,
-        *,
-        setup: _SchSheetGeometrySetup,
-        doc_unique_id: str,
-        sheet_operations: list[Any],
-    ) -> Any:
-        """
-        Build the wrapper sheet record for the geometry document.
-        """
-        from .altium_sch_geometry_oracle import SchGeometryBounds, SchGeometryRecord
-
-        return SchGeometryRecord(
-            handle=f"{doc_unique_id}\\{setup.sheet_unique_id}",
-            unique_id=setup.sheet_unique_id,
-            kind="sheet",
-            object_id="eSheet",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=sheet_operations,
-        )
-
-    def _build_geometry_render_hints(
-        self,
-        *,
-        resolved_ir_profile: Any,
-        geometry_render_options: Any,
-        geometry_ctx: Any,
-    ) -> dict[str, Any] | None:
-        """
-        Build optional render hints for IR consumers.
-        """
-        from .altium_sch_geometry_oracle import SchIrRenderProfile
-        from .altium_sch_svg_renderer import (
-            COMPILED_COMPILE_MASK_OVERLAY_OPACITY,
-            SchCompileMaskRenderMode,
-        )
-        from .altium_font_resolver import get_font_resolution_diagnostics
-
-        render_hints: dict[str, Any] | None = None
-        if resolved_ir_profile == SchIrRenderProfile.ONSCREEN:
-            render_hints = {"ir_profile": SchIrRenderProfile.ONSCREEN.value}
-        if (
-            geometry_render_options.compile_mask_render_mode
-            == SchCompileMaskRenderMode.COMPILED_VISUAL
-            and geometry_ctx.compile_mask_bounds
-        ):
-            if render_hints is None:
-                render_hints = {}
-            render_hints["compile_mask"] = {
-                "render_mode": "compiled_visual",
-                "bounds": [list(bounds) for bounds in geometry_ctx.compile_mask_bounds],
-                "background_color": str(geometry_ctx.background_color),
-                "overlay_opacity": COMPILED_COMPILE_MASK_OVERLAY_OPACITY,
-            }
-        font_diagnostics = sorted(
-            (diagnostic.to_dict() for diagnostic in get_font_resolution_diagnostics()),
-            key=_font_resolution_hint_sort_key,
-        )
-        if font_diagnostics:
-            if render_hints is None:
-                render_hints = {}
-            render_hints["font_resolution"] = {
-                "schema": "wn.altium.font_resolution.a0",
-                "diagnostics": font_diagnostics,
-            }
-        return render_hints
 
     def _build_runtime_image_hrefs(
         self,
@@ -8681,161 +6159,10 @@ class AltiumSchDoc(JsonApplyMixin):
             )
             runtime_image_hrefs[runtime_key] = (
                 f"data:{mime_type};base64,"
+                # codec: base64 text is ASCII
                 + base64.b64encode(image_data).decode("ascii")
             )
         return runtime_image_hrefs
-
-    def _build_geometry_document(
-        self,
-        *,
-        records: list[Any],
-        setup: _SchSheetGeometrySetup,
-        doc_unique_id: str,
-        resolved_ir_profile: Any,
-        geometry_render_options: Any,
-        geometry_ctx: Any,
-        native_svg_hidden_image_ids: set[str],
-    ) -> SchGeometryDocument:
-        """
-        Finalize the geometry document from collected records.
-        """
-        from .altium_sch_geometry_oracle import SchGeometryDocument
-
-        from .altium_sch_paint_order import (
-            _harness_splice_runtime_record_order,
-            order_geometry_records_by_source,
-        )
-
-        source_objects = geometry_ctx._source_admission.source_objects
-        records = order_geometry_records_by_source(
-            records,
-            source_objects,
-            eligible_source_objects=geometry_ctx._source_admission.admitted(
-                source_objects
-            ),
-        )
-        records = _harness_splice_runtime_record_order(
-            records,
-            source_objects,
-            show_template_graphics=bool(
-                self.sheet and self.sheet.show_template_graphics
-            ),
-            native_svg_export=bool(getattr(geometry_ctx, "native_svg_export", False)),
-            source_admission=geometry_ctx._source_admission,
-        )
-        render_hints = self._build_geometry_render_hints(
-            resolved_ir_profile=resolved_ir_profile,
-            geometry_render_options=geometry_render_options,
-            geometry_ctx=geometry_ctx,
-        )
-        document = SchGeometryDocument(
-            records=records,
-            source_path=str(self.filepath) if self.filepath else None,
-            source_kind="SCH",
-            include_kinds=["all"],
-            failed_renders=sum(
-                isinstance(error, str) and bool(error)
-                for record in records
-                if (error := record.extras.get("error")) is not None
-            ),
-            coordinate_space={
-                "kind": "screen_px_fixed",
-                "units_per_px": setup.units_per_px,
-                "y_axis_down": True,
-            },
-            canvas={
-                "width_px": setup.sheet_width_mils,
-                "height_px": setup.sheet_height_mils,
-            },
-            document_id=doc_unique_id,
-            workspace_background_color="#E3E3E3",
-            render_hints=render_hints,
-            extras={
-                "native_svg_hidden_image_ids": sorted(native_svg_hidden_image_ids),
-            },
-        )
-        object.__setattr__(
-            document,
-            "_runtime_image_hrefs",
-            self._build_runtime_image_hrefs(
-                geometry_ctx,
-                doc_unique_id=doc_unique_id,
-            ),
-        )
-        return document
-
-    def to_ir(
-        self,
-        project_parameters: dict[str, str] | None = None,
-        *,
-        profile: str | SchIrRenderProfile = "onscreen",
-        render_options: SchSvgRenderOptions | None = None,
-        designator_text_overrides: dict[str, str] | None = None,
-    ) -> SchGeometryDocument:
-        """
-        Build schematic IR using a named render profile.
-
-        `onscreen` is the default application profile. `oracle` preserves the
-        stricter geometry contract used by comparison and export flows.
-        """
-        return self.to_geometry(
-            project_parameters=project_parameters,
-            render_options=render_options,
-            ir_profile=profile,
-            designator_text_overrides=designator_text_overrides,
-        )
-
-    def _render_physical_ir(
-        self,
-        project_parameters: dict[str, str] | None = None,
-        *,
-        profile: str | SchIrRenderProfile = "onscreen",
-        render_options: SchSvgRenderOptions | None = None,
-        designator_text_overrides: dict[str, str] | None = None,
-        component_project_states: Mapping[int, _ComponentProjectRenderState]
-        | None = None,
-    ) -> SchGeometryDocument:
-        """Render prepared project state without widening the public SchDoc API."""
-        return self._render_geometry(
-            self._prepare_render_source_admission(),
-            project_parameters=project_parameters,
-            render_options=render_options,
-            ir_profile=profile,
-            designator_text_overrides=designator_text_overrides,
-            component_project_states=component_project_states,
-        )
-
-    def to_geometry(
-        self,
-        project_parameters: dict[str, str] | None = None,
-        render_options: SchSvgRenderOptions | None = None,
-        ir_profile: str | SchIrRenderProfile | None = None,
-        designator_text_overrides: dict[str, str] | None = None,
-    ) -> SchGeometryDocument:
-        """
-        Build a schematic IR document.
-
-        The current implementation covers:
-        - sheet/document borders and reference-zone primitives
-        - sheet title-block geometry (standard and ANSI)
-        - template wrappers and template-owned geometry children
-        - arc, elliptical-arc, and pie primitives
-        - simple shape primitives (lines, polygons, polylines, rectangles, rounded rectangles)
-        - free labels
-        - net labels, wires, buses, bus entries
-        - standard ports and cross-sheet connectors
-        - wrapper-only document parameters
-
-        Use `to_ir()` when you want the named-profile wrapper. `to_geometry()`
-        remains the lower-level IR construction entry point.
-        """
-        return self._render_geometry(
-            self._prepare_render_source_admission(),
-            project_parameters=project_parameters,
-            render_options=render_options,
-            ir_profile=ir_profile,
-            designator_text_overrides=designator_text_overrides,
-        )
 
     def _prepare_render_source_admission(self) -> _SourceAdmission:
         from ._sch_source_projection import _document_source_parents
@@ -8846,467 +6173,366 @@ class AltiumSchDoc(JsonApplyMixin):
             document_root=self.sheet,
         )
 
-    def _render_geometry(
+    def _ordinary_paint_requests(
         self,
-        source_admission: _SourceAdmission,
-        *,
         project_parameters: dict[str, str] | None = None,
-        render_options: SchSvgRenderOptions | None = None,
-        ir_profile: str | SchIrRenderProfile | None = None,
+    ) -> tuple[
+        PublicOrdinaryParameters,
+        SheetOwnerRequest,
+        EffectiveJunctionSettings,
+        EffectiveJunctionColors,
+    ]:
+        """Prepare deterministic fresh on-screen inputs from native defaults."""
+        from ._sch_paint_source_context import _PaintSourceSettings
+        from .sch_paint_ir._producer_parameters import PublicOrdinaryParameters
+        from .sch_paint_ir._producer_pin import solid_brush
+        from .sch_paint_ir._producer_sheetowners import SheetOwnerRequest
+        from .sch_paint_ir._producer_wires import (
+            EffectiveJunctionColors,
+            EffectiveJunctionSettings,
+        )
+
+        # Altium's default preferences and Altium's painter defaults: a
+        # fresh unfiltered owner sheet leaves both constructor colors unchanged.
+        # A masked child does not select the owner's compilation-mask branch.
+        color = solid_brush(8_388_608).color
+        colors = EffectiveJunctionColors(color, color)
+        settings = EffectiveJunctionSettings(True, True, 200_000, 300_000)
+        parameters = None if project_parameters is None else dict(project_parameters)
+        return (
+            PublicOrdinaryParameters(
+                _PaintSourceSettings(),
+                parameters,
+                str(self.filepath) if self.filepath else None,
+            ),
+            # Fresh imported objects are unfiltered and editable without an
+            # active server view. Altium's sheet symbol drawing then draws opaque
+            # full-color artwork, including offline physical display.
+            SheetOwnerRequest(
+                True,
+                True,
+                colors,
+                False,
+                False,
+                recycle_image_opacity=1.0,
+                recycle_image_grayscale=False,
+            ),
+            settings,
+            colors,
+        )
+
+    def to_paint_ir(
+        self,
+        project_parameters: dict[str, str] | None = None,
+        *,
         designator_text_overrides: dict[str, str] | None = None,
-        component_project_states: Mapping[int, _ComponentProjectRenderState]
-        | None = None,
-    ) -> SchGeometryDocument:
-        from .altium_font_resolver import clear_font_resolution_diagnostics
-        from .altium_sch_geometry_oracle import (
-            SchIrRenderProfile,
-            _render_group_ids_for_sources,
-        )
+        view: "SchPaintView | None" = None,
+        title_block_document_path: str | None = None,
+        modified_date: str | None = None,
+        document_path: str | None = None,
+        current_date: str | None = None,
+        current_time: str | None = None,
+    ) -> "SchPaintIR":
+        """Build ordered schematic Paint IR in mils for a static or editor view.
 
-        clear_font_resolution_diagnostics()
-        self._refresh_harness_bundle_field_identities(source_admission)
-        units_per_px = 64
-        workspace_bottom_px = 1000
-        workspace_bottom_units = workspace_bottom_px * units_per_px
-        doc_unique_id = self._file_unique_id or "AAAAAAAA"
-        setup = self._build_sheet_geometry_setup(
-            doc_unique_id=doc_unique_id,
-            units_per_px=units_per_px,
-            workspace_bottom_units=workspace_bottom_units,
-        )
-        param_dict = self._collect_top_level_geometry_parameters(
-            source_admission=source_admission
-        )
-        resolved_ir_profile, requested_render_options, geometry_render_options = (
-            self._resolve_geometry_render_options(
-                render_options=render_options,
-                ir_profile=ir_profile,
-            )
-        )
-        sheet_operations = self._build_sheet_operations(
-            setup,
-            parameters=param_dict,
-            project_parameters=project_parameters,
-            doc_unique_id=doc_unique_id,
-        )
-
-        self._compute_port_connected_ends(source_admission=source_admission)
-        connection_points = self._compute_connection_points(
-            source_admission=source_admission
-        )
-        explicit_junction_points = {
-            (junction.location.x, junction.location.y)
-            for junction in source_admission.admitted(self.junctions)
-            if getattr(junction, "index_in_sheet", None) is not None
-            and int(getattr(junction, "index_in_sheet", -1)) >= 0
-        }
-        harness_junction_points = self._compute_harness_junction_points(
-            source_admission=source_admission
-        )
-        harness_port_colors = self._compute_signal_harness_port_colors(
-            source_admission=source_admission
-        )
-        harness_sheet_entry_colors = self._compute_signal_harness_sheet_entry_colors(
-            source_admission=source_admission
-        )
-        wire_segments = self._collect_wire_segments(source_admission=source_admission)
-
-        self._geometry_source_positions = {
-            id(source_object): position
-            for position, source_object in enumerate(source_admission.source_objects)
-        }
-        self._geometry_render_group_ids = _render_group_ids_for_sources(
-            source_admission.source_objects
-        )
-        records: list[Any] = []
-        geometry_ctx = self._build_geometry_context(
-            setup,
-            geometry_render_options=geometry_render_options,
-            requested_render_options=requested_render_options,
-            parameters=param_dict,
-            project_parameters=project_parameters,
-            connection_points=connection_points,
-            explicit_junction_points=explicit_junction_points,
-            harness_junction_points=harness_junction_points,
-            harness_port_colors=harness_port_colors,
-            harness_sheet_entry_colors=harness_sheet_entry_colors,
-            wire_segments=wire_segments,
+        Strict output: raises the first object left out. A supplied
+        title-block document path follows the managed display shortening rule
+        and keeps relocated source files reproducible. ``document_path`` sets
+        the displayed document path, ``=DocumentFullPathAndName`` and the
+        title-block File field; None uses the path the document was opened
+        from. ``current_date`` (M/D/YYYY) and ``current_time`` pin the
+        displayed CurrentDate and CurrentTime; None uses the system clock.
+        """
+        return self.to_paint_ir_report(
+            project_parameters,
             designator_text_overrides=designator_text_overrides,
-            source_admission=source_admission,
-            blanket_metafile_line_patterns=(
-                resolved_ir_profile is SchIrRenderProfile.ORACLE
+            view=view,
+            title_block_document_path=title_block_document_path,
+            modified_date=modified_date,
+            document_path=document_path,
+            current_date=current_date,
+            current_time=current_time,
+        ).strict()
+
+    def to_paint_ir_report(
+        self,
+        project_parameters: dict[str, str] | None = None,
+        *,
+        designator_text_overrides: dict[str, str] | None = None,
+        view: "SchPaintView | None" = None,
+        title_block_document_path: str | None = None,
+        modified_date: str | None = None,
+        document_path: str | None = None,
+        current_date: str | None = None,
+        current_time: str | None = None,
+    ) -> "SchPaintReport":
+        """Build Paint IR and the diagnostics reported while drawing it.
+
+        An object that cannot be drawn is left out with an error diagnostic;
+        diagnostics travel beside the Paint IR, never inside it.
+        ``modified_date`` pins the displayed ModifiedDate; None uses Altium's
+        rule, the source file's UTC last-write date. ``document_path`` sets the
+        displayed document path (``=DocumentFullPathAndName`` and the
+        title-block File field); None uses the path the document was opened
+        from. ``current_date`` (M/D/YYYY) and ``current_time`` pin the
+        displayed CurrentDate and CurrentTime, as the same parameter rows
+        would; None uses the system clock, as Altium does.
+        """
+        from .sch_paint_ir import SchPaintReport, SchPaintView
+
+        if view is not None and not isinstance(view, SchPaintView):
+            raise TypeError("view must be a SchPaintView")
+        for name, value in (
+            ("current_date", current_date),
+            ("current_time", current_time),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"{name} must be a string or None")
+        if current_date is not None or current_time is not None:
+            project_parameters = dict(project_parameters or {})
+            if current_date is not None:
+                project_parameters["CurrentDate"] = current_date
+            if current_time is not None:
+                project_parameters["CurrentTime"] = current_time
+        if title_block_document_path is not None and not isinstance(
+            title_block_document_path, str
+        ):
+            raise TypeError("title_block_document_path must be a string or None")
+        if project_parameters is not None and "CurrentDate" in project_parameters:
+            import datetime
+
+            capture_date = project_parameters["CurrentDate"]
+            if not isinstance(capture_date, str):
+                raise TypeError("CurrentDate must be a string")
+            try:
+                datetime.datetime.strptime(capture_date, "%m/%d/%Y")
+            except ValueError as error:
+                raise ValueError("CurrentDate must use M/D/YYYY format") from error
+        from .sch_paint_ir._producer_connectors import _standalone_port_settings
+        from .sch_paint_ir._producer_harness import (
+            _standalone_harness_crossovers_display,
+        )
+        from .sch_paint_ir._producer_schdoc import produce_document
+
+        parameters, owners, junctions, colors = self._ordinary_paint_requests(
+            project_parameters
+        )
+        if modified_date is not None:
+            from ._prepared_graphics_metadata import CapturedModifiedDate
+
+            parameters = replace(
+                parameters, modified_date=CapturedModifiedDate(modified_date)
+            )
+        if document_path is not None:
+            parameters = replace(parameters, document_path=document_path)
+            title_block_document_path = document_path
+        result = produce_document(
+            self,
+            view=view,
+            project_parameters=project_parameters,
+            title_block_document_path=title_block_document_path,
+            parameter_request=parameters,
+            sheet_owner_request=owners,
+            include_border=True,
+            sheet_watermarks=self._paint_sheet_watermarks(),
+            _junction_settings=junctions,
+            _junction_colors=colors,
+            _designator_text_overrides=designator_text_overrides,
+            # Altium's default preferences: fresh ordinary unresolved text.
+            _empty_value_text_color=8_421_504,
+            _harness_crossovers_display=_standalone_harness_crossovers_display(),
+            _port_settings=replace(
+                _standalone_port_settings(),
+                unconnected_left_to_right=(
+                    view or SchPaintView()
+                ).unconnected_ports_left_to_right,
             ),
         )
-        ownership = self._build_geometry_ownership_state(geometry_ctx)
-        native_svg_hidden_image_ids: set[str] = set()
+        return SchPaintReport(result.document, result.diagnostics)
 
-        self._append_passive_top_level_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-            requested_render_options=requested_render_options,
-            native_svg_hidden_image_ids=native_svg_hidden_image_ids,
-        )
-        self._append_component_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-            component_project_states=component_project_states,
-        )
-        self._append_parameter_and_connector_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-        )
-        if resolved_ir_profile is SchIrRenderProfile.ORACLE:
-            self._restore_oracle_hidden_component_parameter_records(
-                records,
-                geometry_ctx,
-                document_id=doc_unique_id,
-                units_per_px=units_per_px,
-                ownership=ownership,
-            )
-        self._append_hierarchy_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-        )
-        self._append_harness_layout_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-        )
-        sheet_record = self._build_sheet_geometry_record(
-            setup=setup,
-            doc_unique_id=doc_unique_id,
-            sheet_operations=sheet_operations,
-        )
-        if self.sheet is not None:
-            sheet_record = self._tag_source_geometry_record(sheet_record, self.sheet)
-        records.append(sheet_record)
-        self._append_signal_and_wire_geometry_records(
-            records,
-            geometry_ctx,
-            document_id=doc_unique_id,
-            units_per_px=units_per_px,
-            ownership=ownership,
-        )
-        from .altium_record_sch__blanket import _complete_blanket_record_bounds
-
-        records = _complete_blanket_record_bounds(
-            records,
-            geometry_ctx,
-            document_kind="schematic",
-        )
-        return self._build_geometry_document(
-            records=records,
-            setup=setup,
-            doc_unique_id=doc_unique_id,
-            resolved_ir_profile=resolved_ir_profile,
-            geometry_render_options=geometry_render_options,
-            geometry_ctx=geometry_ctx,
-            native_svg_hidden_image_ids=native_svg_hidden_image_ids,
-        )
-
-    def _append_title_block_geometry(
+    def _build_paint_ir(
         self,
-        sheet_operations: list[Any],
         *,
-        sheet_width_mils: float,
-        sheet_height_mils: float,
-        margin: float,
-        units_per_px: int,
-        parameters: dict[str, str] | None = None,
+        include_border: bool,
+        project_parameters: dict[str, str] | None,
+        designator_text_overrides: dict[str, str] | None = None,
+        view: "SchPaintView | None" = None,
+        title_block_document_path: str | None = None,
+        sheet_watermarks: "tuple[SheetWatermark, ...] | None" = None,
+        _project_request: _LogicalPaintRequest | _PhysicalPaintRequest | None = None,
+        _svg_diagnostics: "list[SchPaintDiagnostic] | None" = None,
+        modified_date: str | None = None,
+        document_path: str | None = None,
+    ) -> "SchPaintIR":
+        from ._prepared_graphics_metadata import CapturedModifiedDate
+
+        return self._build_paint_ir_result(
+            include_border=include_border,
+            project_parameters=project_parameters,
+            designator_text_overrides=designator_text_overrides,
+            view=view,
+            title_block_document_path=title_block_document_path,
+            sheet_watermarks=sheet_watermarks,
+            _project_request=_project_request,
+            _svg_diagnostics=_svg_diagnostics,
+            _prepared_modified_date=None
+            if modified_date is None
+            else CapturedModifiedDate(modified_date),
+            _caller_document_path=document_path,
+        ).document
+
+    def _build_paint_ir_result(
+        self,
+        *,
+        include_border: bool,
+        project_parameters: dict[str, str] | None,
+        designator_text_overrides: dict[str, str] | None = None,
+        view: "SchPaintView | None" = None,
+        title_block_document_path: str | None = None,
+        sheet_watermarks: "tuple[SheetWatermark, ...] | None" = None,
+        _project_request: _LogicalPaintRequest | _PhysicalPaintRequest | None = None,
+        _svg_diagnostics: "list[SchPaintDiagnostic] | None" = None,
+        _prepared_modified_date: CapturedModifiedDate | None = None,
+        _prepared_document_path: str | None = None,
+        _source_kind: Literal["schdoc", "physical_page"] = "schdoc",
+        _caller_document_path: str | None = None,
+    ) -> DirectDocumentResult:
+        from .sch_paint_ir import SchPaintView
+        from .sch_paint_ir._producer_connectors import _standalone_port_settings
+        from .sch_paint_ir._producer_harness import (
+            _standalone_harness_crossovers_display,
+        )
+        from .sch_paint_ir._producer_schdoc import produce_document
+
+        if view is not None and not isinstance(view, SchPaintView):
+            raise TypeError("view must be a SchPaintView")
+        resolved_view = view or SchPaintView()
+        parameters, owners, junctions, colors = self._ordinary_paint_requests(
+            project_parameters
+        )
+        if _prepared_modified_date is not None:
+            parameters = replace(parameters, modified_date=_prepared_modified_date)
+        if _prepared_document_path is not None:
+            parameters = replace(parameters, document_path=_prepared_document_path)
+        if _caller_document_path is not None:
+            parameters = replace(parameters, document_path=_caller_document_path)
+            title_block_document_path = _caller_document_path
+        if _project_request is not None:
+            # Altium's default preferences supplies the manual status pass's
+            # independent display flag, Zero size and navy color.
+            junctions = replace(
+                junctions,
+                manual_display=True,
+                manual_radius=200_000,
+                manual_color=colors.wire_color,
+            )
+        if sheet_watermarks is None:
+            sheet_watermarks = self._paint_sheet_watermarks()
+        return produce_document(
+            self,
+            view=resolved_view,
+            project_parameters=project_parameters,
+            title_block_document_path=title_block_document_path,
+            parameter_request=parameters,
+            sheet_owner_request=owners,
+            include_border=include_border,
+            _source_kind=_source_kind,
+            sheet_watermarks=sheet_watermarks,
+            _project_request=_project_request,
+            _junction_settings=junctions,
+            _junction_colors=colors,
+            _port_settings=replace(
+                _standalone_port_settings(),
+                unconnected_left_to_right=(
+                    resolved_view.unconnected_ports_left_to_right
+                ),
+            ),
+            _designator_text_overrides=designator_text_overrides,
+            _empty_value_text_color=8_421_504,
+            _svg_diagnostics=_svg_diagnostics,
+            _svg_context=str(self.filepath),
+            # Display Cross-Overs is an application preference, not a project
+            # setting, so a compiled page draws with the same default (off).
+            _harness_crossovers_display=_standalone_harness_crossovers_display(),
+        )
+
+    def _paint_sheet_watermarks(
+        self, *, device_sheet: bool = False, editable: bool = True
+    ) -> "tuple[SheetWatermark, ...]":
+        """Return the watermark layers the editor paints over this sheet.
+
+        Only a project knows whether a sheet is a read-only device sheet; an
+        ``AutoGenerated`` sheet parameter marks a sheet on its own.
+        """
+        from .sch_paint_ir._artwork import sheet_watermarks
+
+        auto_generated = any(
+            str(getattr(param, "name", "")).lower() == "autogenerated"
+            for param in self._document_parameters()
+        )
+        return sheet_watermarks(
+            device_sheet=device_sheet,
+            editable=editable,
+            auto_generated=auto_generated,
+        )
+
+    def to_paint_png(
+        self,
         project_parameters: dict[str, str] | None = None,
-    ) -> None:
-        """
-        Append title-block primitives to the sheet geometry record.
-        """
-        import datetime
-        from .altium_record_sch__sheet import (
-            DocumentBorderStyle,
-            SHEET_STYLE_DESCRIPTIONS,
-        )
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-        from .altium_sch_svg_renderer import SchSvgRenderContext, SchSvgRenderOptions
+        *,
+        png_options: SchPaintPngOptions | None = None,
+        view: SchPaintView | None = None,
+    ) -> bytes:
+        """Render an output view of this document's Paint IR to PNG."""
+        from .sch_paint_ir import SchPaintPngRenderer
 
-        if self.sheet is None or not self.sheet.title_block_on:
-            return
-
-        title_ctx = SchSvgRenderContext(
-            scale=1.0,
-            flip_y=True,
-            sheet_height=sheet_height_mils,
-            sheet_width=sheet_width_mils,
-            font_manager=self.font_manager,
-            options=SchSvgRenderOptions.native_altium(),
-            parameters=parameters or {},
-            project_parameters=project_parameters or {},
-            document_path=str(self.filepath) if self.filepath else None,
-        )
-
-        font_id = int(getattr(self.sheet, "system_font", 0) or 0)
-        if font_id > 0 and title_ctx.font_manager is not None:
-            font_spec = title_ctx.font_manager.get_font_info(font_id)
-            if font_spec is not None:
-                font_name, font_size_px, is_bold, is_italic, is_underline = (
-                    title_ctx.get_font_info(font_id)
-                )
-            else:
-                font_name, font_size_px, is_bold, is_italic, is_underline = (
-                    title_ctx.get_system_font_info()
-                )
-        else:
-            font_name, font_size_px, is_bold, is_italic, is_underline = (
-                title_ctx.get_system_font_info()
-            )
-
-        render_font_size = title_ctx.get_baseline_font_size(font_size_px)
-        text_brush = make_solid_brush(0x000000)
-        line_pen = make_pen(0x000000)
-        font_payload = make_font_payload(
-            name=font_name,
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            underline=is_underline,
-            italic=is_italic,
-            bold=is_bold,
-        )
-
-        def coord(x: float, y: float) -> tuple[float, float]:
-            return svg_coord_to_geometry(
-                x,
-                y,
-                sheet_height_px=sheet_height_mils,
-                units_per_px=units_per_px,
-            )
-
-        def append_line(x1: float, y1: float, x2: float, y2: float) -> None:
-            sheet_operations.append(
-                SchGeometryOp.lines(
-                    [
-                        coord(x1, y1),
-                        coord(x2, y2),
-                    ],
-                    pen=line_pen,
-                )
-            )
-
-        def append_text(text: str, x: float, y: float) -> None:
-            display_text = title_ctx.substitute_parameters(text)
-            text_x, text_y = coord(x, y - render_font_size)
-            sheet_operations.append(
-                SchGeometryOp.string(
-                    x=text_x,
-                    y=text_y,
-                    text=display_text,
-                    font=font_payload,
-                    brush=text_brush,
-                )
-            )
-
-        def build_truncated_file_path() -> str:
-            if not self.filepath:
-                return ""
-            return _shorten_managed_title_block_path(str(self.filepath))
-
-        if self.sheet.document_border_style == DocumentBorderStyle.ANSI:
-            tb_height = 175
-            tb_width = 625
-            tb_right_section = 425
-            row1_top = 25
-            row2_top = 63
-            row3_top = 125
-
-            tb_right = sheet_width_mils - margin
-            tb_bottom = sheet_height_mils - margin
-            tb_left = tb_right - tb_width
-            tb_top = tb_bottom - tb_height
-            tb_middle = tb_right - tb_right_section
-
-            y_row1 = tb_bottom - row1_top
-            y_row2 = tb_bottom - row2_top
-            y_row3 = tb_bottom - row3_top
-            x_size_fcsm = tb_right - 387
-            x_scale_sheet = tb_right - 175
-            x_fcsm_dwg = tb_right - 276
-            x_dwg_rev = tb_right - 36
-
-            append_line(tb_right, tb_top, tb_left, tb_top)
-            append_line(tb_left, tb_bottom, tb_left, tb_top)
-            append_line(tb_middle, tb_bottom, tb_middle, tb_top)
-            append_line(tb_right, y_row3, tb_middle, y_row3)
-            append_line(tb_right, y_row2, tb_middle, y_row2)
-            append_line(tb_right, y_row1, tb_middle, y_row1)
-            append_line(tb_middle, y_row2, tb_right - 0.00625, y_row2)
-            append_line(tb_middle, y_row1, tb_right - 0.00625, y_row1)
-            append_line(x_size_fcsm, y_row1, x_size_fcsm, y_row2)
-            append_line(tb_right - 325, tb_bottom, tb_right - 325, y_row1)
-            append_line(x_scale_sheet, tb_bottom, x_scale_sheet, y_row1)
-            append_line(x_fcsm_dwg, y_row1, x_fcsm_dwg, y_row2)
-            append_line(x_dwg_rev, y_row1, x_dwg_rev, y_row2)
-
-            append_text("Scale", tb_middle + 5, y_row1 + 9)
-            append_text("Sheet", x_scale_sheet + 5, y_row1 + 9)
-            append_text("Size", tb_middle + 5, y_row2 + 9)
-            append_text("FCSM No.", x_size_fcsm + 5, y_row2 + 9)
-            append_text("DWG No.", x_fcsm_dwg + 5, y_row2 + 9)
-            append_text("Rev", x_dwg_rev + 5, y_row2 + 9)
-            append_text(
-                SHEET_STYLE_DESCRIPTIONS.get(self.sheet.sheet_style, "Custom"),
-                tb_middle + 5,
-                y_row2 + 22,
-            )
-            return
-
-        tb_width = 350
-        tb_height = 80
-        tb_right = sheet_width_mils - margin
-        tb_bottom = sheet_height_mils - margin
-        tb_left = tb_right - tb_width
-        tb_top = tb_bottom - tb_height
-        x_size_number = tb_left + 50
-        x_number_revision = tb_right - 100
-        x_sheet_divider = tb_right - 150
-        now = datetime.datetime.now()
-        date_str = f"{now.month}/{now.day:02d}/{now.year}"
-        file_path = build_truncated_file_path()
-
-        append_line(tb_left, tb_top, tb_right, tb_top)
-        append_line(tb_left, tb_top + 30, tb_right, tb_top + 30)
-        append_line(tb_left, tb_top + 60, tb_right, tb_top + 60)
-        append_line(tb_left, tb_top + 70, tb_right, tb_top + 70)
-        append_line(tb_left, tb_top, tb_left, tb_bottom)
-        append_line(x_number_revision, tb_top + 30, x_number_revision, tb_top + 60)
-        append_line(x_size_number, tb_top + 30, x_size_number, tb_top + 60)
-        append_line(x_sheet_divider, tb_top + 60, x_sheet_divider, tb_bottom)
-
-        append_text("Title", tb_left + 5, tb_top + 9)
-        append_text("Number", x_size_number + 5, tb_top + 39)
-        append_text("Revision", x_number_revision + 5, tb_top + 39)
-        append_text("Size", tb_left + 5, tb_top + 39)
-        append_text(
-            SHEET_STYLE_DESCRIPTIONS.get(self.sheet.sheet_style, "Custom"),
-            tb_left + 10,
-            tb_top + 54,
-        )
-        append_text("Date:", tb_left + 5, tb_top + 69)
-        append_text(date_str, x_size_number, tb_top + 69)
-        append_text("Sheet   of", x_sheet_divider + 5, tb_top + 69)
-        append_text("File:", tb_left + 5, tb_top + 79)
-        append_text(file_path, x_size_number, tb_top + 79)
-        append_text("Drawn By:", x_sheet_divider + 5, tb_top + 79)
+        document = self.to_paint_ir(project_parameters, view=view)
+        return SchPaintPngRenderer(png_options).render(document)
 
     def to_svg(
         self,
         include_border: bool = True,
         scale: float = 1.0,
-        options: SchSvgRenderOptions | None = None,
+        options: "SchPaintSvgOptions | None" = None,
         project_parameters: dict[str, str] | None = None,
         wrap_components: bool = False,
+        *,
+        view: "SchPaintView | None" = None,
     ) -> str:
-        """
-        Render schematic to SVG.
+        """Render one ordinary source document through schematic Paint IR."""
+        from .sch_paint_ir import SchPaintSvgOptions, SchPaintSvgRenderer
+        from .sch_paint_ir._svg import _mark_svg_incomplete
 
-        Args:
-            include_border: Include sheet border, reference zones, and title block
-            scale: Scale factor (1.0 = default)
-            options: SchSvgRenderOptions for customizing rendering (junction colors, z-order, etc.)
-            project_parameters: Project-level parameters (from PrjPcb) for substitution.
-                               These are used when schematic-level parameters don't have a match.
-            wrap_components: If True, wrap each component in a `<g>` element
-                with `id=unique_id` and `data-designator` metadata.
-
-        Returns:
-            Complete SVG document as string
-        """
-        from .altium_sch_geometry_renderer import (
-            SchGeometrySvgRenderOptions,
-            SchGeometrySvgRenderer,
-        )
-        from .altium_sch_svg_renderer import SchSvgRenderOptions
-
-        if abs(scale - 1.0) > 1e-9:
-            raise ValueError("Schematic IR SVG rendering currently requires scale=1.0")
-
-        render_options = options if options is not None else SchSvgRenderOptions()
-        ir_profile = (
-            "oracle" if render_options.truncate_font_size_for_baseline else "onscreen"
-        )
-
-        source_admission = self._prepare_render_source_admission()
-        document = self._render_geometry(
-            source_admission,
+        if (
+            not isinstance(scale, (int, float))
+            or isinstance(scale, bool)
+            or not math.isclose(scale, 1.0, rel_tol=0.0, abs_tol=1e-9)
+        ):
+            raise ValueError(
+                "Schematic Paint IR rendering currently requires scale=1.0"
+            )
+        if options is not None and not isinstance(options, SchPaintSvgOptions):
+            raise TypeError("options must be a SchPaintSvgOptions")
+        resolved = options or SchPaintSvgOptions()
+        if wrap_components and not resolved.wrap_components:
+            if options is not None:
+                raise ValueError(
+                    "wrap_components conflicts with options.wrap_components"
+                )
+            resolved = replace(resolved, wrap_components=True)
+        diagnostics: list[SchPaintDiagnostic] = []
+        document = self._build_paint_ir(
+            include_border=include_border,
             project_parameters=project_parameters,
-            ir_profile=ir_profile,
-            render_options=render_options,
+            view=view,
+            _svg_diagnostics=diagnostics,
         )
-        runtime_image_hrefs = getattr(document, "_runtime_image_hrefs", None)
-
-        if not include_border:
-            document = replace(
-                document,
-                records=[
-                    record
-                    for record in document.records
-                    if str(getattr(record, "kind", "") or "") != "sheet"
-                ],
-                workspace_background_color=None,
-            )
-            if isinstance(runtime_image_hrefs, dict):
-                object.__setattr__(
-                    document, "_runtime_image_hrefs", runtime_image_hrefs
-                )
-
-        if include_border and render_options.truncate_font_size_for_baseline:
-            canvas = document.canvas or {}
-            manual_junction_status = (
-                self._build_native_manual_junction_status_render_hints(
-                    sheet_height_px=int(canvas.get("height_px", 0) or 0),
-                    source_admission=source_admission,
-                )
-            )
-            if manual_junction_status:
-                render_hints = dict(document.render_hints or {})
-                render_hints["manual_junction_status"] = manual_junction_status
-                document = replace(document, render_hints=render_hints)
-                if isinstance(runtime_image_hrefs, dict):
-                    object.__setattr__(
-                        document, "_runtime_image_hrefs", runtime_image_hrefs
-                    )
-
-        return SchGeometrySvgRenderer(
-            SchGeometrySvgRenderOptions(
-                include_workspace_background=include_border,
-                text_mode=(
-                    "native_svg_export"
-                    if render_options.truncate_font_size_for_baseline
-                    else "onscreen"
-                ),
-                compile_mask_render_mode=render_options.compile_mask_render_mode,
-                text_as_polygons=render_options.text_as_polygons,
-                polygon_text_tolerance=render_options.polygon_text_tolerance,
-                include_view_box=render_options.include_view_box,
-                embed_bundled_fallback_fonts=(
-                    render_options.embed_bundled_fallback_fonts
-                ),
-            )
-        ).render(document)
+        svg = SchPaintSvgRenderer(resolved)._render(
+            document, _svg_diagnostics=diagnostics
+        )
+        return _mark_svg_incomplete(
+            svg, sum(1 for item in diagnostics if item.severity == "error")
+        )
 
     def _collect_compile_mask_bounds(self) -> list[tuple[int, int, int, int]]:
         """Collect expanded compile-mask bounds in Altium coordinates."""
@@ -9558,7 +6784,7 @@ class AltiumSchDoc(JsonApplyMixin):
           2 = Extremity has wire/bus endpoint
           3 = Both ends connected
         """
-        # Gather all wire endpoints
+        # Managed ConnectedEnd also counts a pin touching a port directly.
         wire_endpoints: set[tuple[int, int]] = set()
         for wire in source_admission.admitted(self.wires):
             for pt in wire.points:
@@ -9566,6 +6792,17 @@ class AltiumSchDoc(JsonApplyMixin):
         for bus in source_admission.admitted(self.buses):
             for pt in bus.points:
                 wire_endpoints.add((pt.x, pt.y))
+        for source in source_admission.admitted(self.all_objects):
+            if not isinstance(source, AltiumSchPin):
+                continue
+            parent = source_admission.parent(source)
+            if isinstance(parent, AltiumSchComponent) and (
+                not pin_belongs_to_component_view(source, parent)
+                or pin_is_runtime_hidden(source, parent)
+            ):
+                continue
+            point = source.get_hot_spot()
+            wire_endpoints.add((point.x, point.y))
 
         for port in source_admission.admitted(self.ports):
             origin, extremity = self._port_connection_endpoints(port)
@@ -9581,16 +6818,47 @@ class AltiumSchDoc(JsonApplyMixin):
             else:
                 _as_dynamic(port)._computed_connected_end = 0
 
+    def _connection_point_terminals(
+        self, source_admission: _SourceAdmission
+    ) -> tuple[tuple[int, int], ...]:
+        def terminal_visible(item: AltiumSchPin | AltiumSchPowerPort) -> bool:
+            if isinstance(item, AltiumSchPowerPort):
+                return True
+            parent = source_admission.parent(item)
+            if not isinstance(parent, AltiumSchComponent):
+                return True
+            return pin_belongs_to_component_view(item, parent) and (
+                not item.is_hidden or parent.show_hidden_pins
+            )
+
+        terminals = tuple(
+            (point.x, point.y)
+            for item in source_admission.admitted(self.all_objects)
+            if isinstance(item, (AltiumSchPin, AltiumSchPowerPort))
+            and terminal_visible(item)
+            for point in (
+                item.get_hot_spot()
+                if isinstance(item, AltiumSchPin)
+                else item.location,
+            )
+        )
+        return terminals + tuple(
+            point
+            for port in source_admission.admitted(self.ports)
+            for point in self._port_connection_endpoints(port)
+        )
+
     def _compute_connection_points(
         self,
         *,
         source_admission: _SourceAdmission = _SourceAdmission(),
         include_explicit_junctions: bool = True,
+        include_terminals: bool = False,
     ) -> set[tuple[int, int]]:
         """
         Compute all connection points where junctions should be rendered.
 
-        Uses the current ObjectsCount >= 3 junction rule:
+        Uses Altium's junction rule, three or more segment ends at a point:
         - 3+ wire/bus endpoints meeting at same point -> render junction
         - Wire endpoint lying on another wire's segment (T-junction) -> render junction
         - 2 wire endpoints meeting (L-junction or continuation) -> no junction
@@ -9607,6 +6875,12 @@ class AltiumSchDoc(JsonApplyMixin):
         buses = tuple(source_admission.admitted(self.buses))
         signal_harnesses = tuple(source_admission.admitted(self.signal_harnesses))
         junctions = tuple(source_admission.admitted(self.junctions))
+
+        terminals = (
+            self._connection_point_terminals(source_admission)
+            if include_terminals
+            else ()
+        )
 
         def object_points_signature(
             objects: Iterable[object],
@@ -9635,6 +6909,7 @@ class AltiumSchDoc(JsonApplyMixin):
             include_explicit_junctions,
             connectable_signature,
             explicit_junction_signature,
+            terminals,
         )
         cached = self._connection_points_cache.get(cache_key)
         if cached is not None:
@@ -9666,7 +6941,7 @@ class AltiumSchDoc(JsonApplyMixin):
         # Count wire SEGMENTS at each point, not wire objects
         # - Endpoint (first/last vertex): contributes 1 segment
         # - Corner (intermediate vertex): contributes 2 segments (end of one, start of next)
-        # This matches native Altium's ObjectsCount which counts segments, not objects
+        # This matches Altium's junction count, which counts segments, not objects
         point_counts: Counter[tuple[int, int]] = Counter()
 
         # Collect all wire/bus/harness objects for segment checking
@@ -9707,6 +6982,11 @@ class AltiumSchDoc(JsonApplyMixin):
         # Collect points from signal harnesses
         for harness in signal_harnesses:
             count_object_points(harness)
+
+        # A pin or power symbol at a wire vertex contributes one more
+        # connection object, including at intermediate polyline vertices.
+        for terminal in terminals:
+            point_counts[terminal] += 1
 
         # Find T-junctions: wire/bus endpoint lies ON another object's segment
         # These count as 3+ objects in native Altium (endpoint + 2 segment halves)
@@ -9786,11 +7066,11 @@ class AltiumSchDoc(JsonApplyMixin):
 
         Native Altium emits an extra document-level junction pass before
         ``DocumentItemsGroup`` for persisted manual junction records that are
-        also active connection points. Imported/grid-generated junction dots
-        in the FRDM corpus are serialized as transient ``IndexInSheet=-1``
-        records and do not participate in this pass. The dots use the
-        painter's manual-junction preference color (``0x800000`` -> ``#000080``)
-        in stored BGR byte order, not the junction record color.
+        also active connection points. Imported/grid-generated junction dots are
+        serialized as transient ``IndexInSheet=-1`` records and do not participate in
+        this pass. The dots use the painter's manual-junction preference color
+        (``0x800000`` -> ``#000080``) in stored BGR byte order, not the junction record
+        color.
         """
         if sheet_height_px <= 0:
             return []
@@ -9932,11 +7212,16 @@ class AltiumSchDoc(JsonApplyMixin):
             return False
 
     def _clone_for_staging(self) -> tuple["AltiumSchDoc", dict[int, object]]:
-        live_objects = [*self.all_objects, *self._object_definition_objects]
+        live_objects = [
+            *self.all_objects,
+            *self._object_definition_objects,
+            *self._unloaded_objects,
+        ]
         staged = deepcopy(self)
         staged_objects = [
             *staged.all_objects,
             *staged._object_definition_objects,
+            *staged._unloaded_objects,
         ]
         if len(live_objects) != len(staged_objects):
             raise SchDocContainerError(
@@ -9995,7 +7280,7 @@ class AltiumSchDoc(JsonApplyMixin):
         self._bind_all_objects_to_context()
         source_images = dict(self.embedded_images)
         self._sync_embedded_images_from_objects()
-        storage_dirty = self.embedded_images != source_images
+        storage_dirty = self._embedded_images_changed_from(source_images)
         indices_recalculated = bool(
             self._index_sync_dirty
             or self._dirty_index_owner_ids
@@ -10033,19 +7318,7 @@ class AltiumSchDoc(JsonApplyMixin):
             "FileHeader",
             data=self._reuse_context_stream_if_unchanged("FileHeader", fileheader_data),
         )
-        if additional_objects or self._writer_has_root_stream(writer, "Additional"):
-            additional_data = self._build_stream_data(
-                additional_objects, "Additional", debug
-            )
-            additional_data = self._reuse_context_stream_if_unchanged(
-                "Additional", additional_data
-            )
-            if self._writer_has_root_stream(writer, "Additional"):
-                self._edit_writer_root_stream(
-                    writer, "Additional", data=additional_data
-                )
-            else:
-                writer.addEntry("Additional", data=additional_data)
+        self._stage_additional_stream(writer, additional_objects, debug=debug)
 
         self._refresh_staged_owner_map()
         self._stage_object_definitions_stream(writer)
@@ -10053,6 +7326,40 @@ class AltiumSchDoc(JsonApplyMixin):
         self._stage_harness_connection_point_stream(writer, fileheader_objects)
         self._validate_staged_writer(writer)
         return writer
+
+    def _embedded_images_changed_from(self, source_images: dict[str, bytes]) -> bool:
+        """
+        Whether the images objects name differ from the ones read.
+
+        Altium loads only the Storage entries an image names
+        (Altium's imported extended warehouse processing), so an entry
+        no image names does not make an unchanged Storage stream dirty.
+        """
+        return self.embedded_images != {
+            name: source_images[name]
+            for name in self.embedded_images
+            if name in source_images
+        }
+
+    def _stage_additional_stream(
+        self,
+        writer: AltiumOleWriter,
+        additional_objects: list[object],
+        *,
+        debug: bool,
+    ) -> None:
+        """Write the Additional stream when it has objects or the source had one."""
+        has_stream = self._writer_has_root_stream(writer, "Additional")
+        if not additional_objects and not has_stream:
+            return
+        data = self._reuse_context_stream_if_unchanged(
+            "Additional",
+            self._build_stream_data(additional_objects, "Additional", debug),
+        )
+        if has_stream:
+            self._edit_writer_root_stream(writer, "Additional", data=data)
+        else:
+            writer.addEntry("Additional", data=data)
 
     @staticmethod
     def _stage_harness_connection_point_stream(
@@ -10093,7 +7400,7 @@ class AltiumSchDoc(JsonApplyMixin):
     ) -> None:
         source_storage = _root_stream(self._source_streams, "Storage")
         storage_weight_stale = source_storage is not None and _storage_weight_is_stale(
-            source_storage, _SchDocBudget(self._read_limits)
+            source_storage
         )
         storage_missing = not self._writer_has_root_stream(writer, "Storage")
         if not (
@@ -10110,25 +7417,19 @@ class AltiumSchDoc(JsonApplyMixin):
         self._edit_writer_root_stream(writer, "Storage", data=storage_data)
 
     def _stage_object_definitions_stream(self, writer: AltiumOleWriter) -> None:
+        """
+        Keep the stored ObjectDefinitions stream.
+
+        Its records are written back as stored, so its stored Weight stays
+        with them, as for any stream whose record count is unchanged (see
+        `_build_stream_data`).
+        """
+        del writer
         source = _root_stream(self._source_streams, "ObjectDefinitions")
         if source is None:
             return
-        from .altium_utilities import encode_altium_record
-
-        warehouse = _parse_warehouse(
-            source,
-            "ObjectDefinitions",
-            _SchDocBudget(self._read_limits),
-            weight_required=False,
-        )
-        header = self._updated_stream_header(
-            warehouse.header, "ObjectDefinitions", len(warehouse.records)
-        )
-        self._object_definitions_header = header
-        if not warehouse.weight_is_stale:
-            return
-        rebuilt = self._replace_first_frame(source, encode_altium_record(header))
-        self._edit_writer_root_stream(writer, "ObjectDefinitions", data=rebuilt)
+        warehouse = _parse_warehouse(source, "ObjectDefinitions")
+        self._object_definitions_header = warehouse.header
 
     @staticmethod
     def _writer_has_root_stream(writer: AltiumOleWriter, name: str) -> bool:
@@ -10153,26 +7454,11 @@ class AltiumSchDoc(JsonApplyMixin):
     def _reuse_context_stream_if_unchanged(
         self, stream: str, candidate: bytes
     ) -> bytes:
+        """Write each record that reads the same as a stored one as stored."""
         source = _root_stream(self._source_streams, stream)
         if source is None:
             return candidate
-        original = _parse_warehouse(
-            source,
-            stream,
-            _SchDocBudget(self._read_limits),
-            weight_required=stream == "FileHeader",
-        )
-        rebuilt = _parse_warehouse(
-            candidate,
-            stream,
-            _SchDocBudget(self._read_limits),
-            weight_required=stream == "FileHeader",
-        )
-        if original.header == rebuilt.header and original.records == rebuilt.records:
-            return source
-        if original.records == rebuilt.records:
-            return self._replace_first_frame(source, candidate)
-        return candidate
+        return _reuse_stored_records(source, candidate, stream)
 
     @staticmethod
     def _replace_first_frame(source: bytes, candidate: bytes) -> bytes:
@@ -10208,8 +7494,13 @@ class AltiumSchDoc(JsonApplyMixin):
         base_objects: Collection[object],
     ) -> None:
         """Apply owner positions within one selected physical stream vector."""
-        local_positions = {id(obj): index for index, obj in enumerate(objects)}
-        base_positions = {id(obj): index for index, obj in enumerate(base_objects)}
+        # OwnerIndex counts warehouse slots (`_warehouse_slots`).
+        local_positions = {
+            id(obj): index for index, obj in enumerate(_warehouse_slots(objects))
+        }
+        base_positions = {
+            id(obj): index for index, obj in enumerate(_warehouse_slots(base_objects))
+        }
         for obj in objects:
             parent = getattr(obj, "parent", None)
             if parent is None:
@@ -10225,52 +7516,21 @@ class AltiumSchDoc(JsonApplyMixin):
                 _as_dynamic(obj).owner_index_additional_list = uses_additional
 
     def _validate_staged_writer(self, writer: AltiumOleWriter) -> None:
-        limits = self._read_limits.validate()
-        if len(writer._streams) > limits.max_streams_per_container:
-            raise SchDocContainerError("limit", "output has too many streams")
-        directory_entries = 1 + len(writer._streams) + len(writer._storages)
-        if directory_entries > limits.max_ole_directory_entries:
-            raise SchDocContainerError(
-                "limit", "output has too many OLE directory entries"
-            )
-        aggregate = 0
-        for path, payload in writer._streams.items():
-            if len(payload) > limits.max_stream_bytes:
-                raise SchDocContainerError(
-                    "limit", "output stream exceeds stream limit", stream=path
-                )
-            aggregate += len(payload)
-            if aggregate > limits.max_container_bytes:
-                raise SchDocContainerError(
-                    "limit", "output aggregate stream bytes exceed container limit"
-                )
-        budget = _SchDocBudget(limits)
         fileheader_data = _root_stream(writer._streams, "FileHeader")
         if fileheader_data is None:
             raise SchDocContainerError(
                 "missing", "output is missing FileHeader", stream="FileHeader"
             )
-        fileheader = _parse_warehouse(
-            fileheader_data, "FileHeader", budget, weight_required=True
+        _require_schdoc_file_kind(
+            _parse_warehouse(fileheader_data, "FileHeader").header
         )
-        _validate_fileheader_records(fileheader.records)
         additional_data = _root_stream(writer._streams, "Additional")
         if additional_data is not None:
-            _parse_warehouse(
-                additional_data,
-                "Additional",
-                budget,
-                weight_required=False,
-            )
+            _parse_warehouse(additional_data, "Additional")
         definitions_data = _root_stream(writer._streams, "ObjectDefinitions")
         if definitions_data is not None:
-            _parse_warehouse(
-                definitions_data,
-                "ObjectDefinitions",
-                budget,
-                weight_required=False,
-            )
-        _parse_storage(_root_stream(writer._streams, "Storage"), budget)
+            _parse_warehouse(definitions_data, "ObjectDefinitions")
+        _parse_storage(_root_stream(writer._streams, "Storage"))
 
     def _write_staged_container(self, writer: AltiumOleWriter, filepath: Path) -> None:
         filepath.parent.mkdir(parents=True, exist_ok=True)
@@ -10281,11 +7541,7 @@ class AltiumSchDoc(JsonApplyMixin):
         temporary = Path(temporary_name)
         try:
             writer.write(temporary)
-            if temporary.stat().st_size > self._read_limits.max_container_bytes:
-                raise SchDocContainerError(
-                    "limit", "output OLE container exceeds container byte limit"
-                )
-            AltiumSchDoc(temporary, _read_limits=self._read_limits)
+            AltiumSchDoc(temporary)
             os.replace(temporary, filepath)
         finally:
             temporary.unlink(missing_ok=True)
@@ -10368,10 +7624,7 @@ class AltiumSchDoc(JsonApplyMixin):
     def _prepared_raw_storage_entries(
         self, source_streams: dict[str, bytes]
     ) -> dict[str, tuple[bytes, bytes]]:
-        entries = _parse_storage(
-            _root_stream(source_streams, "Storage"),
-            _SchDocBudget(self._read_limits),
-        )
+        entries = _parse_storage(_root_stream(source_streams, "Storage"))
         return {
             entry.name: (entry.binary_header, entry.compressed_data)
             for entry in entries
@@ -10523,7 +7776,7 @@ class AltiumSchDoc(JsonApplyMixin):
         storage_data = (
             self._build_storage_stream(debug)
             if self.embedded_images
-            else encode_altium_record({"HEADER": "Icon storage"})
+            else encode_altium_record({"HEADER": "Icon storage"}, utf8_sidecars=True)
         )
         writer.addEntry("Storage", data=storage_data)
         self._stage_harness_connection_point_stream(writer, fileheader_objects)
@@ -10554,20 +7807,29 @@ class AltiumSchDoc(JsonApplyMixin):
         _derive_stream_weight(len(objects))
         self._refresh_harness_bundle_field_identities()
         staged_records = self._stage_stream_records(objects)
-        weight = _derive_stream_weight(len(staged_records))
+        record_count = _derive_stream_weight(
+            len(staged_records) - _unread_tail_length(objects)
+        )
+        source = _root_stream(self._source_streams, stream_type)
         records_data: list[bytes] = []
-
-        header_record = self._stream_header_with_weight(stream_type, weight)
-        records_data.append(encode_altium_record(header_record))
-
+        if source is not None and _records_read_as_stored(
+            source, stream_type, staged_records
+        ):
+            # Every record reads as stored: the stored header, Weight
+            # included, stays as stored, so the document reads in Altium as
+            # before (Altium's importer document V5 reads i < Weight).
+            records_data.append(_first_frame(source))
+        else:
+            # Altium writes the number of objects it exports
+            # (Altium's exporter base V5); records Monkey keeps but Altium never
+            # read, after the stored Weight, stay after the count.
+            header_record = self._stream_header_with_weight(stream_type, record_count)
+            records_data.append(encode_altium_record(header_record, utf8_sidecars=True))
+            if stream_type == "FileHeader":
+                self._file_weight = record_count
         records_data.extend(staged_records)
-
-        # Combine all records
-        stream_data = b"".join(records_data)
-        if stream_type == "FileHeader":
-            self._file_weight = weight
         self._stream_weight_dirty.discard(stream_type)
-        return stream_data
+        return b"".join(records_data)
 
     def _stream_header_with_weight(
         self, stream_type: str, weight: int
@@ -10611,7 +7873,10 @@ class AltiumSchDoc(JsonApplyMixin):
         header = dict(source)
         weight_key = next((key for key in header if key.casefold() == "weight"), None)
         if weight_key is not None:
-            header[weight_key] = str(weight)
+            # A stored Weight that reads as this count (the integer read) keeps its
+            # text.
+            if _read_int(header[weight_key]) != weight:
+                header[weight_key] = str(weight)
         elif stream_type == "FileHeader" or weight:
             header["Weight"] = str(weight)
         return header
@@ -10643,7 +7908,7 @@ class AltiumSchDoc(JsonApplyMixin):
                 record[name_key] = "LengthParameter"
             if not isinstance(obj, dict):
                 _as_dynamic(obj)._raw_record = dict(record)
-            staged.append(encode_altium_record(record))
+            staged.append(encode_altium_record(record, utf8_sidecars=True))
         return tuple(staged)
 
     @staticmethod
@@ -10714,7 +7979,7 @@ class AltiumSchDoc(JsonApplyMixin):
         additional_header = {
             "HEADER": "Protel for Windows - Schematic Capture Binary File Version 5.0"
         }
-        return encode_altium_record(additional_header)
+        return encode_altium_record(additional_header, utf8_sidecars=True)
 
     def _build_fileheader_stream(self, debug: bool = False) -> bytes:
         """
@@ -10766,7 +8031,7 @@ class AltiumSchDoc(JsonApplyMixin):
         """
         Export SchDoc to JSON format for interoperability testing.
 
-        Creates a JSON structure compatible with native AltiumInterop.JsonTests.
+        Creates a JSON structure compatible with the Altium JSON comparison tests.
         Format:
             {
                 "Header": {
@@ -10879,7 +8144,7 @@ class AltiumSchDoc(JsonApplyMixin):
         """
         from .altium_sch_interop_contract import _unwrap_schdoc_interop_json
 
-        data = load_bounded_json_source(source, limits=_SchDocReadLimits())
+        data = load_bounded_json_source(source, limits=_SchJsonLimits())
         data = _unwrap_schdoc_interop_json(data)
         unexpected = set(data).difference({"Header", "Objects"})
         if unexpected:
@@ -10918,7 +8183,7 @@ class AltiumSchDoc(JsonApplyMixin):
         rows = json_object_rows(
             data["Objects"],
             context="Objects",
-            max_rows=self._read_limits.max_total_records_per_document,
+            max_rows=self._json_limits.max_total_records_per_document,
         )
         if embedded_image_count is None:
             self._reject_unrepresentable_scratch_images(header, rows)
@@ -10941,6 +8206,7 @@ class AltiumSchDoc(JsonApplyMixin):
         self._object_definition_records = []
         self._fileheader_objects = []
         self._additional_objects = []
+        self._unloaded_objects = []
         self._fileheader_raw_records = []
         self._additional_raw_records = []
         self._normalized_owner_refs = {}
@@ -11176,18 +8442,18 @@ class AltiumSchDoc(JsonApplyMixin):
         rows = json_object_rows(
             value,
             context="Objects",
-            max_rows=self._read_limits.max_total_records_per_document,
+            max_rows=self._json_limits.max_total_records_per_document,
         )
         records: list[dict[str, Any]] = []
         blob_budget = JsonBlobBudget(
-            self._read_limits.max_total_decompressed_blob_bytes
+            self._json_limits.max_total_decompressed_blob_bytes
         )
         for index, json_obj in enumerate(rows):
             records.append(
                 json_record_from_object(
                     json_obj,
                     context=f"Objects[{index}]",
-                    max_binary_bytes=self._read_limits.max_record_bytes,
+                    max_binary_bytes=self._json_limits.max_record_bytes,
                     blob_budget=blob_budget,
                 )
             )
@@ -11216,9 +8482,26 @@ class AltiumSchDoc(JsonApplyMixin):
             raise ValueError(
                 "SchDoc JSON Additional-stream records must form a final block"
             )
-        self._parse_records(records[:first_additional], source_stream="FileHeader")
-        if first_additional < len(records):
-            self._parse_records(records[first_additional:], source_stream="Additional")
+        for stream, stream_records in (
+            ("FileHeader", records[:first_additional]),
+            ("Additional", records[first_additional:]),
+        ):
+            for index, record in enumerate(stream_records):
+                self._parse_json_record(record, stream, index)
+
+    def _parse_json_record(
+        self, record: dict[str, object], stream: str, index: int
+    ) -> None:
+        # JSON rows are objects Monkey wrote, so each must import as an object;
+        # there is no null warehouse slot to keep, unlike a binary stream.
+        code = _record_code(record, stream)
+        if self._parse_record(record, code, stream, index) is None:
+            raise SchDocContainerError(
+                "unsupported",
+                f"unsupported SchDoc RECORD {code}",
+                stream=stream,
+                record_index=index,
+            )
 
     @staticmethod
     def _json_record_number(record: Mapping[str, object]) -> int:
@@ -11260,7 +8543,7 @@ class AltiumSchDoc(JsonApplyMixin):
         rows = json_object_rows(
             data.get("Objects"),
             context="Objects",
-            max_rows=self._read_limits.max_total_records_per_document,
+            max_rows=self._json_limits.max_total_records_per_document,
         )
         if len(rows) != len(self.all_objects):
             raise ValueError(
@@ -11269,7 +8552,7 @@ class AltiumSchDoc(JsonApplyMixin):
             )
 
         rebuilt = type(self)(create_sheet=False)
-        rebuilt._read_limits = self._read_limits
+        rebuilt._json_limits = self._json_limits
         rebuilt._load_from_json_document(
             data, embedded_image_count=len(self.embedded_images)
         )
@@ -11297,13 +8580,13 @@ class AltiumSchDoc(JsonApplyMixin):
 
     def _apply_json_object_rows(self, rows: tuple[Mapping[str, object], ...]) -> None:
         blob_budget = JsonBlobBudget(
-            self._read_limits.max_total_decompressed_blob_bytes
+            self._json_limits.max_total_decompressed_blob_bytes
         )
         for index, (obj, row) in enumerate(zip(self.all_objects, rows, strict=True)):
             record = json_record_from_object(
                 row,
                 context=f"Objects[{index}]",
-                max_binary_bytes=self._read_limits.max_record_bytes,
+                max_binary_bytes=self._json_limits.max_record_bytes,
                 blob_budget=blob_budget,
             )
             parser = getattr(obj, "parse_from_record", None)

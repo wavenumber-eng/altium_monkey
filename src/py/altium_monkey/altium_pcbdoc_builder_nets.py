@@ -9,55 +9,53 @@ nets use deterministic synthetic IDs with a stable 8-character uppercase token.
 
 from __future__ import annotations
 
-import struct
 import uuid
 from typing import Sequence
 
+from .altium_pcb_stream_helpers import read_pcb_text_record_stream
+from .altium_pcb_text_codec import encode_pcb_text_stream
 from .altium_record_pcb__net import AltiumPcbNet
-from .altium_utilities import (
-    create_stream_from_records,
-    decode_byte_array,
-    parse_byte_record,
-)
 
 
 def parse_net_stream(data: bytes) -> tuple[AltiumPcbNet, ...]:
     """
     Parse `Nets6/Data` into NET objects.
     """
-    nets: list[AltiumPcbNet] = []
-    offset = 0
-    while offset < len(data):
-        if len(data) < offset + 4:
-            raise ValueError("Invalid Nets6/Data stream")
-        record_len = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-        if len(data) < offset + record_len:
-            raise ValueError("Invalid Nets6/Data stream")
-        raw_record = data[offset : offset + record_len]
-        offset += record_len
-        fields: dict[str, str] = {}
-        for part in parse_byte_record(raw_record):
-            decoded = decode_byte_array(part)
-            if "=" not in decoded:
-                continue
-            key, value = decoded.split("=", 1)
-            fields[key] = value
-        nets.append(AltiumPcbNet.from_record(fields))
-    if offset != len(data):
-        raise ValueError("Unexpected trailing bytes in Nets6/Data")
-    return tuple(nets)
+    records, sources = read_pcb_text_record_stream(data, "Nets6/Data")
+    return tuple(
+        AltiumPcbNet.from_record(dict(record), source)
+        for record, source in zip(records, sources, strict=True)
+    )
 
 
 def build_net_stream(nets: Sequence[AltiumPcbNet]) -> bytes:
     """
     Serialize NET objects back into `Nets6/Data`.
     """
-    return create_stream_from_records([net.to_record() for net in nets])
+    return encode_pcb_text_stream(
+        [net.to_record() for net in nets], [net._source_payload for net in nets]
+    )
 
 
 def _deterministic_net_unique_id(name: str) -> str:
     return uuid.uuid5(uuid.NAMESPACE_URL, f"pcbdoc-builder-net|{name}").hex[:8].upper()
+
+
+def make_authored_net_guid(name: str, ordinal: int) -> uuid.UUID:
+    """A new net's derived `PrimitiveGuids` GUID, from its name and Nets6 index."""
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"pcbdoc-builder-net-guid|{ordinal}|{name}")
+
+
+def validate_authored_net_name(name: str) -> None:
+    """Reject names that cannot retain their identity in a Nets6 record."""
+    if not name.strip():
+        raise ValueError("Net name must not be empty")
+    if "\x00" in name:
+        raise ValueError("Net name must not contain NUL")
+    if "|" in name:
+        # Altium writes a pipe raw and it splits the NAME field, so the net
+        # would reopen under the text before the pipe.
+        raise ValueError("Net name must not contain a pipe")
 
 
 def build_authored_net(

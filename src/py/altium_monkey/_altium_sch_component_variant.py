@@ -10,8 +10,7 @@ from .altium_record_types import SchRecordType
 
 if TYPE_CHECKING:
     from .altium_record_sch__component import AltiumSchComponent
-    from .altium_sch_geometry_oracle import SchGeometryOp
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 
 _KEEP_ORIGINAL = frozenset(
@@ -29,7 +28,7 @@ _KEEP_ORIGINAL = frozenset(
 class _ComponentVariantCapture:
     """Already-placed alternate and its owner-document rendering context.
 
-    The caller owns library resolution and UpdateVariantComponent transforms;
+    The caller owns library resolution and Altium's variant component update transforms;
     this capture never moves or rebinds either source tree.
     """
 
@@ -39,7 +38,7 @@ class _ComponentVariantCapture:
     is_multi_variant_export: bool
     document_show_alternate_symbols: bool
     project_show_alternate_symbols: bool
-    alternate_context: SchSvgRenderContext | None = None
+    alternate_context: _PaintSourceContext | None = None
     max_source_references: int = 100_000
     max_parameter_characters: int = 1_000_000
     max_sort_work: int = 1_000_000
@@ -126,7 +125,7 @@ def _original_variant_children(
     source: AltiumSchComponent,
     capture: _ComponentVariantCapture,
     show_alternate: bool,
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
 ) -> list[tuple[str, object]]:
     children = source._ordered_geometry_children(
         sort_transparency=not show_alternate,
@@ -143,79 +142,3 @@ def _original_variant_children(
         if getattr(child, "record_type", None) != SchRecordType.PARAMETER
         or altium_name_key(str(getattr(child, "name", ""))) in names
     ]
-
-
-def _component_variant_geometry_operations(
-    source: AltiumSchComponent,
-    ctx: SchSvgRenderContext,
-    capture: _ComponentVariantCapture,
-    *,
-    document_id: str,
-    units_per_px: int,
-) -> tuple[list[SchGeometryOp], list[SchGeometryOp]]:
-    _validate_variant_capture(source, capture)
-    alternate = capture.alternate
-    show_alternate = _shows_alternate(capture)
-    children = _original_variant_children(source, capture, show_alternate, ctx)
-    alternate_operations: list[SchGeometryOp] = []
-    if show_alternate and alternate is not None:
-        if capture.alternate_context is None:
-            raise NotImplementedError(
-                "alternate symbol requires prepared owner context"
-            )
-        alternate_ctx = capture.alternate_context.with_color_overrides(
-            area_color=ctx.area_color_override,
-            line_color=ctx.line_color_override,
-            pin_color=ctx.pin_color_override,
-        )
-        alternate_ctx._component_variant_capture = None
-        alternate_ctx._component_overlay_capture = None
-        _, alternate_operations = alternate._render_child_geometry_operations(
-            alternate_ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            children=alternate._ordered_geometry_children(
-                exclude_records=_KEEP_ORIGINAL,
-                max_sort_work=capture.max_sort_work,
-                source_admission=alternate_ctx._source_admission,
-            ),
-            include_component_junctions=False,
-        )
-    component_operations, original_operations = (
-        source._render_child_geometry_operations(
-            ctx, document_id=document_id, units_per_px=units_per_px, children=children
-        )
-    )
-    return component_operations, [*alternate_operations, *original_operations]
-
-
-def _component_variant_junction_operations(
-    source: AltiumSchComponent,
-    ctx: SchSvgRenderContext,
-    capture: _ComponentVariantCapture,
-    *,
-    document_id: str,
-    units_per_px: int,
-) -> list[SchGeometryOp]:
-    if not (
-        _shows_alternate(capture) and source.part_count > 1 and ctx.native_svg_export
-    ):
-        return []
-    # DrawGroup calls DrawJunctions on the original component after InternalDraw,
-    # even when alternate primitives replaced its pins. Reuse the native-export
-    # hotspot shim; never hoist the alternate component's junction copies.
-    operations: list[SchGeometryOp] = []
-    for kind, pin in source._ordered_geometry_children(
-        sort_transparency=False,
-        record_filter=frozenset((SchRecordType.PIN,)),
-        source_admission=ctx._source_admission,
-    ):
-        geometry = source._child_geometry_operations(
-            kind, pin, ctx, document_id=document_id, units_per_px=units_per_px
-        )
-        operations.extend(
-            source._native_export_component_junction_ops(
-                pin, geometry, ctx, units_per_px=units_per_px
-            )
-        )
-    return operations

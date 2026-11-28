@@ -16,7 +16,6 @@ from .altium_serializer import (
     CaseMode,
     require_coordinate_wire_parts,
 )
-from .altium_sch_geometry_oracle import svg_coord_to_geometry
 
 _RecordFields = dict[str, Any]
 
@@ -47,9 +46,21 @@ class _LineStyleDirtyMixin:
 
 
 def validate_record_enum_value(field_name: str, value: int, maximum: int) -> int:
-    """Reject values outside a managed byte-backed enum's declared range."""
+    """Reject an authored value outside a managed byte-backed enum's named range."""
     if not 0 <= value <= maximum:
         raise ValueError(f"{field_name} must be between 0 and {maximum}")
+    return value
+
+
+def validate_saved_byte(field_name: str, value: int) -> int:
+    """Check a byte-backed enum value read from a file, named or not.
+
+    Altium's record field readers cast any byte unchecked, so a stored byte
+    with no name is kept as it is (and written back by an unchanged save);
+    only text outside 0..255 is refused, as Altium's byte read refuses it.
+    """
+    if not 0 <= value <= 255:
+        raise ValueError(f"{field_name} must be between 0 and 255")
     return value
 
 
@@ -84,6 +95,8 @@ def detect_case_mode_from_uppercase_fields(
         return CaseMode.PASCALCASE
     for key in raw_record:
         if ignore_record and key == "RECORD":
+            continue
+        if key.startswith("UNHANDLED"):
             continue
         if require_dot and "." not in key:
             continue
@@ -147,7 +160,7 @@ def indexed_coord_has_invalid_wire_value(record: _RecordFields, field: str) -> b
 
 
 def validate_indexed_coord(point: CoordPoint, x_field: str, y_field: str) -> None:
-    """Reject vertex parts that cannot be represented by Export_Coord."""
+    """Reject vertex parts that cannot be represented by Altium's coord export."""
     require_coordinate_wire_parts(point.x, point.x_frac, x_field)
     require_coordinate_wire_parts(point.y, point.y_frac, y_field)
 
@@ -581,39 +594,6 @@ class RotatedLocalPointMixin:
     ) -> tuple[float, float]:
         offset_x, offset_y = self._rotate_svg_offset(dx, dy)
         return x + offset_x, y + offset_y
-
-
-def geometry_coord_tuple(
-    px: float,
-    py: float,
-    *,
-    sheet_height_px: float,
-    units_per_px: int,
-) -> tuple[float, float]:
-    """Convert an SVG-space point into schematic geometry coordinates."""
-    return svg_coord_to_geometry(
-        px,
-        py,
-        sheet_height_px=sheet_height_px,
-        units_per_px=units_per_px,
-    )
-
-
-def geometry_coord_list(
-    px: float,
-    py: float,
-    *,
-    sheet_height_px: float,
-    units_per_px: int,
-) -> list[float]:
-    """Convert an SVG-space point into a list-form schematic geometry point."""
-    gx, gy = geometry_coord_tuple(
-        px,
-        py,
-        sheet_height_px=sheet_height_px,
-        units_per_px=units_per_px,
-    )
-    return [gx, gy]
 
 
 def rotate_point_about_origin(

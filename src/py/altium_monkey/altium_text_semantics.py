@@ -246,11 +246,13 @@ def altium_name_key(value: str) -> str:
 
 def altium_name_sort_key(value: str) -> bytes:
     """Return Altium's case-insensitive UTF-16 name-order key."""
+    # codec: UTF-16 code units for ordinal comparison
     return altium_name_key(value).encode("utf-16-be")
 
 
 def utf16_code_units(value: str) -> tuple[int, ...]:
     """Return the UTF-16 code units used by Altium text ordering."""
+    # codec: UTF-16 code units for ordinal comparison
     encoded = value.encode("utf-16-le", errors="surrogatepass")
     return tuple(
         encoded[index] | (encoded[index + 1] << 8)

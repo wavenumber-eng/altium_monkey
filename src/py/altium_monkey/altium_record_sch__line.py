@@ -1,18 +1,18 @@
 """Schematic record model for SchRecordType.LINE."""
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
 
 from .altium_record_types import (
+    saved_line_style,
+    saved_line_width,
     CoordPoint,
     LineStyle,
     LineWidth,
     SchGraphicalObject,
     SchRecordType,
-    color_to_hex,
 )
 from ._sch_managed_defaults import GRAPHICAL_BORDER_COLOR
 from .altium_serializer import AltiumSerializer, Fields
@@ -20,11 +20,6 @@ from .altium_sch_record_helpers import (
     CornerMilsMixin,
     _LineStyleDirtyMixin,
     detect_case_mode_method_from_dotted_uppercase_fields,
-)
-from .altium_sch_svg_renderer import (
-    LINE_WIDTH_MILS,
-    SchSvgRenderContext,
-    compute_dash_segments,
 )
 
 
@@ -89,7 +84,7 @@ class AltiumSchLine(_LineStyleDirtyMixin, CornerMilsMixin, SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             r, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
 
         # Altium stores one logical line style, but older/newer ASCII layouts split it
         # across LineStyle and LineStyleExt. The extended field wins if it is larger.
@@ -110,10 +105,7 @@ class AltiumSchLine(_LineStyleDirtyMixin, CornerMilsMixin, SchGraphicalObject):
             )
         self.line_style_ext = line_style_ext_val
 
-        if line_style_ext_val > line_style_val:
-            self.line_style = LineStyle(line_style_ext_val)
-        else:
-            self.line_style = LineStyle(line_style_val)
+        self.line_style = saved_line_style(line_style_val, line_style_ext_val)
         self._source_line_style = self.line_style
         self._line_style_dirty = False
 
@@ -140,8 +132,8 @@ class AltiumSchLine(_LineStyleDirtyMixin, CornerMilsMixin, SchGraphicalObject):
         )
 
         # Write line properties
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
 
         if raw is None or self._line_style_dirty:
@@ -205,111 +197,3 @@ class AltiumSchLine(_LineStyleDirtyMixin, CornerMilsMixin, SchGraphicalObject):
         self._set_line_style(value)
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this line.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        x1, y1 = ctx.transform_coord_precise(self.location)
-        x2, y2 = ctx.transform_coord_precise(self.corner)
-
-        stroke_width_mils = LINE_WIDTH_MILS.get(self.line_width, 1.0)
-        dash_segments = compute_dash_segments(
-            x1,
-            y1,
-            x2,
-            y2,
-            self.line_style,
-            stroke_width_mils,
-            self.line_width,
-        )
-
-        stroke = (
-            color_to_hex(ctx.line_color_override)
-            if ctx.line_color_override is not None
-            else color_to_hex(self.color)
-            if self.color is not None
-            else ctx.default_stroke
-        )
-        stroke = ctx.apply_compile_mask_color(
-            stroke, ctx.component_compile_masked is True
-        )
-        color_text = stroke.strip().lstrip("#")
-        if len(color_text) == 6:
-            color_raw = (
-                int(color_text[0:2], 16)
-                | (int(color_text[2:4], 16) << 8)
-                | (int(color_text[4:6], 16) << 16)
-            )
-        else:
-            color_raw = int(self.color) if self.color is not None else 0
-        pen = make_pen(
-            color_raw,
-            width=0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                stroke_width_mils * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            ),
-        )
-        operations = [
-            SchGeometryOp.lines(
-                [
-                    svg_coord_to_geometry(
-                        sx1,
-                        sy1,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                    ),
-                    svg_coord_to_geometry(
-                        sx2,
-                        sy2,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                    ),
-                ],
-                pen=pen,
-            )
-            for sx1, sy1, sx2, sy2 in dash_segments
-        ]
-
-        inflate = float(stroke_width_mils) + 2.0
-        min_x = min(float(self.location.x), float(self.corner.x))
-        max_x = max(float(self.location.x), float(self.corner.x))
-        min_y = min(float(self.location.y), float(self.corner.y))
-        max_y = max(float(self.location.y), float(self.corner.y))
-
-        unique_id = cast(str, self.unique_id)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=unique_id,
-            kind="line",
-            object_id="eLine",
-            bounds=SchGeometryBounds(
-                left=int(round((min_x - inflate) * 100000)),
-                top=int(round((max_y + inflate) * 100000)),
-                right=int(round((max_x + inflate) * 100000)),
-                bottom=int(round((min_y - inflate) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )

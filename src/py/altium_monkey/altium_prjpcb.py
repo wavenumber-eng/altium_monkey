@@ -17,6 +17,7 @@ File Format:
 from __future__ import annotations
 
 import configparser
+import io
 import logging
 import re
 import uuid
@@ -28,11 +29,27 @@ from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from .altium_text_semantics import altium_name_key, trim_altium_whitespace
 from .altium_api_markers import public_api
-from .altium_configparser_helpers import preserve_option_case as _preserve_option_case
+from ._altium_multiboard_ini import decode_project_file, is_section_header
+from ._altium_workspace_ini import (
+    convert_to_bool,
+    convert_to_int,
+    fill_workspace_config,
+    new_workspace_config,
+    project_file_lines,
+    read_options_boolean,
+    scan_workspace_ini,
+)
 from ._logical_source_identity import (
     _logical_source_basename,
     _logical_source_identity_key,
     _normalize_project_document_identity as _normalize_logical_project_identity,
+)
+from ._prjpcb_documents import (
+    collect_compile_documents,
+    compile_document_key,
+    host_document_path,
+    project_reference_identity,
+    project_reference_key,
 )
 
 log = logging.getLogger(__name__)
@@ -42,11 +59,9 @@ if TYPE_CHECKING:
 
 
 DocumentOption = tuple[str, str]
-_PRIMARY_TEXT_ENCODINGS: tuple[str, ...] = ("utf-8-sig", "cp1252")
 _ASCII_LOWER_TRANSLATION = str.maketrans(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz"
 )
-_LOSSY_TEXT_FALLBACK = "latin-1"
 
 
 class DocumentEntry(TypedDict):
@@ -57,19 +72,15 @@ class DocumentEntry(TypedDict):
 
 def _decode_prjpcb_text(raw: bytes, filepath: Path) -> tuple[str, str]:
     """
-    Decode PrjPcb text with a Windows-compatible fallback policy.
-    """
-    for encoding in _PRIMARY_TEXT_ENCODINGS:
-        try:
-            return raw.decode(encoding), encoding
-        except UnicodeDecodeError:
-            continue
+    Decode PrjPcb bytes as Altium's ``IniFileReader`` does.
 
-    log.warning(
-        "Loading legacy PrjPcb with lossy latin-1 fallback: %s",
-        filepath,
-    )
-    return raw.decode(_LOSSY_TEXT_FALLBACK), _LOSSY_TEXT_FALLBACK
+    A byte order mark selects UTF-8, UTF-16, or UTF-32; without one the text
+    is the ANSI code page, byte for byte, never UTF-8 first (Altium reader
+    probe 20260928T185010-reader-probes-projects-b3). ``filepath`` names the
+    file in diagnostics only.
+    """
+    del filepath
+    return decode_project_file(raw)
 
 
 def _parse_variant_key_values(value: str) -> dict[str, str]:
@@ -158,6 +169,51 @@ def _managed_variation_row(
         "_parameter_designator": parameter_designator,
         "_alternate_library_link": alternate_library_link,
     }
+
+
+def _skipped_variation_row(
+    raw: str, section: str, key: str, description: str
+) -> tuple[str, str] | None:
+    """The code and message of a VariationN row Altium logs as an error and skips
+    (Altium's project reader (collect variations and parameters)), or None for a row
+    `_managed_variation_row` keeps. Twin of Rust `admitted_variation_rows`."""
+    place = f"[{section}] {key}"
+    required = _managed_variation_required_fields(raw.split("|"))
+    if required is None:
+        return (
+            "variation_row_malformed",
+            f'{place}: Project file contains a broken definition of "{description}"'
+            " ProjectVariant's Variation.",
+        )
+    designator, unique_id = required[0], required[1]
+    if not trim_altium_whitespace(unique_id):
+        return (
+            "variation_row_without_unique_id",
+            f"{place}: Variation {designator} ignored as it can't be created"
+            " without a valid UniqueId.",
+        )
+    return None
+
+
+def _skipped_variation_rows(config: configparser.ConfigParser) -> list[tuple[str, str]]:
+    """The (code, message) of each VariationN row `AltiumPrjPcb.variants`
+    leaves out of `admitted_variations`, in section and row order."""
+    skipped: list[tuple[str, str]] = []
+    for section in config.sections():
+        if not section.startswith("ProjectVariant"):
+            continue
+        description = config.get(section, "Description", fallback="Unknown")
+        count = _read_variant_count(config, section, "VariationCount")
+        for index in range(1, count + 1):
+            key = f"Variation{index}"
+            if not config.has_option(section, key):
+                continue
+            row = _skipped_variation_row(
+                config.get(section, key), section, key, description
+            )
+            if row is not None:
+                skipped.append(row)
+    return skipped
 
 
 def _managed_alternate_library_link(
@@ -568,15 +624,148 @@ def _raw_config_section_entries(
     ]
 
 
-def _read_nonnegative_variant_count(
+def _ascii_prefix_rest(line: str, marker: str) -> str | None:
+    """The rest of `line` after `marker`, compared without ASCII case only."""
+    if line[: len(marker)].translate(_ASCII_LOWER_TRANSLATION) != marker.lower():
+        return None
+    return line[len(marker) :]
+
+
+def _is_parameter_header(line: str) -> bool:
+    """Whether a line starts `[Parameter`, compared without ASCII case."""
+    return _ascii_prefix_rest(line, "[Parameter") is not None
+
+
+def _parameter_pair_at(lines: list[str], index: int) -> tuple[str, str] | None:
+    """
+    The name and value of the parameter header at `index` when Altium reads
+    them: the next line starts `Name=` and the one after starts `Value=`
+    (Altium's project reader, for parameters and for variations).
+    """
+    if index + 2 >= len(lines):
+        return None
+    name = _ascii_prefix_rest(lines[index + 1], "Name=")
+    value = _ascii_prefix_rest(lines[index + 2], "Value=")
+    if name is None or value is None:
+        return None
+    return name, value
+
+
+def _project_parameters_from_lines(lines: list[str]) -> dict[str, str]:
+    """
+    Project parameters as Altium's project reader (collect parameters) reads the lines.
+
+    Each `[Parameter` line without `_` whose next two lines are `Name=` and
+    `Value=` is one parameter, so a blank, comment or repeated line between
+    them reads nothing and a repeated header is read again. A `*` value reads
+    as empty. Names compare without case: the first spelling stays and the
+    last value wins.
+    """
+    params: dict[str, str] = {}
+    spellings: dict[str, str] = {}
+    for index, line in enumerate(lines):
+        if "_" in line or not _is_parameter_header(line):
+            continue
+        pair = _parameter_pair_at(lines, index)
+        if pair is None:
+            continue
+        name, value = pair
+        spelling = spellings.setdefault(altium_name_key(name), name)
+        params[spelling] = "" if value == "*" else value
+    return params
+
+
+def _variant_parameter_rows_from_lines(
+    lines: list[str],
+    header: int,
+) -> list[dict[str, str]]:
+    """
+    The parameter rows of the variant whose header line is `header`, as
+    Altium's project reader (collect variations and parameters) scans on from it: each
+    `[Parameter` line with a `_` gives its `Name=` and `Value=` lines, one
+    without them is skipped, and any other `[` line ends the variant. Values
+    stay as written.
+    """
+    rows: list[dict[str, str]] = []
+    for index in range(header + 1, len(lines)):
+        line = lines[index]
+        if _is_parameter_header(line) and "_" in line:
+            pair = _parameter_pair_at(lines, index)
+            if pair is not None:
+                rows.append({"Name": pair[0], "Value": pair[1]})
+        elif line.startswith("["):
+            break
+    return rows
+
+
+def _section_header_line(lines: list[str], section: str) -> int | None:
+    """The first line that is the header of `section`, as the INI scan names it."""
+    for index, line in enumerate(lines):
+        header = trim_altium_whitespace(line)
+        if (
+            is_section_header(header)
+            and trim_altium_whitespace(header[1:-1]) == section
+        ):
+            return index
+    return None
+
+
+def _config_project_parameter(
+    config: configparser.ConfigParser,
+    section: str,
+) -> tuple[str, str] | None:
+    """
+    `(name, value key)` of a project parameter section as `save` writes it:
+    a `Parameter...` header without `_` whose first two entries are `Name=`
+    and `Value=`, the lines Altium's project reader (collect parameters) reads.
+    """
+    if "_" in section or _ascii_prefix_rest(section, "Parameter") is None:
+        return None
+    entries = _raw_config_section_entries(config, section)
+    if entries is None or len(entries) < 2:
+        return None
+    (name_key, name), (value_key, _value) = entries[0], entries[1]
+    if name_key.translate(_ASCII_LOWER_TRANSLATION) != "name":
+        return None
+    if value_key.translate(_ASCII_LOWER_TRANSLATION) != "value":
+        return None
+    return name, value_key
+
+
+def _read_variant_count(
     config: configparser.ConfigParser,
     section: str,
     option: str,
 ) -> int:
-    count = config.getint(section, option, fallback=0)
-    if count < 0:
-        raise ValueError(f"{section}.{option} must be a nonnegative integer")
-    return count
+    """
+    Rows to read for a variant count key.
+
+    Altium reads rows 1..count (reader probe runs
+    20260928T185010-reader-probes-projects-b3 and ...-b4 drop rows past the
+    count) and never refuses the count: text that is not an Int32 reads as 0
+    (``int.TryParse``), and a negative count reads no rows.
+    """
+    return max(convert_to_int(config.get(section, option, fallback=None), 0), 0)
+
+
+def _unused_variant_name(variants: Mapping[str, object], name: str) -> str:
+    """``name``, or ``name_1``, ``name_2``, ... when it is already taken."""
+    candidate = name
+    index = 0
+    while candidate in variants:
+        index += 1
+        candidate = f"{name}_{index}"
+    return candidate
+
+
+def _structure_record_fields(line: str) -> dict[str, str]:
+    """One `.PrjPcbStructure` record line as lower-case field names."""
+    fields: dict[str, str] = {}
+    for part in line.split("|"):
+        key, separator, value = part.partition("=")
+        if separator:
+            fields[key.strip().lower()] = value.strip()
+    return fields
 
 
 class NetIdentifierScope(IntEnum):
@@ -592,6 +781,23 @@ class NetIdentifierScope(IntEnum):
     HIERARCHICAL = 2  # eFlatten_Hierarchical_GlobalPorts: Sheet entry/port connections
     GLOBAL = 3  # eFlatten_Global: Everything global (default for free documents)
     STRICT_HIERARCHICAL = 4  # eFlatten_Hierarchical_Strict: Strict hierarchical
+
+    @classmethod
+    def _missing_(cls, value: object) -> NetIdentifierScope | None:
+        """
+        Keep a HierarchyMode outside the named values as its raw integer.
+
+        Altium keeps the stored integer without a range check and keeps any
+        value other than Smart, so every named-mode comparison fails for it
+        (the reader tolerance notes, "Projects"). The returned member equals
+        no named member.
+        """
+        if not isinstance(value, int) or isinstance(value, bool):
+            return None
+        member = int.__new__(cls, value)
+        member._name_ = f"HIERARCHY_MODE_{value}"
+        member._value_ = value
+        return member
 
 
 class ChannelRoomNamingStyle(IntEnum):
@@ -704,29 +910,28 @@ class AltiumPrjPcbClassGenerationOptions:
         """
         Build options from a project config, using observed Altium defaults when
         `[PrjClassGen]` is absent.
+
+        Values read as Altium's project reader (collect project class gen options) reads
+        them: an integer equal to 1 is true, any other integer false, and text
+        that is not an integer gives the default.
         """
-        section = "PrjClassGen"
+
+        def flag(key: str, default: bool) -> bool:
+            return convert_to_bool(
+                config.get("PrjClassGen", key, fallback=None), default
+            )
+
         return cls(
-            comp_class_manual_enabled=config.getboolean(
-                section, "CompClassManualEnabled", fallback=False
+            comp_class_manual_enabled=flag("CompClassManualEnabled", False),
+            comp_class_manual_room_enabled=flag("CompClassManualRoomEnabled", False),
+            net_class_auto_bus_enabled=flag("NetClassAutoBusEnabled", True),
+            net_class_auto_comp_enabled=flag("NetClassAutoCompEnabled", False),
+            net_class_auto_named_harness_enabled=flag(
+                "NetClassAutoNamedHarnessEnabled", False
             ),
-            comp_class_manual_room_enabled=config.getboolean(
-                section, "CompClassManualRoomEnabled", fallback=False
-            ),
-            net_class_auto_bus_enabled=config.getboolean(
-                section, "NetClassAutoBusEnabled", fallback=True
-            ),
-            net_class_auto_comp_enabled=config.getboolean(
-                section, "NetClassAutoCompEnabled", fallback=False
-            ),
-            net_class_auto_named_harness_enabled=config.getboolean(
-                section, "NetClassAutoNamedHarnessEnabled", fallback=False
-            ),
-            net_class_manual_enabled=config.getboolean(
-                section, "NetClassManualEnabled", fallback=False
-            ),
-            net_class_separate_for_bus_sections=config.getboolean(
-                section, "NetClassSeparateForBusSections", fallback=False
+            net_class_manual_enabled=flag("NetClassManualEnabled", False),
+            net_class_separate_for_bus_sections=flag(
+                "NetClassSeparateForBusSections", False
             ),
         )
 
@@ -972,7 +1177,7 @@ class AltiumPrjPcbOutJob:
 
     def run(
         self,
-        preferred_version: int | str = 25,
+        preferred_version: int | str | None = None,
         *,
         timeout_seconds: float = 300.0,
         normalize_generated_paths: bool = True,
@@ -989,7 +1194,9 @@ class AltiumPrjPcbOutJob:
         Run this OutJob.
 
         Args:
-            preferred_version: Altium major version selector (e.g. 25 or "AD25").
+            preferred_version: Altium major version selector (e.g. 25 or "AD25");
+                None uses `ALTIUM_PREFERRED_VERSION` when set, else the newest
+                installation.
             timeout_seconds: Run timeout.
             normalize_generated_paths: Normalize generated output path fields before run.
             default_generated_output_path: Fallback relative path for generated outputs.
@@ -1017,7 +1224,11 @@ class AltiumPrjPcbOutJob:
         from .altium_outjob_runner import AltiumOutJobRunner
 
         runner = AltiumOutJobRunner(
-            preferred_version=_parse_altium_major_version(preferred_version)
+            preferred_version=(
+                None
+                if preferred_version is None
+                else _parse_altium_major_version(preferred_version)
+            )
         )
         return runner.run(
             self._project.filepath,
@@ -1058,13 +1269,20 @@ class AltiumPrjPcb:
                               If None, creates an empty project.
         """
         self.filepath = Path(filepath) if filepath is not None else None
-        self.config = configparser.ConfigParser(interpolation=None)
-        self.config.optionxform = _preserve_option_case
+        self.config = new_workspace_config()
         self.documents: list[DocumentEntry] = []
+        # Document sections the compile reads but the project tree does not
+        # (after a gap in DocumentN numbering, or another header case).
+        self._compile_only_documents: list[DocumentEntry] = []
         self._document_source_sections: dict[int, str] = {}
         self._duplicate_document_source_sections: set[str] = set()
+        self._new_indexing_of_sheet_symbols_default = True
         self._loaded_encoding: str | None = None
         self._source_lines: list[str] = []
+        # Set by set_current_variant; overrides the saved CurrentVariant.
+        self._current_variant_set = False
+        # Set by parameter and variant edits; reads then scan the edited state.
+        self._parameter_sections_edited = False
 
         if filepath is not None:
             self._load_from_file()
@@ -1078,17 +1296,24 @@ class AltiumPrjPcb:
             raise FileNotFoundError(f"Project file not found: {filepath}")
         text, encoding = _decode_prjpcb_text(filepath.read_bytes(), filepath)
         self._loaded_encoding = encoding
-        self._source_lines = text.splitlines()
-        self.config.read_string(text, source=str(filepath))
+        self._source_lines = project_file_lines(text)
+        fill_workspace_config(self.config, scan_workspace_ini(text, str(filepath)))
         self._extract_documents()
+        # Altium's project import from its INI file uses the existing-project default.
+        self._new_indexing_of_sheet_symbols_default = False
 
     def _extract_documents(self) -> None:
         """
         Extract document list from config (including full DocumentN options).
 
-        Managed device sheets can be stored in `[DeviceSheetN]` sections rather
-        than contiguous `[DocumentN]` sections. They are durable schematic
-        references and must participate in project-level compile loading.
+        The project tree reads `[Document1]`, `[Document2]`, ... up to the first missing
+        number (Altium's project import from its INI file). Managed
+        device sheets can be stored in `[DeviceSheetN]` sections rather than contiguous
+        `[DocumentN]` sections. They are durable schematic references and must
+        participate in project-level compile loading. Every DocumentPath form is
+        accepted: relative, above the project folder, rooted, drive, UNC, or empty
+        (Altium's full document path resolves them all; a missing file is only
+        left out of the compile).
         """
         self.documents = []
         self._document_source_sections = {}
@@ -1104,7 +1329,7 @@ class AltiumPrjPcb:
             doc_path = self.config.get(section, "DocumentPath", fallback="")
             doc_id = self.config.get(section, "DocumentUniqueId", fallback="")
             options = [(key, value) for key, value in self.config.items(section)]
-            normalized = _normalize_project_document_identity(doc_path)
+            normalized = project_reference_identity(doc_path)
             identity = _logical_source_identity_key(normalized)
             first_section = identities.get(identity)
             if first_section is not None:
@@ -1139,7 +1364,7 @@ class AltiumPrjPcb:
             doc_path = self.config.get(section, "DocumentPath", fallback="")
             if not doc_path:
                 continue
-            normalized = _normalize_project_document_identity(doc_path)
+            normalized = project_reference_identity(doc_path)
             identity = _logical_source_identity_key(normalized)
             first_section = identities.get(identity)
             if first_section is not None:
@@ -1158,6 +1383,41 @@ class AltiumPrjPcb:
             }
             self.documents.append(document)
             self._document_source_sections[id(document)] = section
+        self._compile_only_documents = self._collect_compile_only_documents()
+
+    def _collect_compile_only_documents(self) -> list[DocumentEntry]:
+        """
+        Documents the compile reads that the project tree does not.
+
+        Altium's compile takes every `[Document*]` section (Altium's project reader
+        (collect documents options)), including sections after a gap in the numbering
+        and headers in another case, while the project tree stops at the first missing
+        number (reader probe runs 20260928T185010-reader-probes-projects-b2 and
+        20260928T220316-reader-probes-projects-b4).
+        """
+        if self.filepath is None:
+            return []
+        project_dir = self.filepath.parent
+        tree_keys = {
+            compile_document_key(project_dir, document["path"])
+            for document in self.documents
+        }
+        extras: list[DocumentEntry] = []
+        for found in collect_compile_documents(self._source_lines, project_dir):
+            if compile_document_key(project_dir, found.path) in tree_keys:
+                continue
+            document: DocumentEntry = {
+                "path": found.path,
+                "unique_id": found.unique_id,
+                "options": list(found.options),
+            }
+            if found.device_sheet:
+                self._document_source_sections[id(document)] = "DeviceSheet"
+            extras.append(document)
+        return extras
+
+    def _compile_documents(self) -> list[DocumentEntry]:
+        return [*self.documents, *self._compile_only_documents]
 
     def _ignore_duplicate_document(
         self, section: str, first_section: str, normalized_path: str
@@ -1180,10 +1440,9 @@ class AltiumPrjPcb:
             unique_id: Optional unique ID (generated if not provided)
         """
         path_str = _normalize_project_document_identity(path)
-        identity = _logical_source_identity_key(path_str)
+        identity = project_reference_key(path_str)
         for document in self.documents:
-            existing = _normalize_project_document_identity(document["path"])
-            if _logical_source_identity_key(existing) == identity:
+            if project_reference_key(document["path"]) == identity:
                 raise ValueError(f"duplicate project document path: {path_str}")
 
         if unique_id is None:
@@ -1216,6 +1475,16 @@ class AltiumPrjPcb:
             doc_num += 1
 
         self._remove_duplicate_document_sections()
+        self._remove_compile_only_documents()
+
+    def _remove_compile_only_documents(self) -> None:
+        """Drop the document sections past the project tree with their rows."""
+        for section in self.config.sections():
+            if section.lower().startswith("document"):
+                self.config.remove_section(section)
+        for document in self._compile_only_documents:
+            self._document_source_sections.pop(id(document), None)
+        self._compile_only_documents = []
 
     def set_documents_from_directory(
         self, directory: Path, pattern: str = "*.SchDoc"
@@ -1247,15 +1516,12 @@ class AltiumPrjPcb:
             .startswith("devicesheet")
         ]
         identities = {
-            _logical_source_identity_key(
-                _normalize_project_document_identity(document["path"])
-            )
-            for document in retained_devices
+            project_reference_key(document["path"]) for document in retained_devices
         }
         replacements: list[DocumentEntry] = []
         for file in files:
             path = _normalize_project_document_identity(file.name)
-            identity = _logical_source_identity_key(path)
+            identity = project_reference_key(path)
             if identity in identities:
                 raise ValueError(f"duplicate project document path: {path}")
             identities.add(identity)
@@ -1278,6 +1544,7 @@ class AltiumPrjPcb:
         doc_num = 1
         while self.config.remove_section(f"Document{doc_num}"):
             doc_num += 1
+        self._remove_compile_only_documents()
         self.documents = [*replacements, *retained_devices]
         self._document_source_sections = device_sections
 
@@ -1297,6 +1564,7 @@ class AltiumPrjPcb:
         Internal write implementation.
         """
         filepath = Path(filepath)
+        self._materialize_new_indexing_option()
 
         # Remove old document sections
         doc_num = 1
@@ -1353,6 +1621,18 @@ class AltiumPrjPcb:
         with open(filepath, "w", encoding="utf-8-sig") as f:
             self.config.write(f, space_around_delimiters=False)
 
+    def _materialize_new_indexing_option(self) -> None:
+        # Altium's project export to its INI file persists the initialized/imported
+        # boolean, so a newly created project keeps its value when first reopened.
+        if not self.config.has_section("Design"):
+            self.config.add_section("Design")
+        if not self.config.has_option("Design", "NewIndexingOfSheetSymbols"):
+            self.config.set(
+                "Design",
+                "NewIndexingOfSheetSymbols",
+                "1" if self._new_indexing_of_sheet_symbols_default else "0",
+            )
+
     def _remove_duplicate_document_sections(self) -> None:
         for section in self._duplicate_document_source_sections:
             self.config.remove_section(section)
@@ -1394,7 +1674,10 @@ class AltiumPrjPcb:
         Set one project-level parameter.
 
         Project parameters are written as numbered `[ParameterN]` sections in
-        the `.PrjPcb`, not as schematic document parameters.
+        the `.PrjPcb`, not as schematic document parameters. Every project
+        parameter section whose name matches without case gets the value, so
+        the read, which takes the last one, sees it; without a match a new
+        section is appended.
 
         Args:
             name: Project parameter name, for example `PCB_CODENAME`.
@@ -1404,22 +1687,29 @@ class AltiumPrjPcb:
         if not clean_name:
             raise ValueError("project parameter name must not be blank")
 
-        target_name = clean_name.lower()
-        for section in self.config.sections():
-            if _numbered_section_index(section, "Parameter") is None:
-                continue
-            if not self.config.has_option(section, "Name"):
-                continue
-            existing_name = self.config.get(section, "Name")
-            if existing_name.lower() != target_name:
-                continue
+        sections = self._project_parameter_sections(clean_name)
+        for section, value_key in sections:
+            self.config.set(section, value_key, str(value))
+        if not sections:
+            section = _next_numbered_section_name(self.config, "Parameter")
+            self.config.add_section(section)
+            self.config.set(section, "Name", clean_name)
             self.config.set(section, "Value", str(value))
-            return
+        self._parameter_sections_edited = True
 
-        section = _next_numbered_section_name(self.config, "Parameter")
-        self.config.add_section(section)
-        self.config.set(section, "Name", clean_name)
-        self.config.set(section, "Value", str(value))
+    def _project_parameter_sections(self, name: str) -> list[tuple[str, str]]:
+        """
+        `(section, value key)` of each project parameter section named `name`,
+        compared without case as Altium's project reader (collect parameters) compares
+        names. Variant `[ParameterV_N]` sections are never included.
+        """
+        lookup = altium_name_key(name)
+        found: list[tuple[str, str]] = []
+        for section in self.config.sections():
+            parameter = _config_project_parameter(self.config, section)
+            if parameter is not None and altium_name_key(parameter[0]) == lookup:
+                found.append((section, parameter[1]))
+        return found
 
     def set_parameters(self, parameters: Mapping[str, str]) -> None:
         """
@@ -1440,6 +1730,9 @@ class AltiumPrjPcb:
         """
         Delete one project-level parameter by name.
 
+        Every project parameter section of that name is removed, so no later
+        one is read in its place; variant `[ParameterV_N]` sections stay.
+
         Args:
             name: Project parameter name. Matching is case-insensitive.
 
@@ -1450,18 +1743,12 @@ class AltiumPrjPcb:
         if not clean_name:
             raise ValueError("project parameter name must not be blank")
 
-        target_name = clean_name.lower()
-        for section in self.config.sections():
-            if _numbered_section_index(section, "Parameter") is None:
-                continue
-            if not self.config.has_option(section, "Name"):
-                continue
-            existing_name = self.config.get(section, "Name")
-            if existing_name.lower() != target_name:
-                continue
+        sections = self._project_parameter_sections(clean_name)
+        for section, _value_key in sections:
             self.config.remove_section(section)
-            return True
-        return False
+        if sections:
+            self._parameter_sections_edited = True
+        return bool(sections)
 
     def set_current_variant(self, name: str | None) -> None:
         """
@@ -1472,6 +1759,7 @@ class AltiumPrjPcb:
         """
         if not self.config.has_section("Design"):
             self.config.add_section("Design")
+        self._current_variant_set = True
         if name is None:
             self.config.remove_option("Design", "CurrentVariant")
             return
@@ -1534,6 +1822,7 @@ class AltiumPrjPcb:
                     self.config.set(section, option, default)
             if current:
                 self.set_current_variant(clean_name)
+            self._parameter_sections_edited = True
             return self.config.get(section, "UniqueId")
 
         section = _next_numbered_section_name(self.config, "ProjectVariant")
@@ -1551,30 +1840,43 @@ class AltiumPrjPcb:
         self.config.set(section, "ParamVariationCount", "0")
         if current:
             self.set_current_variant(clean_name)
+        self._parameter_sections_edited = True
         return resolved_unique_id
 
     @property
     def parameters(self) -> dict[str, str]:
         """
-        Get all project parameters.
+        Get all project parameters, as Altium reads them.
 
-        Project parameters are stored in sections like [Parameter1], [Parameter2], etc.
-        Each section has Name and Value fields.
+        A project parameter is a `[Parameter...]` header line with no `_`
+        followed at once by a `Name=` line and then a `Value=` line; each
+        repeated header is read again. Sections such as `[Parameter2_1]`
+        belong to the project variant before them. A `*` value reads as
+        empty. Names are compared without case: the first spelling stays and
+        the last value wins (Altium's project reader (collect parameters)). The lines
+        are those of the loaded file until a parameter or variant edit, then
+        those `save` writes.
 
         Returns:
             Dict mapping parameter names to their values
         """
-        params = {}
-        for section in self.config.sections():
-            if (
-                section.startswith("Parameter")
-                and self.config.has_option(section, "Name")
-                and self.config.has_option(section, "Value")
-            ):
-                name = self.config.get(section, "Name")
-                value = self.config.get(section, "Value")
-                params[name] = value
-        return params
+        return _project_parameters_from_lines(self._parameter_lines())
+
+    def _parameter_lines(self) -> list[str]:
+        """
+        The lines the parameter and variant readers scan, as Altium's project reader
+        scans the project's file lines.
+
+        A loaded project reads its own lines, which keep the blank lines and
+        repeated headers and keys that the merged `config` drops. After a
+        parameter or variant edit, and for a project built in memory, the
+        readers scan the lines `save` writes from `config`.
+        """
+        if self._source_lines and not self._parameter_sections_edited:
+            return self._source_lines
+        text = io.StringIO()
+        self.config.write(text, space_around_delimiters=False)
+        return project_file_lines(text.getvalue())
 
     @property
     def variants(self) -> dict[str, dict]:
@@ -1592,100 +1894,131 @@ class AltiumPrjPcb:
                 'allow_fabrication': bool,
                 'variation_count': int,
                 'variations': list[dict],  # Raw variation data
+                'admitted_variations': list[dict],  # The rows Altium keeps
                 'parameter_count': int,
-                'parameters': list[dict],  # Variant-level parameter rows
+                'parameters': list[dict],  # [ParameterV_N] Name/Value rows
                 'param_variation_count': int,
                 'param_variations': list[dict],  # Per-variation parameter changes
                 'parameter_overrides': dict[str, dict[str, str]],
-                'DNP': list[str]           # Designators marked as Not Fitted (Kind=1)
+                'DNP': list[str],          # Designators marked as Not Fitted (Kind=1)
+                'admitted_DNP': list[str], # DNP of the admitted rows
             }
-        """
-        variants = {}
 
-        # Find all ProjectVariant sections
-        variant_sections = [
-            s for s in self.config.sections() if s.startswith("ProjectVariant")
+        `admitted_variations` are the variation rows Altium keeps (Altium's project
+        reader (collect variations and parameters)): a row with at least four fields, in
+        order `Designator=`, `UniqueId=`, `Kind=` and `AlternatePart=`, whose UniqueId
+        is not blank. Altium logs and skips every other row; `variations` keeps them as
+        the file has them.
+
+        Of two sections with the same Description, Altium uses the first
+        (reader probe runs 20260928T185010-reader-probes-projects-b3 and
+        20260928T220316-reader-probes-projects-b4); its Save As keeps the
+        second as `<name>_1`, so a later section is listed under the first
+        unused `<name>_<n>`.
+
+        A variant's parameters are the `[Parameter...]` sections with a `_` in their
+        header that follow it, up to the first other section; each gives one `{"Name":
+        ..., "Value": ...}` row with the value as written. A section whose header is not
+        followed at once by the `Name=` and `Value=` lines is skipped (Altium's project
+        reader (collect variations and parameters)). They are read from the same lines
+        as `parameters`.
+        """
+        variants: dict[str, dict] = {}
+        lines = self._parameter_lines()
+        for section in self.config.sections():
+            if not section.startswith("ProjectVariant"):
+                continue
+            description = self.config.get(section, "Description", fallback="Unknown")
+            variants[_unused_variant_name(variants, description)] = self._variant_data(
+                section, lines
+            )
+        return variants
+
+    def _variant_rows(self, section: str, prefix: str, count: int) -> list[dict]:
+        return [
+            _parse_variant_key_values(self.config.get(section, f"{prefix}{index}"))
+            for index in range(1, count + 1)
+            if self.config.has_option(section, f"{prefix}{index}")
         ]
 
-        for section in variant_sections:
-            # Extract base properties
-            description = self.config.get(section, "Description", fallback="Unknown")
+    def _admitted_variation_rows(self, section: str, count: int) -> list[dict]:
+        """The `VariationN` rows `_managed_variation_row` keeps, parsed as
+        `_variant_rows` parses them."""
+        rows = []
+        for index in range(1, count + 1):
+            if not self.config.has_option(section, f"Variation{index}"):
+                continue
+            raw = self.config.get(section, f"Variation{index}")
+            if _managed_variation_row(raw) is not None:
+                rows.append(_parse_variant_key_values(raw))
+        return rows
 
-            variations = []
-            variation_count = _read_nonnegative_variant_count(
-                self.config, section, "VariationCount"
+    @staticmethod
+    def _variant_parameter_rows(section: str, lines: list[str]) -> list[dict]:
+        """The `[Parameter..._...]` rows after one variant section's first header."""
+        header = _section_header_line(lines, section)
+        if header is None:
+            return []
+        return _variant_parameter_rows_from_lines(lines, header)
+
+    def _param_variation_rows(self, section: str, count: int) -> list[dict]:
+        """ParamVariationN rows; Altium indexes them in lockstep with
+        ParamDesignatorN rows."""
+        rows = []
+        for index in range(1, count + 1):
+            if not self.config.has_option(section, f"ParamVariation{index}"):
+                continue
+            row = _parse_variant_key_values(
+                self.config.get(section, f"ParamVariation{index}")
             )
-            parameters = []
-            parameter_count = _read_nonnegative_variant_count(
-                self.config, section, "ParameterCount"
+            designator = self.config.get(
+                section, f"ParamDesignator{index}", fallback=None
             )
-            param_variations = []
-            param_variation_count = _read_nonnegative_variant_count(
-                self.config, section, "ParamVariationCount"
-            )
+            if designator is not None:
+                row["ParamDesignator"] = designator
+                row.setdefault("Designator", designator)
+            rows.append(row)
+        return rows
 
-            # Get variations
-            for i in range(1, variation_count + 1):
-                var_key = f"Variation{i}"
-                if self.config.has_option(section, var_key):
-                    var_str = self.config.get(section, var_key)
-                    variations.append(_parse_variant_key_values(var_str))
-
-            # Get variant-level parameters
-            for i in range(1, parameter_count + 1):
-                param_key = f"Parameter{i}"
-                if self.config.has_option(section, param_key):
-                    param_str = self.config.get(section, param_key)
-                    parameters.append(_parse_variant_key_values(param_str))
-
-            # Get per-variation parameter overrides. Altium indexes these in
-            # lockstep with ParamDesignatorN rows.
-            for i in range(1, param_variation_count + 1):
-                param_var_key = f"ParamVariation{i}"
-                if self.config.has_option(section, param_var_key):
-                    param_var_str = self.config.get(section, param_var_key)
-                    param_variation = _parse_variant_key_values(param_var_str)
-                    param_designator_key = f"ParamDesignator{i}"
-                    if self.config.has_option(section, param_designator_key):
-                        param_designator = self.config.get(
-                            section, param_designator_key
-                        )
-                        param_variation["ParamDesignator"] = param_designator
-                        param_variation.setdefault("Designator", param_designator)
-                    param_variations.append(param_variation)
-
-            parameter_overrides = _build_parameter_override_map(param_variations)
-
-            variants[description] = {
-                "unique_id": self.config.get(section, "UniqueId", fallback=""),
-                "allow_fabrication": self.config.getboolean(
-                    section, "AllowFabrication", fallback=False
-                ),
-                "overwrite_schematic_symbol": _parse_altium_bool(
-                    self.config.get(
-                        section,
-                        "OverwriteSchematicSymbol",
-                        fallback="True",
-                    ),
-                    default=True,
-                ),
-                "variation_count": variation_count,
-                "variations": variations,
-                "parameter_count": parameter_count,
-                "parameters": parameters,
-                "param_variation_count": param_variation_count,
-                "param_variations": param_variations,
-                "parameter_overrides": parameter_overrides,
-            }
-
-            # Build DNP list (Kind=1 means Not Fitted)
-            dnp_list = []
-            for v in variations:
-                if _variant_row_value(v, "Kind") == "1":
-                    dnp_list.append(_variant_row_value(v, "Designator") or "")
-            variants[description]["DNP"] = dnp_list
-
-        return variants
+    def _variant_data(self, section: str, lines: list[str]) -> dict:
+        variation_count = _read_variant_count(self.config, section, "VariationCount")
+        parameter_count = _read_variant_count(self.config, section, "ParameterCount")
+        param_variation_count = _read_variant_count(
+            self.config, section, "ParamVariationCount"
+        )
+        variations = self._variant_rows(section, "Variation", variation_count)
+        admitted_variations = self._admitted_variation_rows(section, variation_count)
+        param_variations = self._param_variation_rows(section, param_variation_count)
+        return {
+            "unique_id": self.config.get(section, "UniqueId", fallback=""),
+            # Altium reads it as an options Boolean.
+            "allow_fabrication": read_options_boolean(
+                self.config.get(section, "AllowFabrication", fallback=None), False
+            ),
+            "overwrite_schematic_symbol": _parse_altium_bool(
+                self.config.get(section, "OverwriteSchematicSymbol", fallback="True"),
+                default=True,
+            ),
+            "variation_count": variation_count,
+            "variations": variations,
+            "admitted_variations": admitted_variations,
+            "parameter_count": parameter_count,
+            "parameters": self._variant_parameter_rows(section, lines),
+            "param_variation_count": param_variation_count,
+            "param_variations": param_variations,
+            "parameter_overrides": _build_parameter_override_map(param_variations),
+            # Kind=1 means Not Fitted.
+            "DNP": [
+                _variant_row_value(row, "Designator") or ""
+                for row in variations
+                if _variant_row_value(row, "Kind") == "1"
+            ],
+            "admitted_DNP": [
+                _variant_row_value(row, "Designator") or ""
+                for row in admitted_variations
+                if _variant_row_value(row, "Kind") == "1"
+            ],
+        }
 
     def _managed_variant_data(self, variant_name: str) -> dict[str, object] | None:
         """Return the AD26 compiler projection for one named project variant."""
@@ -1750,6 +2083,10 @@ class AltiumPrjPcb:
 
     def _managed_current_variant(self) -> str | None:
         """Return the AD26 compiler current-variant spelling."""
+        if self._current_variant_set:
+            return (
+                _managed_config_value(self.config, "Design", "CurrentVariant") or None
+            )
         selected: str | None = None
         for line in self._source_lines:
             value = _managed_field_value(line, "CurrentVariant=")
@@ -1770,9 +2107,9 @@ class AltiumPrjPcb:
         Returns:
             Parameter value, or None if not found
         """
-        name_lower = name.lower()
+        lookup = altium_name_key(name)
         for key, value in self.parameters.items():
-            if key.lower() == name_lower:
+            if altium_name_key(key) == lookup:
                 return value
         return None
 
@@ -1808,49 +2145,45 @@ class AltiumPrjPcb:
 
     def get_reachable_schdoc_paths(self) -> list[Path]:
         """
-        Get active SchDoc paths from durable `.PrjPcb` document metadata.
+        Get the SchDoc paths Altium's compile reads, in project order.
 
-        Active design sheets carry the normal document option payload
-        (`AnnotationEnabled`, `AnnotateOrder`, etc.). Inactive/scratch pages
-        often remain as stub entries with only `DocumentPath` and
-        `DocumentUniqueId`.
+        Every schematic document section counts, whatever its options: Altium
+        compiles a sheet whose entry holds only `DocumentPath` and
+        `DocumentUniqueId` (Altium's document list has no option
+        filter), and every `[Document*]` section, including sections after a
+        gap in the numbering (Altium's project reader (collect documents options)). A
+        document whose file does not exist is left out
+        (Altium's existing-document list).
 
         This method intentionally avoids transient `.PrjPcbStructure` files.
 
         Returns:
-            List of absolute Path objects for active SchDocs in project order.
+            List of absolute Path objects for compiled SchDocs in project order.
         """
         filepath = self.filepath
         if filepath is None:
             raise ValueError("Cannot get SchDoc paths: project has no filepath context")
+        return self._existing_document_paths(self._compile_documents(), ".schdoc")
 
-        all_paths = self.get_schdoc_paths()
-        if not all_paths:
-            return []
-
-        path_by_project_path = {
-            str(path).replace("\\", "/").casefold(): path for path in all_paths
-        }
-        project_dir = filepath.parent
-        active_paths: list[Path] = []
-        for document in self.documents:
-            doc_path = str(document.get("path", ""))
-            host_path = _altium_path_for_host(doc_path)
-            if host_path.suffix.lower() != ".schdoc":
+    def _existing_document_paths(
+        self, documents: list[DocumentEntry], extension: str
+    ) -> list[Path]:
+        assert self.filepath is not None
+        project_dir = self.filepath.parent
+        paths: list[Path] = []
+        seen: set[Path] = set()
+        for document in documents:
+            raw = str(document.get("path", ""))
+            if not raw.lower().endswith(extension):
                 continue
-
-            option_keys = {key for key, _ in document["options"]}
-            extra_keys = option_keys - {"DocumentPath", "DocumentUniqueId"}
-            if not extra_keys:
+            path = host_document_path(project_dir, raw)
+            if not path.is_file():
                 continue
-
-            resolved_path = (project_dir / host_path).resolve()
-            path_key = str(resolved_path).replace("\\", "/").casefold()
-            full_path = path_by_project_path.get(path_key)
-            if full_path is not None:
-                active_paths.append(full_path)
-
-        return active_paths or all_paths
+            resolved = path.resolve()
+            if resolved not in seen:
+                seen.add(resolved)
+                paths.append(resolved)
+        return paths
 
     def _saved_structure_schdoc_names(self) -> tuple[str | None, tuple[str, ...]]:
         if not self.filepath:
@@ -1868,31 +2201,18 @@ class AltiumPrjPcb:
         identities: list[str] = []
         seen: set[str] = set()
         for line in lines:
-            fields: dict[str, str] = {}
-            for part in line.split("|"):
-                if "=" not in part:
-                    continue
-                key, value = part.split("=", 1)
-                fields[key.strip().lower()] = value.strip()
-
+            fields = _structure_record_fields(line)
             record = fields.get("record", "").lower()
-            if record == "topleveldocument":
-                raw_top = fields.get("filename", "")
-                if raw_top:
-                    try:
-                        normalized_top = _normalize_logical_project_identity(raw_top)
-                    except ValueError:
-                        normalized_top = ""
-                    if normalized_top:
-                        top_level = _logical_source_basename(normalized_top)
+            raw_top = fields.get("filename", "")
+            if record == "topleveldocument" and project_reference_identity(raw_top):
+                top_level = _logical_source_basename(
+                    project_reference_identity(raw_top)
+                )
             for key in ("sourcedocument", "filename"):
                 value = fields.get(key, "")
                 if not value.lower().endswith(".schdoc"):
                     continue
-                try:
-                    normalized = _normalize_logical_project_identity(value)
-                except ValueError:
-                    continue
+                normalized = project_reference_identity(value)
                 identity = _logical_source_identity_key(normalized)
                 if identity not in seen:
                     seen.add(identity)
@@ -1909,27 +2229,24 @@ class AltiumPrjPcb:
         Get SchDoc paths named by the saved `.PrjPcbStructure` file.
 
         The returned paths are resolved from the project document list so stale
-        structure-only names do not introduce files outside the project.
+        structure-only names do not introduce files outside the project. A
+        bare file name that matches more than one project SchDoc is left
+        unresolved: the structure file is a cache Altium rewrites on compile,
+        and nothing in Altium refuses a project over it.
         """
         _top_level, names = self._saved_structure_schdoc_names()
-        if not names:
+        if not names or self.filepath is None:
             return []
-        filepath = self.filepath
-        if filepath is None:
-            return []
+        project_dir = self.filepath.parent
         exact: dict[str, Path] = {}
         by_name: dict[str, list[Path]] = {}
-        for document in self.documents:
+        for document in self._compile_documents():
             raw = str(document.get("path", ""))
-            try:
-                normalized = _normalize_logical_project_identity(raw)
-            except ValueError:
+            normalized = project_reference_identity(raw)
+            path = host_document_path(project_dir, raw)
+            if not normalized.lower().endswith(".schdoc") or not path.is_file():
                 continue
-            if not normalized.lower().endswith(".schdoc"):
-                continue
-            path = (filepath.parent / _altium_path_for_host(raw)).resolve()
-            if not path.exists():
-                continue
+            path = path.resolve()
             exact[_logical_source_identity_key(normalized)] = path
             name_key = _logical_source_identity_key(
                 _logical_source_basename(normalized)
@@ -1943,10 +2260,7 @@ class AltiumPrjPcb:
                 candidates = by_name.get(
                     _logical_source_identity_key(_logical_source_basename(identity)), []
                 )
-                if len(candidates) == 1:
-                    match = candidates[0]
-                elif len(candidates) > 1:
-                    raise ValueError(f"ambiguous saved schematic basename: {identity}")
+                match = candidates[0] if len(candidates) == 1 else None
             if match is not None:
                 resolved.append(match)
         return resolved
@@ -2129,14 +2443,12 @@ class AltiumPrjPcb:
                 )
             return document
 
-        requested = _normalize_project_document_identity(document)
+        requested = project_reference_identity(str(document))
         requested_key = _logical_source_identity_key(requested)
         requested_name = _logical_source_identity_key(_altium_path_name(requested))
         basename_matches: list[int] = []
         for index, entry in enumerate(self.documents):
-            entry_path = _normalize_project_document_identity(
-                str(entry.get("path", ""))
-            )
+            entry_path = project_reference_identity(str(entry.get("path", "")))
             if _logical_source_identity_key(entry_path) == requested_key:
                 return index
             if (
@@ -2196,13 +2508,14 @@ class AltiumPrjPcb:
 
         Returns:
             NetIdentifierScope enum value
+
+        Read as Altium reads it (the reader tolerance notes, "Projects"):
+        text that is not an integer gives AUTOMATIC, and an integer outside
+        the named values is kept as it is (``NetIdentifierScope._missing_``).
         """
-        mode = self.config.getint("Design", "HierarchyMode", fallback=0)
-        try:
-            return NetIdentifierScope(mode)
-        except ValueError:
-            log.warning("Unknown HierarchyMode=%d, defaulting to AUTOMATIC", mode)
-            return NetIdentifierScope.AUTOMATIC
+        return NetIdentifierScope(
+            convert_to_int(self.config.get("Design", "HierarchyMode", fallback=None), 0)
+        )
 
     @property
     def netlist_options(self) -> dict:
@@ -2222,29 +2535,22 @@ class AltiumPrjPcb:
             Dict of settings for netlist generation
         """
         design = "Design"
+
+        def flag(key: str, default: bool) -> bool:
+            # Altium's project options read an integer: 1 is true.
+            return convert_to_bool(self.config.get(design, key, fallback=None), default)
+
         return {
             "net_identifier_scope": self.net_identifier_scope,
-            "allow_ports_to_name_nets": self.config.getboolean(
-                design, "AllowPortNetNames", fallback=False
+            "allow_ports_to_name_nets": flag("AllowPortNetNames", False),
+            "allow_sheet_entries_to_name_nets": flag("AllowSheetEntryNetNames", True),
+            "allow_single_pin_nets": flag("NetlistSinglePinNets", False),
+            "append_sheet_numbers_to_local_nets": flag(
+                "AppendSheetNumberToLocalNets", False
             ),
-            "allow_sheet_entries_to_name_nets": self.config.getboolean(
-                design, "AllowSheetEntryNetNames", fallback=True
-            ),
-            "allow_single_pin_nets": self.config.getboolean(
-                design, "NetlistSinglePinNets", fallback=False
-            ),
-            "append_sheet_numbers_to_local_nets": self.config.getboolean(
-                design, "AppendSheetNumberToLocalNets", fallback=False
-            ),
-            "power_port_names_take_priority": self.config.getboolean(
-                design, "PowerPortNamesTakePriority", fallback=False
-            ),
-            "name_nets_hierarchically": self.config.getboolean(
-                design, "NameNetsHierarchically", fallback=False
-            ),
-            "auto_sheet_numbering": self.config.getboolean(
-                design, "AutoSheetNumbering", fallback=False
-            ),
+            "power_port_names_take_priority": flag("PowerPortNamesTakePriority", False),
+            "name_nets_hierarchically": flag("NameNetsHierarchically", False),
+            "auto_sheet_numbering": flag("AutoSheetNumbering", False),
             "channel_designator_format": self.config.get(
                 design, "ChannelDesignatorFormatString", fallback=""
             ),

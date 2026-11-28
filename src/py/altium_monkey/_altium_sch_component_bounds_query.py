@@ -58,7 +58,7 @@ from .altium_record_sch__polygon import AltiumSchPolygon
 from .altium_record_sch__polyline import AltiumSchPolyline
 from .altium_record_sch__wire import AltiumSchWire
 from .altium_record_sch__sheet_symbol import AltiumSchSheetSymbol
-from .altium_sch_geometry_oracle import SchGeometryBounds
+from ._sch_native_bounds import _NativeSchBounds
 from .altium_sch_enums import ParameterSetStyle
 from .altium_sch_paint_order import (
     _ManagedPaintRectangle,
@@ -77,7 +77,7 @@ class _BoundsLabelText:
     superscript: tuple[str, int] | None
 
 
-_BoundsTextMeasure = Callable[[tuple[int, int], str, int], SchGeometryBounds]
+_BoundsTextMeasure = Callable[[tuple[int, int], str, int], _NativeSchBounds]
 
 
 @dataclass(frozen=True)
@@ -134,8 +134,8 @@ def _bounds_source_vertex_count(record: object) -> int:
 
 _BoundsSteps = Generator[
     tuple[Literal["own", "model"], int],
-    SchGeometryBounds | None,
-    SchGeometryBounds | None,
+    _NativeSchBounds | None,
+    _NativeSchBounds | None,
 ]
 
 
@@ -195,9 +195,9 @@ class _ComponentBoundsQueries:
         self._model_evaluations = 0
         self._blanket_edge_tests = 0
         self._bundle_indexes: dict[int | None, _HarnessConnectionBundleIndex] = {}
-        self._connection_bounds: dict[int, SchGeometryBounds] = {}
+        self._connection_bounds: dict[int, _NativeSchBounds] = {}
         self._physical_models: _BoundsPhysicalModelIndex | None = None
-        self._physical_model_bounds_cache: dict[int, SchGeometryBounds] = {}
+        self._physical_model_bounds_cache: dict[int, _NativeSchBounds] = {}
         self._failed = False
 
     @staticmethod
@@ -324,16 +324,16 @@ class _ComponentBoundsQueries:
                 continue
             yield _NonAccessibleBoundsSource(self._own_bounds(index))
 
-    def _own_bounds(self, index: int) -> SchGeometryBounds | None:
+    def _own_bounds(self, index: int) -> _NativeSchBounds | None:
         # Physical models may nest arbitrarily. Explicit continuations preserve
         # managed call order without consuming the Python call stack.
         stack = [self._own_bounds_steps(index)]
-        result: SchGeometryBounds | None = None
+        result: _NativeSchBounds | None = None
         while stack:
             try:
                 kind, child = stack[-1].send(result)
             except StopIteration as done:
-                result = cast(SchGeometryBounds | None, done.value)
+                result = cast(_NativeSchBounds | None, done.value)
                 stack.pop()
                 continue
             stack.append(
@@ -357,7 +357,7 @@ class _ComponentBoundsQueries:
             return (yield "model", model)
         return self._own_bounds_direct(index)
 
-    def _own_bounds_direct(self, index: int) -> SchGeometryBounds | None:
+    def _own_bounds_direct(self, index: int) -> _NativeSchBounds | None:
         record = self._traversal.tree.records[index]
         if type(record) is AltiumSchLabel:
             return self._label_bounds(index, record)
@@ -392,7 +392,7 @@ class _ComponentBoundsQueries:
 
     def _parameter_set_bounds(
         self, index: int, record: AltiumSchParameterSet
-    ) -> SchGeometryBounds:
+    ) -> _NativeSchBounds:
         if self._document_owners is None:
             raise NotImplementedError(
                 "AltiumSchParameterSet own bounds require captured document ownership"
@@ -447,7 +447,7 @@ class _ComponentBoundsQueries:
                 return altium_name_key(child.text) == "TRUE"
         return False
 
-    def _label_bounds(self, index: int, record: AltiumSchLabel) -> SchGeometryBounds:
+    def _label_bounds(self, index: int, record: AltiumSchLabel) -> _NativeSchBounds:
         entry = self._label_text.get(index)
         if entry is None or self._measure_text is None:
             raise NotImplementedError(
@@ -474,7 +474,7 @@ class _ComponentBoundsQueries:
             location, width, height, int(record.justification), int(record.orientation)
         )
 
-    def _bounded_primitive_bounds(self, record: object) -> SchGeometryBounds | None:
+    def _bounded_primitive_bounds(self, record: object) -> _NativeSchBounds | None:
         vertices = _bounds_source_vertex_count(record)
         remaining = self._limits.max_vertices - self._vertices
         if vertices > remaining:
@@ -492,7 +492,7 @@ class _ComponentBoundsQueries:
             record, max_vertices=remaining, max_blanket_edge_tests=edge_tests_remaining
         )
 
-    def _prepared_covering_bounds(self, index: int) -> SchGeometryBounds:
+    def _prepared_covering_bounds(self, index: int) -> _NativeSchBounds:
         if self._cold_coverings is not None:
             captured = self._cold_coverings.captures.get(index)
             if captured is not None:
@@ -508,7 +508,7 @@ class _ComponentBoundsQueries:
 
     def _cold_covering_bounds(
         self, index: int, captured: _ColdCoveringCapture
-    ) -> SchGeometryBounds:
+    ) -> _NativeSchBounds:
         record = self._traversal.tree.records[index]
         if (
             captured.source is not record
@@ -585,7 +585,7 @@ class _ComponentBoundsQueries:
 
     def _connection_point_bounds(
         self, index: int, record: AltiumSchHarnessLayoutConnectionPoint
-    ) -> SchGeometryBounds:
+    ) -> _NativeSchBounds:
         cached = self._connection_bounds.get(index)
         if cached is not None:
             return cached
@@ -634,7 +634,7 @@ class _ComponentBoundsQueries:
                 f"physical-model own bounds for {type(record).__name__}"
             )
         bounds = self._own_bounds_direct(model)
-        assert isinstance(bounds, SchGeometryBounds)
+        assert isinstance(bounds, _NativeSchBounds)
         self._physical_model_bounds_cache[model] = bounds
         return bounds
 
@@ -643,7 +643,7 @@ class _ComponentBoundsQueries:
     ) -> _BoundsSteps:
         self._visit()
         # Engine selection completes before any own-bounds evaluation. Its
-        # unfiltered cavity root has HasOwn=false, so only children need calls.
+        # unfiltered cavity root has no own bounds, so only children need calls.
         relevant: list[int] = []
         for child, passes in self._traversal.iter_visible_child_candidates(index):
             self._visit()
@@ -676,7 +676,7 @@ class _ComponentBoundsQueries:
         if model is not None:
             return (yield "model", model)
         x, y = _harness_internal_location(record.location)
-        return SchGeometryBounds(
+        return _NativeSchBounds(
             left=_unchecked_i32(x - 5),
             bottom=_unchecked_i32(y - 5),
             right=_unchecked_i32(x + 5),

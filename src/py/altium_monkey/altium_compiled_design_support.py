@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from .altium_text_semantics import altium_name_key, trim_altium_whitespace
@@ -18,6 +18,7 @@ from .altium_alpha_numeric import altium_designator_prefix
 from .altium_record_sch__designator import AltiumSchDesignator
 from .altium_record_sch__parameter import AltiumSchParameter
 from .altium_record_types import SchPrimitive
+from ._sch_source_projection import _source_object_key
 from .altium_schdoc_info import SchComponentInfo, SchPinInfo, SchSheetSymbolInfo
 from .altium_sch_record_helpers import (
     _effective_basic_entry_distance_frac1,
@@ -80,9 +81,10 @@ def _build_wire_endpoint_map(schdoc: AltiumSchDoc) -> dict[_PrecisePoint, str]:
     """Build a full-coordinate wire-endpoint lookup."""
     wire_endpoint_map: dict[_PrecisePoint, str] = {}
     for wire in schdoc.get_wires():
-        if wire.points and wire.unique_id:
+        wire_key = _source_object_key(wire)
+        if wire.points and wire_key:
             for point in wire.points:
-                wire_endpoint_map[_point_key(point)] = wire.unique_id
+                wire_endpoint_map[_point_key(point)] = wire_key
     return wire_endpoint_map
 
 
@@ -271,7 +273,16 @@ def _point_on_signal_harness(
     signal_harness: object,
     internal_tolerance: int = 0,
 ) -> bool:
-    points = _signal_harness_points(signal_harness)
+    return _point_on_signal_harness_points(
+        point, _signal_harness_points(signal_harness), internal_tolerance
+    )
+
+
+def _point_on_signal_harness_points(
+    point: _PrecisePoint,
+    points: tuple[_PrecisePoint, ...],
+    internal_tolerance: int,
+) -> bool:
     return any(
         _point_on_signal_harness_segment(point, start, end, internal_tolerance)
         for start, end in zip(points, points[1:], strict=False)
@@ -281,13 +292,21 @@ def _point_on_signal_harness(
 def _signal_harnesses_touch(
     left: object, right: object, internal_tolerance: int = 0
 ) -> bool:
-    left_points = _signal_harness_points(left)
-    right_points = _signal_harness_points(right)
+    return _signal_harness_points_touch(
+        _signal_harness_points(left), _signal_harness_points(right), internal_tolerance
+    )
+
+
+def _signal_harness_points_touch(
+    left_points: tuple[_PrecisePoint, ...],
+    right_points: tuple[_PrecisePoint, ...],
+    internal_tolerance: int,
+) -> bool:
     return any(
-        _point_on_signal_harness(point, right, internal_tolerance)
+        _point_on_signal_harness_points(point, right_points, internal_tolerance)
         for point in (left_points[0], left_points[-1])
     ) or any(
-        _point_on_signal_harness(point, left, internal_tolerance)
+        _point_on_signal_harness_points(point, left_points, internal_tolerance)
         for point in (right_points[0], right_points[-1])
     )
 
@@ -297,20 +316,21 @@ def _connected_signal_harness_indexes(
     connector_points: tuple[_PrecisePoint, ...],
     internal_tolerance: int = 0,
 ) -> list[int]:
+    points = tuple(_signal_harness_points(harness) for harness in harnesses)
     pending = [
         index
-        for index, signal_harness in enumerate(harnesses)
+        for index, harness_points in enumerate(points)
         if any(
-            _point_on_signal_harness(point, signal_harness, internal_tolerance)
+            _point_on_signal_harness_points(point, harness_points, internal_tolerance)
             for point in connector_points
         )
     ]
     connected = set(pending)
     while pending:
         current = pending.pop()
-        for index, candidate in enumerate(harnesses):
-            if index in connected or not _signal_harnesses_touch(
-                harnesses[current], candidate, internal_tolerance
+        for index, candidate in enumerate(points):
+            if index in connected or not _signal_harness_points_touch(
+                points[current], candidate, internal_tolerance
             ):
                 continue
             connected.add(index)
@@ -326,11 +346,7 @@ def _signal_harness_ids(
         dict.fromkeys(
             signal_harness_id
             for index in connected_indexes
-            if (
-                signal_harness_id := str(
-                    getattr(harnesses[index], "unique_id", "") or ""
-                ).strip()
-            )
+            if (signal_harness_id := _source_object_key(harnesses[index]).strip())
         )
     )
 
@@ -426,7 +442,7 @@ def _build_child_harness_entry_map(
             child_harness_entries[harness_port.lower()] = [
                 {
                     "name": str(getattr(entry, "name", "") or ""),
-                    "object_id": getattr(entry, "unique_id", "") or "",
+                    "object_id": _source_object_key(entry),
                 }
                 for entry in _compiler_harness_entries(child_schdoc, harness_connector)
                 if getattr(entry, "name", "")
@@ -591,6 +607,7 @@ def _compiler_sheet_symbol_text(
 class _CompilerComponentSource(SchComponentInfo):
     _source_designator: AltiumSchDesignator | None
     _source_parameters: tuple[AltiumSchParameter, ...]
+    _source_pin_unique_ids: Mapping[int, str] = field(default_factory=dict)
 
     @property
     def designator(self) -> str:
@@ -599,6 +616,20 @@ class _CompilerComponentSource(SchComponentInfo):
     @property
     def parameters(self) -> list[AltiumSchParameter]:
         return list(self._source_parameters)
+
+
+def _compiler_pin_unique_id(
+    pin: object, component: SchComponentInfo | None = None
+) -> str:
+    """Read a pin's imported runtime handle without rewriting its record."""
+    if isinstance(pin, SchPinInfo):
+        component = pin.component
+        pin = pin.pin
+    if isinstance(component, _CompilerComponentSource):
+        identities = component._source_pin_unique_ids
+        if id(pin) in identities:
+            return identities[id(pin)]
+    return str(getattr(pin, "unique_id", "") or "")
 
 
 def _component_source_fields(

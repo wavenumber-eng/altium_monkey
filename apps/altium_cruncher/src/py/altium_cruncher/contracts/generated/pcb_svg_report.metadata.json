@@ -1,0 +1,17 @@
+{
+  "contract": {
+    "stem": "pcb_svg_report",
+    "version": "a1",
+    "source": "../outputs/pcb-svg-report",
+    "title": "PCB SVG report",
+    "kind": "output",
+    "compatibility": [
+      {
+        "version": "a0",
+        "id": "pcb.svg.report.a0",
+        "model": "PcbSvgReportA0"
+      }
+    ]
+  },
+  "schema": "pcb.svg.report.a1"
+}

@@ -9,6 +9,7 @@ all output streams are constructed by dedicated builder code.
 from __future__ import annotations
 
 import copy
+import logging
 import re
 import struct
 import uuid
@@ -17,20 +18,18 @@ from datetime import datetime
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Sequence
+from typing import Collection, Sequence
 
 from .altium_pcblib_defaults import DEFAULT_PCBLIB_FILE_HEADER_MAGIC
 from .altium_pcblib_defaults import DEFAULT_PCBLIB_PAD_VIA_LIBRARY_GUID
 from .altium_pcblib_defaults import build_default_pcblib_library_data_segments
 from .altium_pcb_stream_helpers import (
-    build_length_prefixed_ascii as _build_length_prefixed_ascii,
-)
-from .altium_pcb_stream_helpers import (
     count_length_prefixed_records as _count_length_prefixed_records,
 )
 from .altium_pcb_stream_helpers import format_bool_text as _format_bool_text
-from .altium_pcb_stream_helpers import format_mil_value as _format_mil_value
+from .altium_pcb_stream_helpers import try_mechanical_layer_number
 from .altium_pcb_stream_helpers import PcbKeyValueTextEntryMixin
+from .altium_pcb_property_helpers import parse_pcb_int_property
 from .altium_pcblib_sections import PcbLibComponentParamsToc
 from .altium_pcblib_sections import PcbLibComponentParamsTocEntry
 from .altium_pcblib_sections import PcbLibCountHeader
@@ -41,11 +40,16 @@ from .altium_pcblib_sections import PcbLibPadViaLibrary
 from .altium_pcblib_sections import PcbLibSectionKeyEntry
 from .altium_pcblib_sections import PcbLibSectionKeys
 from .altium_ole import AltiumOleFile
+from .altium_pcb_extended_primitive_information import (
+    AltiumPcbExtendedPrimitiveInformation,
+    build_mask_record,
+)
 from .altium_pcb_custom_shapes import (
     attach_custom_pad_shape,
     build_pcblib_custom_pad_extended_info,
     build_pcblib_custom_pad_region_properties,
 )
+from .altium_pcb_component_body_authoring import build_authored_component_body
 from .altium_pcb_model_checksum import compute_altium_model_checksum
 from .altium_pcblib import (
     AltiumPcbFootprint,
@@ -55,35 +59,40 @@ from .altium_pcblib import (
     _serialize_footprint_parameters,
     _sync_footprint_primitive_parameter_stream,
     _sync_footprint_via_structure_streams,
+    encode_pcblib_widestrings,
 )
 from .altium_pcb_pad_authoring import (
-    ROUND_HOLE_SHAPE,
-    SQUARE_HOLE_SHAPE,
-    SLOT_HOLE_SHAPE,
-    apply_authored_pad_local_stack,
-    apply_authored_pad_shape,
-    normalize_pad_hole_shape,
+    build_authored_pad,
     normalize_pad_shape,
-    validate_non_negative,
 )
 from .altium_pcb_mask_expansion import (
     PcbMaskExpansionInput,
     PcbMaskExpansionModeInput,
-    apply_pcb_mask_expansion_to_pad,
     resolve_pcb_mask_expansion,
     resolve_pcb_mask_expansion_with_legacy_alias,
 )
-from .altium_pcb_via_authoring import apply_authored_via_surface_policy
-from .altium_pcb_via_structure import (
-    AltiumPcbViaStructureFeature,
-    authored_via_structure_for_type,
-)
+from .altium_pcb_via_authoring import build_authored_via
+from .altium_pcb_via_structure import AltiumPcbViaStructureFeature
 from .altium_pcbdoc_builder_text import (
     PCB_TEXT_BARCODE_MARGIN_MILS,
     PCB_TEXT_BARCODE_MIN_WIDTH_MILS,
     build_authored_text,
 )
-from .altium_pcbdoc_builder_regions import region_v7_layer_text
+from .altium_pcbdoc_builder_primitives import (
+    build_authored_arc,
+    build_authored_fill,
+    build_authored_track,
+)
+from .altium_pcb_region_authoring import (
+    PcbRegionEncodingProfile,
+    build_authored_pcblib_arc_region,
+    build_authored_region,
+)
+from .altium_pcb_region_outline import (
+    OutlinePoint,
+    PcbRegionNativeVertex,
+    outline_has_arc,
+)
 from .altium_record_pcb__arc import AltiumPcbArc
 from .altium_pcb_enums import (
     MechanicalLayerKind,
@@ -94,9 +103,6 @@ from .altium_pcb_enums import (
 from .altium_pcb_enums import PcbBarcodeRenderMode
 from .altium_pcb_enums import PcbBodyProjection
 from .altium_pcb_enums import PcbIpc4761ViaType
-from .altium_pcb_enums import PcbRegionKind
-from .altium_pcb_enums import pcb_region_kind_from_native_kind
-from .altium_pcb_enums import pcb_region_kind_to_native_kind
 from .altium_record_pcb__component_body import AltiumPcbComponentBody
 from .altium_record_pcb__fill import AltiumPcbFill
 from .altium_record_pcb__model import AltiumPcbModel
@@ -117,13 +123,9 @@ from .altium_pcb_layer_ref import (
     PcbLayerLike,
     PcbLayerRef,
     PcbLayerResolutionError,
-    _coerce_pcb_authoring_layer_storage,
-    _coerce_region_authoring_layer_storage,
-    _coerce_pcb_pad_authoring_layer_storage,
-    _coerce_pcb_via_span_layer_storage,
 )
 from .altium_record_pcb__pad import AltiumPcbPad
-from .altium_record_pcb__region import AltiumPcbRegion, RegionVertex
+from .altium_record_pcb__region import AltiumPcbRegion
 from .altium_record_pcb__shapebased_region import (
     AltiumPcbShapeBasedRegion,
     PcbExtendedVertex,
@@ -131,12 +133,17 @@ from .altium_record_pcb__shapebased_region import (
 from .altium_record_pcb__text import AltiumPcbText
 from .altium_record_pcb__track import AltiumPcbTrack
 from .altium_record_pcb__via import AltiumPcbVia
-from .altium_record_types import PcbLayer, generate_unique_id
-from .altium_text_codec import decode_altium_ansi, encode_altium_ansi_lossy
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer, generate_unique_id
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    encode_pcb_ansi,
+    encode_pcb_pascal,
+    is_pcb_ansi_text,
+    trim_pcb_field,
+)
 
-_PAD_SUBRECORD2_DEFAULT = b"\x00"
-_PAD_SUBRECORD3_DEFAULT = b"\x04|&|0"
-_PAD_SUBRECORD4_DEFAULT = b"\x00"
+
+log = logging.getLogger(__name__)
 
 
 def _build_library_data(header_bytes: bytes, footprint_names: list[str]) -> bytes:
@@ -145,8 +152,7 @@ def _build_library_data(header_bytes: bytes, footprint_names: list[str]) -> byte
     buf.extend(header_bytes)
     buf.extend(struct.pack("<I", len(footprint_names)))
     for name in footprint_names:
-        name_bytes = name.encode("utf-8", errors="replace")
-        subrecord = bytes([len(name_bytes)]) + name_bytes
+        subrecord = encode_pcb_pascal(name)
         buf.extend(struct.pack("<I", len(subrecord)))
         buf.extend(subrecord)
     return bytes(buf)
@@ -165,18 +171,11 @@ def _build_footprint_parameters(spec: "PcbLibFootprintSpec") -> bytes:
     )
     spec.footprint.parameters = parameters
     spec.footprint._parameter_signature = _footprint_parameter_signature(spec.footprint)
-    return _serialize_footprint_parameters(parameters)
+    return _serialize_footprint_parameters(parameters, spec.footprint.raw_parameters)
 
 
 def _build_footprint_widestrings(strings: dict[int, str] | None = None) -> bytes:
-    if not strings:
-        return _build_length_prefixed_ascii("\x00")
-
-    parts = []
-    for index, text in sorted(strings.items()):
-        csv = ",".join(str(ord(ch)) for ch in text)
-        parts.append(f"ENCODEDTEXT{index}={csv}")
-    return _build_length_prefixed_ascii("|" + "|".join(parts) + "\x00")
+    return encode_pcblib_widestrings(dict(strings or {}))
 
 
 def _build_primitive_guid_record(type_id: int, index: int, guid: uuid.UUID) -> bytes:
@@ -212,10 +211,7 @@ def _import_primitive_unique_id_records(
         end = offset + 4 + length
         if end > len(data):
             return
-        try:
-            body = data[offset + 4 : end].decode("ascii").rstrip("\x00")
-        except UnicodeDecodeError:
-            return
+        body = decode_pcb_ansi(data[offset + 4 : end]).rstrip("\x00")
         fields = dict(pair.split("=", 1) for pair in body.split("|") if "=" in pair)
         try:
             index = int(fields["PRIMITIVEINDEX"])
@@ -818,7 +814,7 @@ class PcbLibLibraryData:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibLibraryData":
-        text = decode_altium_ansi(data)
+        text = decode_pcb_ansi(data)
         trailing_nul = text.endswith("\x00")
         if trailing_nul:
             text = text[:-1]
@@ -850,7 +846,7 @@ class PcbLibLibraryData:
             text = "|" + text
         if self.trailing_nul:
             text += "\x00"
-        return encode_altium_ansi_lossy(text)
+        return encode_pcb_ansi(text)
 
     def build_stream(self, footprint_names: list[str]) -> bytes:
         return _build_library_data(self.serialize(), footprint_names)
@@ -1199,11 +1195,18 @@ class PcbLibLibraryData:
     def _indexed_layer_fields_for_update(
         field_values: dict[str, str],
         positions: dict[str, int],
+        *,
+        update_used_by_prims: bool = False,
     ) -> tuple[tuple[str, str], ...]:
+        always_update = (
+            {"NAME", "MECHENABLED", "USEDBYPRIMS"}
+            if update_used_by_prims
+            else {"NAME", "MECHENABLED"}
+        )
         selected: list[tuple[str, str]] = []
         for field_name, value in field_values.items():
             normalized_field = field_name.upper()
-            if normalized_field in {"NAME", "MECHENABLED"}:
+            if normalized_field in always_update:
                 selected.append((normalized_field, value))
             elif normalized_field not in positions:
                 selected.append((normalized_field, value))
@@ -1247,11 +1250,13 @@ class PcbLibLibraryData:
         field_values: dict[str, str],
         key_prefix: str,
         separator: str,
+        update_used_by_prims: bool = False,
     ) -> "PcbLibLibraryData":
         updated = self
         for field_name, value in self._indexed_layer_fields_for_update(
             field_values,
             positions,
+            update_used_by_prims=update_used_by_prims,
         ):
             updated = updated._with_indexed_layer_field(
                 key_re=key_re,
@@ -1272,6 +1277,7 @@ class PcbLibLibraryData:
         field_values: dict[str, str],
         key_prefix: str,
         separator: str,
+        update_used_by_prims: bool = False,
     ) -> "PcbLibLibraryData":
         existing_group = self._indexed_layer_group(key_re, layer_id)
         if existing_group is not None:
@@ -1283,16 +1289,25 @@ class PcbLibLibraryData:
                 field_values=field_values,
                 key_prefix=key_prefix,
                 separator=separator,
+                update_used_by_prims=update_used_by_prims,
             )
 
-        group_key = f"{key_prefix}{int(group_index)}{separator}"
+        occupied_indices = {
+            int(match.group(1))
+            for segment in self.segments
+            if (match := key_re.match(segment.key or "")) is not None
+        }
+        resolved_group_index = int(group_index)
+        if resolved_group_index in occupied_indices:
+            resolved_group_index = max(occupied_indices) + 1
+        group_key = f"{key_prefix}{resolved_group_index}{separator}"
         row_segments = tuple(
             PcbLibLibraryDataSegment(raw=f"{group_key}{field_name.upper()}={value}")
             for field_name, value in field_values.items()
         )
         insert_at = self._indexed_layer_insert_position(
             key_re=key_re,
-            group_index=int(group_index),
+            group_index=resolved_group_index,
             segments=self.segments,
         )
         new_segments = list(self.segments)
@@ -1370,14 +1385,21 @@ class PcbLibLibraryData:
                 preferred_segment_key=f"LAYERV7_{v7_entry.index}MECHENABLED",
             )
 
-        updated = updated._with_indexed_layer_field(
-            key_re=_LAYER_V8_KEY_RE,
-            layer_id=v7_layer_id,
-            field_name="MECHKIND",
-            value=token,
-            key_prefix="LAYER_V8_",
-            separator="",
-        )
+        # Libraries saved before Altium added the LAYER_V8_ or V9_CACHE_LAYER
+        # tables keep the kind in the legacy row and LayerKindMapping only; a
+        # table the library lacks is not added (issue 134, first edit of every
+        # corpus library).
+        if updated._has_indexed_layer_table(_LAYER_V8_KEY_RE):
+            updated = updated._with_indexed_layer_field(
+                key_re=_LAYER_V8_KEY_RE,
+                layer_id=v7_layer_id,
+                field_name="MECHKIND",
+                value=token,
+                key_prefix="LAYER_V8_",
+                separator="",
+            )
+        if not updated._has_indexed_layer_table(_V9_CACHE_LAYER_KEY_RE):
+            return updated
         return updated._with_indexed_layer_field(
             key_re=_V9_CACHE_LAYER_KEY_RE,
             layer_id=v7_layer_id,
@@ -1385,6 +1407,11 @@ class PcbLibLibraryData:
             value=token,
             key_prefix="V9_CACHE_LAYER",
             separator="_",
+        )
+
+    def _has_indexed_layer_table(self, key_re: re.Pattern[str]) -> bool:
+        return any(
+            key_re.match(segment.key or "") is not None for segment in self.segments
         )
 
     def with_view_config_paths(
@@ -2211,6 +2238,8 @@ class PcbLibLibraryData:
         return tuple(sorted(enabled_numbers))
 
     def _with_enabled_mechanical_layers_in_layer_sets(self) -> "PcbLibLibraryData":
+        if self.get_board_record("LAYERSETSCOUNT") is None:
+            return self
         layer_sets = self.layer_sets
         enabled_numbers = self._enabled_mechanical_layer_numbers()
         enabled_legacy_tokens = tuple(
@@ -2281,34 +2310,39 @@ class PcbLibLibraryData:
                     field_name = v7_match.group(2)
                     v7_rows.setdefault(index, {})[field_name] = segment.value
 
+        # A row field that is missing reads as empty, and an integer field
+        # that is not a number reads as 0, as Altium reads a property it
+        # cannot read; nothing here refuses the library (Appz #739).
         legacy_layers = tuple(
             PcbLibLegacyLayerEntry(
                 layer_number=layer_number,
-                name=values["NAME"],
-                previous_layer=int(values["PREV"]),
-                next_layer=int(values["NEXT"]),
-                mechanical_enabled=_parse_bool_text(values["MECHENABLED"]) or False,
-                copper_thickness=values["COPTHICK"],
-                dielectric_type=int(values["DIELTYPE"]),
-                dielectric_constant=values["DIELCONST"],
-                dielectric_height=values["DIELHEIGHT"],
-                dielectric_material=values["DIELMATERIAL"],
+                name=values.get("NAME", ""),
+                previous_layer=parse_pcb_int_property(values, "PREV"),
+                next_layer=parse_pcb_int_property(values, "NEXT"),
+                mechanical_enabled=_parse_bool_text(values.get("MECHENABLED", ""))
+                or False,
+                copper_thickness=values.get("COPTHICK", ""),
+                dielectric_type=parse_pcb_int_property(values, "DIELTYPE"),
+                dielectric_constant=values.get("DIELCONST", ""),
+                dielectric_height=values.get("DIELHEIGHT", ""),
+                dielectric_material=values.get("DIELMATERIAL", ""),
             )
             for layer_number, values in sorted(legacy_rows.items())
         )
         v7_layers = tuple(
             PcbLibV7LayerEntry(
                 index=index,
-                layer_id=int(values["LAYERID"]),
-                name=values["NAME"],
-                previous_layer=int(values["PREV"]),
-                next_layer=int(values["NEXT"]),
-                mechanical_enabled=_parse_bool_text(values["MECHENABLED"]) or False,
-                copper_thickness=values["COPTHICK"],
-                dielectric_type=int(values["DIELTYPE"]),
-                dielectric_constant=values["DIELCONST"],
-                dielectric_height=values["DIELHEIGHT"],
-                dielectric_material=values["DIELMATERIAL"],
+                layer_id=parse_pcb_int_property(values, "LAYERID"),
+                name=values.get("NAME", ""),
+                previous_layer=parse_pcb_int_property(values, "PREV"),
+                next_layer=parse_pcb_int_property(values, "NEXT"),
+                mechanical_enabled=_parse_bool_text(values.get("MECHENABLED", ""))
+                or False,
+                copper_thickness=values.get("COPTHICK", ""),
+                dielectric_type=parse_pcb_int_property(values, "DIELTYPE"),
+                dielectric_constant=values.get("DIELCONST", ""),
+                dielectric_height=values.get("DIELHEIGHT", ""),
+                dielectric_material=values.get("DIELMATERIAL", ""),
             )
             for index, values in sorted(v7_rows.items())
         )
@@ -2390,6 +2424,7 @@ class PcbLibLibraryData:
         *,
         name: str | None = None,
         enabled: bool = True,
+        used_by_prims: bool | None = None,
     ) -> "PcbLibLibraryData":
         mechanical_number = _coerce_mechanical_layer_number(layer)
         legacy_id = mechanical_layer_number_to_legacy_layer_id(mechanical_number)
@@ -2462,11 +2497,15 @@ class PcbLibLibraryData:
             )
         )
         enabled_text = _format_bool_text(enabled)
+        used_text = (
+            _format_bool_text(used_by_prims) if used_by_prims is not None else "FALSE"
+        )
+        update_used = used_by_prims is not None
         field_values = {
             "ID": authored_mechanical_layer_row_id(mechanical_number),
             "NAME": layer_name,
             "LAYERID": str(int(v7_layer_id)),
-            "USEDBYPRIMS": "FALSE",
+            "USEDBYPRIMS": used_text,
             "MECHENABLED": enabled_text,
         }
         updated = updated._with_indexed_layer_row(
@@ -2476,6 +2515,7 @@ class PcbLibLibraryData:
             field_values=field_values,
             key_prefix="V9_CACHE_LAYER",
             separator="_",
+            update_used_by_prims=update_used,
         )
         updated = updated._with_indexed_layer_row(
             key_re=_LAYER_V8_KEY_RE,
@@ -2484,8 +2524,67 @@ class PcbLibLibraryData:
             field_values=field_values,
             key_prefix="LAYER_V8_",
             separator="",
+            update_used_by_prims=update_used,
         )
         return updated._with_enabled_mechanical_layers_in_layer_sets()
+
+    def _mechanical_pairs(self) -> list[tuple[int, str, str]]:
+        by_index: dict[int, dict[str, str]] = {}
+        for segment in self.segments:
+            key = segment.key or ""
+            match = re.fullmatch(r"MECHPAIR(\d+)L([12])", key, re.IGNORECASE)
+            if match and segment.value is not None:
+                by_index.setdefault(int(match.group(1)), {})[match.group(2)] = (
+                    segment.value
+                )
+        return [
+            (idx, fields.get("1", ""), fields.get("2", ""))
+            for idx, fields in sorted(by_index.items())
+            if fields.get("1") and fields.get("2")
+        ]
+
+    @staticmethod
+    def _try_mechanical_number(raw: str) -> int | None:
+        return try_mechanical_layer_number(raw, _coerce_mechanical_layer_number)
+
+    def _with_replaced_mechanical_pairs(
+        self,
+        pairs: Sequence[tuple[int, str, str]],
+    ) -> "PcbLibLibraryData":
+        pair_key_re = re.compile(r"^MECHPAIR(\d+)L[12]$", re.IGNORECASE)
+        kept_segments: list[PcbLibLibraryDataSegment] = []
+        insert_pos: int | None = None
+        for segment in self.segments:
+            if pair_key_re.match(segment.key or ""):
+                if insert_pos is None:
+                    insert_pos = len(kept_segments)
+                continue
+            kept_segments.append(segment)
+
+        if pairs:
+            if insert_pos is None:
+                after_key = self._mechanical_pair_insert_key(0)
+                if after_key is not None:
+                    for idx, segment in enumerate(kept_segments):
+                        if segment.key == after_key:
+                            insert_pos = idx + 1
+                if insert_pos is None:
+                    insert_pos = len(kept_segments)
+            new_segments: list[PcbLibLibraryDataSegment] = []
+            for idx, l1_val, l2_val in pairs:
+                new_segments.append(
+                    PcbLibLibraryDataSegment(raw=f"MECHPAIR{int(idx)}L1={l1_val}")
+                )
+                new_segments.append(
+                    PcbLibLibraryDataSegment(raw=f"MECHPAIR{int(idx)}L2={l2_val}")
+                )
+            kept_segments[insert_pos:insert_pos] = new_segments
+
+        return PcbLibLibraryData(
+            segments=tuple(kept_segments),
+            leading_pipe=self.leading_pipe,
+            trailing_nul=self.trailing_nul,
+        )
 
     def _next_mechanical_pair_index(self) -> int:
         pair_indices: set[int] = set()
@@ -2522,6 +2621,34 @@ class PcbLibLibraryData:
             preferred_segment_key=self._mechanical_pair_insert_key(10_000),
         )
 
+    def without_mechanical_layer_pairs_for(
+        self,
+        layers: Collection[int | str | PcbLayer],
+    ) -> "PcbLibLibraryData":
+        """Remove all ``MECHPAIR*`` records referencing any layer in ``layers`` and compact indices."""
+        target_numbers = {_coerce_mechanical_layer_number(layer) for layer in layers}
+        if not target_numbers:
+            return self
+        existing = self._mechanical_pairs()
+        if not existing:
+            return self
+        surviving: list[tuple[str, str]] = []
+        removed_any = False
+        for _idx, l1_val, l2_val in existing:
+            n1 = self._try_mechanical_number(l1_val)
+            n2 = self._try_mechanical_number(l2_val)
+            if n1 in target_numbers or n2 in target_numbers:
+                removed_any = True
+            else:
+                surviving.append((l1_val, l2_val))
+        if not removed_any:
+            return self
+        compacted = [
+            (new_idx, l1_val, l2_val)
+            for new_idx, (l1_val, l2_val) in enumerate(surviving)
+        ]
+        return self._with_replaced_mechanical_pairs(compacted)
+
     def with_mechanical_layer_pair(
         self,
         layer_1: int | str | PcbLayer,
@@ -2533,31 +2660,78 @@ class PcbLibLibraryData:
         layer_2_number = _coerce_mechanical_layer_number(layer_2)
         if layer_1_number == layer_2_number:
             raise ValueError("Mechanical layer pair endpoints must differ")
-        resolved_pair_index = (
-            self._next_mechanical_pair_index()
-            if pair_index is None
-            else int(pair_index)
-        )
-        if resolved_pair_index < 0:
-            raise ValueError("Mechanical layer pair index must be non-negative")
 
-        updated = self.with_mechanical_layer(
-            f"MECHANICAL{layer_1_number}", enabled=True
-        )
-        updated = updated.with_mechanical_layer(
-            f"MECHANICAL{layer_2_number}", enabled=True
-        )
+        target_endpoints = {layer_1_number, layer_2_number}
+        l1_token = f"MECHANICAL{layer_1_number}"
+        l2_token = f"MECHANICAL{layer_2_number}"
+
+        updated = self.with_mechanical_layer(l1_token, enabled=True)
+        updated = updated.with_mechanical_layer(l2_token, enabled=True)
+
+        existing = updated._mechanical_pairs()
+        matching_indices = [
+            idx
+            for idx, e_l1, e_l2 in existing
+            if {
+                updated._try_mechanical_number(e_l1),
+                updated._try_mechanical_number(e_l2),
+            }
+            == target_endpoints
+        ]
+
+        if pair_index is None:
+            if matching_indices:
+                keep_idx = matching_indices[0]
+                if len(matching_indices) == 1:
+                    prefix = f"MECHPAIR{keep_idx}"
+                    updated = updated._with_segment_value(
+                        f"{prefix}L1",
+                        l1_token,
+                        preferred_segment_key=updated._mechanical_pair_insert_key(
+                            keep_idx
+                        ),
+                    )
+                    return updated._with_segment_value(
+                        f"{prefix}L2",
+                        l2_token,
+                        preferred_segment_key=f"{prefix}L1",
+                    )
+                deduped: list[tuple[str, str]] = []
+                for idx, e_l1, e_l2 in existing:
+                    if idx == keep_idx:
+                        deduped.append((l1_token, l2_token))
+                    elif idx in matching_indices:
+                        continue
+                    else:
+                        deduped.append((e_l1, e_l2))
+                return updated._with_replaced_mechanical_pairs(
+                    [(new_idx, a, b) for new_idx, (a, b) in enumerate(deduped)]
+                )
+            resolved_pair_index = updated._next_mechanical_pair_index()
+        else:
+            resolved_pair_index = int(pair_index)
+            if resolved_pair_index < 0:
+                raise ValueError("Mechanical layer pair index must be non-negative")
+            extra_dups = [idx for idx in matching_indices if idx != resolved_pair_index]
+            if extra_dups:
+                kept = [
+                    (idx, e_l1, e_l2)
+                    for idx, e_l1, e_l2 in existing
+                    if idx not in extra_dups
+                ]
+                updated = updated._with_replaced_mechanical_pairs(kept)
+
         prefix = f"MECHPAIR{resolved_pair_index}"
         updated = updated._with_segment_value(
             f"{prefix}L1",
-            f"MECHANICAL{layer_1_number}",
+            l1_token,
             preferred_segment_key=updated._mechanical_pair_insert_key(
                 resolved_pair_index
             ),
         )
         return updated._with_segment_value(
             f"{prefix}L2",
-            f"MECHANICAL{layer_2_number}",
+            l2_token,
             preferred_segment_key=f"{prefix}L1",
         )
 
@@ -2567,6 +2741,9 @@ class PcbLibBuildProfile:
     library_data: PcbLibLibraryData
     file_header: PcbLibFileHeader
     pad_via_library: PcbLibPadViaLibrary
+    # The source library's FileHeader stream, written back unchanged: older
+    # libraries end it before fields `file_header` would write.
+    source_file_header: bytes | None = None
 
     @property
     def library_data_header(self) -> bytes:
@@ -2582,17 +2759,39 @@ class PcbLibBuildProfile:
 
     @classmethod
     def from_pcblib(cls, path: Path) -> "PcbLibBuildProfile":
-        ole = AltiumOleFile(str(path))
+        """
+        The profile of the library at ``path``, read as leniently as open.
+
+        A container whose sectors cannot be followed opens as a new blank
+        library (the reader tolerance notes, "PCB"), so it gives the default
+        profile; a library without ``Library/Data``, or one too short to hold
+        its header length, takes the default library header, as open reads
+        no header from it (Appz #739).
+        """
         try:
-            library_data = ole.openstream("Library/Data")
-            header_len = struct.unpack("<I", library_data[:4])[0]
-            header_bytes = library_data[4 : 4 + header_len]
+            ole = AltiumOleFile(str(path))
+        except ValueError as error:
+            log.warning(
+                "PcbLib container could not be read (%s); its edit starts "
+                "from a new blank library",
+                error,
+            )
+            return cls.default()
+        try:
+            library_data = (
+                ole.openstream("Library/Data") if ole.exists("Library/Data") else b""
+            )
+            source_file_header = (
+                bytes(ole.openstream("FileHeader"))
+                if ole.exists("FileHeader")
+                else None
+            )
 
             return cls(
-                library_data=PcbLibLibraryData.from_bytes(header_bytes),
+                library_data=_library_data_header(library_data),
                 file_header=(
-                    PcbLibFileHeader.from_bytes(ole.openstream("FileHeader"))
-                    if ole.exists("FileHeader")
+                    PcbLibFileHeader.from_bytes(source_file_header)
+                    if source_file_header is not None
                     else PcbLibFileHeader.random_default()
                 ),
                 pad_via_library=(
@@ -2602,6 +2801,7 @@ class PcbLibBuildProfile:
                     if ole.exists("Library/PadViaLibrary/Data")
                     else PcbLibPadViaLibrary(library_id=uuid.uuid4())
                 ),
+                source_file_header=source_file_header,
             )
         finally:
             ole.close()
@@ -2617,6 +2817,14 @@ class PcbLibBuildProfile:
                 library_id=DEFAULT_PCBLIB_PAD_VIA_LIBRARY_GUID
             ),
         )
+
+
+def _library_data_header(library_data: bytes) -> PcbLibLibraryData:
+    """The ``Library/Data`` header record, or the default when none is stored."""
+    if len(library_data) < 4:
+        return PcbLibLibraryData.default()
+    header_len = struct.unpack_from("<I", library_data)[0]
+    return PcbLibLibraryData.from_bytes(library_data[4 : 4 + header_len])
 
 
 @dataclass
@@ -2656,12 +2864,13 @@ class PcbLibBuilder:
         self._embedded_models: list[PcbLibModelSpec] = []
         self.layer_kind_mapping_data = PcbLibLayerKindMapping.make_default()
 
+    @property
+    def footprint_count(self) -> int:
+        """Number of footprints the builder holds."""
+        return len(self._footprints)
+
     def _set_library_data(self, library_data: PcbLibLibraryData) -> None:
-        self.profile = PcbLibBuildProfile(
-            library_data=library_data,
-            file_header=self.profile.file_header,
-            pad_via_library=self.profile.pad_via_library,
-        )
+        self.profile = replace(self.profile, library_data=library_data)
 
     def set_mechanical_layer(
         self,
@@ -2669,6 +2878,7 @@ class PcbLibBuilder:
         *,
         name: str | None = None,
         enabled: bool = True,
+        used_by_prims: bool | None = None,
     ) -> "PcbLibBuilder":
         """
         Set a mechanical layer display name and enabled state.
@@ -2681,12 +2891,15 @@ class PcbLibBuilder:
             name: Optional display name. If omitted, the existing layer-table
                 label is preserved, falling back to `Mechanical N`.
             enabled: Whether the layer is enabled in the PcbLib layer registry.
+            used_by_prims: Optional explicit ``USEDBYPRIMS`` override for
+                ``V9_CACHE_LAYER`` and ``LAYER_V8_`` rows.
         """
         self._set_library_data(
             self.profile.library_data.with_mechanical_layer(
                 layer,
                 name=name,
                 enabled=enabled,
+                used_by_prims=used_by_prims,
             )
         )
         return self
@@ -2715,8 +2928,9 @@ class PcbLibBuilder:
         Args:
             layer_1: First mechanical layer endpoint.
             layer_2: Second mechanical layer endpoint.
-            pair_index: Optional native `MECHPAIR{N}` index. If omitted, the
-                first unused index is selected.
+            pair_index: Optional native `MECHPAIR{N}` index. If omitted, an
+                existing pair for the same two layers is reused (and duplicates
+                pruned), or the first unused index is selected.
         """
         self._set_library_data(
             self.profile.library_data.with_mechanical_layer_pair(
@@ -2724,6 +2938,16 @@ class PcbLibBuilder:
                 layer_2,
                 pair_index=pair_index,
             )
+        )
+        return self
+
+    def remove_mechanical_layer_pairs_for(
+        self,
+        layers: Collection[int | str | PcbLayer],
+    ) -> "PcbLibBuilder":
+        """Remove all ``MECHPAIR*`` records referencing any layer in ``layers`` and compact indices."""
+        self._set_library_data(
+            self.profile.library_data.without_mechanical_layer_pairs_for(layers)
         )
         return self
 
@@ -2809,7 +3033,14 @@ class PcbLibBuilder:
     ) -> AltiumPcbFootprint:
         """
         Create and register a new footprint owned by this library builder.
+
+        The name and description keep the value Altium keeps when it loads
+        the library (`trim_pcb_field`); a name outside the ANSI code page is
+        left for the name validator to refuse.
         """
+        if is_pcb_ansi_text(name):
+            name = trim_pcb_field(name)
+        description = trim_pcb_field(description)
         footprint = AltiumPcbFootprint(name)
         footprint.parameters.update(
             {
@@ -3067,11 +3298,11 @@ class PcbLibBuilder:
         for index, primitive in enumerate(spec.footprint._record_order):
             if not isinstance(primitive, AltiumPcbPad):
                 continue
-            body = (
+            body = encode_pcb_ansi(
                 f"|PRIMITIVEINDEX={index}"
                 f"|PRIMITIVEOBJECTID=Pad"
                 f"|UNIQUEID={self._ensure_primitive_unique_id(spec, primitive)}\x00"
-            ).encode("ascii")
+            )
             records.extend(struct.pack("<I", len(body)))
             records.extend(body)
         return bytes(records) if records else None
@@ -3099,6 +3330,15 @@ class PcbLibBuilder:
         elif isinstance(primitive, AltiumPcbRegion):
             footprint.regions.append(primitive)
         elif isinstance(primitive, AltiumPcbShapeBasedRegion):
+            # PcbLib has no ShapeBasedRegion stream: Altium reads a footprint
+            # Region only in the ordinary layout, so the 37-byte vertex layout
+            # would load as garbage. Write Altium's arc profile instead.
+            log.warning(
+                "Footprint %s: a ShapeBasedRegion was written as an ordinary "
+                "Region in Altium's PcbLib arc profile",
+                footprint.name,
+            )
+            primitive = _ordinary_region_from_shape_based(primitive)
             footprint.regions.append(primitive)
         elif isinstance(primitive, AltiumPcbComponentBody):
             footprint.component_bodies.append(primitive)
@@ -3223,149 +3463,61 @@ class PcbLibBuilder:
         is_test_fab_bottom: bool = False,
         is_assy_testpoint_top: bool = False,
         is_assy_testpoint_bottom: bool = False,
+        solder_mask_expansion_bottom_mils: float | None = None,
     ) -> AltiumPcbPad:
         """
         Add a simple pad primitive to a footprint.
+
+        An omitted `plated` is plated exactly when `hole_size_mil` is
+        positive. `solder_mask_expansion_bottom_mils` saves a separate signed
+        bottom solder mask expansion in mils.
         """
-        pad = AltiumPcbPad()
-        layer_storage = _coerce_pcb_pad_authoring_layer_storage(layer)
-        layer_id = layer_storage.legacy_layer_id
-        validate_non_negative(width_mil, "width_mil")
-        validate_non_negative(height_mil, "height_mil")
-        validate_non_negative(hole_size_mil, "hole_size_mil")
-        validate_non_negative(slot_length_mil, "slot_length_mil")
-        width_iu = self._mil_to_internal_units(width_mil)
-        height_iu = self._mil_to_internal_units(height_mil)
-        hole_iu = self._mil_to_internal_units(hole_size_mil)
-        slot_iu = self._mil_to_internal_units(slot_length_mil)
-        if slot_iu > 0 and hole_iu <= 0:
-            raise ValueError("slot_length_mil requires a positive hole_size_mil")
-        if slot_iu > 0 and slot_iu < hole_iu:
-            raise ValueError(
-                "slot_length_mil must be greater than or equal to hole_size_mil"
-            )
-        resolved_hole_shape = normalize_pad_hole_shape(hole_shape)
-        if slot_iu > 0:
-            if resolved_hole_shape not in (PadHoleShape.ROUND, PadHoleShape.SLOT):
-                raise ValueError("slotted pads cannot use square hole_shape")
-            resolved_hole_shape = PadHoleShape.SLOT
-        elif resolved_hole_shape == PadHoleShape.SLOT:
-            raise ValueError("hole_shape='slot' requires a positive slot_length_mil")
-        elif hole_iu <= 0 and resolved_hole_shape != PadHoleShape.ROUND:
-            raise ValueError("non-round hole_shape requires a positive hole_size_mil")
-        pad.designator = designator
-        pad.layer = layer_id
-        pad.x = self._mil_to_internal_units(x_mil)
-        pad.y = self._mil_to_internal_units(y_mil)
-        pad.width = width_iu
-        pad.height = height_iu
-        pad.top_width = width_iu
-        pad.top_height = height_iu
-        pad.mid_width = width_iu
-        pad.mid_height = height_iu
-        pad.bot_width = width_iu
-        pad.bot_height = height_iu
-        apply_authored_pad_shape(
-            pad,
+        paste_expansion = resolve_pcb_mask_expansion(
+            value=paste_mask_expansion,
+            mode=paste_mask_expansion_mode,
+            expansion_mils=paste_mask_expansion_mils,
+            field_name="paste_mask_expansion",
+        )
+        solder_expansion = resolve_pcb_mask_expansion(
+            value=solder_mask_expansion,
+            mode=solder_mask_expansion_mode,
+            expansion_mils=solder_mask_expansion_mils,
+            field_name="solder_mask_expansion",
+        )
+        pad = build_authored_pad(
+            designator=designator,
+            position_mils=(x_mil, y_mil),
+            width_mils=width_mil,
+            height_mils=height_mil,
+            layer=layer,
             shape=shape,
-            width_iu=width_iu,
-            height_iu=height_iu,
+            rotation_degrees=rotation_degrees,
+            hole_size_mils=hole_size_mil,
+            plated=plated,
             corner_radius_percent=corner_radius_percent,
-        )
-        pad.rotation = float(rotation_degrees)
-        pad.layer_v7_save_id = layer_storage.v7_saved_layer_id
-        pad.hole_size = hole_iu
-        pad.is_plated = bool(plated) if plated is not None else False
-        pad.net_index = None
-        pad.component_index = None
-        pad.is_test_fab_top = bool(is_test_fab_top)
-        pad.is_test_fab_bottom = bool(is_test_fab_bottom)
-        pad.is_assy_test_point_top = bool(is_assy_testpoint_top)
-        pad.is_assy_test_point_bottom = bool(is_assy_testpoint_bottom)
-        pad.polygon_index = 0xFFFF
-        pad.union_index = 0xFFFFFFFF
-        pad.pad_mode = 0
-        pad.user_routed = True
-        pad._flags = 0x000C
-        pad._subrecord2_data = _PAD_SUBRECORD2_DEFAULT
-        pad._subrecord3_data = _PAD_SUBRECORD3_DEFAULT
-        pad._subrecord4_data = _PAD_SUBRECORD4_DEFAULT
-        apply_authored_pad_local_stack(
-            pad,
-            base_shape=shape,
-            base_width_iu=width_iu,
-            base_height_iu=height_iu,
             top_shape=top_shape,
-            top_width_iu=(
-                None
-                if top_width_mils is None
-                else self._mil_to_internal_units(top_width_mils)
-            ),
-            top_height_iu=(
-                None
-                if top_height_mils is None
-                else self._mil_to_internal_units(top_height_mils)
-            ),
+            top_width_mils=top_width_mils,
+            top_height_mils=top_height_mils,
             mid_shape=mid_shape,
-            mid_width_iu=(
-                None
-                if mid_width_mils is None
-                else self._mil_to_internal_units(mid_width_mils)
-            ),
-            mid_height_iu=(
-                None
-                if mid_height_mils is None
-                else self._mil_to_internal_units(mid_height_mils)
-            ),
+            mid_width_mils=mid_width_mils,
+            mid_height_mils=mid_height_mils,
             bottom_shape=bottom_shape,
-            bottom_width_iu=(
-                None
-                if bottom_width_mils is None
-                else self._mil_to_internal_units(bottom_width_mils)
-            ),
-            bottom_height_iu=(
-                None
-                if bottom_height_mils is None
-                else self._mil_to_internal_units(bottom_height_mils)
-            ),
+            bottom_width_mils=bottom_width_mils,
+            bottom_height_mils=bottom_height_mils,
             pad_mode=pad_mode,
-            corner_radius_percent=corner_radius_percent,
+            slot_length_mils=slot_length_mil,
+            slot_rotation_degrees=slot_rotation_degrees,
+            hole_shape=hole_shape,
+            solder_mask_expansion=solder_expansion,
+            paste_mask_expansion=paste_expansion,
+            hole_positive_tolerance_mils=hole_positive_tolerance_mil,
+            hole_negative_tolerance_mils=hole_negative_tolerance_mil,
+            is_test_fab_top=is_test_fab_top,
+            is_test_fab_bottom=is_test_fab_bottom,
+            is_assy_testpoint_top=is_assy_testpoint_top,
+            is_assy_testpoint_bottom=is_assy_testpoint_bottom,
+            solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
         )
-        apply_pcb_mask_expansion_to_pad(
-            pad,
-            paste=resolve_pcb_mask_expansion(
-                value=paste_mask_expansion,
-                mode=paste_mask_expansion_mode,
-                expansion_mils=paste_mask_expansion_mils,
-                field_name="paste_mask_expansion",
-            ),
-            solder=resolve_pcb_mask_expansion(
-                value=solder_mask_expansion,
-                mode=solder_mask_expansion_mode,
-                expansion_mils=solder_mask_expansion_mils,
-                field_name="solder_mask_expansion",
-            ),
-        )
-        if slot_iu > 0:
-            pad.hole_shape = SLOT_HOLE_SHAPE
-            pad.slot_size = slot_iu
-            pad.slot_rotation = float(slot_rotation_degrees)
-        elif resolved_hole_shape == PadHoleShape.SQUARE:
-            pad.hole_shape = SQUARE_HOLE_SHAPE
-        else:
-            pad.hole_shape = ROUND_HOLE_SHAPE
-        if (
-            hole_positive_tolerance_mil is not None
-            or hole_negative_tolerance_mil is not None
-        ):
-            pad.set_hole_tolerances_mils(
-                0.0
-                if hole_positive_tolerance_mil is None
-                else hole_positive_tolerance_mil,
-                0.0
-                if hole_negative_tolerance_mil is None
-                else hole_negative_tolerance_mil,
-            )
         self._append_primitive(footprint, pad)
         return pad
 
@@ -3444,7 +3596,9 @@ class PcbLibBuilder:
                 field_name="paste_mask_expansion",
             ),
         )
-        native_pad_index = len(footprint.pads)
+        from .altium_pcb_custom_shapes import pcblib_native_pad_index
+
+        native_pad_index = pcblib_native_pad_index(footprint, pad)
         region_pad_index = native_pad_index if pad_index is None else int(pad_index)
 
         offset_x_iu = self._mil_to_internal_units(offset_x_mil)
@@ -3556,40 +3710,16 @@ class PcbLibBuilder:
         """
         Add a track primitive to a footprint.
         """
-        track = AltiumPcbTrack()
-        layer_storage = _coerce_pcb_authoring_layer_storage(
-            layer,
-            explicit_v7_saved_layer_id=v7_layer_id,
+        track = build_authored_track(
+            start_mils=(start_x_mil, start_y_mil),
+            end_mils=(end_x_mil, end_y_mil),
+            width_mils=width_mil,
+            layer=layer,
+            v7_layer_id=v7_layer_id,
+            solder_mask_expansion_mils=solder_mask_expansion_mil,
+            paste_mask_expansion_mils=paste_mask_expansion_mil,
         )
-        track.layer = layer_storage.legacy_layer_id
-        track.v7_layer_id = layer_storage.v7_saved_layer_id
         self._register_extended_mechanical_primitive_layer(track.layer_state().ref)
-        track.start_x = self._mil_to_internal_units(start_x_mil)
-        track.start_y = self._mil_to_internal_units(start_y_mil)
-        track.end_x = self._mil_to_internal_units(end_x_mil)
-        track.end_y = self._mil_to_internal_units(end_y_mil)
-        track.width = self._mil_to_internal_units(width_mil)
-        track.component_index = None
-        track.net_index = None
-        track.polygon_index = 0
-        track.subpoly_index = 0
-        track.union_index = 0xFFFFFFFF
-        track.is_locked = False
-        track.is_keepout = False
-        track.is_polygon_outline = False
-        track.user_routed = True
-        track.solder_mask_expansion = (
-            0
-            if solder_mask_expansion_mil is None
-            else self._mil_to_internal_units(solder_mask_expansion_mil)
-        )
-        track.paste_mask_expansion = (
-            0
-            if paste_mask_expansion_mil is None
-            else self._mil_to_internal_units(paste_mask_expansion_mil)
-        )
-        track.keepout_restrictions = 0
-        track._original_content_len = 49
         self._append_primitive(footprint, track)
         return track
 
@@ -3608,41 +3738,18 @@ class PcbLibBuilder:
         solder_mask_expansion_mil: float | None = None,
         paste_mask_expansion_mil: float | None = None,
     ) -> AltiumPcbArc:
-        arc = AltiumPcbArc()
-        layer_storage = _coerce_pcb_authoring_layer_storage(
-            layer,
-            explicit_v7_saved_layer_id=v7_layer_id,
+        arc = build_authored_arc(
+            center_mils=(center_x_mil, center_y_mil),
+            radius_mils=radius_mil,
+            start_angle=start_angle_degrees,
+            end_angle=end_angle_degrees,
+            width_mils=width_mil,
+            layer=layer,
+            v7_layer_id=v7_layer_id,
+            solder_mask_expansion_mils=solder_mask_expansion_mil,
+            paste_mask_expansion_mils=paste_mask_expansion_mil,
         )
-        arc.layer = layer_storage.legacy_layer_id
-        arc.v7_layer_id = layer_storage.v7_saved_layer_id
         self._register_extended_mechanical_primitive_layer(arc.layer_state().ref)
-        arc.center_x = self._mil_to_internal_units(center_x_mil)
-        arc.center_y = self._mil_to_internal_units(center_y_mil)
-        arc.radius = self._mil_to_internal_units(radius_mil)
-        arc.start_angle = float(start_angle_degrees)
-        arc.end_angle = float(end_angle_degrees)
-        arc.width = self._mil_to_internal_units(width_mil)
-        arc.component_index = None
-        arc.net_index = None
-        arc.polygon_index = 0
-        arc.subpoly_index = 0
-        arc.union_index = 0xFFFFFFFF
-        arc.is_locked = False
-        arc.is_keepout = False
-        arc.is_polygon_outline = False
-        arc.user_routed = True
-        arc.solder_mask_expansion = (
-            0
-            if solder_mask_expansion_mil is None
-            else self._mil_to_internal_units(solder_mask_expansion_mil)
-        )
-        arc.paste_mask_expansion = (
-            0
-            if paste_mask_expansion_mil is None
-            else self._mil_to_internal_units(paste_mask_expansion_mil)
-        )
-        arc.keepout_restrictions = 0
-        arc._original_content_len = 60
         self._append_primitive(footprint, arc)
         return arc
 
@@ -3660,39 +3767,16 @@ class PcbLibBuilder:
         solder_mask_expansion_mil: float | None = None,
         paste_mask_expansion_mil: float | None = None,
     ) -> AltiumPcbFill:
-        fill = AltiumPcbFill()
-        layer_storage = _coerce_pcb_authoring_layer_storage(
-            layer,
-            explicit_v7_saved_layer_id=v7_layer_id,
+        fill = build_authored_fill(
+            pos1_mils=(pos1_x_mil, pos1_y_mil),
+            pos2_mils=(pos2_x_mil, pos2_y_mil),
+            layer=layer,
+            rotation_degrees=rotation_degrees,
+            v7_layer_id=v7_layer_id,
+            solder_mask_expansion_mils=solder_mask_expansion_mil,
+            paste_mask_expansion_mils=paste_mask_expansion_mil,
         )
-        fill.layer = layer_storage.legacy_layer_id
-        fill.v7_layer_id = layer_storage.v7_saved_layer_id
         self._register_extended_mechanical_primitive_layer(fill.layer_state().ref)
-        fill.pos1_x = self._mil_to_internal_units(pos1_x_mil)
-        fill.pos1_y = self._mil_to_internal_units(pos1_y_mil)
-        fill.pos2_x = self._mil_to_internal_units(pos2_x_mil)
-        fill.pos2_y = self._mil_to_internal_units(pos2_y_mil)
-        fill.rotation = float(rotation_degrees)
-        fill.component_index = None
-        fill.net_index = None
-        fill.polygon_index = 0xFFFF
-        fill.union_index = 0xFFFFFFFF
-        fill.is_locked = False
-        fill.is_keepout = False
-        fill.is_polygon_outline = False
-        fill.user_routed = True
-        fill.solder_mask_expansion = (
-            0
-            if solder_mask_expansion_mil is None
-            else self._mil_to_internal_units(solder_mask_expansion_mil)
-        )
-        fill.paste_mask_expansion = (
-            0
-            if paste_mask_expansion_mil is None
-            else self._mil_to_internal_units(paste_mask_expansion_mil)
-        )
-        fill.keepout_restrictions = 0
-        fill._original_content_len = 50
         self._append_primitive(footprint, fill)
         return fill
 
@@ -3715,157 +3799,140 @@ class PcbLibBuilder:
         is_tent_bottom: bool | None = None,
         solder_mask_expansion_top_mil: float | None = None,
         solder_mask_expansion_bottom_mil: float | None = None,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
         is_test_fab_top: bool = False,
         is_test_fab_bottom: bool = False,
         is_assy_testpoint_top: bool = False,
         is_assy_testpoint_bottom: bool = False,
     ) -> AltiumPcbVia:
-        start_storage = _coerce_pcb_via_span_layer_storage(
-            layer_start,
-            field_name="layer_start",
-        )
-        end_storage = _coerce_pcb_via_span_layer_storage(
-            layer_end,
-            field_name="layer_end",
-        )
-        via = AltiumPcbVia()
-        via.layer = int(PcbLayer.MULTI_LAYER)
-        via.net_index = None
-        via.component_index = None
-        via.polygon_index = 0xFFFF
-        via.x = self._mil_to_internal_units(x_mil)
-        via.y = self._mil_to_internal_units(y_mil)
-        via.diameter = self._mil_to_internal_units(diameter_mil)
-        via.hole_size = self._mil_to_internal_units(hole_size_mil)
-        via.layer_start = start_storage.legacy_layer_id
-        via.layer_end = end_storage.legacy_layer_id
-        via.via_mode = 0
-        via.union_index = 0
-        via.ipc4761_via_type = PcbIpc4761ViaType(int(ipc4761_via_type))
-        via.via_structure = authored_via_structure_for_type(
-            via.ipc4761_via_type,
-            ipc4761_features,
-        )
-        if propagation_delay_ps is not None:
-            via.propagation_delay_ps = float(propagation_delay_ps)
-        via.is_test_fab_top = bool(is_test_fab_top)
-        via.is_test_fab_bottom = bool(is_test_fab_bottom)
-        via.is_assy_testpoint_top = bool(is_assy_testpoint_top)
-        via.is_assy_testpoint_bottom = bool(is_assy_testpoint_bottom)
-        via.diameter_by_layer = [0] * 32
-        for layer_id in range(
-            min(via.layer_start, via.layer_end), max(via.layer_start, via.layer_end) + 1
-        ):
-            if 1 <= layer_id <= 32:
-                via.diameter_by_layer[layer_id - 1] = via.diameter
-        apply_authored_via_surface_policy(
-            via,
+        via = build_authored_via(
+            position_mils=(x_mil, y_mil),
+            diameter_mils=diameter_mil,
+            hole_size_mils=hole_size_mil,
+            layer_start=layer_start,
+            layer_end=layer_end,
+            ipc4761_via_type=ipc4761_via_type,
+            ipc4761_features=ipc4761_features,
+            propagation_delay_ps=propagation_delay_ps,
+            hole_positive_tolerance_mils=hole_positive_tolerance_mil,
+            hole_negative_tolerance_mils=hole_negative_tolerance_mil,
             is_tent_top=is_tent_top,
             is_tent_bottom=is_tent_bottom,
-            solder_mask_expansion_top_mil=solder_mask_expansion_top_mil,
-            solder_mask_expansion_bottom_mil=solder_mask_expansion_bottom_mil,
+            solder_mask_expansion_top_mils=solder_mask_expansion_top_mil,
+            solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mil,
+            solder_mask_expansion=solder_mask_expansion,
+            is_test_fab_top=is_test_fab_top,
+            is_test_fab_bottom=is_test_fab_bottom,
+            is_assy_testpoint_top=is_assy_testpoint_top,
+            is_assy_testpoint_bottom=is_assy_testpoint_bottom,
         )
-        if (
-            hole_positive_tolerance_mil is not None
-            or hole_negative_tolerance_mil is not None
-        ):
-            via.set_hole_tolerances_mils(
-                0.0
-                if hole_positive_tolerance_mil is None
-                else hole_positive_tolerance_mil,
-                0.0
-                if hole_negative_tolerance_mil is None
-                else hole_negative_tolerance_mil,
-            )
         self._append_primitive(footprint, via)
         return via
+
+    def add_mask_record(
+        self,
+        footprint: AltiumPcbFootprint,
+        primitive: AltiumPcbTrack | AltiumPcbArc | AltiumPcbFill | AltiumPcbRegion,
+        *,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
+        paste_mask_expansion: PcbMaskExpansionInput = None,
+    ) -> AltiumPcbExtendedPrimitiveInformation:
+        """
+        Save a footprint primitive's own solder- and paste-mask modes.
+
+        Altium saves them as the primitive's ExtendedPrimitiveInformation
+        `Type=Mask` record, named by its footprint `Data` index and object, in
+        any mode: `None` (a side left out), `Rule` or `Manual` with its
+        expansion. Libraries save Rule/Rule records for ordinary Regions. The primitive
+        must be a Track, Arc, Fill or ordinary Region of the footprint with no
+        record yet; a custom-pad shape takes its record from its pad. Rust's
+        `PcbLibFootprintBuilder::add_mask_record` writes the same record.
+        """
+        object_id = _mask_record_object_id(primitive)
+        if object_id is None:
+            raise ValueError("a Mask record belongs to a Track, Arc, Fill or Region")
+        if object_id == "Region" and "PADINDEX" in (
+            getattr(primitive, "properties", None) or {}
+        ):
+            raise ValueError("a custom-pad shape takes its Mask record from its pad")
+        try:
+            index = next(
+                at
+                for at, item in enumerate(footprint._record_order)
+                if item is primitive
+            )
+        except StopIteration:
+            raise ValueError("the primitive is not in this footprint") from None
+        records = footprint.extended_primitive_information
+        if any(
+            item.primitive_index == index and item.info_type.lower() == "mask"
+            for item in records
+        ):
+            raise ValueError("the primitive already has a Mask record")
+        record = build_mask_record(
+            primitive_index=index,
+            primitive_object_id=object_id,
+            solder_mask_expansion=solder_mask_expansion,
+            paste_mask_expansion=paste_mask_expansion,
+        )
+        at = next(
+            (
+                position
+                for position, item in enumerate(records)
+                if (item.primitive_index or 0) > index
+            ),
+            len(records),
+        )
+        records.insert(at, record)
+        return record
 
     def add_region(
         self,
         footprint: AltiumPcbFootprint,
         *,
-        outline_points_mil: list[tuple[float, float]],
+        outline_points_mil: Sequence[OutlinePoint],
         layer: PcbLayerLike = PcbLayer.TOP,
-        hole_points_mil: list[list[tuple[float, float]]] | None = None,
+        hole_points_mil: Sequence[Sequence[OutlinePoint]] | None = None,
         kind: int = 0,
         is_board_cutout: bool = False,
         is_shapebased: bool = False,
         is_keepout: bool = False,
         keepout_restrictions: int = 0,
-        subpoly_index: int = 0,
+        subpoly_index: int | None = None,
         cavity_height_mil: float = 0.0,
         v7_layer: str | None = None,
     ) -> AltiumPcbRegion:
-        if len(outline_points_mil) < 3:
-            raise ValueError("Region outline requires at least 3 points")
-
-        region = AltiumPcbRegion()
-        layer_storage, explicit_v7_layer_token = _coerce_region_authoring_layer_storage(
-            layer,
-            v7_layer,
-        )
-        region.layer = layer_storage.legacy_layer_id
-        region.net_index = None
-        region.component_index = None
-        region.polygon_index = 0xFFFF
-        region.is_locked = False
-        region.is_keepout = bool(is_keepout)
-        region.is_polygon_outline = False
-        semantic_kind = (
-            kind
-            if isinstance(kind, PcbRegionKind)
-            else pcb_region_kind_from_native_kind(
-                int(kind),
-                is_board_cutout=is_board_cutout,
-            )
-        )
-        region.kind = pcb_region_kind_to_native_kind(
-            semantic_kind,
-            is_board_cutout=is_board_cutout,
-        )
-        region.is_board_cutout = bool(is_board_cutout)
-        region.is_shapebased = bool(is_shapebased)
-        region.keepout_restrictions = int(keepout_restrictions)
-        region.subpoly_index = int(subpoly_index)
-        region.cavity_height = self._mil_to_internal_units(cavity_height_mil)
-        region.properties = {}
-        if (
-            explicit_v7_layer_token is not None
-            or layer_storage.ref.legacy_layer is None
+        holes = hole_points_mil or []
+        if outline_has_arc(outline_points_mil) or any(
+            outline_has_arc(hole) for hole in holes
         ):
-            region.v7_layer = region_v7_layer_text(
-                layer_storage.ref,
-                explicit_v7_layer_token,
+            region = build_authored_pcblib_arc_region(
+                outline=outline_points_mil,
+                layer=layer,
+                holes=holes,
+                region_kind=kind,
+                is_board_cutout=is_board_cutout,
+                is_keepout=is_keepout,
+                keepout_restrictions=keepout_restrictions,
+                subpoly_index=subpoly_index,
+                cavity_height_mils=cavity_height_mil,
+                v7_layer=v7_layer,
             )
-        if region.cavity_height or semantic_kind == PcbRegionKind.CAVITY_DEFINITION:
-            region.v7_layer = region_v7_layer_text(
-                layer_storage.ref,
-                explicit_v7_layer_token,
+        else:
+            region = build_authored_region(
+                outline_points_mils=outline_points_mil,
+                layer=layer,
+                hole_points_mils=hole_points_mil,
+                region_kind=kind,
+                is_board_cutout=is_board_cutout,
+                is_shapebased=is_shapebased,
+                is_keepout=is_keepout,
+                keepout_restrictions=keepout_restrictions,
+                subpoly_index=0 if subpoly_index is None else subpoly_index,
+                cavity_height_mils=cavity_height_mil,
+                v7_layer=v7_layer,
+                encoding_profile=PcbRegionEncodingProfile.LEAN,
             )
-            region.properties["NAME"] = ""
-            region.properties["ARCRESOLUTION"] = "0.5mil"
-            region.properties["CAVITYHEIGHT"] = _format_mil_value(
-                float(cavity_height_mil)
-            )
-        region.outline_vertices = [
-            RegionVertex(
-                x_raw=float(self._mil_to_internal_units(x_mil)),
-                y_raw=float(self._mil_to_internal_units(y_mil)),
-            )
-            for x_mil, y_mil in outline_points_mil
-        ]
-        region.hole_vertices = [
-            [
-                RegionVertex(
-                    x_raw=float(self._mil_to_internal_units(x_mil)),
-                    y_raw=float(self._mil_to_internal_units(y_mil)),
-                )
-                for x_mil, y_mil in hole
-            ]
-            for hole in (hole_points_mil or [])
-        ]
-        region.outline_vertex_count = len(region.outline_vertices)
-        region.hole_count = len(region.hole_vertices)
         try:
             self._register_extended_mechanical_primitive_layer(region.layer_ref())
         except PcbLayerResolutionError:
@@ -3982,89 +4049,29 @@ class PcbLibBuilder:
         model_type: int = 1,
         model_source: str | None = None,
     ) -> AltiumPcbComponentBody:
-        if len(outline_points_mil) < 3:
-            raise ValueError("Component body outline requires at least 3 points")
-
-        layer_storage = _coerce_pcb_authoring_layer_storage(layer)
-        body = AltiumPcbComponentBody()
-        body.layer = layer_storage.legacy_layer_id
-        body.net_index = None
-        body.polygon_index = 0xFFFF
-        body.component_index = None
-        body.hole_count = 0
-        body.is_locked = False
-        body.is_keepout = False
-        body.kind = PcbRegionKind.COPPER
-        body.is_shapebased = False
-        body.subpoly_index = -1
-        body.union_index = 0
-        body.standoff_height = self._mil_to_internal_units(standoff_height_mil)
-        body.overall_height = self._mil_to_internal_units(overall_height_mil)
-        body.cavity_height = self._mil_to_internal_units(cavity_height_mil)
-        body.body_projection = body_projection
-        body.body_color_3d = int(body_color_3d)
-        body.body_opacity_3d = float(body_opacity_3d)
-        body.identifier = identifier or self._encode_identifier(footprint.name)
-        body.texture = ""
-        body.texture_center_x = 0
-        body.texture_center_y = 0
-        body.texture_size_x = 0
-        body.texture_size_y = 0
-        body.texture_rotation = 0.0
-        body.arc_resolution = 0.5
-        body.v7_layer = region_v7_layer_text(layer_storage.ref)
-        body.name = name
-        body._geometry_variant = (False, False)
-
-        outline: list[PcbExtendedVertex] = []
-        for x_mil, y_mil in outline_points_mil:
-            vertex = PcbExtendedVertex()
-            vertex.is_round = False
-            vertex.x = self._mil_to_internal_units(x_mil)
-            vertex.y = self._mil_to_internal_units(y_mil)
-            vertex.center_x = vertex.x
-            vertex.center_y = vertex.y
-            vertex.radius = 0
-            vertex.start_angle = 0.0
-            vertex.end_angle = 0.0
-            outline.append(vertex)
-        body.outline = outline
-        body.holes = []
-
-        if model is not None:
-            body.model_id = str(model.id)
-            body.model_checksum = (
-                int(model.checksum) if model_checksum is None else int(model_checksum)
-            )
-            body.model_is_embedded = bool(model.is_embedded)
-            body.model_name = str(model.name)
-            body.model_2d_x = self._mil_to_internal_units(model_2d_x_mil)
-            body.model_2d_y = self._mil_to_internal_units(model_2d_y_mil)
-            body.model_2d_rotation = float(model_2d_rotation_degrees)
-            body.model_3d_rotx = float(
-                model.rotation_x
-                if model_3d_rotx_degrees is None
-                else model_3d_rotx_degrees
-            )
-            body.model_3d_roty = float(
-                model.rotation_y
-                if model_3d_roty_degrees is None
-                else model_3d_roty_degrees
-            )
-            body.model_3d_rotz = float(
-                model.rotation_z
-                if model_3d_rotz_degrees is None
-                else model_3d_rotz_degrees
-            )
-            body.model_3d_dz = (
-                int(round(model.z_offset))
-                if model_3d_dz_mil is None
-                else self._mil_to_internal_units(model_3d_dz_mil)
-            )
-            body.model_type = int(model_type)
-            body.model_source = (
-                model.model_source if model_source is None else model_source
-            )
+        body = build_authored_component_body(
+            outline_points_mils=outline_points_mil,
+            layer=layer,
+            overall_height_mils=overall_height_mil,
+            standoff_height_mils=standoff_height_mil,
+            cavity_height_mils=cavity_height_mil,
+            body_projection=body_projection,
+            model=model,
+            model_2d_mils=(model_2d_x_mil, model_2d_y_mil),
+            model_2d_rotation_degrees=model_2d_rotation_degrees,
+            model_3d_rotx_degrees=model_3d_rotx_degrees,
+            model_3d_roty_degrees=model_3d_roty_degrees,
+            model_3d_rotz_degrees=model_3d_rotz_degrees,
+            model_3d_dz_mils=model_3d_dz_mil,
+            model_checksum=model_checksum,
+            identifier=identifier or self._encode_identifier(footprint.name),
+            name=name,
+            body_color_3d=body_color_3d,
+            body_opacity_3d=body_opacity_3d,
+            model_type=model_type,
+            model_source=model_source,
+            model_free_model_type=None,
+        )
 
         self._register_extended_mechanical_primitive_layer(body.layer_ref())
         self._append_primitive(footprint, body)
@@ -4168,7 +4175,9 @@ class PcbLibBuilder:
             raise ValueError("PcbLibBuilder requires at least one footprint")
 
         pcblib = AltiumPcbLib()
-        pcblib.raw_file_header = self.profile.file_header.to_bytes()
+        pcblib.raw_file_header = (
+            self.profile.source_file_header or self.profile.file_header.to_bytes()
+        )
         pcblib.raw_library_header = PcbLibCountHeader.one().to_bytes()
         pcblib.raw_embedded_fonts = PcbLibCountHeader.zero().to_bytes()
         embedded_models = list(self._embedded_models)
@@ -4300,3 +4309,53 @@ class PcbLibBuilder:
             )
         pcblib.save(output_path)
         return pcblib
+
+
+def _ordinary_region_from_shape_based(
+    shape_region: AltiumPcbShapeBasedRegion,
+) -> AltiumPcbRegion:
+    """Altium's PcbLib arc-profile Region for a ShapeBasedRegion's outline."""
+    vertices = [
+        PcbRegionNativeVertex(
+            x=int(vertex.x),
+            y=int(vertex.y),
+            is_round=bool(vertex.is_round),
+            center_x=int(vertex.center_x) if vertex.is_round else 0,
+            center_y=int(vertex.center_y) if vertex.is_round else 0,
+            radius=int(vertex.radius) if vertex.is_round else 0,
+            start_angle=float(vertex.start_angle) if vertex.is_round else 0.0,
+            end_angle=float(vertex.end_angle) if vertex.is_round else 0.0,
+        ).to_outline_vertex()
+        for vertex in (shape_region.outline or [])
+    ]
+    holes = [
+        [(float(point.x) / 10000.0, float(point.y) / 10000.0) for point in hole]
+        for hole in (getattr(shape_region, "holes", None) or [])
+    ]
+    region = build_authored_pcblib_arc_region(
+        outline=vertices,
+        layer=int(shape_region.layer),
+        holes=holes,
+        region_kind=int(getattr(shape_region, "kind", 0) or 0),
+        is_keepout=bool(getattr(shape_region, "is_keepout", False)),
+        keepout_restrictions=int(getattr(shape_region, "keepout_restrictions", 0) or 0),
+        union_index=int(getattr(shape_region, "union_index", 0) or 0),
+    )
+    region.net_index = (
+        shape_region.net_index if shape_region.net_index != PCB_UNLINKED_INDEX else None
+    )
+    region.component_index = None
+    return region
+
+
+def _mask_record_object_id(primitive: object) -> str | None:
+    """The `PrimitiveObjectID` a primitive's Mask record names."""
+    for kind, object_id in (
+        (AltiumPcbTrack, "Track"),
+        (AltiumPcbArc, "Arc"),
+        (AltiumPcbFill, "Fill"),
+        (AltiumPcbRegion, "Region"),
+    ):
+        if isinstance(primitive, kind):
+            return object_id
+    return None

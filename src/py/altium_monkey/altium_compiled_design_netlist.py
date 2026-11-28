@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
 from ._compiler_source import _compiler_document_source
+from ._sch_source_projection import _source_object_key
 from ._logical_source_identity import _logical_source_identity_key
 from .altium_text_semantics import altium_name_key, trim_altium_whitespace
 from .altium_compiled_design_model import (
@@ -622,6 +623,90 @@ def _compiled_net_to_net(
     )
 
 
+def _compiled_retained_harness_trace_source(
+    compiled: AltiumCompiledDesign, net: AltiumCompiledNet
+) -> AltiumCompiledNet | None:
+    if len(net.source_net_ids) != 1 or not net._signal_harness_name_candidates:
+        return None
+    source = next(
+        (
+            row
+            for row in compiled.nets
+            if row.scope == "physical_local" and row.id == net.source_net_ids[0]
+        ),
+        None,
+    )
+    if (
+        source is None
+        or source._signal_harness_name_candidates != net._signal_harness_name_candidates
+    ):
+        return None
+    from .altium_design_compiler import _compiled_dotted_harness_candidates
+
+    return source if _compiled_dotted_harness_candidates(source) else None
+
+
+def _compiled_harness_link_has_flat_representation(
+    compiled: AltiumCompiledDesign, link: AltiumCompiledNet, retained_id: str
+) -> bool:
+    return any(
+        row.scope == "compiled_flat"
+        and row.id != retained_id
+        and link.id in row.link_ids
+        and link.parent_net_id in row.source_net_ids
+        and link.child_net_id in row.source_net_ids
+        for row in compiled.nets
+    )
+
+
+def _compiled_retained_harness_trace_is_represented(
+    compiled: AltiumCompiledDesign, net: AltiumCompiledNet
+) -> bool:
+    source = _compiled_retained_harness_trace_source(compiled, net)
+    if source is None:
+        return False
+    from .altium_design_compiler import (
+        _compiled_dotted_harness_candidates,
+        _compiled_dotted_harness_context_labels,
+    )
+
+    contexts = tuple(
+        label
+        for candidate in _compiled_dotted_harness_candidates(source)
+        for label in _compiled_dotted_harness_context_labels(source, candidate)
+    )
+    # Every removed creation context needs its own represented interface link;
+    # sharing a physical source does not make another context represented.
+    return bool(contexts) and all(
+        _compiled_retained_harness_context_is_represented(
+            compiled, source, net.id, label
+        )
+        for label in contexts
+    )
+
+
+def _compiled_retained_harness_context_is_represented(
+    compiled: AltiumCompiledDesign,
+    source: AltiumCompiledNet,
+    retained_id: str,
+    label: AltiumCompiledNetEndpoint,
+) -> bool:
+    from .altium_design_compiler import (
+        _compiled_dotted_harness_context_link_matches,
+    )
+
+    # A resolved type can be inferred by compilation; it need not be authored.
+    # Two absent values do not prove a typed harness creation context.
+    return bool(altium_name_key(label._harness_type_name)) and any(
+        link._hierarchy_match_kind == "harness_name"
+        and link.child_net_id == source.id
+        and _compiled_dotted_harness_context_link_matches(link, interface, label)
+        and _compiled_harness_link_has_flat_representation(compiled, link, retained_id)
+        for link in compiled.nets
+        for interface in source.endpoints
+    )
+
+
 def _compiled_net_is_legacy_visible(
     compiled: AltiumCompiledDesign,
     compiled_net: AltiumCompiledNet,
@@ -632,6 +717,8 @@ def _compiled_net_is_legacy_visible(
     netlist projection rejects zero-pin rows; isolated one-pin nets remain
     project-option controlled.
     """
+    if _compiled_retained_harness_trace_is_represented(compiled, compiled_net):
+        return False
     pin_count = len(compiled_net.terminals)
     if pin_count == 0:
         return False
@@ -835,7 +922,7 @@ def _build_compiled_hierarchy_sheet_symbols(
             entry_name = _entry_display_name(entry)
             entries.append(
                 {
-                    "id": str(getattr(entry, "unique_id", "") or ""),
+                    "id": _source_object_key(entry),
                     "name": entry_name,
                     "graphical_id": _sheet_entry_graphical_id(
                         symbol.source_object_id,
@@ -1368,7 +1455,7 @@ def _matching_bundle_port_ids(
     active_ports: Sequence[object], port_key: str
 ) -> list[str]:
     return [
-        str(getattr(port, "unique_id", "") or "")
+        _source_object_key(port)
         for port in active_ports
         if getattr(port, "name", "")
         and altium_name_key(str(getattr(port, "name", ""))) == port_key
@@ -1428,9 +1515,7 @@ def _bundle_endpoint_row(
     port_key = altium_name_key(port_name)
     port_ids = _matching_bundle_port_ids(active_ports, port_key)
     signal_harness_ids = _bundle_signal_harness_ids(bundle_info)
-    connector_id = trim_altium_whitespace(
-        str(getattr(connector, "unique_id", "") or "")
-    )
+    connector_id = trim_altium_whitespace(_source_object_key(connector))
     object_ids = _unique_nonempty([*port_ids, *signal_harness_ids, connector_id])
     return port_key, {
         "name": port_name,

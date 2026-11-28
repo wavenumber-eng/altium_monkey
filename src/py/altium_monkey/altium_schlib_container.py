@@ -1,17 +1,39 @@
-"""Strict private helpers for SchLib container framing and discovery."""
+"""Private helpers for reading and writing the SchLib container."""
 
 from __future__ import annotations
 
 import re
 import struct
 from dataclasses import dataclass
-from typing import Final, Protocol
+from typing import Final, Protocol, cast
 
-from .altium_utilities import decode_byte_array, parse_byte_record
+from .altium_sch_auxiliary_codec import _row_length, _try_parse_managed_i32
+from .altium_utilities import (
+    SchematicRecord,
+    add_schematic_record_field,
+    decode_byte_array,
+    read_till_pairs,
+    schematic_field_key,
+    schematic_parameter_list,
+    set_schematic_read_patch,
+    sidecar_field_names,
+)
 from .altium_serializer import sanitize_stream_name
+from .altium_text_codec import decode_altium_ansi
 
 SCHLIB_V5_HEADER: Final = (
     "Protel for Windows - Schematic Library Editor Binary File Version 5.0"
+)
+_UTF8_PREFIX: Final = "%UTF8%"
+
+
+# The record codes Altium's object by binary code internal creation creates an
+# object for (ADDevelop 26.9.1.9); 132 to 135 also need the Electronics System
+# Design feature. For any other code it returns null.
+ALTIUM_OBJECT_CODES: Final = frozenset(
+    (*range(1, 19), 22, 23, *range(25, 31), 32, 33, 34, 37, 39, *range(41, 49))
+    + (*range(106, 127), *range(128, 139), *range(140, 147))
+    + (209, 210, 211, 215, 216, 217, 218, 220, 221, 222, 223, 225, 226, 240, 241)
 )
 
 
@@ -35,27 +57,22 @@ class SchLibContainerError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
-class _SchLibReadLimits:
-    max_container_bytes: int = 268_435_456
-    max_stream_bytes: int = 67_108_864
-    max_streams_per_container: int = 4_096
-    max_ole_directory_entries: int = 8_192
+class _SchJsonLimits:
+    """
+    Bounds on Monkey's own schematic JSON input. They apply to JSON
+    ingress only; Altium files are read without size or count limits, as
+    Altium reads them.
+    """
+
+    max_json_input_bytes: int = 536_870_912
+    max_json_recursion_depth: int = 128
     max_records_per_stream: int = 1_000_000
     max_total_records_per_document: int = 1_000_000
     max_record_bytes: int = 16_777_215
-    max_field_pairs_per_record: int = 65_536
-    max_indexed_items_per_record: int = 65_536
-    max_total_field_pairs_per_stream: int = 1_500_000
     max_total_field_pairs_per_document: int = 3_000_000
-    max_field_name_bytes: int = 4_096
-    max_field_value_bytes: int = 16_777_215
-    max_decompressed_blob_bytes: int = 268_435_456
     max_total_decompressed_blob_bytes: int = 536_870_912
-    max_ownership_depth: int = 1_024
-    max_json_input_bytes: int = 536_870_912
-    max_json_recursion_depth: int = 128
 
-    def validate(self) -> _SchLibReadLimits:
+    def validate(self) -> _SchJsonLimits:
         defaults = type(self)()
         for field_name in self.__dataclass_fields__:
             value = getattr(self, field_name)
@@ -70,75 +87,6 @@ class _SchLibReadLimits:
                     f"{field_name} exceeds reviewed maximum {reviewed}",
                 )
         return self
-
-
-@dataclass(slots=True)
-class _SchLibBudget:
-    limits: _SchLibReadLimits
-    total_records: int = 0
-    total_field_pairs: int = 0
-    total_decompressed_bytes: int = 0
-
-    @property
-    def remaining_records(self) -> int:
-        return self.limits.max_total_records_per_document - self.total_records
-
-    @property
-    def remaining_decompressed_bytes(self) -> int:
-        return (
-            self.limits.max_total_decompressed_blob_bytes
-            - self.total_decompressed_bytes
-        )
-
-    def consume_record(self, stream: str, stream_records: int) -> None:
-        if stream_records > self.limits.max_records_per_stream:
-            raise _limit_error("records_per_stream", stream_records, stream=stream)
-        total = self.total_records + 1
-        if total > self.limits.max_total_records_per_document:
-            raise _limit_error("total_records_per_document", total)
-        self.total_records = total
-
-    def consume_field_pairs(
-        self,
-        stream: str,
-        stream_field_pairs: int,
-        record_field_pairs: int,
-    ) -> None:
-        if record_field_pairs > self.limits.max_field_pairs_per_record:
-            raise _limit_error(
-                "field_pairs_per_record", record_field_pairs, stream=stream
-            )
-        if stream_field_pairs > self.limits.max_total_field_pairs_per_stream:
-            raise _limit_error(
-                "field_pairs_per_stream", stream_field_pairs, stream=stream
-            )
-        total = self.total_field_pairs + record_field_pairs
-        if total > self.limits.max_total_field_pairs_per_document:
-            raise _limit_error("total_field_pairs_per_document", total)
-        self.total_field_pairs = total
-
-    def consume_stream(self, stream: str, records: int, field_pairs: int) -> None:
-        if records > self.limits.max_records_per_stream:
-            raise _limit_error("records_per_stream", records, stream=stream)
-        if field_pairs > self.limits.max_total_field_pairs_per_stream:
-            raise _limit_error("field_pairs_per_stream", field_pairs, stream=stream)
-        total_records = self.total_records + records
-        total_pairs = self.total_field_pairs + field_pairs
-        if total_records > self.limits.max_total_records_per_document:
-            raise _limit_error("total_records_per_document", total_records)
-        if total_pairs > self.limits.max_total_field_pairs_per_document:
-            raise _limit_error("total_field_pairs_per_document", total_pairs)
-        self.total_records = total_records
-        self.total_field_pairs = total_pairs
-
-    def consume_decompressed(self, stream: str, blob_sizes: tuple[int, ...]) -> None:
-        for size in blob_sizes:
-            if size > self.limits.max_decompressed_blob_bytes:
-                raise _limit_error("decompressed_blob_bytes", size, stream=stream)
-        total = self.total_decompressed_bytes + sum(blob_sizes)
-        if total > self.limits.max_total_decompressed_blob_bytes:
-            raise _limit_error("total_decompressed_blob_bytes", total)
-        self.total_decompressed_bytes = total
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,26 +111,7 @@ class _OleReader(Protocol):
         self, streams: bool = True, storages: bool = False
     ) -> list[list[str]]: ...
 
-    def get_size(self, path: str | list[str]) -> int: ...
-
     def openstream(self, path: str | list[str]) -> bytes: ...
-
-
-def _limit_error(
-    resource: str,
-    actual: int,
-    *,
-    stream: str | None = None,
-    record_index: int | None = None,
-    byte_offset: int | None = None,
-) -> SchLibContainerError:
-    return SchLibContainerError(
-        "limit",
-        f"{resource} limit exceeded by {actual}",
-        stream=stream,
-        record_index=record_index,
-        byte_offset=byte_offset,
-    )
 
 
 def _parse_i32(value: object, field: str, *, stream: str) -> int:
@@ -199,480 +128,502 @@ def _parse_i32(value: object, field: str, *, stream: str) -> int:
     return parsed
 
 
-def _casefold_value(record: dict[str, object], field: str) -> object | None:
+def _read_int(value: object | None) -> int:
+    """Altium's integer read: int.TryParse of the stored text, else 0."""
+    if value is None:
+        return 0
+    parsed = _try_parse_managed_i32(str(value))
+    return 0 if parsed is None else parsed
+
+
+def _instruction(value: object | None, stream: str) -> int:
+    """
+    A RECORD value as Altium's byte read reads it.
+
+    int.TryParse of the stored text, else 0; the result goes through
+    Convert.ToByte, which throws outside 0..255, so Altium refuses such a
+    file.
+    """
+    number = _read_int(value)
+    if not 0 <= number <= 0xFF:
+        raise SchLibContainerError(
+            "malformed",
+            f"RECORD value {number} is outside 0..255 (Convert.ToByte)",
+            stream=stream,
+        )
+    return number
+
+
+def _record_instruction(record: dict[str, object], stream: str) -> int:
+    """
+    The instruction Altium's instruction import reads from a record: a binary
+    record's first byte, or a text record's RECORD (see `_instruction`).
+    """
+    if record.get("__BINARY_RECORD__"):
+        instruction = record.get("RECORD")
+        if instruction is None:
+            # An empty binary record leaves binaryBuffer empty, and
+            # The byte read of Altium's instruction import throws on its size check.
+            raise SchLibContainerError(
+                "truncated", "binary record has no body", stream=stream
+            )
+        return int(cast(int, instruction))
+    return _instruction(_parameter_value(record, "RECORD"), stream)
+
+
+def _parameter_value(record: dict[str, object], field: str) -> object | None:
+    """
+    A field's value in the parameter list Altium builds from a text record.
+
+    Altium's %UTF8% field read lets a ``%UTF8%`` pair replace its field's
+    entry (the last such pair wins), so Altium's instruction import reads a
+    ``%UTF8%RECORD`` value when the record has one; otherwise the field's
+    first value ignoring case.
+    """
     target = field.casefold()
-    matches = [value for key, value in record.items() if key.casefold() == target]
-    if len(matches) > 1:
-        raise SchLibContainerError("duplicate", f"duplicate field {field}")
-    return matches[0] if matches else None
+    sidecars = [
+        value
+        for key, value in record.items()
+        if key.startswith(_UTF8_PREFIX)
+        and key[len(_UTF8_PREFIX) :].strip().casefold() == target
+    ]
+    if sidecars:
+        return sidecars[-1]
+    return _casefold_value(record, field)
 
 
-def _dynamic_value(record: dict[str, object], field: str, *, stream: str) -> str:
-    return _folded_dynamic_value(_fold_record(record), field, stream=stream)
+def _casefold_value(record: dict[str, object], field: str) -> object | None:
+    """The first value of ``field`` ignoring case, as Altium's parameter list reads it."""
+    target = field.casefold()
+    return next(
+        (value for key, value in record.items() if key.casefold() == target), None
+    )
 
 
 def _fold_record(record: dict[str, object]) -> dict[str, object]:
-    return {key.casefold(): value for key, value in record.items()}
-
-
-def _folded_dynamic_value(
-    folded_record: dict[str, object], field: str, *, stream: str
-) -> str:
-    utf8_value = folded_record.get(f"%utf8%{field}".casefold())
-    value = (
-        utf8_value if utf8_value is not None else folded_record.get(field.casefold())
-    )
-    if value is None:
-        raise SchLibContainerError(
-            "malformed", f"missing dynamic field {field}", stream=stream
-        )
-    return str(value)
+    return {schematic_field_key(key): value for key, value in record.items()}
 
 
 def _parse_instruction_stream(
     data: bytes,
     stream: str,
-    budget: _SchLibBudget,
     *,
-    allow_equal_duplicates: bool = False,
-    allow_terminal_nul_padding: bool = False,
-    always_unique_fields: frozenset[str] = frozenset(),
+    frames: list[bytes] | None = None,
 ) -> list[dict[str, object]]:
-    limits = budget.limits
-    if len(data) > limits.max_stream_bytes:
-        raise _limit_error("stream_bytes", len(data), stream=stream)
+    """
+    Decode a stream's records as Altium's record reader reads
+    them; ``frames``, when given, receives each record's stored bytes
+    (length prefix included) in the same order.
+    """
+    reader = _LineReader(data, stream)
     records: list[dict[str, object]] = []
-    offset = 0
-    field_pair_total = 0
-    while offset < len(data):
-        budget.consume_record(stream, len(records) + 1)
-        mode, payload, encoded_length, offset, record_offset = _read_record_frame(
-            data, offset, stream, limits
-        )
+    while (line := reader.next_line()) is not None:
+        mode, payload, encoded_length, frame = line
+        if frames is not None:
+            frames.append(frame)
         if mode == 1:
             records.append(
                 {
-                    "RECORD": payload[0],
+                    "RECORD": payload[0] if payload else None,
                     "__BINARY_RECORD__": True,
                     "__BINARY_DATA__": payload,
                     "__ORIGINAL_LENGTH_BYTES__": encoded_length.to_bytes(4, "little"),
                 }
             )
             continue
-        pair_count = _count_field_pairs(
-            payload,
-            stream,
-            record_offset,
-            allow_terminal_nul_padding=allow_terminal_nul_padding,
-        )
-        field_pair_total += pair_count
-        budget.consume_field_pairs(stream, field_pair_total, pair_count)
-        result, pair_count = _decode_text_record(
-            payload,
-            stream,
-            len(records),
-            record_offset,
-            limits,
-            allow_equal_duplicates=allow_equal_duplicates,
-            allow_terminal_nul_padding=allow_terminal_nul_padding,
-            always_unique_fields=always_unique_fields,
-        )
-        records.append(result)
+        records.append(_decode_text_record(payload))
     return records
 
 
-def _count_field_pairs(
-    payload: bytes,
-    stream: str,
-    record_offset: int,
-    *,
-    allow_terminal_nul_padding: bool = False,
-) -> int:
-    record = _text_record_body(
-        payload,
-        stream,
-        record_offset,
-        allow_terminal_nul_padding=allow_terminal_nul_padding,
+class _LineReader:
+    """
+    Altium's record reader over one stream.
+
+    Altium's record line reader reads a record's length word and payload with
+    OpenMcdf.CFStream.IterativeRead, which stops at the stream end, into a
+    reused buffer (1024 zero bytes at first, a zeroed ``num + 1`` bytes when
+    a record needs more; ``loadBuffer[num] = 0``). A record that runs past
+    the stream end is parsed from the bytes present and the buffer's stale
+    bytes at the offsets that are missing, and 1 to 3 bytes left for a
+    length word read as a text record with no fields. Altium probe run
+    20260928T192143-reader-probes-sch opened every such file (a_data_stray2,
+    a_data_lenword_cut2, a_data_payload_cut1, a_data_noimpl_comment_cut5,
+    p_fh_last_cut10). Altium's buffer is shared by every stream the reader
+    opens; Monkey starts each stream from zeros, which matches the probes
+    for a stream's own records only.
+    """
+
+    def __init__(self, data: bytes, stream: str) -> None:
+        self.data = data
+        self.stream = stream
+        self.offset = 0
+        self.buffer = bytearray(1024)
+
+    def next_line(self) -> tuple[int, bytes, int, bytes] | None:
+        """The next record's mode, payload, length word and stored bytes."""
+        data, start = self.data, self.offset
+        if start >= len(data):
+            return None
+        if len(data) - start < 4:
+            self.offset = len(data)
+            return 0, b"", 0, data[start:]
+        encoded_length = struct.unpack_from("<I", data, start)[0]
+        # The mode is the length's high byte; mode 1 is binary and every other
+        # mode is text. A zero-length record is an empty text record.
+        mode = 1 if encoded_length >> 24 == 1 else 0
+        length = _row_length(data, start, encoded_length)
+        present = data[start + 4 : start + 4 + length]
+        # The length word is read into the buffer first, then the payload.
+        self.buffer[:4] = data[start : start + 4]
+        if length + 1 > len(self.buffer):
+            self.buffer = bytearray(length + 1)
+        self.buffer[: len(present)] = present
+        self.buffer[length] = 0
+        self.offset = min(start + 4 + length, len(data))
+        return (
+            mode,
+            bytes(self.buffer[:length]),
+            encoded_length,
+            data[start : self.offset],
+        )
+
+
+def _text_record_body(payload: bytes) -> bytes:
+    """
+    The bytes Altium parses from a text record's payload.
+
+    Altium's plain wide field read and the %UTF8% field read read through the pair
+    reader, which stops at dataLength - 1: the last payload byte is the terminator
+    whatever its value, and a NUL before it is an ordinary character.
+    """
+    return payload[:-1]
+
+
+def _count_record_frames(data: bytes) -> int:
+    """
+    Count the records Altium's record line reader reads from a stream, a record cut by
+    the stream end and 1 to 3 bytes left for a length word each counting as one (see
+    `_LineReader`).
+    """
+    count = 0
+    offset = 0
+    while offset < len(data):
+        count += 1
+        if len(data) - offset < 4:
+            break
+        encoded_length = struct.unpack_from("<I", data, offset)[0]
+        offset += 4 + _row_length(data, offset, encoded_length)
+    return count
+
+
+def _record_reading(record: dict[str, object]) -> frozenset[tuple[str, object]]:
+    """What Altium reads from a record: a binary record's bytes, or a text
+    record's parameter list (`schematic_parameter_list`)."""
+    if record.get("__BINARY_RECORD__"):
+        return frozenset(record.items())
+    return frozenset(schematic_parameter_list(record).items())
+
+
+class _StoredRecords:
+    """
+    A stream's records as stored, to write back each record that reads the same.
+
+    Monkey's reader keeps a record's values, not its bytes, and several byte
+    spellings read the same (older writers' framing and escapes, repeated
+    keys, pairs without a %UTF8% companion). A record Monkey would encode
+    differently but that reads the same as a stored record is written with
+    the stored bytes, so an unchanged record keeps its bytes. A record that
+    reads differently is written as encoded.
+    """
+
+    def __init__(self, records: list[dict[str, object]], frames: list[bytes]) -> None:
+        self._records = records
+        self._frames = frames
+        self._by_reading: dict[frozenset[tuple[str, object]], bytes] | None = None
+
+    def frame_for(self, index: int, record: dict[str, object], encoded: bytes) -> bytes:
+        if index < len(self._records):
+            stored = self._records[index]
+            if stored == record or _record_reading(stored) == _record_reading(record):
+                return self._frames[index]
+        return self._lookup().get(_record_reading(record), encoded)
+
+    def _lookup(self) -> dict[frozenset[tuple[str, object]], bytes]:
+        if self._by_reading is None:
+            self._by_reading = {}
+            for record, frame in zip(self._records, self._frames, strict=True):
+                self._by_reading.setdefault(_record_reading(record), frame)
+        return self._by_reading
+
+
+def _reuse_stored_records(source: bytes, candidate: bytes, stream: str) -> bytes:
+    """
+    Return ``candidate`` with each record that reads the same as a record of
+    ``source`` replaced by that record's stored bytes (see `_StoredRecords`).
+    """
+    if source == candidate:
+        return candidate
+    source_frames: list[bytes] = []
+    source_records = _parse_instruction_stream(source, stream, frames=source_frames)
+    candidate_frames: list[bytes] = []
+    candidate_records = _parse_instruction_stream(
+        candidate, stream, frames=candidate_frames
     )
-    if record.startswith(b"|"):
-        record = record[1:]
-    if not record:
-        return 0
-    return record.count(b"|") + (0 if record.endswith(b"|") else 1)
-
-
-def _text_record_body(
-    payload: bytes,
-    stream: str,
-    record_offset: int,
-    *,
-    allow_terminal_nul_padding: bool,
-) -> bytes:
-    if not payload or payload[-1] != 0:
-        raise SchLibContainerError(
-            "malformed",
-            "text record must end with a terminal NUL",
-            stream=stream,
-            byte_offset=record_offset,
+    stored = _StoredRecords(source_records, source_frames)
+    return b"".join(
+        stored.frame_for(index, record, frame)
+        for index, (record, frame) in enumerate(
+            zip(candidate_records, candidate_frames, strict=True)
         )
-    body = payload.rstrip(b"\x00")
-    terminal_count = len(payload) - len(body)
-    if not allow_terminal_nul_padding and (b"\x00" in body or terminal_count != 1):
-        raise SchLibContainerError(
-            "malformed",
-            "text record must contain exactly one terminal NUL",
-            stream=stream,
-            byte_offset=record_offset,
-        )
-    if b"\x00" in body:
-        raise SchLibContainerError(
-            "malformed",
-            "text record contains invalid NUL padding",
-            stream=stream,
-            byte_offset=record_offset,
-        )
-    return body
-
-
-def _read_record_frame(
-    data: bytes,
-    offset: int,
-    stream: str,
-    limits: _SchLibReadLimits,
-) -> tuple[int, bytes, int, int, int]:
-    record_offset = offset
-    if len(data) - offset < 4:
-        raise SchLibContainerError(
-            "truncated", "truncated record length", stream=stream, byte_offset=offset
-        )
-    encoded_length = struct.unpack_from("<I", data, offset)[0]
-    mode = encoded_length >> 24
-    length = encoded_length & 0x00FF_FFFF
-    if mode not in {0, 1}:
-        raise SchLibContainerError(
-            "malformed",
-            f"unsupported record mode {mode}",
-            stream=stream,
-            byte_offset=record_offset,
-        )
-    if length == 0:
-        raise SchLibContainerError(
-            "malformed", "zero-length record", stream=stream, byte_offset=record_offset
-        )
-    if length > limits.max_record_bytes:
-        raise _limit_error(
-            "record_bytes", length, stream=stream, byte_offset=record_offset
-        )
-    payload_offset = offset + 4
-    end = payload_offset + length
-    if end > len(data):
-        raise SchLibContainerError(
-            "truncated",
-            "record payload exceeds stream",
-            stream=stream,
-            byte_offset=record_offset,
-        )
-    return mode, data[payload_offset:end], encoded_length, end, record_offset
-
-
-def _decode_text_record(
-    payload: bytes,
-    stream: str,
-    record_index: int,
-    record_offset: int,
-    limits: _SchLibReadLimits,
-    *,
-    allow_equal_duplicates: bool = False,
-    allow_terminal_nul_padding: bool = False,
-    always_unique_fields: frozenset[str] = frozenset(),
-) -> tuple[dict[str, object], int]:
-    body = _text_record_body(
-        payload,
-        stream,
-        record_offset,
-        allow_terminal_nul_padding=allow_terminal_nul_padding,
     )
-    raw_pairs = parse_byte_record(body)
-    if len(raw_pairs) > limits.max_field_pairs_per_record:
-        raise _limit_error(
-            "field_pairs_per_record",
-            len(raw_pairs),
-            stream=stream,
-            record_index=record_index,
-        )
-    result: dict[str, object] = {}
+
+
+def _decode_text_record(payload: bytes) -> dict[str, object]:
+    body = _text_record_body(payload)
+    raw_pairs = read_till_pairs(body)
+    named = [pair for pair in raw_pairs if pair is not None]
+    shadowed = sidecar_field_names(named) if b"%UTF8%" in body else frozenset()
+    result = SchematicRecord()
     folded: dict[str, object] = {}
     empty_pair_count = 0
-    for pair_index, raw_pair in enumerate(raw_pairs):
-        if not raw_pair:
+    for raw_pair in raw_pairs:
+        if raw_pair is None:
             key = f"UNHANDLED{empty_pair_count}"
             empty_pair_count += 1
             result[key] = ""
             folded[key.casefold()] = ""
             continue
-        key, value = _decode_field_pair(
-            raw_pair, stream, record_index, pair_index, limits
-        )
-        normalized = key.casefold()
-        if normalized in folded:
-            if (
-                normalized in always_unique_fields
-                or not allow_equal_duplicates
-                or folded[normalized] != value
-            ):
-                raise SchLibContainerError(
-                    "duplicate",
-                    f"duplicate field {key}",
-                    stream=stream,
-                    record_index=record_index,
-                )
-            continue
-        folded[normalized] = value
-        result[key] = value
-    return result, len(raw_pairs)
+        key, value = _decode_field_pair(raw_pair, shadowed)
+        add_schematic_record_field(result, folded, key, value)
+    set_schematic_read_patch(result, body)
+    return result
 
 
-def _decode_field_pair(
-    raw_pair: bytes,
-    stream: str,
-    record_index: int,
-    pair_index: int,
-    limits: _SchLibReadLimits,
-) -> tuple[str, str]:
-    raw_key, separator, raw_value = raw_pair.partition(b"=")
-    if not separator or not raw_key:
-        raise SchLibContainerError(
-            "malformed",
-            f"invalid field pair {pair_index}",
-            stream=stream,
-            record_index=record_index,
-        )
-    if len(raw_key) > limits.max_field_name_bytes:
-        raise _limit_error(
-            "field_name_bytes", len(raw_key), stream=stream, record_index=record_index
-        )
-    if len(raw_value) > limits.max_field_value_bytes:
-        raise _limit_error(
-            "field_value_bytes",
-            len(raw_value),
-            stream=stream,
-            record_index=record_index,
-        )
-    try:
-        decoded = decode_byte_array(
-            raw_pair, context=f"{stream} record {record_index} pair {pair_index}"
-        )
-    except ValueError as exc:
-        raise SchLibContainerError(
-            "decode",
-            f"field pair {pair_index} cannot be decoded",
-            stream=stream,
-            record_index=record_index,
-        ) from exc
+def _decode_field_pair(raw_pair: bytes, shadowed: frozenset[bytes]) -> tuple[str, str]:
+    if raw_pair.isascii():
+        key, _, value = raw_pair.decode("ascii").partition("=")
+        return key, value
+    raw_key, _, raw_value = raw_pair.partition(b"=")
+    # Every pair decodes: Altium's reading maps each byte to a character. A
+    # name read to the end of the record has no '=' and an empty value.
+    decoded = decode_byte_array(
+        raw_key + b"=" + raw_value,
+        shadowed=bool(shadowed) and raw_key.upper() in shadowed,
+    )
     key, value = decoded.split("=", 1)
     return key, value
 
 
-def _snapshot_container(
-    ole: _OleReader,
-    container_size: int,
-    limits: _SchLibReadLimits,
-) -> tuple[dict[str, bytes], tuple[str, ...]]:
-    limits.validate()
-    if container_size > limits.max_container_bytes:
-        raise _limit_error("container_bytes", container_size)
+def _snapshot_container(ole: _OleReader) -> tuple[dict[str, bytes], tuple[str, ...]]:
     stream_paths = ole.listdir(streams=True, storages=False)
     storage_paths = ole.listdir(streams=False, storages=True)
-    directory_entries = 1 + len(stream_paths) + len(storage_paths)
-    if directory_entries > limits.max_ole_directory_entries:
-        raise _limit_error("ole_directory_entries", directory_entries)
-    if len(stream_paths) > limits.max_streams_per_container:
-        raise _limit_error("streams_per_container", len(stream_paths))
-    sized_paths = _preflight_stream_sizes(ole, stream_paths, limits)
-    streams: dict[str, bytes] = {}
-    for path, declared_size in sized_paths:
-        payload = ole.openstream(path)
-        if len(payload) != declared_size:
-            raise SchLibContainerError(
-                "malformed",
-                "stream payload length differs from its directory size",
-                stream=path,
-            )
-        streams[path] = payload
+    # A stream whose directory size differs from its sector chain reads as
+    # the bytes the chain holds; the importer reads only its records (probe
+    # run 20260928T192143-reader-probes-sch: a_fileheader_size_plus64,
+    # a_data_size_plus64).
+    streams = {"/".join(path): ole.openstream(path) for path in stream_paths}
     return streams, tuple("/".join(path) for path in storage_paths)
 
 
-def _preflight_stream_sizes(
-    ole: _OleReader,
-    stream_paths: list[list[str]],
-    limits: _SchLibReadLimits,
-) -> list[tuple[str, int]]:
-    sized_paths: list[tuple[str, int]] = []
-    aggregate = 0
-    for path in stream_paths:
-        path_text = "/".join(path)
-        size = ole.get_size(path)
-        if size < 0:
-            raise SchLibContainerError(
-                "malformed", "stream has a negative declared size", stream=path_text
-            )
-        if size > limits.max_stream_bytes:
-            raise _limit_error("stream_bytes", size, stream=path_text)
-        aggregate += size
-        if aggregate > limits.max_container_bytes:
-            raise _limit_error("aggregate_stream_bytes", aggregate)
-        sized_paths.append((path_text, size))
-    return sized_paths
+def _first_header_record(data: bytes, stream: str) -> dict[str, object]:
+    """
+    The one record Altium reads from a header stream: the first record, or
+    an empty record when the stream has none (Altium's record reader at the
+    stream end). Later records are never read. RECORD is
+    read through Altium's instruction import (see `_instruction`) and nothing else is
+    checked.
+    """
+    records = _parse_instruction_stream(data, stream)
+    if not records:
+        return SchematicRecord()
+    record = records[0]
+    if record.get("__BINARY_RECORD__"):
+        # Not implemented: Altium reads a binary header record's fields in
+        # binary through the same Import_* calls and refuses only a read past
+        # the record (probe run 20260928T192143-reader-probes-sch:
+        # a_fileheader_binary_padded opened, a_fileheader_binary refused).
+        # Monkey has no binary reader for the FileHeader field sequence
+        # (Altium's library import, Altium's library import
+        # and Altium's font table import) or LibAdditional and refuses it.
+        raise SchLibContainerError(
+            "malformed", f"{stream} first record is binary", stream=stream
+        )
+    _instruction(_casefold_value(record, "RECORD"), stream)
+    return record
 
 
-def _parse_file_header(data: bytes, budget: _SchLibBudget) -> dict[str, object]:
-    records = _parse_instruction_stream(data, "FileHeader", budget)
-    if len(records) != 1 or records[0].get("__BINARY_RECORD__"):
-        raise SchLibContainerError(
-            "malformed",
-            "FileHeader must contain exactly one ASCII record",
-            stream="FileHeader",
-        )
-    header = records[0]
-    instruction = _casefold_value(header, "RECORD")
-    if (
-        instruction is not None
-        and _parse_i32(instruction, "RECORD", stream="FileHeader") != 0
-    ):
-        raise SchLibContainerError(
-            "malformed", "FileHeader RECORD must be zero", stream="FileHeader"
-        )
-    if _casefold_value(header, "HEADER") != SCHLIB_V5_HEADER:
+def _is_file_kind_header(header: dict[str, object], expected: str) -> bool:
+    """
+    Whether a header record's HEADER is ``expected`` as
+    Altium's file kind from file name lookup compares it: string.Equals with
+    StringComparison.OrdinalIgnoreCase, which compares each character's simple
+    uppercase (``expected`` is ASCII, so an expanding uppercase never matches).
+    """
+    value = _casefold_value(header, "HEADER")
+    text = "" if value is None else str(value)
+    return len(text) == len(expected) and all(
+        char.upper() == want.upper() for char, want in zip(text, expected)
+    )
+
+
+def _parse_file_header(data: bytes) -> dict[str, object]:
+    """
+    The FileHeader record as Altium reads it. Altium's library load reads the
+    file only when Altium's file kind from file name lookup finds the V5
+    library HEADER, compared ignoring case; any other HEADER loads nothing.
+    Altium's library import then reads Weight and MinorVersion
+    but checks neither.
+    """
+    header = _first_header_record(data, "FileHeader")
+    if not _is_file_kind_header(header, SCHLIB_V5_HEADER):
         raise SchLibContainerError(
             "unsupported",
-            "FileHeader is not the SchLib V5 profile",
+            "FileHeader HEADER is not the SchLib V5 file kind",
             stream="FileHeader",
         )
-    minor = _casefold_value(header, "MinorVersion")
-    if minor is not None:
-        _parse_i32(minor, "MinorVersion", stream="FileHeader")
     return header
 
 
-def _parse_section_keys(
-    data: bytes | None,
-    budget: _SchLibBudget,
-) -> _SectionKeys:
+def _parse_section_keys(data: bytes | None) -> _SectionKeys:
+    """SectionKeys as Altium's component section key list.Load reads them."""
     if data is None:
         return _SectionKeys({})
-    records = _parse_instruction_stream(data, "SectionKeys", budget)
-    if len(records) != 1 or records[0].get("__BINARY_RECORD__"):
-        raise SchLibContainerError(
-            "malformed",
-            "SectionKeys must contain exactly one ASCII record",
-            stream="SectionKeys",
-        )
-    record = records[0]
+    records = _parse_instruction_stream(data, "SectionKeys")
+    if records and records[0].get("__BINARY_RECORD__"):
+        return _binary_section_keys(cast(bytes, records[0]["__BINARY_DATA__"]))
+    record = _first_header_record(data, "SectionKeys")
     folded_record = _fold_record(record)
-    count = _section_key_count(folded_record, budget.limits)
-    by_libref = _section_key_entries(folded_record, count)
-    _reject_trailing_section_keys(record, count)
+    count = _section_key_count(folded_record)
+    return _SectionKeys(_section_key_entries(folded_record, count))
+
+
+def _binary_section_keys(payload: bytes) -> _SectionKeys:
+    """
+    A binary SectionKeys record, read as Altium's component section key list.Load
+    reads it in binary mode: the RECORD byte, an int32 KeyCount, then each
+    LibRef and SectionKey as a length byte and ANSI bytes; a read past the
+    record throws (Altium's binary field read). Probe run
+    20260928T192143-reader-probes-sch: k_sectionkeys_binary_wellformed opened
+    unchanged, k_sectionkeys_binary_flipped refused.
+    """
+    reader = _BinaryFieldReader(payload, "SectionKeys")
+    reader.take(1)
+    count = struct.unpack("<i", reader.take(4))[0]
+    by_libref: dict[str, str] = {}
+    for _ in range(count):
+        libref = reader.pascal_string()
+        section_key = reader.pascal_string()
+        by_libref.setdefault(libref, section_key)
     return _SectionKeys(by_libref)
 
 
-def _section_key_count(record: dict[str, object], limits: _SchLibReadLimits) -> int:
-    instruction = record.get("record")
-    if (
-        instruction is not None
-        and _parse_i32(instruction, "RECORD", stream="SectionKeys") != 0
-    ):
-        raise SchLibContainerError(
-            "malformed", "SectionKeys RECORD must be zero", stream="SectionKeys"
-        )
-    raw_count = record.get("keycount")
-    if raw_count is None:
-        raise SchLibContainerError(
-            "malformed", "SectionKeys is missing KeyCount", stream="SectionKeys"
-        )
-    count = _parse_i32(raw_count, "KeyCount", stream="SectionKeys")
-    if count < 0:
-        raise SchLibContainerError(
-            "malformed", "SectionKeys KeyCount is negative", stream="SectionKeys"
-        )
-    if count > limits.max_indexed_items_per_record:
-        raise _limit_error("indexed_items_per_record", count, stream="SectionKeys")
-    return count
+class _BinaryFieldReader:
+    """Binary-mode field reads (Altium's binary field read with its size check)."""
+
+    def __init__(self, payload: bytes, stream: str) -> None:
+        self.payload = payload
+        self.stream = stream
+        self.offset = 0
+
+    def take(self, size: int) -> bytes:
+        end = self.offset + size
+        if end > len(self.payload):
+            raise SchLibContainerError(
+                "truncated",
+                "binary field runs past its record",
+                stream=self.stream,
+                byte_offset=self.offset,
+            )
+        field = self.payload[self.offset : end]
+        self.offset = end
+        return field
+
+    def pascal_string(self) -> str:
+        """Altium's string read: a length byte, then ANSI bytes."""
+        return decode_altium_ansi(self.take(self.take(1)[0]))
+
+
+def _section_key_count(record: dict[str, object]) -> int:
+    """KeyCount through the integer read; a negative count reads no entries."""
+    return max(_read_int(record.get("keycount")), 0)
 
 
 def _section_key_entries(
     folded_record: dict[str, object], count: int
 ) -> dict[str, str]:
+    """
+    Map each LibRef to its SectionKey as Altium's component section key list.Load
+    does: a missing field reads as empty text, the first entry for a LibRef
+    wins, and nothing is validated. A SectionKey names its storage through
+    Altium's storage-name fix (`sanitize_stream_name`) when it is used.
+    """
     by_libref: dict[str, str] = {}
-    folded_keys: set[str] = set()
     for index in range(count):
-        libref = _folded_dynamic_value(
-            folded_record, f"LibRef{index}", stream="SectionKeys"
-        )
-        section_key = _folded_dynamic_value(
-            folded_record, f"SectionKey{index}", stream="SectionKeys"
-        )
-        if not libref or libref in by_libref:
-            raise SchLibContainerError(
-                "duplicate",
-                "SectionKeys has an empty or duplicate LibRef",
-                stream="SectionKeys",
-            )
-        if not section_key or "/" in section_key or "\\" in section_key:
-            raise SchLibContainerError(
-                "malformed",
-                "SectionKeys target is not a top-level storage key",
-                stream="SectionKeys",
-            )
-        folded = section_key.casefold()
-        if folded in folded_keys:
-            raise SchLibContainerError(
-                "duplicate",
-                "SectionKeys targets collide case-insensitively",
-                stream="SectionKeys",
-            )
-        folded_keys.add(folded)
-        by_libref[libref] = section_key
+        libref = _folded_dynamic_text(folded_record, f"LibRef{index}")
+        section_key = _folded_dynamic_text(folded_record, f"SectionKey{index}")
+        by_libref.setdefault(libref, section_key)
     return by_libref
 
 
-def _reject_trailing_section_keys(record: dict[str, object], count: int) -> None:
-    indexed_pattern = re.compile(
-        r"(?:%UTF8%)?(?:LibRef|SectionKey)([0-9]+)", re.IGNORECASE
+def _folded_dynamic_text(folded_record: dict[str, object], field: str) -> str:
+    utf8_value = folded_record.get(schematic_field_key(f"%UTF8%{field}"))
+    value = (
+        utf8_value if utf8_value is not None else folded_record.get(field.casefold())
     )
-    for key in record:
-        match = indexed_pattern.fullmatch(key)
-        if match and int(match.group(1)) >= count:
-            raise SchLibContainerError(
-                "malformed",
-                "SectionKeys contains trailing indexed fields",
-                stream="SectionKeys",
-            )
+    return "" if value is None else str(value)
+
+
+def _section_key_storage(section_key: str) -> str:
+    """The storage a SectionKey names (Altium's storage-name fix)."""
+    return sanitize_stream_name(section_key).casefold()
+
+
+def _require_distinct_storage_names(storages: tuple[str, ...]) -> None:
+    """
+    Refuse sibling storages whose names OpenMcdf treats as one entry.
+
+    OpenMcdf CompoundFile.DoLoadChildren inserts each sibling into an RbTree
+    ordered by DirectoryEntry.CompareTo (name length, then each character's
+    char.ToUpperInvariant), and RbTree.Insert throws
+    RbTreeDuplicatedItemException for two entries that compare equal.
+    """
+    keys = {
+        "".join(char.upper() if len(char.upper()) == 1 else char for char in name)
+        for name in storages
+    }
+    if len(keys) != len(storages):
+        raise SchLibContainerError(
+            "duplicate", "symbol storage keys collide case-insensitively"
+        )
 
 
 def _header_symbol_order(
     header: dict[str, object],
     section_keys: _SectionKeys,
     discovered: tuple[str, ...],
-    available_storages: tuple[str, ...],
-    available_streams: tuple[str, ...],
-    *,
-    max_indexed_items: int,
 ) -> _SymbolPlan:
-    folded_header = _fold_record(header)
-    _validate_header_indexed_fields(header, max_indexed_items)
-    discovered_by_fold = _validate_discovered_storages(
-        discovered, available_storages, available_streams, section_keys
-    )
+    """
+    The order symbols load in.
+
+    Altium's base warehouse reader loads every storage that holds
+    a Data stream and does not read the FileHeader symbol table, so no table
+    field is checked. When the table names exactly the discovered storages,
+    its order is kept; otherwise the storages load in directory order.
+    """
+    _require_distinct_storage_names(discovered)
+    discovered_by_fold: dict[str, str] = {}
+    for name in discovered:
+        discovered_by_fold.setdefault(name.casefold(), name)
     header_entries = _mapped_header_entries(
-        folded_header,
-        section_keys,
-        discovered_by_fold,
-        max_indexed_items=max_indexed_items,
+        _fold_record(header), section_keys, discovered_by_fold
     )
-    if _is_exact_permutation(header_entries, discovered_by_fold):
+    if len(discovered_by_fold) == len(discovered) and _is_exact_permutation(
+        header_entries, discovered_by_fold
+    ):
         return _SymbolPlan(header_entries or (), True)
     reverse_section_keys = {
-        key.casefold(): libref for libref, key in section_keys.by_libref.items()
+        _section_key_storage(key): libref
+        for libref, key in section_keys.by_libref.items()
     }
     return _SymbolPlan(
         tuple(
@@ -683,147 +634,15 @@ def _header_symbol_order(
     )
 
 
-def _validate_header_indexed_fields(
-    header: dict[str, object], max_indexed_items: int
-) -> None:
-    raw_count = _casefold_value(header, "CompCount")
-    if raw_count is None:
-        indexed = next((key for key in header if _is_header_indexed_key(key)), None)
-        if indexed is not None:
-            raise SchLibContainerError(
-                "malformed",
-                f"indexed FileHeader field {indexed} has no CompCount",
-                stream="FileHeader",
-            )
-        return
-    count = _parse_i32(raw_count, "CompCount", stream="FileHeader")
-    if count < 0:
-        raise SchLibContainerError(
-            "malformed", "CompCount is negative", stream="FileHeader"
-        )
-    if count > max_indexed_items:
-        raise _limit_error("indexed_items_per_record", count, stream="FileHeader")
-    alias_counts = _header_alias_counts(header, count, max_indexed_items)
-    for raw_key in header:
-        _validate_header_indexed_key(raw_key, count, alias_counts)
-
-
-def _validate_header_indexed_key(
-    raw_key: str, count: int, alias_counts: dict[int, int]
-) -> None:
-    key = re.sub(r"^%UTF8%", "", raw_key, flags=re.IGNORECASE)
-    symbol_match = re.fullmatch(
-        r"(?:LibRef|PartCount|CompDescr|AliasCount)([0-9]+)",
-        key,
-        re.IGNORECASE,
-    )
-    if symbol_match and int(symbol_match.group(1)) >= count:
-        raise SchLibContainerError(
-            "malformed",
-            f"indexed FileHeader field {raw_key} exceeds CompCount",
-            stream="FileHeader",
-        )
-    alias_match = re.fullmatch(r"Comp([0-9]+)Alias([0-9]+)", key, re.IGNORECASE)
-    if alias_match and not _alias_index_is_declared(alias_match, alias_counts):
-        raise SchLibContainerError(
-            "malformed",
-            f"indexed FileHeader alias {raw_key} exceeds AliasCount",
-            stream="FileHeader",
-        )
-
-
-def _is_header_indexed_key(raw_key: str) -> bool:
-    key = re.sub(r"^%UTF8%", "", raw_key, flags=re.IGNORECASE)
-    return (
-        re.fullmatch(
-            r"(?:LibRef|PartCount|CompDescr|AliasCount)[0-9]+",
-            key,
-            re.IGNORECASE,
-        )
-        is not None
-        or re.fullmatch(r"Comp[0-9]+Alias[0-9]+", key, re.IGNORECASE) is not None
-    )
-
-
-def _header_alias_counts(
-    header: dict[str, object], count: int, max_indexed_items: int
-) -> dict[int, int]:
-    alias_counts: dict[int, int] = {}
-    for key, raw_count in header.items():
-        match = re.fullmatch(r"AliasCount([0-9]+)", key, re.IGNORECASE)
-        if match is None:
-            continue
-        symbol_index = int(match.group(1))
-        if symbol_index >= count:
-            continue
-        alias_count = _parse_i32(
-            raw_count, f"AliasCount{symbol_index}", stream="FileHeader"
-        )
-        if alias_count < 0:
-            raise SchLibContainerError(
-                "malformed", "FileHeader AliasCount is negative", stream="FileHeader"
-            )
-        if alias_count > max_indexed_items:
-            raise _limit_error(
-                "indexed_items_per_record", alias_count, stream="FileHeader"
-            )
-        alias_counts[symbol_index] = alias_count
-    return alias_counts
-
-
-def _alias_index_is_declared(
-    match: re.Match[str], alias_counts: dict[int, int]
-) -> bool:
-    symbol_index = int(match.group(1))
-    alias_index = int(match.group(2))
-    return symbol_index in alias_counts and alias_index < alias_counts[symbol_index]
-
-
-def _validate_discovered_storages(
-    discovered: tuple[str, ...],
-    available_storages: tuple[str, ...],
-    available_streams: tuple[str, ...],
-    section_keys: _SectionKeys,
-) -> dict[str, str]:
-    discovered_by_fold = {name.casefold(): name for name in discovered}
-    if len(discovered_by_fold) != len(discovered):
-        raise SchLibContainerError(
-            "duplicate", "symbol storage keys collide case-insensitively"
-        )
-    available_by_fold = {
-        name.casefold(): name for name in available_storages if "/" not in name
-    }
-    stream_folds = {name.casefold() for name in available_streams}
-    for target in section_keys.by_libref.values():
-        folded = target.casefold()
-        owns_known_stream = (
-            f"{folded}/data" in stream_folds or f"{folded}/redirection" in stream_folds
-        )
-        if folded not in available_by_fold or not owns_known_stream:
-            raise SchLibContainerError(
-                "malformed",
-                f"SectionKeys target {target!r} has no Data or Redirection stream",
-            )
-    return discovered_by_fold
-
-
 def _mapped_header_entries(
     folded_header: dict[str, object],
     section_keys: _SectionKeys,
     discovered_by_fold: dict[str, str],
-    *,
-    max_indexed_items: int,
 ) -> tuple[_SymbolStorage, ...] | None:
     raw_count = folded_header.get("compcount")
-    if raw_count is None:
+    count = _read_int(raw_count)
+    if raw_count is None or count <= 0:
         return None
-    count = _parse_i32(raw_count, "CompCount", stream="FileHeader")
-    if count < 0:
-        raise SchLibContainerError(
-            "malformed", "CompCount is negative", stream="FileHeader"
-        )
-    if count > max_indexed_items:
-        raise _limit_error("indexed_items_per_record", count, stream="FileHeader")
     entries: list[_SymbolStorage] = []
     for index in range(count):
         entry = _mapped_header_entry(
@@ -841,23 +660,12 @@ def _mapped_header_entry(
     section_keys: _SectionKeys,
     discovered_by_fold: dict[str, str],
 ) -> _SymbolStorage | None:
-    try:
-        libref = _folded_dynamic_value(
-            folded_header, f"LibRef{index}", stream="FileHeader"
-        )
-    except SchLibContainerError:
+    libref = _folded_dynamic_text(folded_header, f"LibRef{index}")
+    if not libref:
         return None
+    # Altium's component section key, then its name fix for the storage.
     mapped = section_keys.by_libref.get(libref, libref)
-    storage = discovered_by_fold.get(mapped.casefold())
-    if storage is None and libref not in section_keys.by_libref:
-        implicit = sanitize_stream_name(libref)
-        storage = discovered_by_fold.get(implicit.casefold())
-    if libref in section_keys.by_libref and storage is None:
-        raise SchLibContainerError(
-            "malformed",
-            f"SectionKeys component target {mapped!r} has no Data stream",
-            stream="SectionKeys",
-        )
+    storage = discovered_by_fold.get(_section_key_storage(mapped))
     return _SymbolStorage(storage, libref) if storage is not None else None
 
 

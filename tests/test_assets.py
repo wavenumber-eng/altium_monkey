@@ -28,17 +28,21 @@ if TYPE_CHECKING:
 PUBLIC_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES_ROOT = PUBLIC_ROOT / "examples"
 MANIFEST_PATH = EXAMPLES_ROOT / "manifest.toml"
-PCB_LAYER_API_AUDIT_PATH = EXAMPLES_ROOT / "pcb_layer_api_audit.toml"
 CONTRACTS_ROOT = PUBLIC_ROOT / "docs" / "schemas" / "altium_monkey"
 MARKDOWN_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\((?P<target>[^)]+)\)")
 EXPECTED_REQUIRES_PYTHON = ">=3.12,<3.15"
 EXPECTED_RUNTIME_DEPENDENCIES = {
+    "fonttools",
     "freetype-py",
     "jsonschema-rs",
     "lxml",
     "lz4",
     "msgspec",
+    "numpy",
     "pillow",
+    "rfc8785",
+    "shapely",
+    "skia-python",
     "uharfbuzz",
     "wn-geometer",
 }
@@ -155,6 +159,18 @@ def test_schema_contract_docs_list_public_schema_ids() -> None:
     for schema_id in (
         "altium_monkey.design.b0",
         "altium_monkey.compiled_schematic_graph.a0",
+        "altium_monkey.compiled_schematic_graph.b0",
+        "altium_monkey.compilation.c0",
+        "altium_monkey.compiled_view.c0",
+        "altium_monkey.structural_graph.c0",
+        "altium_monkey.source_selection.c0",
+        "altium_monkey.realized_source_selection.c0",
+        "altium_monkey.net_explanation.c0",
+        "altium_monkey.net_sources.c0",
+        "altium_monkey.realized_net_sources.c0",
+        "altium_monkey.paint_bindings.c0",
+        "altium_monkey.paint_occurrence_selection.c0",
+        "altium_monkey.paint_occurrences_for_net.c0",
         "altium_monkey.schematic_hierarchy.a1",
         "altium_monkey.sch.compiled_design_model.b0",
         "altium_monkey.design.a2",
@@ -183,6 +199,11 @@ def test_schema_contract_docs_list_public_schema_ids() -> None:
     assert "docs/schemas/altium_monkey" in docs_text
     assert "design_b0.schema.json" in docs_text
     assert "compiled_schematic_graph_a0.schema.json" in docs_text
+    assert "compiled_schematic_graph_b0.schema.json" in docs_text
+    assert "compilation_c0.schema.json" in docs_text
+    assert "compiled_view_c0.schema.json" in docs_text
+    assert "structural_graph_c0.schema.json" in docs_text
+    assert "paint_bindings_c0.schema.json" in docs_text
     assert "schematic_hierarchy_a1.schema.json" in docs_text
     assert "compiled_design_model_b0.schema.json" in docs_text
     assert "design_a2.schema.json" in docs_text
@@ -193,6 +214,7 @@ def test_schema_contract_docs_list_public_schema_ids() -> None:
     assert "schematic_bom_a0.schema.json" in docs_text
     assert "schdoc_interop_a0.schema.json" in docs_text
     assert "schlib_interop_a0.schema.json" in docs_text
+    assert "sch_paint_ir_a0.schema.json" in docs_text
     assert "typespec/main.tsp" in docs_text
     assert "SchematicBomPayload" in docs_text
     assert "SchematicContractLimits" in docs_text
@@ -209,6 +231,28 @@ def test_altium_monkey_contract_schemas_are_parseable() -> None:
         "design_b0.schema.json": "altium_monkey.design.b0",
         "compiled_schematic_graph_a0.schema.json": (
             "altium_monkey.compiled_schematic_graph.a0"
+        ),
+        "compiled_schematic_graph_b0.schema.json": (
+            "altium_monkey.compiled_schematic_graph.b0"
+        ),
+        "compilation_c0.schema.json": "altium_monkey.compilation.c0",
+        "compiled_view_c0.schema.json": "altium_monkey.compiled_view.c0",
+        "structural_graph_c0.schema.json": "altium_monkey.structural_graph.c0",
+        "source_selection_c0.schema.json": "altium_monkey.source_selection.c0",
+        "realized_source_selection_c0.schema.json": (
+            "altium_monkey.realized_source_selection.c0"
+        ),
+        "net_explanation_c0.schema.json": "altium_monkey.net_explanation.c0",
+        "net_sources_c0.schema.json": "altium_monkey.net_sources.c0",
+        "realized_net_sources_c0.schema.json": (
+            "altium_monkey.realized_net_sources.c0"
+        ),
+        "paint_bindings_c0.schema.json": "altium_monkey.paint_bindings.c0",
+        "paint_occurrence_selection_c0.schema.json": (
+            "altium_monkey.paint_occurrence_selection.c0"
+        ),
+        "paint_occurrences_for_net_c0.schema.json": (
+            "altium_monkey.paint_occurrences_for_net.c0"
         ),
         "schematic_hierarchy_a1.schema.json": ("altium_monkey.schematic_hierarchy.a1"),
         "compiled_design_model_b0.schema.json": (
@@ -234,24 +278,48 @@ def test_altium_monkey_contract_schemas_are_parseable() -> None:
         assert schema["properties"]["schema"]["const"] == schema_id
         assert schema_id in spec_text
 
+    paint_ir_schema = json.loads(
+        (CONTRACTS_ROOT / "sch_paint_ir_a0.schema.json").read_text(encoding="utf-8")
+    )
+    Draft202012Validator.check_schema(paint_ir_schema)
+    assert paint_ir_schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert (
+        paint_ir_schema["properties"]["schema"]["const"]
+        == "urn:altium-monkey:schema:sch-paint-ir:a0"
+    )
+    assert "sch_paint_ir_a0.schema.json" in spec_text
+
 
 def test_schematic_schema_inventory_and_frozen_predecessors_are_exact() -> None:
     assert {path.name for path in CONTRACTS_ROOT.glob("*.schema.json")} == {
+        "compilation_c0.schema.json",
         "compiled_design_model_b0.schema.json",
         "compiled_schematic_graph_a0.schema.json",
+        "compiled_schematic_graph_b0.schema.json",
+        "compiled_view_c0.schema.json",
         "design_a0.schema.json",
         "design_a1.schema.json",
         "design_a2.schema.json",
         "design_b0.schema.json",
         "embedded_assets_a0.schema.json",
         "extractable_assets_a0.schema.json",
+        "net_explanation_c0.schema.json",
+        "net_sources_c0.schema.json",
         "netlist_a0.schema.json",
         "netlist_b0.schema.json",
+        "paint_bindings_c0.schema.json",
+        "paint_occurrence_selection_c0.schema.json",
+        "paint_occurrences_for_net_c0.schema.json",
         "pcb_svg_enrichment_a0.schema.json",
+        "realized_net_sources_c0.schema.json",
+        "realized_source_selection_c0.schema.json",
+        "sch_paint_ir_a0.schema.json",
         "schdoc_interop_a0.schema.json",
         "schematic_bom_a0.schema.json",
         "schematic_hierarchy_a1.schema.json",
         "schlib_interop_a0.schema.json",
+        "source_selection_c0.schema.json",
+        "structural_graph_c0.schema.json",
     }
     frozen_hashes = {
         "design_b0.schema.json": (
@@ -271,17 +339,23 @@ def test_schematic_typespec_sources_are_published() -> None:
     source_root = CONTRACTS_ROOT / "typespec"
     assert {path.name for path in source_root.glob("*.tsp")} == {
         "common.tsp",
+        "compilation-c0.tsp",
         "compiled-graph-a0.tsp",
+        "compiled-view-c0.tsp",
         "design-b0.tsp",
         "hierarchy-a1.tsp",
         "main.tsp",
         "netlist-a0.tsp",
         "netlist-b0.tsp",
         "schematic-bom-a0.tsp",
+        "structural-graph-c0.tsp",
     }
     main_text = (source_root / "main.tsp").read_text(encoding="utf-8")
     assert "./netlist-b0.tsp" in main_text
     assert "./schematic-bom-a0.tsp" in main_text
+    assert "./structural-graph-c0.tsp" in main_text
+    assert "./compiled-view-c0.tsp" in main_text
+    assert "./compilation-c0.tsp" in main_text
 
 
 @pytest.mark.parametrize(
@@ -465,7 +539,10 @@ def test_python_314_workflows_build_before_installed_wheel_tests() -> None:
     assert "release:" in release
     assert "types: [published]" in release
     assert "workflow_dispatch:" not in release
-    assert release.count("pypa/gh-action-pypi-publish") == 1
+    assert release.count("pypa/gh-action-pypi-publish") == 2
+    assert "publish-cruncher:" in release
+    assert "validate_cruncher_wheel.py" in release
+    assert "validate_cruncher_wheel.py" in validation
     assert 'python-version: "3.14"' in release
     assert (
         release.index("python -m build")
@@ -491,51 +568,6 @@ def test_manifest_inputs_and_assets_do_not_use_ignored_output_dirs() -> None:
     assert not offenders, "\n".join(offenders)
 
 
-def test_public_pcb_layer_examples_have_audit_classification() -> None:
-    allowed_classifications = {
-        "asset_or_project_no_layer_contract",
-        "legacy_layer_example",
-        "legacy_svg_report_example",
-        "mechanical_kind_registry_example",
-        "readback_report_example",
-        "stack_model_example",
-        "v7_issue_sample",
-    }
-    examples = _load_examples()
-    manifest_ids = {str(example["id"]) for example in examples}
-    candidate_ids = {
-        str(example["id"])
-        for example in examples
-        if {"pcbdoc", "pcblib"} & set(_as_str_list(example.get("areas")))
-    }
-
-    audit = tomllib.loads(PCB_LAYER_API_AUDIT_PATH.read_text(encoding="utf-8"))
-    assert audit["audit_version"] == 1
-    assert "PcbLayerRef" in audit["accepted_layer_model"]
-    groups = audit.get("groups", [])
-    assert isinstance(groups, list)
-
-    seen: dict[str, str] = {}
-    for group in groups:
-        classification = str(group.get("classification", ""))
-        assert classification in allowed_classifications
-        assert _as_str_list(group.get("layer_surfaces"))
-        assert str(group.get("notes", "")).strip()
-        group_ids = _as_str_list(group.get("example_ids"))
-        assert group_ids
-        for example_id in group_ids:
-            assert example_id in manifest_ids
-            assert example_id not in seen, f"duplicate audit entry: {example_id}"
-            seen[example_id] = classification
-
-    assert set(seen) == candidate_ids
-    assert seen["pcbdoc_v7_128_signal_track_row"] == "v7_issue_sample"
-    assert seen["pcb_v7_mechanical_layer_track_rows"] == "v7_issue_sample"
-    assert seen["pcbdoc_create_layer_stack"] == "stack_model_example"
-    assert seen["pcbdoc_add_pad"] == "legacy_layer_example"
-    assert seen["pcblib_footprint_svg"] == "legacy_svg_report_example"
-
-
 def test_public_lockfile_matches_release_dependency_shape() -> None:
     lock_data = tomllib.loads((PUBLIC_ROOT / "uv.lock").read_text(encoding="utf-8"))
     packages = lock_data.get("package", [])
@@ -549,10 +581,14 @@ def test_public_lockfile_matches_release_dependency_shape() -> None:
         dependency["name"] for dependency in altium_package.get("dependencies", [])
     }
     assert {
+        "fonttools",
         "freetype-py",
         "lxml",
         "lz4",
+        "numpy",
         "pillow",
+        "rfc8785",
+        "skia-python",
         "uharfbuzz",
         "wn-geometer",
     }.issubset(dependency_names)
@@ -682,16 +718,9 @@ def test_format_contract_docs_are_published() -> None:
     contracts_root = PUBLIC_ROOT / "docs" / "format_contracts"
     expected_docs = {
         "index.md",
-        "schdoc.md",
-        "schlib.md",
         "schematic_interop.md",
-        "pcbdoc.md",
-        "pcblib.md",
-        "prjpcb.md",
-        "altium_design.md",
-        "intlib.md",
         "svg.md",
-        "draftsman.md",
+        "gerber.md",
     }
 
     assert expected_docs == {
@@ -702,7 +731,7 @@ def test_format_contract_docs_are_published() -> None:
     public_docs_index = (PUBLIC_ROOT / "docs" / "index.md").read_text(encoding="utf-8")
     public_readme = (PUBLIC_ROOT / "README.md").read_text(encoding="utf-8")
     svg_contract = (contracts_root / "svg.md").read_text(encoding="utf-8")
-    pcbdoc_contract = (contracts_root / "pcbdoc.md").read_text(encoding="utf-8")
+    pcbdoc_guide = (PUBLIC_ROOT / "docs" / "pcbdoc.md").read_text(encoding="utf-8")
 
     assert "Format Contracts" in index_text
     assert "format_contracts/index.md" in public_docs_index
@@ -711,82 +740,36 @@ def test_format_contract_docs_are_published() -> None:
     assert "components[].svg_id" in svg_contract
     assert "nets[].graphical" in svg_contract
     assert "data-doc-id" in svg_contract
-    assert "data-element-key" in svg_contract
-    assert "altium_monkey.pcb.svg.enrichment.a0" in svg_contract
-    assert "data-layer-display-name" in svg_contract
-    assert "IPC-4761" in pcbdoc_contract
-    assert "source_stackup_ref" in pcbdoc_contract
-    assert "layerstack_id" in pcbdoc_contract
-    assert "branches_for_stack_ref" in pcbdoc_contract
-    assert "with or without braces" in pcbdoc_contract
-
-
-def test_schematic_svg_bundled_fallback_embedding_is_explicit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from altium_monkey import (
-        AltiumSchDoc,
-        ColorValue,
-        SchFontSpec,
-        SchPointMils,
-        SchSvgRenderOptions,
-        make_sch_text_string,
-    )
-    from altium_monkey.altium_font_resolver import clear_font_resolution_result_cache
-
-    monkeypatch.setenv("ALTIUM_FONT_DISABLE_SYSTEM", "1")
-    monkeypatch.delenv("ALTIUM_FONT_DIRS", raising=False)
-    clear_font_resolution_result_cache()
-    document = AltiumSchDoc()
-    assert document.sheet is not None
-    document.sheet.use_custom_sheet = True
-    document.sheet.custom_x = 1200
-    document.sheet.custom_y = 800
-    document.sheet.reference_zones_on = False
-    document.sheet.title_block_on = False
-    document.sheet.border_on = False
-    document.add_object(
-        make_sch_text_string(
-            location_mils=SchPointMils.from_mils(200, 200),
-            text="Portable SVG",
-            font=SchFontSpec(name="Arial", size=10),
-            color=ColorValue.from_hex("#000000"),
-        )
-    )
-
-    try:
-        compact_svg = document.to_svg()
-        embedded_svg = document.to_svg(
-            options=SchSvgRenderOptions(embed_bundled_fallback_fonts=True)
-        )
-    finally:
-        clear_font_resolution_result_cache()
-
-    assert "@font-face" not in compact_svg
-    assert "data:font/ttf;base64," not in compact_svg
-    assert embedded_svg.count("@font-face") == 1
-    assert "data:font/ttf;base64," in embedded_svg
+    assert "data-kind" in svg_contract
+    assert "data-id" in svg_contract
+    assert "data-layer" in svg_contract
+    assert "Fab.to_svg" in svg_contract
+    assert "IPC-4761" in pcbdoc_guide
+    assert "source_stackup_ref" in pcbdoc_guide
+    assert "layerstack_id" in pcbdoc_guide
+    assert "branches_for_stack_ref" in pcbdoc_guide
+    assert "with or without braces" in pcbdoc_guide
 
 
 def test_public_v7_layer_docs_match_current_contract() -> None:
     docs = {
-        "pcb layers guide": PUBLIC_ROOT / "docs" / "api_patterns" / "pcb_layers.md",
+        "pcb layer stacks guide": PUBLIC_ROOT / "docs" / "pcb_layer_stacks.md",
         "pcbdoc guide": PUBLIC_ROOT / "docs" / "pcbdoc.md",
         "pcblib guide": PUBLIC_ROOT / "docs" / "pcblib.md",
-        "pcbdoc contract": PUBLIC_ROOT / "docs" / "format_contracts" / "pcbdoc.md",
-        "pcblib contract": PUBLIC_ROOT / "docs" / "format_contracts" / "pcblib.md",
         "svg contract": PUBLIC_ROOT / "docs" / "format_contracts" / "svg.md",
     }
     combined = "\n".join(path.read_text(encoding="utf-8") for path in docs.values())
-    pcbdoc_contract = docs["pcbdoc contract"].read_text(encoding="utf-8")
+    pcbdoc_guide = docs["pcbdoc guide"].read_text(encoding="utf-8")
 
     for required in (
         "PcbLayerRef",
+        "PcbLayerContext",
         "Mechanical53",
         "MID126",
-        "data-layer-token",
-        "data-layer-family",
-        "data-layer-v7-saved-id",
+        "data-key",
+        "data-layer",
+        "data-role",
+        "data-side",
         "0x01020021",
         "0x0100FFFF",
     ):
@@ -806,14 +789,13 @@ def test_public_v7_layer_docs_match_current_contract() -> None:
             assert phrase not in text, f"{label}: stale V7 wording: {phrase}"
 
     assert (
-        "Track, arc, fill, text, region, and component-body helpers can author\n"
-        "ordinary numbered mechanical layers through Mechanical53."
-    ) in pcbdoc_contract
+        "Track, arc, fill, text,\nregion, and component-body helpers can author ordinary numbered mechanical\nlayers through Mechanical53."
+    ) in pcbdoc_guide
     assert (
-        "Track, arc, fill,\ntext, and region helpers can author V7-only signal refs"
-    ) in pcbdoc_contract
+        "Track, arc, fill, text, and region helpers can\nauthor V7-only signal refs"
+    ) in pcbdoc_guide
     assert (
-        "component-body helpers can author V7-only signal refs" not in pcbdoc_contract
+        "component-body helpers can author V7-only signal refs" not in pcbdoc_guide
     )
 
 
@@ -836,6 +818,7 @@ def test_generated_docs_writer_preserves_lf_line_endings(
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
 
     output_path = tmp_path / "index.md"
@@ -1473,7 +1456,7 @@ def _assert_128_signal_sample_manifest(
     expected_saved_ids: dict[str, int],
 ) -> None:
     assert manifest["schema"] == (
-        "altium_monkey.examples.pcbdoc_v7_128_signal_track_row.a0"
+        "altium_monkey.examples.pcbdoc_128_signal_layers.a0"
     )
     assert manifest["signal_layer_count"] == 128
     assert manifest["track_count"] == 128
@@ -1549,7 +1532,7 @@ def _assert_128_signal_sample_pcbdoc(
 ) -> None:
     from altium_monkey import AltiumLayerStackDocument, AltiumPcbDoc
 
-    pcbdoc_path = output_root / "pcbdoc_v7_128_signal_track_row.PcbDoc"
+    pcbdoc_path = output_root / "pcbdoc_128_signal_layers.PcbDoc"
     pcbdoc = AltiumPcbDoc.from_file(pcbdoc_path)
     assert len(pcbdoc.tracks) == 128
     assert [track.layer_ref().token for track in pcbdoc.tracks] == expected_tokens
@@ -1566,21 +1549,21 @@ def _assert_128_signal_sample_pcbdoc(
     assert copper_layers[126].layer_id == expected_saved_ids["MID126"]
 
 
-def test_pcbdoc_v7_128_signal_track_row_sample_preserves_layer_identity(
+def test_pcbdoc_128_signal_layers_sample_preserves_layer_identity(
     check_examples_root: Path,
 ) -> None:
     example = next(
         item
         for item in _load_examples()
-        if item["id"] == "pcbdoc_v7_128_signal_track_row"
+        if item["id"] == "pcbdoc_128_signal_layers"
     )
     result = _run_example_entrypoint(example, check_examples_root)
     assert result.returncode == 0, result.stderr
     _assert_128_signal_sample_stdout(result.stdout)
 
-    output_root = check_examples_root / "pcbdoc_v7_128_signal_track_row" / "output"
+    output_root = check_examples_root / "pcbdoc_128_signal_layers" / "output"
     manifest = json.loads(
-        (output_root / "pcbdoc_v7_128_signal_track_row.json").read_text(
+        (output_root / "pcbdoc_128_signal_layers.json").read_text(
             encoding="utf-8"
         )
     )
@@ -1612,7 +1595,7 @@ def test_pcbdoc_v7_128_signal_track_row_sample_preserves_layer_identity(
         expected_display_names=expected_display_names,
     )
 
-    svg_text = (output_root / "pcbdoc_v7_128_signal_track_row.svg").read_text(
+    svg_text = (output_root / "pcbdoc_128_signal_layers.svg").read_text(
         encoding="utf-8"
     )
     _assert_svg_v7_token_without_legacy_id(
@@ -1715,7 +1698,7 @@ def _assert_mechanical_track_row_manifest(manifest: dict[str, object]) -> None:
     expected_display_names = _expected_mechanical_track_row_display_names()
 
     assert manifest["schema"] == (
-        "altium_monkey.examples.pcb_v7_mechanical_layer_track_rows.a0"
+        "altium_monkey.examples.pcbdoc_extended_mechanical_layers.a0"
     )
     assert manifest["supported_mechanical_layer_count"] == len(expected_refs)
 
@@ -1739,7 +1722,7 @@ def _assert_mechanical_track_row_outputs(output_root: Path) -> None:
     expected_display_names = _expected_mechanical_track_row_display_names()
 
     pcbdoc = AltiumPcbDoc.from_file(
-        output_root / "pcb_v7_mechanical_layer_track_rows.PcbDoc"
+        output_root / "pcbdoc_extended_mechanical_layers.PcbDoc"
     )
     assert len(pcbdoc.tracks) == len(expected_tokens)
     assert [track.layer_ref().token for track in pcbdoc.tracks] == expected_tokens
@@ -1753,7 +1736,7 @@ def _assert_mechanical_track_row_outputs(output_root: Path) -> None:
     )
 
     pcblib = AltiumPcbLib.from_file(
-        output_root / "pcb_v7_mechanical_layer_track_rows.PcbLib"
+        output_root / "pcbdoc_extended_mechanical_layers.PcbLib"
     )
     assert len(pcblib.footprints) == 1
     assert pcblib.footprints[0].name == "V7_MECHANICAL_LAYER_TRACK_ROWS"
@@ -1763,7 +1746,7 @@ def _assert_mechanical_track_row_outputs(output_root: Path) -> None:
     from altium_monkey.altium_pcblib_builder import PcbLibBuildProfile
 
     pcblib_profile = PcbLibBuildProfile.from_pcblib(
-        output_root / "pcb_v7_mechanical_layer_track_rows.PcbLib"
+        output_root / "pcbdoc_extended_mechanical_layers.PcbLib"
     )
     library_raw_record = {
         str(segment.key): str(segment.value)
@@ -1789,21 +1772,21 @@ def _assert_mechanical_track_row_outputs(output_root: Path) -> None:
             )
 
 
-def test_pcb_v7_mechanical_layer_track_rows_sample_preserves_layer_identity(
+def test_pcbdoc_extended_mechanical_layers_sample_preserves_layer_identity(
     check_examples_root: Path,
 ) -> None:
     example = next(
         item
         for item in _load_examples()
-        if item["id"] == "pcb_v7_mechanical_layer_track_rows"
+        if item["id"] == "pcbdoc_extended_mechanical_layers"
     )
     result = _run_example_entrypoint(example, check_examples_root)
     assert result.returncode == 0, result.stderr
     _assert_mechanical_track_row_stdout(result.stdout)
 
-    output_root = check_examples_root / "pcb_v7_mechanical_layer_track_rows" / "output"
+    output_root = check_examples_root / "pcbdoc_extended_mechanical_layers" / "output"
     manifest = json.loads(
-        (output_root / "pcb_v7_mechanical_layer_track_rows.json").read_text(
+        (output_root / "pcbdoc_extended_mechanical_layers.json").read_text(
             encoding="utf-8"
         )
     )
@@ -4660,7 +4643,7 @@ def test_pcbdoc_netclass_svg_writes_highlighted_html_reviews(
 
             track_index = svg_text.find('data-primitive="track"')
             pad_index = svg_text.find('data-primitive="pad"')
-            region_index = svg_text.find('data-primitive="shapebased-region"')
+            region_index = svg_text.find('data-primitive="region"')
             if track_index >= 0 and pad_index >= 0:
                 assert track_index < pad_index
             if track_index >= 0 and region_index >= 0:

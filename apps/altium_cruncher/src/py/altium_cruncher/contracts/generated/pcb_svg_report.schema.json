@@ -1,0 +1,1833 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pcb.svg.report.a1",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "pcb.svg.report.a1"
+    },
+    "board": {
+      "type": "string"
+    },
+    "document_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BoardSource"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null only when this operation obtained no original source bytes."
+    },
+    "selection": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "selected"
+        },
+        {
+          "type": "string",
+          "const": "not_selected"
+        },
+        {
+          "type": "string",
+          "const": "unresolved"
+        }
+      ]
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/OutputOutcome"
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BoardDiagnostic"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "board",
+    "document_path",
+    "source",
+    "selection",
+    "outputs",
+    "diagnostics"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "One board's ordered configured output outcomes. Current C2 links this A1 report\nand the unchanged pcb.svg.manifest.a0 index. Historical A0 remains a separate\nfrozen authority. Actual operation receipts establish source, output and\nclipping evidence; neither written artifacts nor complete copper/cut statuses\ncertify fabrication completeness.",
+  "$defs": {
+    "BoardSource": {
+      "type": "object",
+      "properties": {
+        "document_revision_sha256": {
+          "$ref": "#/$defs/OriginalByteSha256"
+        },
+        "logical_source": {
+          "$ref": "#/$defs/LogicalSource",
+          "description": "Absent if the operation cannot provide this identity; never a basename guess."
+        }
+      },
+      "required": [
+        "document_revision_sha256"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "OutputOutcome": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/WrittenOutput"
+        },
+        {
+          "$ref": "#/$defs/UnavailableOutput"
+        }
+      ]
+    },
+    "BoardDiagnostic": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ConfigurationMissingDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/ConfigurationInvalidDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/ConfigurationUnsupportedDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/BoardNotSelectedDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/InvalidOutputDestinationDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/EvidenceUnavailableDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/OperationFailureDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/PcbOperationDiagnostic"
+        }
+      ]
+    },
+    "OriginalByteSha256": {
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Exact original input bytes, never a reserialization or semantic revision key."
+    },
+    "LogicalSource": {
+      "type": "object",
+      "properties": {
+        "root_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "path": {
+          "type": "string",
+          "description": "Actual operation identity, checked against its prepared source context.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "root_path",
+        "path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "WrittenOutput": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "layer"
+            },
+            {
+              "type": "string",
+              "const": "view"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "description": "Exact produced-output map key; not a model identity.",
+          "minLength": 1
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "copper_products": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopperProductOutcome"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutputDiagnostic"
+          }
+        },
+        "source_links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PcbSvgSourceLink"
+          },
+          "description": "Common written-occurrence evidence, including non-copper output. Unavailable\noutcomes must have no links. Consumers check final DOM/receipt/revision\nequality, unique DOM IDs, and actual source authority, not just this shape."
+        },
+        "clipping": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClippingOutcome"
+          },
+          "description": "Absent means the operation exposed no typed clipping evidence. Present rows\nretain actual receipt order, including request summaries and not-requested\noperations. Absence is neither false nor zero. Null is not permitted."
+        },
+        "status": {
+          "type": "string",
+          "const": "written"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "layers",
+        "copper_products",
+        "diagnostics",
+        "source_links",
+        "status",
+        "file"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnavailableOutput": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "layer"
+            },
+            {
+              "type": "string",
+              "const": "view"
+            }
+          ]
+        },
+        "name": {
+          "type": "string",
+          "description": "Exact produced-output map key; not a model identity.",
+          "minLength": 1
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "copper_products": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopperProductOutcome"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutputDiagnostic"
+          }
+        },
+        "source_links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PcbSvgSourceLink"
+          },
+          "description": "Common written-occurrence evidence, including non-copper output. Unavailable\noutcomes must have no links. Consumers check final DOM/receipt/revision\nequality, unique DOM IDs, and actual source authority, not just this shape."
+        },
+        "clipping": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ClippingOutcome"
+          },
+          "description": "Absent means the operation exposed no typed clipping evidence. Present rows\nretain actual receipt order, including request summaries and not-requested\noperations. Absence is neither false nor zero. Null is not permitted."
+        },
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "layers",
+        "copper_products",
+        "diagnostics",
+        "source_links",
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ConfigurationMissingDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "configuration_missing"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ConfigurationInvalidDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "configuration_invalid"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ConfigurationUnsupportedDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "configuration_unsupported"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Native input/resolution capability limit, distinct from invalid public configuration."
+    },
+    "BoardNotSelectedDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "board_not_selected"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InvalidOutputDestinationDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "invalid_output_destination"
+        },
+        "option_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "option_path",
+        "destination"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "EvidenceUnavailableDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "evidence_unavailable"
+        },
+        "evidence": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "logical_source"
+            },
+            {
+              "type": "string",
+              "const": "record_locator"
+            },
+            {
+              "type": "string",
+              "const": "svg_occurrence_links"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "not_provided_by_operation"
+            },
+            {
+              "type": "string",
+              "const": "outside_project_root"
+            },
+            {
+              "type": "string",
+              "const": "unverified_source_identity"
+            }
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "evidence",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "OperationFailureDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "operation_failure"
+        },
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "configuration"
+            },
+            {
+              "type": "string",
+              "const": "source"
+            },
+            {
+              "type": "string",
+              "const": "query"
+            },
+            {
+              "type": "string",
+              "const": "render"
+            }
+          ]
+        },
+        "failure_kind": {
+          "$ref": "#/$defs/OperationFailureKind"
+        },
+        "source": {
+          "$ref": "#/$defs/LocatedEvidence",
+          "description": "Present only when the actual failed operation supplies a genuine locator."
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "stage",
+        "failure_kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "PcbOperationDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "pcb_operation"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocatedEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error_kind": {
+          "$ref": "#/$defs/PcbOperationErrorKind"
+        },
+        "context": {
+          "$ref": "#/$defs/PcbOperationContext"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "source",
+        "error_kind",
+        "context",
+        "detail"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Preserve operation category, including invariant/I/O; not all failures are malformed source."
+    },
+    "CopperProductOutcome": {
+      "type": "object",
+      "properties": {
+        "selector": {
+          "$ref": "#/$defs/LayerSelector"
+        },
+        "source_copper_status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "complete"
+            },
+            {
+              "type": "string",
+              "const": "incomplete"
+            },
+            {
+              "type": "string",
+              "const": "invalid"
+            }
+          ]
+        },
+        "omitted_copper_facts": {
+          "$ref": "#/$defs/Count"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CopperDiagnostic"
+          }
+        }
+      },
+      "required": [
+        "selector",
+        "source_copper_status",
+        "omitted_copper_facts",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Rich copper-query status and encoding omissions are separate from artifact availability."
+    },
+    "OutputDiagnostic": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ProfileUnavailableDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/DrillsNotProjectedDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedOptionDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/EvidenceUnavailableDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/OperationFailureDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/FabDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/LayerSelectionDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedSourceDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/SourceAccountingDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnresolvedRelationshipDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/PcbOperationDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedGeometryDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedPresentationDiagnostic"
+        }
+      ]
+    },
+    "PcbSvgSourceLink": {
+      "type": "object",
+      "properties": {
+        "element_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "$ref": "#/$defs/LocatedEvidence"
+        }
+      },
+      "required": [
+        "element_id",
+        "source"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Only an actual written final DOM occurrence may have a source link."
+    },
+    "ClippingOutcome": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "outline"
+            },
+            {
+              "type": "string",
+              "const": "physical_holes"
+            }
+          ]
+        },
+        "selector": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerSelector"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "not_requested"
+            },
+            {
+              "type": "string",
+              "const": "applied"
+            },
+            {
+              "type": "string",
+              "const": "partial"
+            },
+            {
+              "type": "string",
+              "const": "unavailable"
+            }
+          ]
+        },
+        "source_holes_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClippingSourceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when no actual source-hole product status was supplied."
+        },
+        "source_profile_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClippingSourceStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Contour inventory only; complete does not establish valid filled material."
+        },
+        "selected_known_cuts": {
+          "$ref": "#/$defs/Count"
+        },
+        "applied_cuts": {
+          "$ref": "#/$defs/Count"
+        },
+        "omitted_cuts": {
+          "$ref": "#/$defs/Count"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exact original reason when present; the actual consumer checks nonblank."
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutputDiagnostic"
+          }
+        }
+      },
+      "required": [
+        "operation",
+        "selector",
+        "status",
+        "source_holes_status",
+        "source_profile_status",
+        "selected_known_cuts",
+        "applied_cuts",
+        "omitted_cuts",
+        "reason",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One actual clipping operation receipt. A null selector summarizes the request;\nexact selectors identify target operations. Summary counts are not additional\noccurrences to add. Counts concern known cuts, never missing Source facts."
+    },
+    "OperationFailureKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "invalid_argument"
+        },
+        {
+          "type": "string",
+          "const": "source_io"
+        },
+        {
+          "type": "string",
+          "const": "source_decode"
+        },
+        {
+          "type": "string",
+          "const": "foreign_product_revision"
+        },
+        {
+          "type": "string",
+          "const": "unresolved_source"
+        },
+        {
+          "type": "string",
+          "const": "invalid_selection"
+        },
+        {
+          "type": "string",
+          "const": "invalid_page"
+        },
+        {
+          "type": "string",
+          "const": "invalid_title"
+        },
+        {
+          "type": "string",
+          "const": "invariant"
+        },
+        {
+          "type": "string",
+          "const": "invalid_carrier"
+        },
+        {
+          "type": "string",
+          "const": "invalid_frame"
+        },
+        {
+          "type": "string",
+          "const": "invalid_geometry"
+        },
+        {
+          "type": "string",
+          "const": "non_finite_output"
+        },
+        {
+          "type": "string",
+          "const": "duplicate_element_id"
+        },
+        {
+          "type": "string",
+          "const": "unclassified_operation"
+        }
+      ]
+    },
+    "LocatedEvidence": {
+      "type": "object",
+      "properties": {
+        "document_revision_sha256": {
+          "$ref": "#/$defs/OriginalByteSha256"
+        },
+        "logical_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stream_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "record_index": {
+          "$ref": "#/$defs/Count"
+        },
+        "byte_offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "subrecord_index": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "document_revision_sha256",
+        "logical_path",
+        "stream_name",
+        "record_index"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Source CAD evidence, not governed model references. Optional offsets are not guessed."
+    },
+    "PcbOperationErrorKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "decode"
+        },
+        {
+          "type": "string",
+          "const": "decompression"
+        },
+        {
+          "type": "string",
+          "const": "invalid_json_syntax"
+        },
+        {
+          "type": "string",
+          "const": "invalid_json_value"
+        },
+        {
+          "type": "string",
+          "const": "invalid_layer"
+        },
+        {
+          "type": "string",
+          "const": "invalid_ownership"
+        },
+        {
+          "type": "string",
+          "const": "invalid_value"
+        },
+        {
+          "type": "string",
+          "const": "invariant"
+        },
+        {
+          "type": "string",
+          "const": "io"
+        },
+        {
+          "type": "string",
+          "const": "malformed_record"
+        },
+        {
+          "type": "string",
+          "const": "missing_entropy"
+        },
+        {
+          "type": "string",
+          "const": "ole"
+        },
+        {
+          "type": "string",
+          "const": "truncated_record"
+        },
+        {
+          "type": "string",
+          "const": "unknown_record_type"
+        },
+        {
+          "type": "string",
+          "const": "unsupported_version"
+        }
+      ]
+    },
+    "PcbOperationContext": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "stream": {
+          "type": "string"
+        },
+        "section": {
+          "type": "string"
+        },
+        "record_index": {
+          "$ref": "#/$defs/Count"
+        },
+        "byte_offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "record_type": {
+          "$ref": "#/$defs/PcbRecordType"
+        },
+        "field": {
+          "type": "string"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LayerSelector": {
+      "type": "object",
+      "properties": {
+        "layer_token": {
+          "type": "string",
+          "description": "Canonical source layer token; actual query validates its identity/context.",
+          "minLength": 1
+        },
+        "context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerContext"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "layer_token",
+        "context"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "CopperDiagnostic": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/LayerSelectionDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedSourceDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/SourceAccountingDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnresolvedRelationshipDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/PcbOperationDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedGeometryDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/UnsupportedPresentationDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/FabDiagnostic"
+        }
+      ]
+    },
+    "ProfileUnavailableDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "profile_unavailable"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "DrillsNotProjectedDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "drills_not_projected"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnsupportedOptionDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "unsupported_option"
+        },
+        "option_path": {
+          "type": "string",
+          "description": "Checked JSON Pointer into the actual effective known configuration request.",
+          "minLength": 1
+        },
+        "effect": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "component_unavailable"
+            },
+            {
+              "type": "string",
+              "const": "output_unavailable"
+            }
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "option_path",
+        "effect"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FabDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "fab_diagnostic"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "layer_token": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Exact diagnostic layer relationship; does not prove a selector context."
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocatedEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selector": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerSelector"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only an actual retained selector with proven diagnostic association."
+        },
+        "receipt_context": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FabDiagnosticReceiptContext"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null for raw query diagnostics; actual wrapped context is copied in full."
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "code",
+        "layer_token",
+        "source",
+        "selector",
+        "receipt_context"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Preserve the existing PcbFabDiagnostic domain contract: extensible nonblank\ncode/message and closed severity, not a new app code registry. Consumers\ncompare exact fields with the retained current operation and check nonblank\nsemantics. A live source_object or current list index is not located evidence."
+    },
+    "LayerSelectionDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "layer_selection"
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "unresolved_layer_context"
+            },
+            {
+              "type": "string",
+              "const": "ambiguous_layer_context"
+            },
+            {
+              "type": "string",
+              "const": "unresolved_layer"
+            }
+          ]
+        },
+        "selector": {
+          "$ref": "#/$defs/LayerSelector"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "code",
+        "selector"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnsupportedSourceDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "unsupported_source"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocatedEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "source",
+        "detail"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SourceAccountingDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "source_accounting"
+        },
+        "stream_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "byte_offset": {
+          "$ref": "#/$defs/Count"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "stream_name",
+        "byte_offset",
+        "detail"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnresolvedRelationshipDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "unresolved_relationship"
+        },
+        "source": {
+          "$ref": "#/$defs/LocatedEvidence"
+        },
+        "relationship": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "net"
+            },
+            {
+              "type": "string",
+              "const": "component"
+            }
+          ]
+        },
+        "index": {
+          "$ref": "#/$defs/RelationshipIndex"
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "source",
+        "relationship",
+        "index"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnsupportedGeometryDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "unsupported_geometry"
+        },
+        "source": {
+          "$ref": "#/$defs/LocatedEvidence"
+        },
+        "geometry_kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "geom.capsule2d"
+            },
+            {
+              "type": "string",
+              "const": "geom.rounded_rectangle2d"
+            },
+            {
+              "type": "string",
+              "const": "geom.chamfered_rectangle2d"
+            },
+            {
+              "type": "string",
+              "const": "geom.trapezoid2d"
+            }
+          ]
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "source",
+        "geometry_kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnsupportedPresentationDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "type": "string",
+          "const": "unsupported_presentation"
+        },
+        "source": {
+          "$ref": "#/$defs/LocatedEvidence"
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "severity",
+        "message",
+        "kind",
+        "source",
+        "detail"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Exact native composition presentation limitation, with genuine Source\nevidence. The adapter reports warning severity; this arm does not establish\nwhether a contour was omitted or retained with a simpler presentation."
+    },
+    "ClippingSourceStatus": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "complete"
+        },
+        {
+          "type": "string",
+          "const": "incomplete"
+        }
+      ],
+      "description": "Status of an actually supplied admitted source product, not physical completeness."
+    },
+    "PcbRecordType": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "LayerContext": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/SourceStackupContext"
+        },
+        {
+          "$ref": "#/$defs/BoardRegionStackContext"
+        }
+      ]
+    },
+    "FabDiagnosticReceiptContext": {
+      "type": "object",
+      "properties": {
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "frame"
+            },
+            {
+              "type": "string",
+              "const": "fragment"
+            },
+            {
+              "type": "string",
+              "const": "document"
+            }
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "description": "Nonblank original human scope; never infer source meaning from this text.",
+          "minLength": 1
+        },
+        "content_unavailable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "stage",
+        "scope",
+        "content_unavailable"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Exact PcbSvgDiagnosticReceipt reporting context, not a failure classifier."
+    },
+    "RelationshipIndex": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "SourceStackupContext": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "source_stackup"
+        },
+        "source_key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BoardRegionStackContext": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "board_region_stack"
+        },
+        "source_key": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/pcb-svg-report.tsp. Do not edit."
+}

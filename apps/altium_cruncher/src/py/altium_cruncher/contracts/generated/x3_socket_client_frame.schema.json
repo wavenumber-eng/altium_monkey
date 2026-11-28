@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.socket_client_frame.a0",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Subscribe"
+    },
+    {
+      "$ref": "#/$defs/Unsubscribe"
+    },
+    {
+      "$ref": "#/$defs/Publish"
+    }
+  ],
+  "$defs": {
+    "Subscribe": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "subscribe"
+        },
+        "channel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "channel"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Unsubscribe": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "unsubscribe"
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Publish": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "type": "string",
+          "const": "x3.events.a0"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "const": "publish"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Serialized application message. Topic relaying does not interpret domain fields."
+        }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "kind",
+        "channel",
+        "payload"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/events.tsp. Do not edit."
+}

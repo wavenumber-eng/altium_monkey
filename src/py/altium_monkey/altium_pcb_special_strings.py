@@ -1,19 +1,21 @@
 """
 PCB special-string substitution helpers shared by SVG and IPC exporters.
 
-PCB text primitives can include dot-prefixed project parameters (for example
-`.PCB_MIXDOWN`). Altium also supports simple concatenation expressions where
-segments are joined with `+`.
+PCB text primitives can include dot-prefixed special strings (for example
+`.PCB_MIXDOWN`). A single-line text that starts with `.` is one special
+string; in any other text, and in every text frame, each name is replaced in
+place, a quoted name with its quotes. `+` is text, not an operator.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-import re
+from collections.abc import Callable, Mapping
 
-_PCB_SPECIAL_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\.([A-Za-z_][A-Za-z0-9_]*)")
-_QUOTED_PCB_SPECIAL_TOKEN_RE = re.compile(
-    r"(?P<quote>['\"])\.(?P<token>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)"
+# The characters of an unquoted special-string name: Altium 26.10.1.6's
+# name characters (digits, letters and [\]^_`; the Texts6 record notes,
+# "Special Strings").
+_NAME_CHARACTERS = frozenset(
+    "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz"
 )
 
 
@@ -39,133 +41,146 @@ def normalize_project_parameters(
     return result
 
 
+# What Altium writes for a document's revision when it is not under version
+# control, for `.VersionControl_RevNumber` and `.VersionControl_RevNumberShort`
+# alike (Altium's Gerber and IPC-2581; the research note on output-time
+# special strings).
+NOT_IN_VERSION_CONTROL = "Not in version control"
+_VERSION_CONTROL_TOKENS = frozenset(
+    {"versioncontrol_revnumber", "versioncontrol_revnumbershort"}
+)
+
+
 def _resolve_token(token_name: str, params_ci: dict[str, str]) -> str | None:
     key = token_name.lower()
     if key in params_ci:
         return params_ci[key]
     if key == "variantname":
         return "[No Variations]"
+    if key in _VERSION_CONTROL_TOKENS:
+        return NOT_IN_VERSION_CONTROL
     return None
 
 
-def _parse_plus_concat_terms(text: str) -> list[tuple[str, str]] | None:
+def convert_special_string_names(
+    text: str, resolve: Callable[[str], str | None]
+) -> str:
     """
-    Parse a simple PCB concatenation expression into ordered terms.
+    Each special-string name in ``text`` replaced by its value, as Altium
+    splits a Text into parts (the Texts6 record notes, "Special Strings"):
 
-    Supported terms:
-    - dot token: `.PARAM`
-    - quoted literal: `'text'` or `"text"` (doubled quote escapes supported)
-    - raw segment: unquoted text up to the next `+`
+    - `'.` outside a name starts a quoted name, which runs to the next `'`
+      and may hold any other character, such as spaces, dots and dashes;
+      without a closing quote the `'` is text;
+    - any other `.` starts a name of digits, letters and ``[\\]^_` ``,
+      after any character; the first other character ends it and is read
+      again (another `.` starts the next name);
+    - everything else, double quotes included, is text.
+
+    A name with a value draws its value, a quoted name without its quotes; a
+    name with none draws as written, `.Name` or `'.Name'`. A `.` with no name
+    after it draws as itself.
     """
-    i = 0
-    n = len(text)
-    terms: list[tuple[str, str]] = []
-    expect_term = True
 
-    def _skip_ws(pos: int) -> int:
-        while pos < n and text[pos].isspace():
-            pos += 1
-        return pos
+    out: list[str] = []
+    name: list[str] = []
+    in_name = False
+    count = len(text)
 
-    while True:
-        i = _skip_ws(i)
-        if i >= n:
-            break
+    def flush() -> None:
+        if name:
+            word = "".join(name)
+            value = resolve(word)
+            out.append(f".{word}" if value is None else value)
+            name.clear()
+        else:
+            out.append(".")
 
-        if expect_term:
-            ch = text[i]
-            if ch in {"'", '"'}:
-                quote = ch
-                i += 1
-                chars: list[str] = []
-                while i < n:
-                    cur = text[i]
-                    if cur == quote:
-                        if i + 1 < n and text[i + 1] == quote:
-                            chars.append(quote)
-                            i += 2
-                            continue
-                        i += 1
-                        break
-                    chars.append(cur)
-                    i += 1
+    index = 0
+    while index < count:
+        char = text[index]
+        if (
+            not in_name
+            and char == "'"
+            and index <= count - 4
+            and text[index + 1] == "."
+        ):
+            close = text.find("'", index + 2)
+            if close >= 0:
+                word = text[index + 2 : close]
+                value = resolve(word) if word else None
+                if not word:
+                    out.append("'.'")
                 else:
-                    return None
-                terms.append(("literal", "".join(chars)))
-            elif ch == ".":
-                j = i + 1
-                if j >= n or not (text[j].isalpha() or text[j] == "_"):
-                    return None
-                j += 1
-                while j < n and (text[j].isalnum() or text[j] == "_"):
-                    j += 1
-                terms.append(("token", text[i + 1 : j]))
-                i = j
+                    out.append(f"'.{word}'" if value is None else value)
+                index = close + 1
+                continue
+        if char == ".":
+            if in_name:
+                flush()
+                in_name = False
+                if index != count - 1:
+                    continue
             else:
-                j = i
-                while j < n and text[j] != "+":
-                    j += 1
-                raw = text[i:j].strip()
-                if not raw:
-                    return None
-                terms.append(("raw", raw))
-                i = j
-            expect_term = False
-            continue
-
-        if text[i] != "+":
-            return None
-        i += 1
-        expect_term = True
-
-    if not terms or expect_term:
-        return None
-    return terms
+                in_name = True
+            if index == count - 1:
+                out.append(".")
+        elif in_name:
+            if char not in _NAME_CHARACTERS:
+                flush()
+                in_name = False
+                continue
+            name.append(char)
+            if index == count - 1:
+                flush()
+                in_name = False
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
 
 
 def _substitute_tokens_only(text: str, params_ci: dict[str, str]) -> str:
-    def _replace_quoted(match: re.Match[str]) -> str:
-        token = match.group("token")
-        resolved = _resolve_token(token, params_ci)
-        if resolved is None:
-            return match.group(0)
-        return resolved
-
-    def _replace(match: re.Match[str]) -> str:
-        token = match.group(1)
-        resolved = _resolve_token(token, params_ci)
-        if resolved is None:
-            return match.group(0)
-        return resolved
-
-    text = _QUOTED_PCB_SPECIAL_TOKEN_RE.sub(_replace_quoted, text)
-    return _PCB_SPECIAL_TOKEN_RE.sub(_replace, text)
+    return convert_special_string_names(
+        text, lambda word: _resolve_token(word, params_ci)
+    )
 
 
-def substitute_pcb_special_strings(text: str, params_ci: dict[str, str]) -> str:
+def substitute_pcb_special_strings(
+    text: str, params_ci: dict[str, str], *, multiline: bool = False
+) -> str:
     """
-    Substitute PCB special strings from a case-insensitive parameter map.
+    Substitute PCB special strings from a case-insensitive parameter map, as
+    Altium converts a Text's content (the Texts6 record notes, "Special
+    Strings").
 
     Behavior:
     - Dot tokens resolve from `params_ci` (for example `.PCB_MIXDOWN`)
     - `.VariantName` defaults to `[No Variations]` when not provided
-    - If the text is a concatenation expression (`a + b + c`) containing at
-      least one dot token, expression terms are joined after substitution
-    - Unresolved tokens are preserved literally
+    - `.VersionControl_RevNumber` and `.VersionControl_RevNumberShort` default
+      to `Not in version control`, as Altium writes them for a document not
+      under version control
+    - A single-line text (`multiline=False`) that starts with `.` is one
+      special string: everything after the dot is its name, and a name with
+      no value is drawn as written, so
+      `.Hole_Count holes` draws as written; a lone `.` draws nothing
+    - In any other text, and in every text frame (`multiline=True`), each
+      name is replaced in place (`convert_special_string_names`):
+      `Holes: .Hole_Count` draws as
+      `Holes: 14`, `'.Hole_Count'.'.Pad_Count'` as `14.15`, `x.Hole_Count`
+      as `x14` and `".Hole_Count"` as `"14"`
+    - `+` is text, not an operator: `'Holes ' + .Hole_Count` draws as
+      `'Holes ' + 14`, and a text frame of `.Pad_Count + '/' + .Hole_Count`
+      as `15 + '/' + 14` (Altium 26.10.1.6's Gerber)
+    - Unresolved names are drawn as written
     """
     if not text or "." not in text:
         return text
 
-    if "+" in text:
-        terms = _parse_plus_concat_terms(text)
-        if terms and any(kind == "token" for kind, _ in terms):
-            out: list[str] = []
-            for kind, value in terms:
-                if kind == "token":
-                    resolved = _resolve_token(value, params_ci)
-                    out.append(resolved if resolved is not None else f".{value}")
-                else:
-                    out.append(value)
-            return "".join(out)
+    if not multiline and text.startswith("."):
+        if len(text) == 1:
+            return ""
+        resolved = _resolve_token(text[1:], params_ci)
+        return resolved if resolved is not None else text
 
     return _substitute_tokens_only(text, params_ci)

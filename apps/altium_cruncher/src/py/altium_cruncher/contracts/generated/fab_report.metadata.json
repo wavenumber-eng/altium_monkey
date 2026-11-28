@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "fab_report",
+    "source": "../outputs/fab-report",
+    "title": "Fab report",
+    "kind": "output"
+  },
+  "schema": "fab.report.a0"
+}

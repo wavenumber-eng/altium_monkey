@@ -1,41 +1,43 @@
-# Public Docs Style Foundation
+# Documentation Style Foundation
 
-The public documentation is Markdown-first in this release. The checked-in
-stylesheet at [../assets/altium-monkey-docs.css](../assets/altium-monkey-docs.css)
-is the shared visual foundation for current static docs and future generated
-HTML docs.
+The documentation is authored in Markdown and rendered into a static HTML site
+by `tools/build_docs.py`. The checked-in stylesheet at
+[../assets/altium-monkey-docs.css](../assets/altium-monkey-docs.css) is the
+shared visual foundation for the generated HTML docs.
 
-The visual source of truth is the published `altium-monkey` style bundle. The
-public docs use the amber phosphor theme, the Altium Monkey ASCII mark, and the
-generated Altium Stroke font assets.
+The visual identity uses the amber phosphor theme, the Altium Monkey ASCII mark,
+and the generated Altium Stroke webfont families.
 
 ## Scope
 
-The stylesheet is intentionally dependency-free:
+The styling and HTML build pipeline are intentionally dependency-free:
 
-1. No static-site generator is required.
-2. Markdown files remain readable without CSS.
-3. Generated docs can reuse the same CSS variables and utility classes.
-4. The generated webfont files are static assets, not runtime dependencies.
+1. No external static-site generator or Node build toolchain is required.
+2. Markdown files remain readable directly on GitHub and by LLM tooling.
+3. Generated HTML pages reuse the same `--mk-*` CSS variables and layout classes.
+4. Generated webfont files are static assets, not runtime dependencies.
 
 ## Design Tokens
 
 The stylesheet exposes stable Monkey Kit `--mk-*` variables for:
 
 1. background, panel, input, border, accent, text, and diagnostic colors
-2. mono and sans font stacks
-3. spacing, radius, glow, and transition values
+2. phosphor-tuned syntax highlighting tokens (`--mk-syn-*`)
+3. Altium Stroke body/heading font stacks (`data-font="stroke"`,
+   `data-font="stroke-sans"`, and `data-font="stroke-serif"`) plus monospace
+   code-block stacks (`--mk-mono`)
+4. spacing, radius, glow, and transition values
 
-Future generated docs should consume these variables instead of hard-coding a
-separate palette.
-
-The public docs stylesheet also defines `--am-font-stroke` as a compatibility
-token for consumers that want the generated Altium schematic stroke font
-without coupling to Monkey Kit token names.
+Generated pages consume these variables instead of hard-coding separate
+palettes. The stylesheet also defines `--am-font-stroke`,
+`--am-font-stroke-sans`, and `--am-font-stroke-serif` as compatibility tokens.
 
 ## Font Assets
 
-The upstream stroke-font generator produced Regular and Bold weights:
+The stroke-font bundle ships three families (`Altium Stroke`,
+`Altium Stroke Sans`, and `Altium Stroke Serif`), each in Light (`300`),
+Regular (`400`), and Bold (`700`) weights in WOFF2, WOFF, TTF, and OTF formats,
+including:
 
 1. [../assets/fonts/altium-stroke.woff2](../assets/fonts/altium-stroke.woff2)
 2. [../assets/fonts/altium-stroke.woff](../assets/fonts/altium-stroke.woff)
@@ -50,27 +52,29 @@ The upstream stroke-font generator produced Regular and Bold weights:
 A themed showcase page is published at
 [../assets/fonts/demo.html](../assets/fonts/demo.html).
 
-`../assets/altium-monkey-docs.css` embeds the same `@font-face`, using
-`font-family: "Altium Stroke"`. Use this face for Altium-style schematic text
-samples or generated design-document diagrams. Do not force it onto monospace
-code blocks or the ASCII monkey mark.
+`../assets/altium-monkey-docs.css` loads all nine `@font-face` rules so readers
+can switch between `Altium Stroke`, `Altium Stroke Sans`, and
+`Altium Stroke Serif` across the generated docs. Monospace code blocks and the
+ASCII monkey mark always retain `--mk-mono`.
 
 ## Monkey Mark
 
-The Altium Monkey ASCII mark is published with the documentation assets and is
-always written lowercase (`altium-monkey`). Generated HTML docs
-can embed the mark when a branded status/header mark is useful; embeds assume
-`../assets/altium-monkey-docs.css` or the portable Monkey Kit CSS has already
-been loaded.
+The Altium Monkey ASCII mark is shipped with the documentation assets and is
+always written lowercase (`altium-monkey`). Generated HTML pages embed the mark
+inside `.monkey-mark` / `.monkey-art`.
 
-## Generated Docs Guidance
+## Generated HTML Docs
 
-Generated pages should wrap body content in either a semantic `main` element or
-an `.am-doc` container. Optional callouts can use `.am-callout`, and compact
-section labels can use `.am-kicker`.
+Build the static HTML site locally from the repository root:
 
-Generated pages that want the full Monkey Kit document treatment should set
-`data-theme="amber"` on the root element and load:
+```powershell
+uv run python tools\build_docs.py
+```
+
+The command writes a host-agnostic static site into `site/` (gitignored) using
+relative URLs so it opens directly from disk, via `python -m http.server`, or
+on any static host. Generated pages set `data-theme="amber"` and
+`data-font="stroke"` on `<html>`, wrap content in `.mk-document`, and load:
 
 ```html
 <link rel="stylesheet" href="../assets/altium-monkey-docs.css">

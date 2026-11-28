@@ -121,7 +121,7 @@ def _bounds_source_adjacency(
 
 @dataclass(frozen=True, slots=True)
 class _BoundsDocumentOwnerState:
-    """Captured data-object kind test and engine ISchDocument-owner result."""
+    """Captured data-object kind test and engine schematic document-owner result."""
 
     source: object
     is_document_or_library: bool

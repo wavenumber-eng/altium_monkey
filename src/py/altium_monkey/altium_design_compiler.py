@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from functools import cmp_to_key
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, cast
 
+from ._compiled_parent_interface import (
+    _ParentHarnessBoundary,
+    _ParentHarnessChild,
+    _ParentHarnessLeaf,
+)
 from ._compiler_source import _compiler_document_source
+from ._sch_source_projection import _source_object_key
 from .altium_record_sch__sheet_symbol import _repeat_name_int32
 from ._logical_source_identity import (
     _logical_source_basename,
@@ -22,6 +29,7 @@ from ._logical_source_identity import (
 from ._harness_definitions import (
     HarnessDefinitionCandidate,
     HarnessDefinitionEntry,
+    HarnessPathSegment,
     ResolvedHarnessDefinition,
     ResolvedHarnessMember,
     resolve_harness_definitions,
@@ -49,6 +57,7 @@ from .altium_compiled_design_model import (
     AltiumCompiledPhysicalSheetSymbol,
     AltiumCompiledSheetSymbol,
     AltiumProjectCompileOptions,
+    _physical_sheet_symbol_placement_count,
 )
 from .altium_text_semantics import (
     altium_name_key,
@@ -84,8 +93,10 @@ from .altium_compiled_design_support import (
     _build_port_location_map,
     _build_room_details,
     _build_wire_endpoint_map,
+    _signal_harness_points,
     _compiler_implemented_part_counts,
     _compiler_component_sources,
+    _compiler_pin_unique_id,
     _connected_signal_harness_indexes,
     _format_part_physical_designator,
     _harness_connector_master_entry_point,
@@ -106,10 +117,16 @@ from .altium_netlist_wire_connectivity import (
     build_wire_graph as _build_wire_graph,
     precise_points_connected,
 )
-from .altium_netlist_model import NetEndpoint, _SignalHarnessNameCandidate
+from .altium_netlist_model import (
+    Net,
+    NetEndpoint,
+    NetGraphical,
+    _SignalHarnessNameCandidate,
+)
 from .altium_netlist_options import NetlistOptions
 from .altium_netlist_single_sheet import (
     AltiumNetlistSingleSheetCompiler,
+    _BusRangeItem,
     _managed_name_priority,
     _parse_bus_range as _parse_managed_bus_range,
     _sheet_entry_precise_connection_point,
@@ -121,7 +138,11 @@ from .altium_sch_display_mode import (
     pin_is_managed_part_member,
     pin_is_runtime_hidden,
 )
-from .altium_prjpcb import ChannelRoomNamingStyle, NetIdentifierScope
+from .altium_prjpcb import (
+    ChannelRoomNamingStyle,
+    NetIdentifierScope,
+    _skipped_variation_rows,
+)
 from .altium_sch_record_helpers import (
     _effective_basic_entry_distance_frac1,
     _coord_scalar_to_rounded_native_units,
@@ -257,6 +278,7 @@ class _CompiledManagedPinRow:
     source_pin_uid: str
     source_pin_object_id: int
     source_index: int
+    physical_document_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,6 +368,20 @@ def _source_path_for_project(project: "AltiumPrjPcb | None") -> str | None:
     if project is None or project.filepath is None:
         return None
     return str(project.filepath)
+
+
+def _skipped_variation_diagnostics(
+    project: "AltiumPrjPcb | None",
+) -> list[AltiumCompileDiagnostic]:
+    """A warning for each project variation row Altium logs as an error and skips
+    (Altium's project reader (collect variations and parameters)); the variant's rows
+    are built from the rows it keeps. Twin of Rust ``skipped_variation_diagnostics``."""
+    if project is None:
+        return []
+    return [
+        AltiumCompileDiagnostic(severity="warning", code=code, message=message)
+        for code, message in _skipped_variation_rows(project.config)
+    ]
 
 
 def _saved_project_structure_top_level_file_name(
@@ -602,9 +638,9 @@ def _sheet_numbers_by_logical_id(
     top_document = _primary_top_level_document(logical_documents, sheet_symbols)
     if top_document is None:
         top_document = (root_documents or list(logical_documents))[0]
-    # AD26 SheetNumberingResolver seeds the flat pass with the top schematic
-    # plus every schematic unreachable from it (ProjectStructureBuilder.
-    # GetNoMainPathSchematicsIds), ordered by project-document position, so
+    # AD26 sheet numbering seeds the flat pass with the top schematic
+    # plus every schematic unreachable from it (Altium's project structure:
+    # the schematics off the main path), ordered by project-document position, so
     # children of detached parents are numbered flatly as well.
     reachable_ids: set[str] = set()
     pending_ids = [top_document.id]
@@ -1032,13 +1068,15 @@ def _local_multipart_designators(schdoc: "AltiumSchDoc") -> set[str]:
     }
 
 
-def _component_pin_part_suffix(pin: object, part_count: int, multipart: bool) -> str:
-    if not multipart:
-        return ""
+def _component_pin_part_id(pin: object, component_part_id: int) -> int:
+    """Return the part whose full designator a placed pin copy reports.
+
+    AD26 ``NetItemPinAdapter.DM_FullPhysicalPartDesignator`` returns its
+    owning part's ``DM_FullPhysicalDesignator``: a common (part-zero) pin is
+    drawn on every placed part, and each copy reports the part it is drawn on.
+    """
     owner_part_id = _pin_owner_part_id_for_component_view(pin)
-    return _component_part_alpha_suffix(
-        part_count=part_count, current_part_id=owner_part_id if owner_part_id > 0 else 1
-    )
+    return owner_part_id if owner_part_id > 0 else max(component_part_id, 1)
 
 
 def _component_pin_full_designators_by_pin(
@@ -1051,26 +1089,45 @@ def _component_pin_full_designators_by_pin(
     effective_multipart_designators = {
         altium_name_key(designator) for designator in (multipart_designators or ())
     } | local_multipart_designators
-    result: dict[tuple[str, str], str] = {}
+    # Copies of one common pin collapse to the lowest part (MergeCommonPins
+    # keeps the first copy in ascending CurrentPartId order), so a name-only
+    # or shared-record lookup keeps the lowest part's designator.
+    by_name: dict[tuple[str, str], tuple[int, str]] = {}
+    by_source: dict[int, tuple[int, str]] = {}
     for component in _compiler_component_sources(schdoc):
         logical_designator = str(component.designator or "")
         logical_designator_key = altium_name_key(logical_designator)
         part_count = _component_record_subparts_count(component)
+        component_part_id = _component_record_current_part_id(component)
+        multipart = logical_designator_key in effective_multipart_designators
         for pin in component.pins:
             pin_number = str(getattr(pin, "designator", "") or "")
             if not pin_number:
                 continue
-            suffix = _component_pin_part_suffix(
-                pin,
-                part_count,
-                logical_designator_key in effective_multipart_designators,
+            part_id = _component_pin_part_id(pin, component_part_id)
+            suffix = (
+                _component_part_alpha_suffix(
+                    part_count=part_count, current_part_id=part_id
+                )
+                if multipart
+                else ""
             )
-            full_designator = f"{logical_designator}{suffix}"
+            entry = (part_id, f"{logical_designator}{suffix}")
             if logical_designator:
-                result[(logical_designator, pin_number)] = full_designator
-            if source_full_designators is not None:
-                source_full_designators[id(getattr(pin, "pin", pin))] = full_designator
-    return result
+                name_key = (logical_designator, pin_number)
+                if name_key not in by_name or part_id < by_name[name_key][0]:
+                    by_name[name_key] = entry
+            source_key = id(getattr(pin, "pin", pin))
+            if source_key not in by_source or part_id < by_source[source_key][0]:
+                by_source[source_key] = entry
+    if source_full_designators is not None:
+        source_full_designators.update(
+            (source_key, full_designator)
+            for source_key, (_part_id, full_designator) in by_source.items()
+        )
+    return {
+        key: full_designator for key, (_part_id, full_designator) in by_name.items()
+    }
 
 
 def _compiled_component_source_groups(
@@ -1845,6 +1902,7 @@ def _compiled_active_managed_pins(
                     local_signal_id=occurrence_local_signal_id,
                     global_signal_id=global_signal_id,
                     owner_physical_room_name=physical_room_name,
+                    physical_document_id=physical_document_id,
                 )
             )
         _compiled_managed_pin_sort(part_pins)
@@ -1976,9 +2034,9 @@ def _compiled_append_unused_managed_pins(
         )
 
 
-def _compiled_merged_managed_pin_count(
+def _compiled_duplicate_managed_pin_indices(
     pins: Sequence[_CompiledManagedPinRow | _CompiledManagedPinCountRow],
-) -> int:
+) -> frozenset[int]:
     duplicate_indices: set[int] = set()
     for pin_index, pin in enumerate(pins[:-1]):
         if pin_index in duplicate_indices:
@@ -1992,7 +2050,13 @@ def _compiled_merged_managed_pin_count(
                 or pin.local_signal_id == candidate.local_signal_id
             ):
                 duplicate_indices.add(candidate_index)
-    return len(pins) - len(duplicate_indices)
+    return frozenset(duplicate_indices)
+
+
+def _compiled_merged_managed_pin_count(
+    pins: Sequence[_CompiledManagedPinRow | _CompiledManagedPinCountRow],
+) -> int:
+    return len(pins) - len(_compiled_duplicate_managed_pin_indices(pins))
 
 
 def _compiled_managed_pin_count(
@@ -2346,6 +2410,10 @@ def _physical_channel_net_name(
             channel_global_indices=channel_global_indices,
             channel_differentiate_values=channel_differentiate_values,
             compile_options=compile_options,
+            # AD26 reads the same room for nets as for components
+            # (Altium's channel designator keywords): the
+            # occurrence's designator, as the component path passes it.
+            sheet_designator=physical_document.room_name,
         )
     else:
         room = _physical_room_details(physical_document)
@@ -2676,8 +2744,10 @@ def _compiled_item_from_endpoint(
         physical_document_id=physical_document_id,
         connection_point=endpoint.connection_point,
         removed=endpoint.role == "harness_entry",
-        inferred_from_harness=endpoint.role
-        in {"harness_entry", "harness_port", "harness_power"},
+        inferred_from_harness=(
+            endpoint.role in {"harness_entry", "harness_port", "harness_power"}
+            or (endpoint.role == "net_label" and bool(endpoint._harness_entries_path))
+        ),
     )
 
 
@@ -3561,11 +3631,11 @@ def _repeat_channel_alpha_room_name(
 ) -> str | None:
     """AD26 alpha swap for unique-designator ``Repeat()`` channel rooms.
 
-    HierarchyBuilderRoomDetails.GetRoomName (:57-61): when the bottom channel
-    value is set (Repeat expansion) and GetSwapToAlphanumericForm holds at the
-    bottom hierarchy depth, the room is the designator prefix plus
-    GetIndexInAlphanumericForm of the channel value (plus one under
-    NewIndexingOfSheetSymbols) instead of the expanded designator.
+    Altium's room name: when the bottom channel value is set (Repeat
+    expansion) and the swap-to-alphanumeric option holds at the bottom
+    hierarchy depth, the room is the designator prefix plus the channel
+    value's alphanumeric index (plus one under the new sheet symbol
+    indexing) instead of the expanded designator.
     """
     if not _is_repeat_channel_document(document, physical_document_by_id):
         return None
@@ -4168,7 +4238,9 @@ def _compile_options_from_netlist_options(
         new_indexing_of_sheet_symbols=_project_design_bool(
             project,
             "NewIndexingOfSheetSymbols",
-            True,
+            project._new_indexing_of_sheet_symbols_default
+            if project is not None
+            else True,
         ),
         reorder_documents_on_compile=_project_design_bool(
             project,
@@ -4431,7 +4503,7 @@ def _annotate_sheet_symbol_harness_ports(
                         endpoint_id=f"harness_port:{sheet_entry_id}",
                         role="harness_port",
                         element_id=sheet_entry_id,
-                        object_id=str(getattr(entry, "unique_id", "") or ""),
+                        object_id=_source_object_key(entry),
                         name=entry_name,
                     )
 
@@ -4465,6 +4537,116 @@ def _annotate_connector_harness_port(
                 )
 
 
+def _direct_contact_local_nets(
+    schdoc: "AltiumSchDoc",
+    local_nets: Sequence[object],
+) -> list[tuple[RootPoint, object]]:
+    """Index precise hotspot coordinates of represented local-net endpoints."""
+    pin_point_by_key: dict[str, RootPoint] = {}
+    for component in schdoc.get_components():
+        for pin in getattr(component, "pins", ()):
+            precise = getattr(pin, "_precise_connection_point", None)
+            if precise is None:
+                cp = getattr(pin, "connection_point", None)
+                if cp is None:
+                    continue
+                precise = (int(cp[0]), int(cp[1]), 0, 0)
+            key = _source_object_key(pin)
+            if key:
+                pin_point_by_key.setdefault(key, precise)
+    direct: list[tuple[RootPoint, object]] = []
+    for net in local_nets:
+        for endpoint in cast(Sequence[NetEndpoint], getattr(net, "endpoints", ())):
+            if endpoint.role not in {"pin", "power_port", "port", "sheet_entry"}:
+                continue
+            precise: RootPoint | None = None
+            if endpoint.role == "pin":
+                precise = pin_point_by_key.get(endpoint.object_id) or pin_point_by_key.get(
+                    endpoint.element_id
+                )
+            if precise is None and endpoint.connection_point is not None:
+                precise = (
+                    int(endpoint.connection_point[0]),
+                    int(endpoint.connection_point[1]),
+                    0,
+                    0,
+                )
+            if precise is not None:
+                direct.append((precise, net))
+    return direct
+
+
+def _direct_contact_power_port_local_net(
+    connection_point: tuple[int, int, int, int],
+    *,
+    schdoc: "AltiumSchDoc",
+    local_netlist: object,
+    local_nets: list[object],
+    direct_contact_nets: list[tuple[RootPoint, object]],
+    internal_tolerance: int,
+    compile_masks: Sequence[tuple[int, int, int, int]],
+    options: NetlistOptions | None,
+) -> object | None:
+    represented_ids = _compiled_represented_power_port_ids(local_netlist)
+    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    connector_primary_points = tuple(
+        _harness_connector_master_entry_point(connector.record)
+        for connector in schdoc.get_harness_connectors()
+    )
+    source_sheet = schdoc.filepath.name if getattr(schdoc, "filepath", None) else ""
+    for power_port in schdoc.get_power_ports():
+        identity = _compiled_isolated_power_port_identity(
+            power_port,
+            represented_ids,
+            compile_masks,
+        )
+        if identity is None:
+            continue
+        power_port_id, power_name = identity
+        precise = power_port._precise_connection_point
+        if not precise_points_connected(connection_point, precise, internal_tolerance):
+            continue
+        if (
+            analyser_net_item_kind(
+                power_name,
+                locations=(precise,),
+                signal_harnesses=signal_harnesses,
+                harness_connector_primary_points=connector_primary_points,
+                internal_tolerance=internal_tolerance,
+            )
+            is not AnalyserNetItemKind.WIRE
+        ):
+            continue
+        net = Net(
+            name=power_name,
+            graphical=NetGraphical(power_ports=[power_port_id] if power_port_id else []),
+            auto_named=False,
+            source_sheets=[source_sheet] if source_sheet else [],
+            endpoints=[
+                NetEndpoint(
+                    endpoint_id=f"power_port:{power_port_id or power_name}",
+                    role="power_port",
+                    element_id=power_port_id,
+                    object_id=power_port_id,
+                    name=power_name,
+                    source_sheet=source_sheet,
+                    connection_point=power_port.connection_point,
+                )
+            ],
+            _name_source_kind="power_port",
+            _name_source_priority=_compiled_source_object_priority("power_port", options),
+            _name_source_raw_name=power_name,
+            _scalar_merge_name_sources=(("power_port", power_name),),
+        )
+        raw_nets = getattr(local_netlist, "nets", None)
+        if isinstance(raw_nets, list):
+            raw_nets.append(net)
+        local_nets.append(net)
+        direct_contact_nets.append((precise, net))
+        return net
+    return None
+
+
 def _local_net_for_harness_entry(
     connection_point: tuple[int, int, int, int],
     *,
@@ -4472,14 +4654,45 @@ def _local_net_for_harness_entry(
     wire_graph: object,
     wire_index: object,
     net_by_wire_root: Mapping[RootPoint, object],
+    direct_contact_nets: list[tuple[RootPoint, object]] | None = None,
+    schdoc: "AltiumSchDoc | None" = None,
+    local_netlist: object | None = None,
+    local_nets: list[object] | None = None,
+    compile_masks: Sequence[tuple[int, int, int, int]] = (),
+    options: NetlistOptions | None = None,
 ) -> object | None:
-    return _local_net_for_precise_harness_connection_point(
+    net = _local_net_for_precise_harness_connection_point(
         connection_point,
         internal_tolerance=internal_tolerance,
         wire_graph=wire_graph,
         wire_index=wire_index,
         net_by_wire_root=net_by_wire_root,
     )
+    if net is not None:
+        return net
+    if direct_contact_nets is not None:
+        for point, candidate in direct_contact_nets:
+            if precise_points_connected(connection_point, point, internal_tolerance):
+                if getattr(candidate, "_single_pin_retention_only", False):
+                    setattr(candidate, "_single_pin_retention_only", False)
+                return candidate
+    if (
+        schdoc is not None
+        and local_netlist is not None
+        and local_nets is not None
+        and direct_contact_nets is not None
+    ):
+        return _direct_contact_power_port_local_net(
+            connection_point,
+            schdoc=schdoc,
+            local_netlist=local_netlist,
+            local_nets=local_nets,
+            direct_contact_nets=direct_contact_nets,
+            internal_tolerance=internal_tolerance,
+            compile_masks=compile_masks,
+            options=options,
+        )
+    return None
 
 
 def _annotate_harness_connector_entries(
@@ -4497,6 +4710,13 @@ def _annotate_harness_connector_entries(
     providers: Sequence[tuple[str, str, int, str]] = (),
     endpoint_id_allocators: dict[int, _LocalNetEndpointIdAllocator] | None = None,
     source_entries: Iterable[object] | None = None,
+    source_context: _HarnessSourceContext | None = None,
+    unwired_entries: list[_UnwiredHarnessEntry] | None = None,
+    direct_contact_nets: list[tuple[RootPoint, object]] | None = None,
+    schdoc: "AltiumSchDoc | None" = None,
+    local_netlist: object | None = None,
+    local_nets: list[object] | None = None,
+    options: NetlistOptions | None = None,
 ) -> None:
     allocators = _endpoint_id_allocator_map(endpoint_id_allocators)
     for entry in connector.entries if source_entries is None else source_entries:
@@ -4520,8 +4740,27 @@ def _annotate_harness_connector_entries(
             wire_index=wire_index,
             net_by_wire_root=net_by_wire_root,
             endpoint_id_allocators=allocators,
+            source_context=source_context,
+            direct_contact_nets=direct_contact_nets,
+            schdoc=schdoc,
+            local_netlist=local_netlist,
+            local_nets=local_nets,
+            compile_masks=compile_masks,
+            options=options,
         ):
             stats["harness_entry_matched_count"] += 1
+        elif unwired_entries is not None:
+            occurrence = (
+                ""
+                if source_context is None
+                else source_context.entry_occurrences.get(id(entry), "")
+            )
+            unwired_entries.extend(
+                _UnwiredHarnessEntry(connector, entry, name, entry_name, occurrence)
+                for name in _harness_connector_interface_names(
+                    harness_port_name, providers
+                )
+            )
 
 
 def _annotate_harness_connector_entry(
@@ -4538,6 +4777,13 @@ def _annotate_harness_connector_entry(
     net_by_wire_root: Mapping[RootPoint, object],
     providers: Sequence[tuple[str, str, int, str]] = (),
     endpoint_id_allocators: dict[int, _LocalNetEndpointIdAllocator] | None = None,
+    source_context: _HarnessSourceContext | None = None,
+    direct_contact_nets: list[tuple[RootPoint, object]] | None = None,
+    schdoc: "AltiumSchDoc | None" = None,
+    local_netlist: object | None = None,
+    local_nets: list[object] | None = None,
+    compile_masks: Sequence[tuple[int, int, int, int]] = (),
+    options: NetlistOptions | None = None,
 ) -> bool:
     precise_connection_point = _harness_entry_connection_point(connector, entry)
     net = _local_net_for_harness_entry(
@@ -4546,27 +4792,72 @@ def _annotate_harness_connector_entry(
         wire_graph=wire_graph,
         wire_index=wire_index,
         net_by_wire_root=net_by_wire_root,
+        direct_contact_nets=direct_contact_nets,
+        schdoc=schdoc,
+        local_netlist=local_netlist,
+        local_nets=local_nets,
+        compile_masks=compile_masks,
+        options=options,
     )
     if net is None:
         return False
 
-    entry_id = str(getattr(entry, "unique_id", "") or "")
+    entry_id = _source_object_key(entry)
     allocators = _endpoint_id_allocator_map(endpoint_id_allocators)
     endpoint_id = _local_net_endpoint_id_allocator(net, allocators).allocate(
         f"harness_entry:{entry_id or entry_name}"
     )
-    provider_name = provider[0] if provider is not None else harness_port_name
+    # The entry is a member of the interface its connector reaches, as an
+    # unwired entry is (_harness_connector_interface_names).
+    provider_name = (
+        provider[0]
+        if provider is not None
+        else next(
+            iter(_harness_connector_interface_names(harness_port_name, providers)), ""
+        )
+    )
     endpoint_name = f"{provider_name}.{entry_name}" if provider_name else entry_name
+    candidates: tuple[_SignalHarnessNameCandidate, ...] | None = None
+    occurrence = ""
+    path: tuple[str, ...] = ()
+    if source_context is not None:
+        occurrence = source_context.entry_occurrences[id(entry)]
+        routes = _harness_source_routes(
+            source_context,
+            _harness_source_network(
+                source_context, (_harness_connector_master_entry_point(connector),)
+            ),
+            (HarnessPathSegment(entry_name, _harness_connector_type_name(connector)),),
+        )
+        candidates = _harness_source_route_candidates(
+            source_context, routes, source_id=entry_id
+        )
+        if not routes:
+            candidates = _harness_source_direct_entry_candidates(
+                source_context, connector, entry
+            )
+        endpoint_name, path = _harness_source_entry_display(
+            candidates, entry_name, endpoint_name
+        )
+        _append_harness_source_local_labels(net, source_context, routes)
+    # UID-less entries use the harness-qualified name, as typed harness
+    # interfaces already do; Altium itself compiles entries by owner and name.
     _append_local_net_endpoint(
         net,
         endpoint_id=endpoint_id,
         role="harness_entry",
-        element_id=entry_id,
+        element_id=entry_id or occurrence or endpoint_name,
         object_id=entry_id,
         name=endpoint_name,
         connection_point=precise_connection_point[:2],
         endpoint_id_is_unique=True,
+        source_occurrence_id=occurrence,
+        harness_entries_path=path,
     )
+    if candidates is not None:
+        for candidate in candidates:
+            _append_signal_harness_name_candidate(net, candidate)
+        return True
     relation_providers = providers or (() if provider is None else (provider,))
     for (
         source_name,
@@ -4588,6 +4879,55 @@ def _annotate_harness_connector_entry(
             ),
         )
     return True
+
+
+def _harness_source_entry_display(
+    candidates: Sequence[_SignalHarnessNameCandidate],
+    entry_name: str,
+    member_name: str,
+) -> tuple[str, tuple[str, ...]]:
+    """Name a wired connector entry by its member of the interface it reaches.
+
+    A provider candidate gives `<provider>.<path>`
+    (Altium's signal harness name); with none, the entry keeps
+    the `<harness port>.<entry>` member name its connector reaches, as an
+    unwired entry and the port's own member items do.
+    """
+    selected = _selected_harness_name_provider(
+        (c.value, c.source_kind, c.source_priority, c.source_element_id)
+        for c in candidates
+        if c.source_priority > 0
+    )
+    if selected is None:
+        return member_name, (entry_name,)
+    return selected[0], next(
+        c.harness_entries_path for c in candidates if c.value == selected[0]
+    )
+
+
+def _append_harness_source_local_labels(
+    net: object,
+    context: _HarnessSourceContext,
+    routes: Sequence[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]],
+    *,
+    bus_signal_index: int | None = None,
+) -> None:
+    for endpoint in _harness_source_context_labels(
+        context, routes, net_id="harness", bus_signal_index=bus_signal_index
+    ):
+        _append_local_net_endpoint(
+            net,
+            endpoint_id=endpoint.id,
+            role=endpoint.role,
+            element_id=endpoint.element_id,
+            object_id=endpoint.object_id,
+            name=endpoint.name,
+            connection_point=endpoint.connection_point,
+            source_occurrence_id=endpoint._source_occurrence_id,
+            harness_entries_path=endpoint._harness_entries_path,
+            bus_signal_index=endpoint._bus_signal_index,
+        )
+        context.local_labels[context.label_keys[endpoint.id]] = (net, endpoint.id)
 
 
 def _append_signal_harness_name_candidate(
@@ -4683,6 +5023,487 @@ class _HarnessNamingObject:
     element_id: str
 
 
+@dataclass
+class _DirectHarnessContact:
+    connector: object
+    interface: _TypedHarnessInterface
+    connection_key: str
+
+
+@dataclass
+class _HarnessSourceContext:
+    schdoc: "AltiumSchDoc"
+    options: NetlistOptions
+    harnesses: list[object]
+    masks: tuple[tuple[int, int, int, int], ...]
+    tolerance: int
+    networks: dict[tuple[RootPoint, ...], tuple[int, ...]]
+    parents: dict[tuple[int, ...], list[tuple[object, object]]]
+    labels: dict[tuple[int, ...], list[tuple[int, object]]]
+    providers: dict[tuple[int, ...], tuple[tuple[str, str, int, str], ...]]
+    seen_labels: set[tuple[int, tuple[str, ...], int | None]]
+    entry_occurrences: dict[int, str]
+    label_keys: dict[str, tuple[int, tuple[str, ...], int | None]]
+    local_labels: dict[tuple[int, tuple[str, ...], int | None], tuple[object, str]]
+    interfaces: tuple[_TypedHarnessInterface, ...]
+    direct_contacts: tuple[_DirectHarnessContact, ...]
+    port_bridges: tuple[frozenset[int], ...] = ()
+
+
+def _harness_source_port_bridges(
+    context: _HarnessSourceContext,
+) -> tuple[frozenset[int], ...]:
+    """The carriers each port touches with an unmasked pin.
+
+    A member trace that reaches a port continues through the connection links
+    of both of its pins with the same entries path
+    (Altium's local signal trace through ports collects the port, and its
+    port out-link trace follows both pins), so a port
+    joins the carriers at its two ends.
+    """
+    bridges: list[frozenset[int]] = []
+    for port in context.schdoc.get_ports():
+        points = tuple(
+            point
+            for point in getattr(port, "_precise_connection_points", ()) or ()
+            if not _compiled_point_inside_any_mask(point, context.masks)
+        )
+        indexes = frozenset(
+            _connected_signal_harness_indexes(
+                context.harnesses, points, context.tolerance
+            )
+        )
+        if indexes:
+            bridges.append(indexes)
+    return tuple(bridges)
+
+
+def _harness_source_port_networks(
+    context: _HarnessSourceContext, network: tuple[int, ...]
+) -> tuple[tuple[int, ...], ...]:
+    """The other networks that ports join to this one, transitively."""
+    reached = set(network)
+    changed = bool(reached)
+    while changed:
+        changed = False
+        for bridge in context.port_bridges:
+            if not reached.isdisjoint(bridge) and not bridge <= reached:
+                reached |= bridge
+                changed = True
+    pending = reached - set(network)
+    networks: list[tuple[int, ...]] = []
+    while pending:
+        index = min(pending)
+        joined = _harness_source_network(
+            context, (_signal_harness_points(context.harnesses[index])[0],)
+        )
+        pending -= {index, *joined}
+        if joined:
+            networks.append(joined)
+    return tuple(networks)
+
+
+def _harness_source_network(
+    context: _HarnessSourceContext, points: tuple[RootPoint, ...]
+) -> tuple[int, ...]:
+    if points not in context.networks:
+        indexes = tuple(
+            _connected_signal_harness_indexes(
+                context.harnesses, points, context.tolerance
+            )
+        )
+        context.networks[points] = (
+            ()
+            if indexes
+            and all(
+                _signal_harness_object_is_masked(context.harnesses[i], context.masks)
+                for i in indexes
+            )
+            else indexes
+        )
+    return context.networks[points]
+
+
+def _harness_source_context(
+    schdoc: "AltiumSchDoc",
+    options: NetlistOptions,
+    inferred_port_types: Mapping[str, tuple[str, ...]] | None = None,
+) -> _HarnessSourceContext:
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    context = _HarnessSourceContext(
+        schdoc,
+        options,
+        list(_schdoc_rows(schdoc, "get_signal_harnesses")),
+        tuple(_compiled_compile_mask_bounds(schdoc)),
+        altium_internal_tolerance_for_display_unit(display_unit),
+        {},
+        {},
+        {},
+        {},
+        set(),
+        {},
+        {},
+        {},
+        _typed_harness_interfaces(schdoc, inferred_port_types),
+        (),
+    )
+    context.port_bridges = _harness_source_port_bridges(context)
+    _harness_source_parent_entries(context)
+    _harness_source_labels(context)
+    context.direct_contacts = tuple(_harness_source_direct_contacts(context))
+    return context
+
+
+def _harness_source_parent_entries(context: _HarnessSourceContext) -> None:
+    for owner_ordinal, info in _compiler_source_rows(
+        context.schdoc.get_harness_connectors()
+    ):
+        connector = info.record
+        if _compiled_point_inside_any_mask(
+            _harness_connector_master_entry_point(connector), context.masks
+        ):
+            continue
+        for ordinal, entry in _compiler_entry_rows(info, info.entries):
+            point = _harness_entry_connection_point(connector, entry)
+            if not entry.name or _compiled_point_inside_any_mask(point, context.masks):
+                continue
+            context.entry_occurrences[id(entry)] = (
+                f"harness_connector:{owner_ordinal}:entry:{ordinal}"
+            )
+            network = _harness_source_network(context, (point,))
+            if network:
+                context.parents.setdefault(network, []).append((connector, entry))
+
+
+def _harness_source_labels(context: _HarnessSourceContext) -> None:
+    for ordinal, label in _compiler_source_rows(context.schdoc.get_net_labels()):
+        point = cast(RootPoint, label._precise_connection_point)
+        if label.record.parent is not None or _compiled_point_inside_any_mask(
+            point, context.masks
+        ):
+            continue
+        network = _harness_source_network(context, (point,))
+        if network:
+            context.labels.setdefault(network, []).append((ordinal, label))
+
+
+def _harness_source_network_key(network: tuple[int, ...]) -> str:
+    # This is a request-local source occurrence key, not a native-generated UID.
+    return f"harness_network:{network[0]}"
+
+
+def _harness_source_providers(
+    context: _HarnessSourceContext, network: tuple[int, ...]
+) -> tuple[tuple[str, str, int, str], ...]:
+    if network not in context.providers:
+        point = _signal_harness_points(context.harnesses[network[0]])[0]
+        context.providers[network] = tuple(
+            provider
+            for source in _harness_naming_objects(context.schdoc)
+            if (
+                provider := _connected_harness_naming_candidate(
+                    source,
+                    context.harnesses,
+                    network,
+                    point,
+                    context.options,
+                    context.tolerance,
+                    context.masks,
+                )
+            )
+            is not None
+        )
+    return context.providers[network]
+
+
+def _harness_source_push_path(
+    path: tuple[HarnessPathSegment, ...], connector: object, entry: object
+) -> tuple[HarnessPathSegment, ...] | None:
+    name = str(getattr(entry, "name", "") or "")
+    type_name = _harness_connector_type_name(connector)
+    pair = (altium_name_key(name), altium_name_key(type_name))
+    if any(
+        (altium_name_key(segment.value), altium_name_key(segment.harness_type)) == pair
+        for segment in path
+    ):
+        return None
+    return (*path, HarnessPathSegment(name, type_name))
+
+
+def _harness_source_routes(
+    context: _HarnessSourceContext,
+    network: tuple[int, ...],
+    path: tuple[HarnessPathSegment, ...],
+) -> tuple[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]], ...]:
+    pending = [(network, path)] if network else []
+    visited: set[tuple[tuple[int, ...], tuple[str, ...]]] = set()
+    routes: list[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]] = []
+    while pending:
+        current, current_path = pending.pop()
+        key = (current, _harness_path_key(tuple(p.value for p in current_path)))
+        if key in visited:
+            continue
+        visited.add(key)
+        routes.append((current, current_path))
+        pending.extend(_harness_source_next_routes(context, current, current_path))
+    return tuple(routes)
+
+
+def _harness_source_next_routes(
+    context: _HarnessSourceContext,
+    network: tuple[int, ...],
+    path: tuple[HarnessPathSegment, ...],
+) -> Iterator[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]]:
+    for connector, entry in context.parents.get(network, ()):
+        pushed = _harness_source_push_path(path, connector, entry)
+        if pushed is None:
+            continue
+        output = _harness_source_network(
+            context, (_harness_connector_master_entry_point(connector),)
+        )
+        if output:
+            yield output, pushed
+
+
+def _harness_source_route_candidates(
+    context: _HarnessSourceContext,
+    routes: Sequence[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]],
+    *,
+    source_id: str,
+    bus_signal_index: int | None = None,
+    signal_name: str = "",
+) -> tuple[_SignalHarnessNameCandidate, ...]:
+    # A trace that reaches a port continues on the carriers at the port's
+    # other end with the same path (_harness_source_port_bridges). Those
+    # routes relate the member's interfaces; they name nothing.
+    rows = chain(
+        ((network, path, True) for network, path in routes),
+        (
+            (network, path, False)
+            for network, path in _harness_source_port_routes(context, routes)
+        ),
+    )
+    return tuple(
+        candidate
+        for network, path, named in rows
+        for candidate in _harness_source_route_rows(
+            context,
+            network,
+            tuple(segment.value for segment in path),
+            source_id=source_id,
+            bus_signal_index=bus_signal_index,
+            signal_name=signal_name,
+            named=named,
+        )
+    )
+
+
+def _harness_source_port_routes(
+    context: _HarnessSourceContext,
+    routes: Sequence[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]],
+) -> list[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]]:
+    """The routes ports add: each route's path on the networks its ports join."""
+    routed = {
+        (network, _harness_path_key(tuple(p.value for p in path)))
+        for network, path in routes
+    }
+    return [
+        (joined, path)
+        for network, path in routes
+        for joined in _harness_source_port_networks(context, network)
+        if (joined, _harness_path_key(tuple(p.value for p in path))) not in routed
+    ]
+
+
+def _harness_source_route_rows(
+    context: _HarnessSourceContext,
+    network: tuple[int, ...],
+    names: tuple[str, ...],
+    *,
+    source_id: str,
+    bus_signal_index: int | None,
+    signal_name: str,
+    named: bool,
+) -> Iterator[_SignalHarnessNameCandidate]:
+    key = _harness_source_network_key(network)
+    yield _signal_harness_name_candidate(
+        value="",
+        value_from_source_object="",
+        source_kind="harness_entry",
+        source_priority=0,
+        source_element_id=source_id,
+        source_connection_link_id=key,
+        harness_entries_path=names,
+        bus_signal_index=bus_signal_index,
+    )
+    values = (*reversed(names[1:]), signal_name or names[0])
+    for name, kind, priority, element_id in _harness_source_providers(context, network):
+        yield _signal_harness_name_candidate(
+            value=".".join((name, *values)),
+            value_from_source_object=name,
+            source_kind=kind,
+            source_priority=priority if named else 0,
+            source_element_id=element_id,
+            source_connection_link_id=key,
+            harness_entries_path=names,
+            bus_signal_index=bus_signal_index,
+        )
+
+
+def _harness_source_context_labels(
+    context: _HarnessSourceContext,
+    routes: Sequence[tuple[tuple[int, ...], tuple[HarnessPathSegment, ...]]],
+    *,
+    net_id: str,
+    bus_signal_index: int | None = None,
+) -> Iterator[AltiumCompiledNetEndpoint]:
+    for network, path in routes:
+        names = tuple(segment.value for segment in path)
+        for ordinal, label in context.labels.get(network, ()):
+            key = (id(label), _harness_path_key(names), bus_signal_index)
+            if key in context.seen_labels:
+                continue
+            context.seen_labels.add(key)
+            endpoint_id = (
+                f"{net_id}:carrier_label:{ordinal}:"
+                f"{_harness_path_identity(names)}:{bus_signal_index}"
+            )
+            context.label_keys[endpoint_id] = key
+            yield AltiumCompiledNetEndpoint(
+                id=endpoint_id,
+                role="net_label",
+                element_id=_source_object_key(label),
+                object_id=_source_object_key(label),
+                name=str(getattr(label, "text", "") or ""),
+                connection_point=cast(
+                    tuple[int, int] | None, getattr(label, "connection_point", None)
+                ),
+                _source_occurrence_id=f"net_label:{ordinal}",
+                _harness_entries_path=names,
+                _bus_signal_index=bus_signal_index,
+            )
+
+
+def _harness_source_interface_keys(
+    context: _HarnessSourceContext, interface: _TypedHarnessInterface
+) -> frozenset[str]:
+    network = _harness_source_network(
+        context, _typed_harness_interface_points(context.schdoc, interface)
+    )
+    if not network:
+        return frozenset(
+            contact.connection_key
+            for contact in context.direct_contacts
+            if contact.interface == interface
+        )
+    return (
+        frozenset(
+            (
+                _harness_source_network_key(network),
+                *_signal_harness_ids(context.harnesses, list(network)),
+            )
+        )
+        if network
+        else frozenset()
+    )
+
+
+def _harness_source_direct_contacts(
+    context: _HarnessSourceContext,
+) -> Iterator[_DirectHarnessContact]:
+    for ordinal, info in _compiler_source_rows(context.schdoc.get_harness_connectors()):
+        connector = info.record
+        point = _harness_connector_master_entry_point(connector)
+        if _harness_source_network(
+            context, (point,)
+        ) or _compiled_point_inside_any_mask(point, context.masks):
+            continue
+        type_key = altium_name_key(_harness_connector_type_name(connector))
+        if not type_key:
+            continue
+        for interface in context.interfaces:
+            if _harness_source_direct_interface_matches(
+                context, interface, point, type_key
+            ):
+                # Native SignalHarnessEmpty has connectivity and no drawn segments.
+                # This key identifies only a private prepared connection context.
+                yield _DirectHarnessContact(
+                    connector,
+                    interface,
+                    f"direct_harness:{ordinal}:{interface.source_occurrence_id}",
+                )
+
+
+def _harness_source_direct_interface_matches(
+    context: _HarnessSourceContext,
+    interface: _TypedHarnessInterface,
+    point: RootPoint,
+    type_key: str,
+) -> bool:
+    return (
+        interface.role == "port"
+        and interface in context.interfaces
+        and altium_name_key(interface.type_name) == type_key
+        and any(
+            not _compiled_point_inside_any_mask(anchor, context.masks)
+            and precise_points_connected(point, anchor, context.tolerance)
+            for anchor in _typed_harness_interface_points(context.schdoc, interface)
+        )
+    )
+
+
+def _harness_source_direct_entry_candidates(
+    context: _HarnessSourceContext, connector: object, entry: object
+) -> tuple[_SignalHarnessNameCandidate, ...]:
+    contacts = tuple(
+        row for row in context.direct_contacts if row.connector is connector
+    )
+    if not contacts or not _harness_source_direct_scalar_entry(
+        context, connector, entry
+    ):
+        return ()
+    entry_name = str(getattr(entry, "name", "") or "")
+    return tuple(
+        _signal_harness_name_candidate(
+            value=".".join((contact.interface.name, entry_name)),
+            value_from_source_object=contact.interface.name,
+            source_kind=contact.interface.role,
+            source_priority=_managed_name_priority(
+                contact.interface.role, context.options
+            ),
+            source_element_id=contact.interface.object_id,
+            source_connection_link_id=contact.connection_key,
+            harness_entries_path=(entry_name,),
+        )
+        for contact in contacts
+    )
+
+
+def _harness_source_direct_scalar_entry(
+    context: _HarnessSourceContext, connector: object, entry: object
+) -> bool:
+    name = str(getattr(entry, "name", "") or "")
+    if not name or _managed_interface_bus_range(name) is not None:
+        return False
+    infos = _schdoc_rows(context.schdoc, "get_harness_connectors")
+    nested_type = _harness_definition_entry_nested_type(
+        entry,
+        connector=connector,
+        connector_infos=infos,
+        type_names=_harness_connector_type_names(infos),
+        signal_harnesses=context.harnesses,
+        non_harness_lines=(
+            *_schdoc_rows(context.schdoc, "get_wires"),
+            *_schdoc_rows(context.schdoc, "get_buses"),
+        ),
+        non_harness_points=_schdoc_non_harness_scalar_connection_points(context.schdoc),
+        compile_masks=context.masks,
+        internal_tolerance=context.tolerance,
+    )
+    # Direct scalar contacts do not invent a nested path or a bus ordinal.
+    return not nested_type
+
+
 def _connected_harness_name_provider(
     schdoc: "AltiumSchDoc",
     connector: "AltiumSchHarnessConnector",
@@ -4759,7 +5580,7 @@ def _connected_harness_link_id(
     )
     if not connected:
         return ""
-    return str(getattr(harnesses[connected[0]], "unique_id", "") or "")
+    return _source_object_key(harnesses[connected[0]])
 
 
 def _harness_naming_objects(
@@ -4785,7 +5606,7 @@ def _port_harness_naming_object(item: object) -> _HarnessNamingObject:
                 getattr(item, "_precise_connection_points", ()) or (),
             )
         ),
-        element_id=str(getattr(item, "unique_id", "") or ""),
+        element_id=_source_object_key(item),
     )
 
 
@@ -4798,7 +5619,7 @@ def _sheet_entry_harness_naming_objects(
                 name=_inter_sheet_entry_display_name(entry),
                 kind="sheet_entry",
                 points=(_sheet_entry_precise_connection_point(symbol, entry),),
-                element_id=str(getattr(entry, "unique_id", "") or ""),
+                element_id=_source_object_key(entry),
             )
 
 
@@ -4807,7 +5628,7 @@ def _harness_naming_object(item: object, kind: str) -> _HarnessNamingObject:
         name=str(getattr(item, "text", "") or ""),
         kind=kind,
         points=(cast(RootPoint, getattr(item, "_precise_connection_point")),),
-        element_id=str(getattr(item, "unique_id", "") or ""),
+        element_id=_source_object_key(item),
     )
 
 
@@ -4859,6 +5680,9 @@ def _annotate_local_harness_entry_endpoints(
     schdoc: "AltiumSchDoc",
     local_netlist: object,
     options: NetlistOptions,
+    *,
+    source_context: _HarnessSourceContext | None = None,
+    unwired_entries: list[_UnwiredHarnessEntry] | None = None,
 ) -> dict[str, int]:
     """Attach harness-member endpoint evidence to local nets by source wire UID."""
     stats = {
@@ -4898,6 +5722,7 @@ def _annotate_local_harness_entry_endpoints(
         return stats
 
     compile_masks = _compiled_compile_mask_bounds(schdoc)
+    direct_contact_nets = _direct_contact_local_nets(schdoc, local_nets)
     endpoint_id_allocators: dict[int, _LocalNetEndpointIdAllocator] = {}
     for connector in harness_connectors:
         if _compiled_point_inside_any_mask(
@@ -4939,9 +5764,124 @@ def _annotate_local_harness_entry_endpoints(
             net_by_wire_root=net_by_wire_root,
             compile_masks=compile_masks,
             endpoint_id_allocators=endpoint_id_allocators,
+            source_context=source_context,
+            unwired_entries=unwired_entries,
+            direct_contact_nets=direct_contact_nets,
+            schdoc=schdoc,
+            local_netlist=local_netlist,
+            local_nets=local_nets,
+            options=options,
         )
 
     return stats
+
+
+def _harness_connector_interface_names(
+    harness_port_name: str, providers: Sequence[tuple[str, str, int, str]]
+) -> tuple[str, ...]:
+    if harness_port_name:
+        return (harness_port_name,)
+    # A brace touching an interface directly names it only as a provider.
+    return tuple(
+        dict.fromkeys(
+            row[0] for row in providers if row[1] in {"port", "sheet_entry"} and row[0]
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _UnwiredHarnessEntry:
+    connector: object
+    entry: object
+    port_name: str
+    entry_name: str
+    occurrence: str
+
+
+def _attach_unwired_harness_entries(
+    nets: Sequence[AltiumCompiledNet],
+    unwired_entries: Sequence[_UnwiredHarnessEntry],
+) -> tuple[AltiumCompiledNet, ...]:
+    """An unwired connector entry is an object of its interface member's signal.
+
+    Altium visits the entries of a connector whose harness carries a member
+    path whether or not they are wired
+    (Altium's local signal trace through a harness connector's output), and
+    starts a signal at an entry with no connection (its harness entry
+    processing), so the entry joins the net of the member of the port or sheet entry its
+    connector reaches. It is no netlist item, as a wired entry is not.
+    """
+    if not unwired_entries:
+        return tuple(nets)
+    by_member: dict[tuple[str, str], list[_UnwiredHarnessEntry]] = defaultdict(list)
+    for row in unwired_entries:
+        by_member[
+            (
+                _compiled_case_insensitive_key(row.port_name),
+                _compiled_case_insensitive_key(row.entry_name),
+            )
+        ].append(row)
+    return tuple(_with_unwired_harness_entries(net, by_member) for net in nets)
+
+
+def _with_unwired_harness_entries(
+    net: AltiumCompiledNet,
+    by_member: Mapping[tuple[str, str], Sequence[_UnwiredHarnessEntry]],
+) -> AltiumCompiledNet:
+    rows: dict[int, tuple[str, _UnwiredHarnessEntry]] = {}
+    for endpoint in net.endpoints:
+        for row in by_member.get(_interface_member_key(endpoint), ()):
+            rows.setdefault(id(row.entry), (endpoint.name, row))
+    if not rows:
+        return net
+    # The entry takes its interface member's name, so it adds no harness
+    # entry name of its own to the scoped harness-entry merges.
+    endpoints = tuple(
+        _unwired_harness_entry_endpoint(net.id, name, row)
+        for name, row in rows.values()
+    )
+    items = tuple(_compiled_item_from_endpoint(endpoint) for endpoint in endpoints)
+    return replace(
+        net,
+        endpoint_ids=(*net.endpoint_ids, *(endpoint.id for endpoint in endpoints)),
+        endpoints=(*net.endpoints, *endpoints),
+        item_ids=(*net.item_ids, *(item.id for item in items)),
+        items=(*net.items, *items),
+    )
+
+
+def _interface_member_key(
+    endpoint: AltiumCompiledNetEndpoint,
+) -> tuple[str, str] | None:
+    """A port's or sheet entry's single-level member: (interface, entry)."""
+    if (
+        endpoint.role != "harness_entry"
+        or not str(endpoint._source_occurrence_id or "").startswith(
+            ("port:", "sheet_symbol:")
+        )
+        or len(endpoint._harness_entries_path) != 1
+    ):
+        return None
+    return (
+        _compiled_case_insensitive_key(endpoint._harness_interface_name),
+        _compiled_case_insensitive_key(endpoint._harness_entries_path[0]),
+    )
+
+
+def _unwired_harness_entry_endpoint(
+    net_id: str, name: str, row: _UnwiredHarnessEntry
+) -> AltiumCompiledNetEndpoint:
+    key = _source_object_key(row.entry)
+    return AltiumCompiledNetEndpoint(
+        id=f"{net_id}:endpoint:harness_entry:{key or row.occurrence}",
+        role="harness_entry",
+        element_id=key or row.occurrence,
+        object_id=key,
+        name=name,
+        connection_point=_harness_entry_connection_point(row.connector, row.entry)[:2],
+        _source_occurrence_id=row.occurrence,
+        _harness_entries_path=(row.entry_name,),
+    )
 
 
 def _harness_connector_networks(
@@ -5035,7 +5975,7 @@ def _annotate_harness_power_object(
     )
     if not port_names and not connected_harness_ids:
         return
-    object_id = str(getattr(power_object, "unique_id", "") or "")
+    object_id = _source_object_key(power_object)
     object_name = str(getattr(power_object, "text", "") or "")
     for net in local_nets:
         if not _net_has_harness_member(net, port_names, connected_harness_ids):
@@ -5187,8 +6127,8 @@ def _harness_connector_wire_endpoint(
         wire_id=wire_id,
         role="harness_entry",
         name=endpoint_name,
-        element_id=str(getattr(entry, "unique_id", "") or ""),
-        object_id=str(getattr(entry, "unique_id", "") or ""),
+        element_id=_source_object_key(entry),
+        object_id=_source_object_key(entry),
         parent_id=_harness_entry_parent_id(endpoint_name),
         connection_point=precise_connection_point[:2],
         source_occurrence_id=source_occurrence_id,
@@ -5267,7 +6207,7 @@ def _harness_wire_port_endpoints_for_port(
 ) -> tuple[_HarnessWireEndpoint, ...]:
     if _port_is_compile_masked(port, compile_masks):
         return ()
-    port_id = str(getattr(port, "unique_id", "") or "")
+    port_id = _source_object_key(port)
     port_name = str(getattr(port, "name", "") or "")
     return tuple(
         _HarnessWireEndpoint(
@@ -5299,6 +6239,20 @@ class _TypedHarnessInterface:
     object_id: str
     source_occurrence_id: str
     type_inferred: bool = False
+
+
+@dataclass(slots=True)
+class _HarnessCompileCache:
+    interfaces: dict[
+        tuple[int, tuple[tuple[str, tuple[str, ...]], ...]],
+        tuple[_TypedHarnessInterface, ...],
+    ] = field(default_factory=dict)
+    carriers: dict[tuple[int, str], tuple[int, ...]] = field(default_factory=dict)
+
+
+_harness_compile_cache: ContextVar[_HarnessCompileCache | None] = ContextVar(
+    "harness_compile_cache", default=None
+)
 
 
 def _harness_connector_type_name(connector: object) -> str:
@@ -5436,7 +6390,7 @@ def _project_harness_definition_candidate(
                 internal_tolerance=internal_tolerance,
             ),
             source_identity=(
-                str(getattr(entry, "unique_id", "") or "")
+                _source_object_key(entry)
                 or (
                     f"document:{document_index}:connector:{connector_index}:"
                     f"entry:{entry_index}"
@@ -5888,12 +6842,87 @@ def _typed_harness_interfaces(
     schdoc: "AltiumSchDoc",
     inferred_port_types: Mapping[str, tuple[str, ...]] | None = None,
 ) -> tuple[_TypedHarnessInterface, ...]:
+    cache = _harness_compile_cache.get()
+    key = (id(schdoc), tuple(sorted((inferred_port_types or {}).items())))
+    if cache is not None and key in cache.interfaces:
+        return cache.interfaces[key]
     compile_masks = _compiled_compile_mask_bounds(schdoc)
-    return (
+    interfaces = (
         *_typed_port_harness_interfaces(
             schdoc, compile_masks, inferred_port_types or {}
         ),
         *_typed_sheet_entry_harness_interfaces(schdoc, compile_masks),
+    )
+
+    result = (*interfaces, *_connected_harness_context_interfaces(schdoc, interfaces))
+    if cache is not None:
+        cache.interfaces[key] = result
+    return result
+
+
+def _untyped_port_harness_contexts(
+    schdoc: "AltiumSchDoc", compile_masks: Sequence[tuple[int, int, int, int]]
+) -> tuple[_TypedHarnessInterface, ...]:
+    return tuple(
+        _TypedHarnessInterface(
+            name=port.name,
+            type_name="",
+            role="port",
+            object_id=_source_object_key(port),
+            source_occurrence_id=f"port:{index}",
+        )
+        for index, port in _compiler_source_rows(schdoc.get_ports())
+        if not str(getattr(port.record, "harness_type", "") or "")
+        and _managed_interface_bus_range(port.name) is None
+        and not _port_is_compile_masked(port, compile_masks)
+    )
+
+
+def _untyped_sheet_entry_harness_contexts(
+    schdoc: "AltiumSchDoc", compile_masks: Sequence[tuple[int, int, int, int]]
+) -> tuple[_TypedHarnessInterface, ...]:
+    return tuple(
+        _TypedHarnessInterface(
+            name=_inter_sheet_entry_display_name(entry),
+            type_name="",
+            role="sheet_entry",
+            object_id=_source_object_key(entry),
+            source_occurrence_id=f"sheet_symbol:{index}:entry:{entry_index}",
+        )
+        for index, symbol in _compiler_source_rows(
+            _compiler_sheet_symbol_sources(schdoc)
+        )
+        for entry_index, entry in _compiler_entry_rows(symbol, symbol.entries)
+        if not str(getattr(entry, "harness_type", "") or "")
+        and _managed_interface_bus_range(_inter_sheet_entry_display_name(entry)) is None
+        and not _sheet_entry_is_compile_masked(entry, symbol, compile_masks)
+    )
+
+
+def _connected_harness_context_interfaces(
+    schdoc: "AltiumSchDoc", interfaces: Sequence[_TypedHarnessInterface]
+) -> tuple[_TypedHarnessInterface, ...]:
+    contexts: dict[tuple[int, ...], dict[str, str]] = {}
+    for interface in interfaces:
+        indexes = _typed_harness_carrier_indexes(schdoc, interface)
+        if indexes:
+            contexts.setdefault(indexes, {}).setdefault(
+                altium_name_key(interface.type_name), interface.type_name
+            )
+    if not contexts:
+        return ()
+    masks = _compiled_compile_mask_bounds(schdoc)
+    existing = {interface.source_occurrence_id for interface in interfaces}
+    return tuple(
+        replace(interface, type_name=type_name)
+        for interface in (
+            *_untyped_port_harness_contexts(schdoc, masks),
+            *_untyped_sheet_entry_harness_contexts(schdoc, masks),
+        )
+        if interface.source_occurrence_id not in existing
+        for type_name in contexts.get(
+            _typed_harness_carrier_indexes(schdoc, interface), {}
+        ).values()
     )
 
 
@@ -5940,7 +6969,7 @@ def _typed_port_harness_interface_rows(
     ):
         return ()
     name = str(getattr(port, "name", "") or "")
-    object_id = str(getattr(port, "unique_id", "") or "")
+    object_id = _source_object_key(port)
     occurrence_id = f"port:{port_index}"
     authored_rows = (
         (
@@ -5990,7 +7019,7 @@ def _typed_sheet_entry_harness_interfaces(
                     name=_inter_sheet_entry_display_name(entry),
                     type_name=type_name,
                     role="sheet_entry",
-                    object_id=str(getattr(entry, "unique_id", "") or ""),
+                    object_id=_source_object_key(entry),
                     source_occurrence_id=(
                         f"sheet_symbol:{symbol_index}:entry:{entry_index}"
                     ),
@@ -6014,6 +7043,7 @@ def _compiled_typed_harness_member_nets(
     fallback_sheet_entry_members: Mapping[str, tuple[ResolvedHarnessMember, ...]]
     | None = None,
     scalar_port_occurrences: frozenset[str] = frozenset(),
+    source_context: _HarnessSourceContext | None = None,
 ) -> tuple[AltiumCompiledNet, ...]:
     fallback_sheet_entry_members = fallback_sheet_entry_members or {}
     interfaces = _typed_harness_interfaces(schdoc, inferred_port_types)
@@ -6024,6 +7054,26 @@ def _compiled_typed_harness_member_nets(
         scalar_port_occurrences=scalar_port_occurrences,
     )
     rows: list[AltiumCompiledNet] = []
+    _annotate_dotted_signal_harness_members(
+        schdoc,
+        local_netlist,
+        emitted,
+        interfaces=interfaces,
+        definitions=definitions,
+        options=options,
+        source_context=source_context,
+    )
+    _append_connector_free_typed_harness_members(
+        rows,
+        emitted,
+        schdoc=schdoc,
+        interfaces=interfaces,
+        definitions=definitions,
+        local_definitions=local_definitions,
+        logical_document=logical_document,
+        first_net_index=first_net_index,
+        source_context=source_context,
+    )
     for net in getattr(local_netlist, "nets", ()):
         for source_endpoint in getattr(net, "endpoints", ()):
             _append_missing_typed_harness_members(
@@ -6037,6 +7087,8 @@ def _compiled_typed_harness_member_nets(
                 local_definitions=local_definitions,
                 logical_document=logical_document,
                 first_net_index=first_net_index,
+                schdoc=schdoc,
+                source_context=source_context,
             )
     _append_signal_harness_carried_typed_members(
         rows,
@@ -6048,6 +7100,7 @@ def _compiled_typed_harness_member_nets(
         local_definitions=local_definitions,
         logical_document=logical_document,
         first_net_index=first_net_index,
+        source_context=source_context,
     )
     _append_unconnected_typed_port_members(
         rows,
@@ -6067,6 +7120,12 @@ def _compiled_typed_harness_member_nets(
         logical_document=logical_document,
         first_net_index=first_net_index,
     )
+    if source_context is not None:
+        rows = list(
+            _harness_source_member_context_rows(
+                rows, source_context, interfaces, definitions, local_definitions
+            )
+        )
     return tuple(
         replace(
             row,
@@ -6085,10 +7144,116 @@ def _typed_harness_name_candidates_with_priorities(
     resolved_options = options or NetlistOptions()
     candidates: list[_SignalHarnessNameCandidate] = []
     for candidate in row._signal_harness_name_candidates:
+        if candidate.source_kind == "harness_entry":
+            candidates.append(candidate)
+            continue
         priority = _managed_name_priority(candidate.source_kind, resolved_options)
         if priority > 0:
             candidates.append(replace(candidate, source_priority=priority))
     return tuple(candidates)
+
+
+def _harness_source_member_context_rows(
+    rows: Sequence[AltiumCompiledNet],
+    context: _HarnessSourceContext,
+    interfaces: Sequence[_TypedHarnessInterface],
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    local_definitions: Mapping[str, ResolvedHarnessDefinition],
+) -> Iterator[AltiumCompiledNet]:
+    members = _harness_source_interface_members(
+        interfaces, definitions, local_definitions
+    )
+    for row in rows:
+        endpoints: list[AltiumCompiledNetEndpoint] = []
+        candidates: list[_SignalHarnessNameCandidate] = []
+        for interface, member in _harness_source_row_members(row, members):
+            routes = _harness_source_routes(
+                context,
+                _harness_source_network(
+                    context, _typed_harness_interface_points(context.schdoc, interface)
+                ),
+                tuple(reversed(member.path)),
+            )
+            candidates.extend(
+                _harness_source_route_candidates(
+                    context,
+                    routes,
+                    source_id=interface.object_id,
+                    bus_signal_index=member.bus_signal_index,
+                    signal_name=member.signal_name,
+                )
+            )
+            endpoints.extend(
+                _harness_source_context_labels(
+                    context,
+                    routes,
+                    net_id=row.id,
+                    bus_signal_index=member.bus_signal_index,
+                )
+            )
+        yield _harness_source_context_row(row, endpoints, candidates)
+
+
+def _harness_source_interface_members(
+    interfaces: Sequence[_TypedHarnessInterface],
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    local_definitions: Mapping[str, ResolvedHarnessDefinition],
+) -> dict[
+    tuple[str, tuple[str, ...], int | None],
+    tuple[_TypedHarnessInterface, ResolvedHarnessMember],
+]:
+    result: dict[
+        tuple[str, tuple[str, ...], int | None],
+        tuple[_TypedHarnessInterface, ResolvedHarnessMember],
+    ] = {}
+    for interface in interfaces:
+        definition = _definition_for_typed_harness_interface(
+            interface, definitions, local_definitions
+        )
+        if definition is not None:
+            for member in definition.members:
+                result[_typed_harness_member_key(interface, member)] = (
+                    interface,
+                    member,
+                )
+    return result
+
+
+def _harness_source_row_members(
+    row: AltiumCompiledNet,
+    members: Mapping[
+        tuple[str, tuple[str, ...], int | None],
+        tuple[_TypedHarnessInterface, ResolvedHarnessMember],
+    ],
+) -> Iterator[tuple[_TypedHarnessInterface, ResolvedHarnessMember]]:
+    seen: set[tuple[str, tuple[str, ...], int | None]] = set()
+    for endpoint in row.endpoints:
+        key = (
+            endpoint._source_occurrence_id,
+            _harness_path_key(endpoint._harness_entries_path),
+            endpoint._bus_signal_index,
+        )
+        if endpoint.role == "harness_entry" and key in members and key not in seen:
+            seen.add(key)
+            yield members[key]
+
+
+def _harness_source_context_row(
+    row: AltiumCompiledNet,
+    endpoints: Sequence[AltiumCompiledNetEndpoint],
+    candidates: Sequence[_SignalHarnessNameCandidate],
+) -> AltiumCompiledNet:
+    items = tuple(_compiled_item_from_endpoint(endpoint) for endpoint in endpoints)
+    return replace(
+        row,
+        endpoints=(*row.endpoints, *endpoints),
+        endpoint_ids=(*row.endpoint_ids, *(endpoint.id for endpoint in endpoints)),
+        items=(*row.items, *items),
+        item_ids=(*row.item_ids, *(item.id for item in items)),
+        _signal_harness_name_candidates=tuple(
+            dict.fromkeys((*row._signal_harness_name_candidates, *candidates))
+        ),
+    )
 
 
 def _compiled_typed_harness_member_keys(
@@ -6113,6 +7278,467 @@ def _compiled_typed_harness_member_keys(
         and endpoint._source_occurrence_id
         and endpoint._harness_entries_path
     }
+
+
+def _typed_harness_interface_points(
+    schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
+) -> tuple[RootPoint, ...]:
+    for ordinal, port in _compiler_source_rows(schdoc.get_ports()):
+        if interface.source_occurrence_id == f"port:{ordinal}":
+            return tuple(getattr(port, "_precise_connection_points", ()) or ())
+    for ordinal, symbol in _compiler_source_rows(
+        _compiler_sheet_symbol_sources(schdoc)
+    ):
+        for entry_ordinal, entry in _compiler_entry_rows(symbol, symbol.entries):
+            if interface.source_occurrence_id == (
+                f"sheet_symbol:{ordinal}:entry:{entry_ordinal}"
+            ):
+                return (_sheet_entry_precise_connection_point(symbol, entry),)
+    return ()
+
+
+def _typed_harness_carrier_indexes(
+    schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
+) -> tuple[int, ...]:
+    cache = _harness_compile_cache.get()
+    # Geometry depends on the source occurrence, not its inferred harness type.
+    key = (id(schdoc), interface.source_occurrence_id)
+    if cache is not None and key in cache.carriers:
+        return cache.carriers[key]
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    indexes = tuple(
+        _connected_signal_harness_indexes(
+            list(_schdoc_rows(schdoc, "get_signal_harnesses")),
+            _typed_harness_interface_points(schdoc, interface),
+            altium_internal_tolerance_for_display_unit(display_unit),
+        )
+    )
+    harnesses = _schdoc_rows(schdoc, "get_signal_harnesses")
+    masks = _compiled_compile_mask_bounds(schdoc)
+    if indexes and all(
+        _signal_harness_object_is_masked(harnesses[i], masks) for i in indexes
+    ):
+        indexes = ()
+    if cache is not None:
+        cache.carriers[key] = indexes
+    return indexes
+
+
+def _signal_harness_object_is_masked(
+    harness: object, masks: Sequence[tuple[int, int, int, int]]
+) -> bool:
+    # Altium's compile mask collection masks a connection object when any original
+    # segment is wholly inside one mask; its link is masked only if all
+    # constituent objects are masked. Keep raw link geometry intact.
+    points = _signal_harness_points(harness)
+    return any(
+        _compiled_mask_contains_every_point(mask, (start, end))
+        for start, end in zip(points, points[1:], strict=False)
+        for mask in masks
+    )
+
+
+def _typed_harness_carrier_labels(
+    schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
+) -> tuple[object, ...]:
+    indexes = _typed_harness_carrier_indexes(schdoc, interface)
+    if not indexes:
+        return ()
+    harnesses = list(_schdoc_rows(schdoc, "get_signal_harnesses"))
+    masks = _compiled_compile_mask_bounds(schdoc)
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    tolerance = altium_internal_tolerance_for_display_unit(display_unit)
+    return tuple(
+        label
+        for label in _schdoc_rows(schdoc, "get_net_labels")
+        if getattr(getattr(label, "record", None), "parent", None) is None
+        and not _compiled_point_inside_any_mask(
+            point := cast(RootPoint, getattr(label, "_precise_connection_point")), masks
+        )
+        and tuple(_connected_signal_harness_indexes(harnesses, (point,), tolerance))
+        == indexes
+    )
+
+
+def _dotted_signal_harness_member(
+    label_name: str, prefixes: Sequence[str], definition: ResolvedHarnessDefinition
+) -> ResolvedHarnessMember | None:
+    # NetLabelsTrace validates the suffix against EntriesUnwind in definition
+    # order and carries the returned structured path and optional bus index.
+    return next(
+        (
+            member
+            for member in definition.members
+            if any(
+                altium_name_key(label_name)
+                == altium_name_key(
+                    ".".join((prefix, *_resolved_harness_member_values(member)))
+                )
+                for prefix in prefixes
+            )
+        ),
+        None,
+    )
+
+
+def _active_dotted_signal_harness_labels(
+    schdoc: "AltiumSchDoc", masks: Sequence[tuple[int, int, int, int]]
+) -> Iterator[object]:
+    for label in _schdoc_rows(schdoc, "get_net_labels"):
+        point = cast(RootPoint, getattr(label, "_precise_connection_point"))
+        if getattr(
+            getattr(label, "record", None), "parent", None
+        ) is not None or _compiled_point_inside_any_mask(point, masks):
+            continue
+        yield label
+
+
+def _dotted_signal_harness_relations(
+    schdoc: "AltiumSchDoc",
+    *,
+    interfaces: Sequence[_TypedHarnessInterface],
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+) -> Iterator[tuple[_TypedHarnessInterface, ResolvedHarnessMember, object, object]]:
+    masks = _compiled_compile_mask_bounds(schdoc)
+    for interface in interfaces:
+        carriers = _typed_harness_carrier_labels(schdoc, interface)
+        definition = definitions.get(altium_name_key(interface.type_name))
+        if not carriers or definition is None:
+            continue
+        for label in _active_dotted_signal_harness_labels(schdoc, masks):
+            for carrier in carriers:
+                member = _dotted_signal_harness_member(
+                    str(getattr(label, "text", "") or ""),
+                    (str(getattr(carrier, "text", "") or ""),),
+                    definition,
+                )
+                if member is not None:
+                    yield interface, member, label, carrier
+
+
+def _annotate_dotted_signal_harness_members(
+    schdoc: "AltiumSchDoc",
+    local_netlist: object,
+    emitted: set[tuple[str, tuple[str, ...], int | None]],
+    *,
+    interfaces: Sequence[_TypedHarnessInterface],
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    options: NetlistOptions | None,
+    source_context: _HarnessSourceContext | None = None,
+) -> None:
+    relations = tuple(
+        _dotted_signal_harness_relations(
+            schdoc,
+            interfaces=interfaces,
+            definitions=definitions,
+        )
+    )
+    if not relations:
+        return
+    wire_graph, wire_index, roots, _ = _wire_network_maps(schdoc)
+    local_nets = tuple(cast(Iterable[object], getattr(local_netlist, "nets", ())))
+    owners = _local_net_by_wire_root(local_nets, roots, wire_graph, wire_index)
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    tolerance = altium_internal_tolerance_for_display_unit(display_unit)
+    _add_net_label_roots_to_local_net_map(
+        schdoc, local_nets, wire_graph, wire_index, owners, tolerance
+    )
+    for interface, member, label, carrier in relations:
+        net = _local_net_for_dotted_harness_label(
+            label,
+            internal_tolerance=tolerance,
+            wire_graph=wire_graph,
+            wire_index=wire_index,
+            net_by_wire_root=owners,
+        )
+        if net is not None:
+            _append_typed_harness_interface_endpoint(net, interface, member)
+            previous_endpoint_count = (
+                len(cast(Sequence[NetEndpoint], getattr(net, "endpoints", ())))
+                if source_context is not None
+                else 0
+            )
+            _append_dotted_signal_harness_label_context(
+                net, schdoc, interface, member, carrier, options
+            )
+            if source_context is not None:
+                _harness_source_acknowledge_dotted_label(
+                    source_context,
+                    net,
+                    interface,
+                    member,
+                    carrier,
+                    previous_endpoint_count=previous_endpoint_count,
+                )
+            emitted.add(_typed_harness_member_key(interface, member))
+
+
+def _harness_source_acknowledge_dotted_label(
+    context: _HarnessSourceContext,
+    net: object,
+    interface: _TypedHarnessInterface,
+    member: ResolvedHarnessMember,
+    carrier: object,
+    *,
+    previous_endpoint_count: int,
+) -> None:
+    carrier_id = _source_object_key(carrier)
+    path = _runtime_harness_entries_path(member)
+    endpoint_id = (
+        f"typed_harness_label:{interface.source_occurrence_id}:{carrier_id}:"
+        f"{_harness_path_identity(path)}:{member.bus_signal_index}"
+    )
+    materialized = cast(Sequence[NetEndpoint], getattr(net, "endpoints", ()))
+    if not any(
+        materialized[index].endpoint_id == endpoint_id
+        for index in range(previous_endpoint_count, len(materialized))
+    ):
+        return
+    key = (id(carrier), _harness_path_key(path), member.bus_signal_index)
+    previous = context.local_labels.pop(key, None)
+    if previous is not None:
+        owner, previous_id = previous
+        endpoints = cast(list[NetEndpoint], getattr(owner, "endpoints"))
+        endpoints[:] = [e for e in endpoints if e.endpoint_id != previous_id]
+    context.seen_labels.add(key)
+    routes = _harness_source_routes(
+        context,
+        _harness_source_network(
+            context, _typed_harness_interface_points(context.schdoc, interface)
+        ),
+        tuple(reversed(member.path)),
+    )
+    for candidate in _harness_source_route_candidates(
+        context,
+        routes,
+        source_id=interface.object_id,
+        bus_signal_index=member.bus_signal_index,
+        signal_name=member.signal_name,
+    ):
+        _append_signal_harness_name_candidate(net, candidate)
+    _append_harness_source_local_labels(
+        net, context, routes, bus_signal_index=member.bus_signal_index
+    )
+
+
+def _local_net_for_dotted_harness_label(
+    label: object,
+    *,
+    internal_tolerance: int,
+    wire_graph: object,
+    wire_index: object,
+    net_by_wire_root: Mapping[RootPoint, object],
+) -> object | None:
+    find_connections = getattr(wire_index, "find_wire_connections_for_netlabel")
+    find_root = getattr(wire_graph, "find")
+    matches = {
+        id(net): net
+        for point in cast(
+            Iterable[RootPoint], find_connections(label, internal_tolerance)
+        )
+        if (net := net_by_wire_root.get(find_root(point))) is not None
+    }
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
+def _typed_harness_carrier_groups(
+    schdoc: "AltiumSchDoc", interfaces: Sequence[_TypedHarnessInterface]
+) -> tuple[tuple[_TypedHarnessInterface, ...], ...]:
+    grouped: dict[tuple[tuple[int, ...], str], list[_TypedHarnessInterface]] = {}
+    for interface in interfaces:
+        indexes = _typed_harness_carrier_indexes(schdoc, interface)
+        if indexes:
+            grouped.setdefault(
+                (indexes, altium_name_key(interface.type_name)), []
+            ).append(interface)
+    return tuple(tuple(group) for group in grouped.values())
+
+
+def _typed_harness_carrier_has_connector(
+    schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
+) -> bool:
+    connectors = _schdoc_rows(schdoc, "get_harness_connectors")
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    return any(
+        _harness_connector_output_matches_interface(
+            info,
+            type_names=_harness_connector_type_names(connectors),
+            interface=interface,
+            signal_harnesses=_schdoc_rows(schdoc, "get_signal_harnesses"),
+            port_indexes=frozenset(_typed_harness_carrier_indexes(schdoc, interface)),
+            port_points=_typed_harness_interface_points(schdoc, interface),
+            compile_masks=_compiled_compile_mask_bounds(schdoc),
+            internal_tolerance=altium_internal_tolerance_for_display_unit(display_unit),
+        )
+        for info in connectors
+    )
+
+
+def _interface_defines_harness_member(
+    interface: _TypedHarnessInterface,
+    member: ResolvedHarnessMember,
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    local_definitions: Mapping[str, ResolvedHarnessDefinition],
+) -> bool:
+    definition = _definition_for_typed_harness_interface(
+        interface, definitions, local_definitions
+    )
+    return definition is not None and any(
+        _typed_harness_member_key(interface, candidate)
+        == _typed_harness_member_key(interface, member)
+        for candidate in definition.members
+    )
+
+
+def _append_connector_free_typed_harness_members(
+    rows: list[AltiumCompiledNet],
+    emitted: set[tuple[str, tuple[str, ...], int | None]],
+    *,
+    schdoc: "AltiumSchDoc",
+    interfaces: Sequence[_TypedHarnessInterface],
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    local_definitions: Mapping[str, ResolvedHarnessDefinition],
+    logical_document: AltiumCompiledLogicalDocument,
+    first_net_index: int,
+    source_context: _HarnessSourceContext | None = None,
+) -> None:
+    # Altium's local signal trace takes all interfaces on one SignalHarness link in
+    # the same member context, even when their hierarchy-boundary names differ.
+    for group in _typed_harness_carrier_groups(schdoc, interfaces):
+        if len(group) < 2 or _typed_harness_carrier_has_connector(schdoc, group[0]):
+            continue
+        definition = _definition_for_typed_harness_interface(
+            group[0], definitions, local_definitions
+        )
+        if definition is None:
+            continue
+        _append_typed_harness_carrier_group(
+            rows,
+            emitted,
+            schdoc=schdoc,
+            group=group,
+            definition=definition,
+            definitions=definitions,
+            local_definitions=local_definitions,
+            logical_document=logical_document,
+            first_net_index=first_net_index,
+            source_context=source_context,
+        )
+
+
+def _append_typed_harness_carrier_group(
+    rows: list[AltiumCompiledNet],
+    emitted: set[tuple[str, tuple[str, ...], int | None]],
+    *,
+    schdoc: "AltiumSchDoc",
+    group: Sequence[_TypedHarnessInterface],
+    definition: ResolvedHarnessDefinition,
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    local_definitions: Mapping[str, ResolvedHarnessDefinition],
+    logical_document: AltiumCompiledLogicalDocument,
+    first_net_index: int,
+    source_context: _HarnessSourceContext | None = None,
+) -> None:
+    for member in definition.members:
+        members = tuple(
+            interface
+            for interface in group
+            if _interface_defines_harness_member(
+                interface, member, definitions, local_definitions
+            )
+        )
+        keys = {_typed_harness_member_key(interface, member) for interface in members}
+        if len(members) < 2 or keys.intersection(emitted):
+            continue
+        emitted.update(keys)
+        net = _compiled_typed_harness_member_net_for_interfaces(
+            members,
+            member,
+            logical_document=logical_document,
+            net_index=first_net_index + len(rows),
+        )
+        rows.append(
+            _compiled_typed_harness_group_label_context(
+                net, schdoc, members, member, source_context=source_context
+            )
+        )
+
+
+def _compiled_typed_harness_group_label_context(
+    net: AltiumCompiledNet,
+    schdoc: "AltiumSchDoc",
+    interfaces: Sequence[_TypedHarnessInterface],
+    member: ResolvedHarnessMember,
+    *,
+    source_context: _HarnessSourceContext | None = None,
+) -> AltiumCompiledNet:
+    if source_context is not None:
+        return net
+    # Carrier groups share one real connection link. Visit its source labels
+    # once per member, rather than once per attached sheet entry.
+    interface = interfaces[0]
+    connection_ids = _typed_harness_carrier_ids(schdoc, interface)
+    labels = _typed_harness_carrier_labels(schdoc, interface)
+    endpoints: list[AltiumCompiledNetEndpoint] = []
+    candidates: list[_SignalHarnessNameCandidate] = []
+    for ordinal, label in enumerate(labels):
+        endpoint = _compiled_typed_harness_carrier_label_endpoint(
+            net.id, interface, member, label, ordinal
+        )
+        endpoints.append(endpoint)
+        candidates.extend(
+            _signal_harness_name_candidate(
+                value=".".join(
+                    (endpoint.name, *_resolved_harness_member_values(member))
+                ),
+                value_from_source_object=endpoint.name,
+                source_kind="net_label",
+                source_priority=0,
+                source_element_id=endpoint.object_id,
+                source_connection_link_id=connection_id,
+                harness_entries_path=endpoint._harness_entries_path,
+                bus_signal_index=member.bus_signal_index,
+            )
+            for connection_id in sorted(connection_ids)
+        )
+    items = tuple(_compiled_item_from_endpoint(endpoint) for endpoint in endpoints)
+    return replace(
+        net,
+        endpoints=(*net.endpoints, *endpoints),
+        endpoint_ids=(*net.endpoint_ids, *(endpoint.id for endpoint in endpoints)),
+        items=(*net.items, *items),
+        item_ids=(*net.item_ids, *(item.id for item in items)),
+        _signal_harness_name_candidates=(
+            *net._signal_harness_name_candidates,
+            *candidates,
+        ),
+    )
+
+
+def _compiled_typed_harness_carrier_label_endpoint(
+    net_id: str,
+    interface: _TypedHarnessInterface,
+    member: ResolvedHarnessMember,
+    label: object,
+    ordinal: int,
+) -> AltiumCompiledNetEndpoint:
+    label_id = _source_object_key(label)
+    return AltiumCompiledNetEndpoint(
+        id=f"{net_id}:carrier_label:{ordinal}:{label_id}",
+        role="net_label",
+        element_id=label_id,
+        object_id=label_id,
+        name=str(getattr(label, "text", "") or ""),
+        connection_point=cast(
+            tuple[int, int] | None, getattr(label, "connection_point", None)
+        ),
+        _source_occurrence_id=interface.source_occurrence_id,
+        _harness_entries_path=_runtime_harness_entries_path(member),
+        _bus_signal_index=member.bus_signal_index,
+        _harness_type_name=interface.type_name,
+        _harness_interface_name=interface.name,
+        _harness_type_inferred=interface.type_inferred,
+    )
 
 
 def _append_unconnected_typed_port_members(
@@ -6164,6 +7790,7 @@ def _append_signal_harness_carried_typed_members(
     local_definitions: Mapping[str, ResolvedHarnessDefinition],
     logical_document: AltiumCompiledLogicalDocument,
     first_net_index: int,
+    source_context: _HarnessSourceContext | None = None,
 ) -> None:
     type_names = _harness_connector_type_names(
         _schdoc_rows(schdoc, "get_harness_connectors")
@@ -6187,6 +7814,11 @@ def _append_signal_harness_carried_typed_members(
                 local_netlist,
                 interface=interface,
                 member=member,
+                source_connection_link_ids=(
+                    _harness_source_interface_keys(source_context, interface)
+                    if source_context is not None
+                    else frozenset()
+                ),
             ):
                 continue
             rows.append(
@@ -6244,8 +7876,7 @@ def _typed_harness_interface_port(
         (
             row
             for row in schdoc.get_ports()
-            if altium_name_key(str(getattr(row, "unique_id", "") or ""))
-            == interface_object_key
+            if altium_name_key(_source_object_key(row)) == interface_object_key
         ),
         None,
     )
@@ -6349,6 +7980,8 @@ def _append_missing_typed_harness_members(
     local_definitions: Mapping[str, ResolvedHarnessDefinition],
     logical_document: AltiumCompiledLogicalDocument,
     first_net_index: int,
+    schdoc: "AltiumSchDoc",
+    source_context: _HarnessSourceContext | None = None,
 ) -> None:
     for interface in _matching_typed_harness_interfaces(source_endpoint, interfaces):
         definition = _definition_for_typed_harness_interface(
@@ -6369,6 +8002,11 @@ def _append_missing_typed_harness_members(
                     source_net if not logical_document.parent_sheet_symbol_ids else None
                 ),
                 reject_different_port=(not logical_document.parent_sheet_symbol_ids),
+                source_connection_link_ids=(
+                    _harness_source_interface_keys(source_context, interface)
+                    if source_context is not None
+                    else _typed_harness_carrier_ids(schdoc, interface)
+                ),
             ):
                 continue
             rows.append(
@@ -6412,6 +8050,7 @@ def _annotate_existing_typed_harness_member(
     member: ResolvedHarnessMember,
     excluded_net: object | None = None,
     reject_different_port: bool = False,
+    source_connection_link_ids: frozenset[str] = frozenset(),
 ) -> bool:
     member_values = _resolved_harness_member_values(member)
     endpoint_name = ".".join((interface.name, *member_values))
@@ -6426,7 +8065,10 @@ def _annotate_existing_typed_harness_member(
             != altium_name_key(interface.object_id)
             for endpoint in getattr(net, "endpoints", ())
         )
-        if any(
+        if _local_net_has_typed_harness_relation(
+            net, interface, member, source_connection_link_ids
+        )
+        or any(
             _local_harness_member_endpoint_matches(
                 endpoint,
                 endpoint_name=endpoint_name,
@@ -6437,8 +8079,16 @@ def _annotate_existing_typed_harness_member(
     )
     if len(matches) != 1:
         return False
+    _append_typed_harness_interface_endpoint(matches[0], interface, member)
+    return True
+
+
+def _append_typed_harness_interface_endpoint(
+    net: object, interface: _TypedHarnessInterface, member: ResolvedHarnessMember
+) -> None:
+    endpoint_name = ".".join((interface.name, *_resolved_harness_member_values(member)))
     _append_local_net_endpoint(
-        matches[0],
+        net,
         endpoint_id=(
             f"typed_harness_interface:{interface.source_occurrence_id}:"
             f"{_harness_path_identity(_runtime_harness_entries_path(member))}:"
@@ -6455,7 +8105,39 @@ def _annotate_existing_typed_harness_member(
         harness_interface_name=interface.name,
         harness_type_inferred=interface.type_inferred,
     )
-    return True
+
+
+def _typed_harness_carrier_ids(
+    schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
+) -> frozenset[str]:
+    harnesses = _schdoc_rows(schdoc, "get_signal_harnesses")
+    return frozenset(
+        _source_object_key(harnesses[index])
+        for index in _typed_harness_carrier_indexes(schdoc, interface)
+        if _source_object_key(harnesses[index])
+    )
+
+
+def _local_net_has_typed_harness_relation(
+    net: object,
+    interface: _TypedHarnessInterface,
+    member: ResolvedHarnessMember,
+    source_connection_link_ids: frozenset[str],
+) -> bool:
+    # Definition contributor IDs are provenance. Actual connector annotation
+    # records its spatial link, naming provider and member path instead.
+    return any(
+        candidate.source_connection_link_id in source_connection_link_ids
+        and candidate.source_kind == interface.role
+        and candidate.source_element_id == interface.object_id
+        and _harness_path_key(candidate.harness_entries_path)
+        == _harness_path_key(_runtime_harness_entries_path(member))
+        and candidate.bus_signal_index == member.bus_signal_index
+        for candidate in cast(
+            Iterable[_SignalHarnessNameCandidate],
+            getattr(net, "_signal_harness_name_candidates", ()),
+        )
+    )
 
 
 def _local_harness_member_endpoint_matches(
@@ -6665,8 +8347,19 @@ def _compiled_harness_wire_nets(
             )
             for endpoint_id, endpoint in zip(endpoint_ids, endpoints, strict=True)
         )
-        items = tuple(
-            _compiled_item_from_endpoint(endpoint) for endpoint in compiled_endpoints
+        # The wire is an object of the net it carries, as in every other local net.
+        wire_item = AltiumCompiledNetItem(
+            id=f"{net_id}:graphical:wire:0:{wire_id}",
+            kind="wire",
+            element_id=wire_id,
+            object_id=wire_id,
+        )
+        items = (
+            *(
+                _compiled_item_from_endpoint(endpoint)
+                for endpoint in compiled_endpoints
+            ),
+            wire_item,
         )
         rows.append(
             AltiumCompiledNet(
@@ -6679,11 +8372,133 @@ def _compiled_harness_wire_nets(
                 single_pin=False,
                 endpoint_ids=endpoint_ids,
                 endpoints=compiled_endpoints,
-                item_ids=endpoint_ids,
+                item_ids=(*endpoint_ids, wire_item.id),
                 items=items,
             )
         )
     return tuple(rows)
+
+
+def _wired_entry_member_key(endpoint: AltiumCompiledNetEndpoint) -> str | None:
+    """The connector entry a scalar member endpoint stands for, if any."""
+    if (
+        endpoint.role != "harness_entry"
+        or not str(endpoint._source_occurrence_id or "").startswith(
+            "harness_connector:"
+        )
+        or endpoint._bus_signal_index is not None
+        or len(endpoint._harness_entries_path or ()) != 1
+        or _parse_bus_range(endpoint._harness_entries_path[0])
+    ):
+        return None
+    return endpoint.object_id or None
+
+
+def _fold_wired_entry_member_nets(
+    wire_nets: Sequence[AltiumCompiledNet],
+    member_nets: Sequence[AltiumCompiledNet],
+) -> tuple[tuple[AltiumCompiledNet, ...], tuple[AltiumCompiledNet, ...]]:
+    """Put the member net of each entry on a wire into that wire's net.
+
+    A member trace that reaches a connector follows the wire on the entry of
+    the member's name, and a trace from that wire follows the entry back to
+    the connector's harness (Altium's local signal trace through a harness
+    connector's output for a net connection, and through harness entries),
+    so a wire that joins entries of two connectors joins their members.
+    """
+    owner_by_entry = {
+        endpoint.object_id: index
+        for index, net in enumerate(wire_nets)
+        for endpoint in net.endpoints
+        if endpoint.role == "harness_entry" and endpoint.object_id
+    }
+    folded: dict[int, list[AltiumCompiledNet]] = defaultdict(list)
+    remaining: list[AltiumCompiledNet] = []
+    for net in member_nets:
+        owners = _wired_entry_owners(net, owner_by_entry)
+        if len(owners) == 1:
+            folded[owners.pop()].append(net)
+        else:
+            remaining.append(net)
+    return (
+        tuple(
+            _fold_member_nets(net, folded[index]) if index in folded else net
+            for index, net in enumerate(wire_nets)
+        ),
+        tuple(remaining),
+    )
+
+
+def _wired_entry_owners(
+    net: AltiumCompiledNet, owner_by_entry: Mapping[str, int]
+) -> set[int]:
+    owners: set[int] = set()
+    for endpoint in net.endpoints:
+        key = _wired_entry_member_key(endpoint)
+        if key is not None and key in owner_by_entry:
+            owners.add(owner_by_entry[key])
+    return owners
+
+
+_FoldedRowT = TypeVar("_FoldedRowT", AltiumCompiledNetEndpoint, AltiumCompiledNetItem)
+
+
+def _fold_member_nets(
+    wire_net: AltiumCompiledNet, member_nets: Sequence[AltiumCompiledNet]
+) -> AltiumCompiledNet:
+    """The wire's net with each member net's objects; a member's connector
+    entry replaces the wire's bare copy of that entry."""
+    dropped = _wire_entry_copies(wire_net, member_nets)
+    # Member objects take ids under the wire net's id, as every local net's
+    # objects do.
+    members = [
+        _rewrite_compiled_local_net_identity(net, f"{wire_net.id}:member:{index}")
+        for index, net in enumerate(member_nets)
+    ]
+    endpoints = _folded_rows(
+        wire_net.endpoints, dropped, [net.endpoints for net in members]
+    )
+    items = _folded_rows(wire_net.items, dropped, [net.items for net in members])
+    return replace(
+        wire_net,
+        endpoint_ids=tuple(row.id for row in endpoints),
+        endpoints=endpoints,
+        item_ids=tuple(row.id for row in items),
+        items=items,
+        _signal_harness_name_candidates=(
+            *wire_net._signal_harness_name_candidates,
+            *chain.from_iterable(
+                net._signal_harness_name_candidates for net in members
+            ),
+        ),
+    )
+
+
+def _folded_rows(
+    rows: Sequence[_FoldedRowT],
+    dropped: set[str],
+    member_rows: Sequence[Sequence[_FoldedRowT]],
+) -> tuple[_FoldedRowT, ...]:
+    return (
+        *(row for row in rows if row.id not in dropped),
+        *chain.from_iterable(member_rows),
+    )
+
+
+def _wire_entry_copies(
+    wire_net: AltiumCompiledNet, member_nets: Sequence[AltiumCompiledNet]
+) -> set[str]:
+    """Ids of the wire net's bare entry endpoints that a member net replaces."""
+    replaced = {
+        key
+        for endpoint in chain.from_iterable(net.endpoints for net in member_nets)
+        if (key := _wired_entry_member_key(endpoint)) is not None
+    }
+    return {
+        endpoint.id
+        for endpoint in wire_net.endpoints
+        if endpoint.role == "harness_entry" and endpoint.object_id in replaced
+    }
 
 
 def _sheet_entry_connection_point(
@@ -6925,7 +8740,7 @@ def _sheet_entry_wire_endpoint_groups(
                 wire_id=wire_id,
                 name=entry_name,
                 element_id=element_id,
-                object_id=str(getattr(entry, "unique_id", "") or element_id),
+                object_id=(_source_object_key(entry) or element_id),
                 parent_id=child_filename,
                 connection_point=connection_point,
             )
@@ -7012,7 +8827,7 @@ def _sheet_entry_parent_ids_by_element_id(schdoc: "AltiumSchDoc") -> dict[str, s
             if not entry_name:
                 continue
             parent_ids[f"{sheet_symbol_uid}_{entry_name}".lower()] = child_filename
-            entry_uid = str(getattr(entry, "unique_id", "") or "")
+            entry_uid = _source_object_key(entry)
             if entry_uid:
                 parent_ids[entry_uid.lower()] = child_filename
     return parent_ids
@@ -7134,7 +8949,7 @@ def _collect_linked_symbol_interface_ids(
             )
             for child_logical_id in child_logical_ids:
                 eligible_ids[child_logical_id].update(
-                    altium_name_key(port.unique_id)
+                    altium_name_key(_source_object_key(port))
                     for port in matching_ports
                     if port.unique_id
                 )
@@ -7195,7 +9010,7 @@ def _sheet_entry_identity_keys(
     entry: object,
 ) -> tuple[str, ...]:
     entry_name = _inter_sheet_entry_display_name(entry)
-    entry_uid = str(getattr(entry, "unique_id", "") or "")
+    entry_uid = _source_object_key(entry)
     symbol_uid = str(getattr(symbol, "unique_id", "") or "")
     element_id = f"{symbol_uid}_{entry_name}" if symbol_uid and entry_name else ""
     return tuple(altium_name_key(value) for value in (entry_uid, element_id) if value)
@@ -7539,7 +9354,7 @@ def _managed_hierarchy_root_state(
     logical_documents: tuple[AltiumCompiledLogicalDocument, ...],
     sheet_symbols: tuple[AltiumCompiledSheetSymbol, ...],
 ) -> tuple[set[str], dict[str, int]]:
-    """Apply AD26 ProjectStructureBuilder root and child-count semantics."""
+    """Apply AD26 project structure root and child-count semantics."""
     edges_by_parent, parent_counts = _managed_hierarchy_edges(
         logical_documents,
         sheet_symbols,
@@ -7830,6 +9645,21 @@ def _build_logical_and_symbol_rows(
                     int(symbol.record.location.y),
                 ),
             )
+            if not resolution.child_ids:
+                # No file name, no project sheet by that name, or only itself:
+                # the symbol's subtree is missing from the compile, netlist and
+                # BOM, and everything else compiles.
+                diagnostics.append(
+                    AltiumCompileDiagnostic(
+                        severity="warning",
+                        code="missing_sheet_symbol_child",
+                        message=(
+                            "Sheet symbol's child sheet is not in the project; "
+                            "its subtree is not compiled."
+                        ),
+                        source_id=symbol_id,
+                    )
+                )
             symbol_rows.append(row)
             symbol_info_by_id[symbol_id] = symbol
             symbol_ids_by_logical_id.setdefault(logical_id, []).append(symbol_id)
@@ -8541,7 +10371,15 @@ def _instantiate_physical_child(
             # fallback for unresolved symbols, which never reach
             # physical instantiation (SheetSymbolAdapter
             # DM_SheetSymbolFileName / DM_RawSheetSymbolFileName).
-            sheet_symbol_file_name=child_logical_document.file_name,
+            # A multi-sheet symbol is one placement whose FileName names
+            # several documents: AD26 reports that stored FileName
+            # (`GA.SchDoc;GB.SchDoc`) on the placement, so each of its
+            # child rows carries it.
+            sheet_symbol_file_name=(
+                symbol.child_filename
+                if len(_managed_sheet_symbol_child_ids(symbol)) > 1
+                else child_logical_document.file_name
+            ),
             child_logical_document_id=child_logical_id,
             child_source_path=child_logical_document.source_path,
             child_physical_document_id=placement.physical_id,
@@ -9194,7 +11032,7 @@ def _compiled_component_single_pin_local_nets(
             suffix = (
                 _component_part_alpha_suffix(
                     part_count=part_count,
-                    current_part_id=owner_part_id,
+                    current_part_id=_component_pin_part_id(pin, component_part_id),
                 )
                 if logical_designator_key in multipart
                 else ""
@@ -9218,7 +11056,7 @@ def _compiled_component_single_pin_local_nets(
                 _source_component_uid=str(
                     getattr(pin, "component_unique_id", "") or ""
                 ),
-                _source_pin_uid=str(getattr(pin, "unique_id", "") or ""),
+                _source_pin_uid=_compiler_pin_unique_id(pin),
                 _source_pin_object_id=id(getattr(pin, "pin", pin)),
                 _source_owner_part_id=owner_part_id,
             )
@@ -9335,6 +11173,7 @@ def _compiled_local_endpoint_rows(
     net_label_by_id: Mapping[str, object],
     sheet_entry_parent_ids_by_element_id: Mapping[str, str],
     graphical_labels: Iterable[str],
+    bus_source_kinds: Mapping[tuple[str, str, str, str], str] | None = None,
 ) -> tuple[tuple[str, ...], tuple[AltiumCompiledNetEndpoint, ...]]:
     base_ids = tuple(
         f"{net_id}:endpoint:{endpoint_index}:{getattr(endpoint, 'endpoint_id', '')}"
@@ -9343,10 +11182,12 @@ def _compiled_local_endpoint_rows(
     base_rows = _compiled_local_base_endpoint_rows(
         base_ids,
         endpoints,
+        bus_source_kinds=bus_source_kinds,
         logical_document=logical_document,
         net_label_by_id=net_label_by_id,
         sheet_entry_parent_ids_by_element_id=sheet_entry_parent_ids_by_element_id,
     )
+    base_ids = tuple(endpoint.id for endpoint in base_rows)
     missing_label_ids = _compiled_missing_graphical_label_ids(
         base_rows,
         graphical_labels,
@@ -9375,6 +11216,7 @@ def _compiled_local_base_endpoint_rows(
     logical_document: AltiumCompiledLogicalDocument,
     net_label_by_id: Mapping[str, object],
     sheet_entry_parent_ids_by_element_id: Mapping[str, str],
+    bus_source_kinds: Mapping[tuple[str, str, str, str], str] | None = None,
 ) -> tuple[AltiumCompiledNetEndpoint, ...]:
     rows = tuple(
         _compiled_endpoint_from_net_endpoint(
@@ -9390,10 +11232,87 @@ def _compiled_local_base_endpoint_rows(
         )
         for endpoint_id, endpoint in zip(base_ids, endpoints, strict=True)
     )
-    return tuple(
+    rows = tuple(
         _compiled_endpoint_with_net_label(endpoint, net_label_by_id)
         for endpoint in rows
     )
+    source_labels = tuple(
+        _compiled_endpoint_with_net_label(
+            replace(endpoint, role="net_label", parent_id=logical_document.file_name),
+            net_label_by_id,
+        )
+        for endpoint in rows
+        if endpoint.role == "bus_member" and endpoint.element_id in net_label_by_id
+    )
+    source_interfaces = _compiled_bus_source_interface_endpoints(
+        rows,
+        bus_source_kinds,
+        logical_document=logical_document,
+        sheet_entry_parent_ids_by_element_id=sheet_entry_parent_ids_by_element_id,
+    )
+    return (
+        *rows,
+        *_project_bus_member_net_label_endpoints(rows, source_labels),
+        *source_interfaces,
+    )
+
+
+def _compiled_bus_source_kind_map(
+    sources: Sequence[_BusRangeItem],
+) -> dict[tuple[str, str, str, str], str]:
+    result: dict[tuple[str, str, str, str], str] = {}
+    for source in sources:
+        key = (
+            source.source_occurrence_id,
+            source.element_id,
+            source.object_id,
+            source.name,
+        )
+        previous = result.setdefault(key, source.kind)
+        if previous != source.kind:
+            raise ValueError("Bus source occurrence has conflicting source kinds")
+    return result
+
+
+def _compiled_bus_source_interface_endpoints(
+    endpoints: Sequence[AltiumCompiledNetEndpoint],
+    source_kinds: Mapping[tuple[str, str, str, str], str] | None,
+    *,
+    logical_document: AltiumCompiledLogicalDocument,
+    sheet_entry_parent_ids_by_element_id: Mapping[str, str],
+) -> tuple[AltiumCompiledNetEndpoint, ...]:
+    if source_kinds is None:
+        return ()
+    result: list[AltiumCompiledNetEndpoint] = []
+    for endpoint in endpoints:
+        if endpoint.role != "bus_member":
+            continue
+        kind = source_kinds.get(
+            (
+                endpoint._source_occurrence_id,
+                endpoint.element_id,
+                endpoint.object_id,
+                endpoint.name,
+            )
+        )
+        if kind is None:
+            raise ValueError("Bus member endpoint has no matching source occurrence")
+        if kind not in {"port", "sheet_entry"}:
+            continue
+        source = replace(endpoint, id=f"{endpoint.id}:source:{kind}", role=kind)
+        result.append(
+            replace(
+                source,
+                parent_id=_compiled_endpoint_parent_id(
+                    source,
+                    logical_document=logical_document,
+                    sheet_entry_parent_ids_by_element_id=(
+                        sheet_entry_parent_ids_by_element_id
+                    ),
+                ),
+            )
+        )
+    return tuple(result)
 
 
 def _compiled_endpoint_with_net_label(
@@ -9459,6 +11378,7 @@ def _compiled_local_net_row(
     terminal_full_designators_by_pin: dict[tuple[str, str], str],
     linked_sheet_entry_ids: frozenset[str] = frozenset(),
     source_full_designators: Mapping[int, str] | None = None,
+    bus_source_kinds: Mapping[tuple[str, str, str, str], str] | None = None,
 ) -> AltiumCompiledNet:
     net_name = str(getattr(net, "name", "") or "")
     net_terminals = tuple(getattr(net, "terminals", ()) or ())
@@ -9478,6 +11398,7 @@ def _compiled_local_net_row(
         net_id,
         net_name,
         net_endpoints,
+        bus_source_kinds=bus_source_kinds,
         logical_document=logical_document,
         net_label_by_id=net_label_by_id,
         sheet_entry_parent_ids_by_element_id=sheet_entry_parent_ids_by_element_id,
@@ -9556,6 +11477,38 @@ def _compiled_local_net_row(
     )
 
 
+def _compiled_counted_endpoint_rows(
+    endpoints: Sequence[AltiumCompiledNetEndpoint],
+) -> tuple[AltiumCompiledNetEndpoint, ...]:
+    source_keys = {
+        (
+            endpoint._source_occurrence_id,
+            endpoint.element_id,
+            endpoint.object_id,
+            endpoint.name,
+        )
+        for endpoint in endpoints
+        if endpoint.role in {"net_label", "port", "sheet_entry"}
+    }
+    # Ordinal routing and bus-entry attachment remain in endpoints. The
+    # managed item is its original typed source occurrence, not its route.
+    return tuple(
+        endpoint
+        for endpoint in endpoints
+        if endpoint.role != "bus_entry_member"
+        and not (
+            endpoint.role == "bus_member"
+            and (
+                endpoint._source_occurrence_id,
+                endpoint.element_id,
+                endpoint.object_id,
+                endpoint.name,
+            )
+            in source_keys
+        )
+    )
+
+
 def _compiled_local_net_items(
     net: object,
     *,
@@ -9566,6 +11519,7 @@ def _compiled_local_net_items(
     endpoints: Sequence[AltiumCompiledNetEndpoint],
     linked_sheet_entry_ids: frozenset[str],
 ) -> tuple[tuple[str, ...], tuple[AltiumCompiledNetItem, ...]]:
+    item_endpoints = _compiled_counted_endpoint_rows(endpoints)
     endpoint_item_keys = {
         (
             "power_port" if endpoint.role == "harness_power" else endpoint.role,
@@ -9584,7 +11538,7 @@ def _compiled_local_net_items(
     )
     item_ids = (
         *terminal_ids,
-        *endpoint_ids,
+        *(endpoint.id for endpoint in item_endpoints),
         *(item.id for item in graphical_items),
     )
     items = (
@@ -9601,7 +11555,7 @@ def _compiled_local_net_items(
                 endpoint,
                 linked_sheet_entry_ids=linked_sheet_entry_ids,
             )
-            for endpoint in endpoints
+            for endpoint in item_endpoints
         ),
         *graphical_items,
     )
@@ -9743,7 +11697,7 @@ def _compiled_active_pin_row(
         owner_physical_room_name="",
         location=_compiled_pin_location(pin),
         source_component_uid=source_component_uid,
-        source_pin_uid=str(getattr(pin, "unique_id", "") or ""),
+        source_pin_uid=_compiler_pin_unique_id(pin, component),
         source_pin_object_id=id(source_pin_object),
         source_index=raw_source_indices.get(
             id(source_pin_object),
@@ -9800,6 +11754,7 @@ def _compiled_active_pin_rows(
 
 def _compiled_raw_pin_rows(
     source_pins: Sequence[object],
+    component: "SchComponentInfo | None" = None,
 ) -> tuple[_CompiledRawPinRow, ...]:
     return tuple(
         _CompiledRawPinRow(
@@ -9809,7 +11764,7 @@ def _compiled_raw_pin_rows(
                 getattr(pin, "owner_part_display_mode", 0) or 0
             ),
             location=_compiled_pin_location(pin),
-            source_pin_uid=str(getattr(pin, "unique_id", "") or ""),
+            source_pin_uid=_compiler_pin_unique_id(pin, component),
             source_index=raw_index,
         )
         for raw_index, pin in enumerate(source_pins)
@@ -9853,7 +11808,7 @@ def _compiled_component_pin_evidence(
                 pin_roots_by_component,
                 pin_roots_by_record=pin_roots_by_record,
             ),
-            raw_pins=_compiled_raw_pin_rows(source_pins),
+            raw_pins=_compiled_raw_pin_rows(source_pins, component),
         )
     return result
 
@@ -9941,9 +11896,10 @@ def _compiled_standalone_port_net_identity(
     top_level_port_name_counts: Mapping[str, int],
     *,
     force_scalar_carrier: bool = False,
+    floating: bool = False,
 ) -> tuple[str, str, bool, tuple[str, ...]] | None:
     port_name = str(getattr(port, "name", "") or "")
-    port_id = str(getattr(port, "unique_id", "") or "")
+    port_id = _source_object_key(port)
     if not port_name or (port_id and port_id in direct_port_net_has_terminals):
         return None
 
@@ -9955,13 +11911,56 @@ def _compiled_standalone_port_net_identity(
             direct_port_net_ids,
             top_level_port_name_counts,
         )
-    if not port_id or (port_id not in direct_port_net_ids and not force_scalar_carrier):
+    if not port_id or (
+        port_id not in direct_port_net_ids and not force_scalar_carrier and not floating
+    ):
         return None
     return _compiled_auto_port_net_identity(
         f"N000-{port_index}",
         port_name,
         port_id,
     )
+
+
+def _port_is_floating(schdoc: "AltiumSchDoc", port: "SchPortInfo") -> bool:
+    """A port that nothing touches is floating: Altium traces it on its own and
+    names its signal with the next autogenerated name
+    (Altium's floating-object test, trace object processing and port
+    out-link trace).
+
+    No wire, pin or power object reaches a port that no local net holds; a
+    harness port, or one that a bus, signal harness, harness connector brace
+    or sheet entry touches, is not floating.
+    """
+    if str(getattr(port.record, "harness_type", "") or ""):
+        return False
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    tolerance = altium_internal_tolerance_for_display_unit(display_unit)
+    points = tuple(getattr(port, "_precise_connection_points", ()) or ())
+    carriers = (
+        *_schdoc_rows(schdoc, "get_buses"),
+        *_schdoc_rows(schdoc, "get_signal_harnesses"),
+    )
+    if any(
+        _point_on_signal_harness(point, carrier, tolerance)
+        for point in points
+        for carrier in carriers
+    ):
+        return False
+    return not any(
+        precise_points_connected(point, anchor, tolerance)
+        for point in points
+        for anchor in _port_contact_anchors(schdoc)
+    )
+
+
+def _port_contact_anchors(schdoc: "AltiumSchDoc") -> Iterator[RootPoint]:
+    """Harness connector braces and sheet entries, which connect a port they touch."""
+    for info in _schdoc_rows(schdoc, "get_harness_connectors"):
+        yield _harness_connector_master_entry_point(getattr(info, "record", info))
+    for symbol in _compiler_sheet_symbol_sources(schdoc):
+        for entry in symbol.entries:
+            yield _sheet_entry_precise_connection_point(symbol, entry)
 
 
 def _compiled_standalone_port_connector_local_nets(
@@ -10003,6 +12002,7 @@ def _compiled_standalone_port_connector_local_nets(
             force_scalar_carrier=(
                 f"port:{port_index - 1}" in harness_carried_scalar_ports
             ),
+            floating=_port_is_floating(schdoc, port),
         )
         if identity is None:
             continue
@@ -10135,7 +12135,7 @@ def _compiled_isolated_power_port_identity(
     represented_power_port_ids: set[str],
     compile_masks: Sequence[tuple[int, int, int, int]],
 ) -> tuple[str, str] | None:
-    power_port_id = str(getattr(power_port, "unique_id", "") or "")
+    power_port_id = _source_object_key(power_port)
     power_name = str(getattr(power_port, "text", "") or "").strip()
     if not power_port_id or not power_name:
         return None
@@ -10186,15 +12186,17 @@ def _compiled_isolated_power_net(
     net_id = _compiled_local_net_id(logical_document.id, power_name, net_index)
     endpoints = tuple(
         AltiumCompiledNetEndpoint(
-            id=f"{net_id}:endpoint:{endpoint_index}:power_port:{power_port.unique_id}",
+            id=f"{net_id}:endpoint:{endpoint_index}:power_port:{power_port_key}",
             role="power_port",
-            element_id=power_port.unique_id,
-            object_id=power_port.unique_id,
+            element_id=power_port_key,
+            object_id=power_port_key,
             name=str(power_port.text or "").strip(),
             parent_id=logical_document.file_name,
             connection_point=power_port.connection_point,
         )
-        for endpoint_index, power_port in enumerate(power_ports)
+        for endpoint_index, (power_port, power_port_key) in enumerate(
+            (row, _source_object_key(row)) for row in power_ports
+        )
     )
     items = tuple(_compiled_item_from_endpoint(endpoint) for endpoint in endpoints)
     return AltiumCompiledNet(
@@ -10500,9 +12502,10 @@ def _compile_local_connectivity(
             schdoc_by_file_name=schdoc_by_file_name,
         )
         net_label_by_id = {
-            label.unique_id: label
+            _source_object_key(label): label
             for label in schdoc.get_net_labels()
-            if label.unique_id and getattr(label.record, "parent", None) is None
+            if _source_object_key(label)
+            and getattr(label.record, "parent", None) is None
         }
         try:
             single_sheet_compiler = AltiumNetlistSingleSheetCompiler(
@@ -10552,10 +12555,19 @@ def _compile_local_connectivity(
             local_net_counts[logical_document.id] = 0
             continue
 
+        bus_source_kinds = _compiled_bus_source_kind_map(
+            single_sheet_compiler._bus_range_items
+        )
+        harness_source_context = _harness_source_context(
+            schdoc, options, inferred_port_harness_types.get(id(schdoc), {})
+        )
+        unwired_harness_entries: list[_UnwiredHarnessEntry] = []
         local_harness_stats = _annotate_local_harness_entry_endpoints(
             schdoc,
             local_netlist,
             options,
+            source_context=harness_source_context,
+            unwired_entries=unwired_harness_entries,
         )
         _annotate_harness_power_object_endpoints(schdoc, local_netlist)
         for key, value in local_harness_stats.items():
@@ -10634,6 +12646,7 @@ def _compile_local_connectivity(
             local_definitions=local_harness_definitions.get(id(schdoc), {}),
             inferred_port_types=inferred_port_harness_types.get(id(schdoc), {}),
             options=options,
+            source_context=harness_source_context,
             traced_typed_port_occurrences=(
                 traced_typed_port_occurrences.get(id(schdoc), frozenset())
             ),
@@ -10646,6 +12659,25 @@ def _compile_local_connectivity(
             fallback_sheet_entry_members=fallback_sheet_entry_members.get(
                 id(schdoc), {}
             ),
+        )
+        synthetic_harness_nets = tuple(
+            _harness_source_member_context_rows(
+                synthetic_harness_nets,
+                harness_source_context,
+                _typed_harness_interfaces(
+                    schdoc, inferred_port_harness_types.get(id(schdoc), {})
+                ),
+                harness_definitions,
+                local_harness_definitions.get(id(schdoc), {}),
+            )
+        )
+        synthetic_typed_harness_nets = _attach_unwired_harness_entries(
+            synthetic_typed_harness_nets, unwired_harness_entries
+        )
+        synthetic_harness_nets, synthetic_typed_harness_nets = (
+            _fold_wired_entry_member_nets(
+                synthetic_harness_nets, synthetic_typed_harness_nets
+            )
         )
         harness_endpoint_stats["typed_harness_member_synthetic_net_count"] += len(
             synthetic_typed_harness_nets
@@ -10687,6 +12719,7 @@ def _compile_local_connectivity(
             document_net_rows.append(
                 _compiled_local_net_row(
                     net,
+                    bus_source_kinds=bus_source_kinds,
                     logical_document=logical_document,
                     net_index=net_index,
                     net_label_by_id=net_label_by_id,
@@ -11705,7 +13738,7 @@ def _group_active_inter_sheet_ports(
         grouped[altium_name_key(port.name)].append(
             _InterSheetPortOccurrence(
                 name=str(port.name),
-                unique_id=str(getattr(port, "unique_id", "") or ""),
+                unique_id=_source_object_key(port),
                 source_occurrence_id=f"port:{port_index}",
             )
         )
@@ -11750,17 +13783,93 @@ def _append_harness_inter_sheet_links(
     symbol: AltiumCompiledSheetSymbol,
     symbol_info: "SchSheetSymbolInfo",
     entry: object,
+    parent_harness_boundaries: list[_ParentHarnessBoundary] | None = None,
     parent_schdoc: "AltiumSchDoc",
     child_schdoc: "AltiumSchDoc",
     definitions: Mapping[str, ResolvedHarnessDefinition],
     child_local_definitions: Mapping[str, ResolvedHarnessDefinition],
     child_inferred_port_types: Mapping[str, tuple[str, ...]],
 ) -> None:
-    interface = _typed_sheet_entry_interface_for_object(
+    for interface in _typed_sheet_entry_interfaces_for_object(
         parent_schdoc, symbol_info, entry
-    )
-    if interface is None:
-        return
+    ):
+
+        def retain_parent_context(
+            children: Sequence[_TypedHarnessInterface],
+            members: Sequence[ResolvedHarnessMember],
+        ) -> None:
+            if parent_harness_boundaries is None:
+                return
+            parent_harness_boundaries.append(
+                _ParentHarnessBoundary(
+                    logical_key=parent_document.logical_document_id,
+                    logical_symbol_key=symbol.id,
+                    physical_key=parent_document.id,
+                    child_physical_key=child_document.id,
+                    owner_uid=symbol.source_object_id,
+                    object_uid=interface.object_id,
+                    owner_handle=id(symbol_info.record),
+                    object_handle=id(entry),
+                    occurrence=interface.source_occurrence_id,
+                    raw_value=str(getattr(entry, "name", "") or ""),
+                    type_name=interface.type_name,
+                    repeat_value=child_document._managed_repeat_channel_value,
+                    leaves=tuple(
+                        _ParentHarnessLeaf(
+                            tuple(segment.value for segment in reversed(member.path)),
+                            tuple(
+                                segment.harness_type
+                                for segment in reversed(member.path)
+                            ),
+                            member.bus_signal_index,
+                        )
+                        for member in members
+                    ),
+                    children=tuple(
+                        _ParentHarnessChild(
+                            child.object_id, child.source_occurrence_id, child.type_name
+                        )
+                        for child in children
+                    ),
+                )
+            )
+
+        _append_harness_context_inter_sheet_links(
+            link_nets,
+            link_id_counts,
+            stats,
+            physical_nets=physical_nets,
+            parent_document=parent_document,
+            child_document=child_document,
+            symbol=symbol,
+            interface=interface,
+            retain_parent_context=retain_parent_context,
+            child_schdoc=child_schdoc,
+            definitions=definitions,
+            child_local_definitions=child_local_definitions,
+            child_inferred_port_types=child_inferred_port_types,
+        )
+
+
+def _append_harness_context_inter_sheet_links(
+    link_nets: list[AltiumCompiledNet],
+    link_id_counts: dict[str, int],
+    stats: dict[str, int],
+    *,
+    physical_nets: tuple[AltiumCompiledNet, ...],
+    parent_document: AltiumCompiledPhysicalDocument,
+    child_document: AltiumCompiledPhysicalDocument,
+    symbol: AltiumCompiledSheetSymbol,
+    interface: _TypedHarnessInterface,
+    retain_parent_context: Callable[
+        [Sequence[_TypedHarnessInterface], Sequence[ResolvedHarnessMember]], None
+    ]
+    | None = None,
+    child_schdoc: "AltiumSchDoc",
+    definitions: Mapping[str, ResolvedHarnessDefinition],
+    child_local_definitions: Mapping[str, ResolvedHarnessDefinition],
+    child_inferred_port_types: Mapping[str, tuple[str, ...]],
+) -> None:
     definition = definitions.get(altium_name_key(interface.type_name))
     if definition is None:
         _append_fallback_harness_inter_sheet_links(
@@ -11772,6 +13881,7 @@ def _append_harness_inter_sheet_links(
             child_document=child_document,
             symbol=symbol,
             parent_interface=interface,
+            retain_parent_context=retain_parent_context,
             child_schdoc=child_schdoc,
             definitions=definitions,
             child_local_definitions=child_local_definitions,
@@ -11787,6 +13897,8 @@ def _append_harness_inter_sheet_links(
         port_name=child_port_name,
         type_name=interface.type_name,
     )
+    if retain_parent_context is not None:
+        retain_parent_context(child_interfaces, definition.members)
     for member in definition.members:
         _append_harness_member_inter_sheet_links(
             link_nets,
@@ -11812,6 +13924,10 @@ def _append_fallback_harness_inter_sheet_links(
     child_document: AltiumCompiledPhysicalDocument,
     symbol: AltiumCompiledSheetSymbol,
     parent_interface: _TypedHarnessInterface,
+    retain_parent_context: Callable[
+        [Sequence[_TypedHarnessInterface], Sequence[ResolvedHarnessMember]], None
+    ]
+    | None = None,
     child_schdoc: "AltiumSchDoc",
     definitions: Mapping[str, ResolvedHarnessDefinition],
     child_local_definitions: Mapping[str, ResolvedHarnessDefinition],
@@ -11827,6 +13943,11 @@ def _append_fallback_harness_inter_sheet_links(
         child_local_definitions=child_local_definitions,
         child_inferred_port_types=child_inferred_port_types,
     )
+    if retain_parent_context is not None:
+        retain_parent_context(
+            tuple(dict.fromkeys(child for child, _ in candidates)),
+            tuple(dict.fromkeys(member for _, member in candidates)),
+        )
     for child_interface, member in candidates:
         stats["candidate_count"] += 1
         stats["harness_candidate_count"] += 1
@@ -12092,11 +14213,11 @@ def _append_one_harness_member_inter_sheet_link(
     )
 
 
-def _typed_sheet_entry_interface_for_object(
+def _typed_sheet_entry_interfaces_for_object(
     schdoc: "AltiumSchDoc",
     symbol_info: "SchSheetSymbolInfo",
     entry: object,
-) -> _TypedHarnessInterface | None:
+) -> tuple[_TypedHarnessInterface, ...]:
     compile_masks = _compiled_compile_mask_bounds(schdoc)
     for symbol_index, candidate_symbol in _compiler_source_rows(
         _compiler_sheet_symbol_sources(schdoc)
@@ -12108,21 +14229,18 @@ def _typed_sheet_entry_interface_for_object(
         ):
             if candidate_entry is not entry:
                 continue
-            type_name = str(getattr(candidate_entry, "harness_type", "") or "")
-            if not type_name or _sheet_entry_is_compile_masked(
+            if _sheet_entry_is_compile_masked(
                 candidate_entry, candidate_symbol, compile_masks
             ):
-                return None
-            return _TypedHarnessInterface(
-                name=_inter_sheet_entry_display_name(candidate_entry),
-                type_name=type_name,
-                role="sheet_entry",
-                object_id=str(getattr(candidate_entry, "unique_id", "") or ""),
-                source_occurrence_id=(
-                    f"sheet_symbol:{symbol_index}:entry:{entry_index}"
-                ),
+                return ()
+            occurrence_id = f"sheet_symbol:{symbol_index}:entry:{entry_index}"
+            return tuple(
+                interface
+                for interface in _typed_harness_interfaces(schdoc)
+                if interface.role == "sheet_entry"
+                and interface.source_occurrence_id == occurrence_id
             )
-    return None
+    return ()
 
 
 def _repeat_harness_port_name(entry_name: str, repeat_value: int | None) -> str:
@@ -12319,7 +14437,7 @@ def _with_bus_member_net_label_evidence(
         port_name=port_name,
         bus_signal_index=bus_signal_index,
     )
-    projected = _project_bus_member_net_label_endpoints(net, source_endpoints)
+    projected = _project_bus_member_net_label_endpoints(net.endpoints, source_endpoints)
     if not projected:
         return net
     projected_items = tuple(
@@ -12358,7 +14476,7 @@ def _bus_member_net_label_sources(
 
 
 def _project_bus_member_net_label_endpoints(
-    net: AltiumCompiledNet,
+    endpoints: Sequence[AltiumCompiledNetEndpoint],
     source_endpoints: Sequence[AltiumCompiledNetEndpoint],
 ) -> tuple[AltiumCompiledNetEndpoint, ...]:
     existing = {
@@ -12366,7 +14484,7 @@ def _project_bus_member_net_label_endpoints(
             altium_name_key(endpoint.object_id),
             altium_name_key(endpoint.name),
         )
-        for endpoint in net.endpoints
+        for endpoint in endpoints
         if endpoint.role == "net_label"
     }
     return tuple(
@@ -12396,6 +14514,69 @@ def _bus_member_endpoint_is_label_source(
     )
 
 
+def _compiled_wide_bus_sources(
+    physical_nets: Sequence[AltiumCompiledNet],
+    physical_document_id: str,
+    connection_link_id: str,
+) -> tuple[AltiumCompiledNet, ...]:
+    return tuple(
+        net
+        for net in physical_nets
+        if net.scope == "physical_local"
+        and physical_document_id in net.physical_document_ids
+        and net._source_connection_link_id == connection_link_id
+        and net._bus_signal_width > 0
+    )
+
+
+def _append_wide_bus_inter_sheet_link(
+    link_nets: list[AltiumCompiledNet],
+    link_id_counts: dict[str, int],
+    emitted: set[tuple[str, str, str, str]],
+    *,
+    physical_nets: Sequence[AltiumCompiledNet],
+    parent_document: AltiumCompiledPhysicalDocument,
+    child_document: AltiumCompiledPhysicalDocument,
+    symbol: AltiumCompiledSheetSymbol,
+    parent_scalar: AltiumCompiledNet,
+    child_scalar: AltiumCompiledNet,
+    entry_name: str,
+    port_name: str,
+) -> None:
+    parent_link = parent_scalar._source_connection_link_id
+    child_link = child_scalar._source_connection_link_id
+    key = (parent_document.id, parent_link, child_document.id, child_link)
+    if not parent_link or not child_link or key in emitted:
+        return
+    parent_sources = _compiled_wide_bus_sources(
+        physical_nets, parent_document.id, parent_link
+    )
+    child_sources = _compiled_wide_bus_sources(
+        physical_nets, child_document.id, child_link
+    )
+    if not parent_sources or not child_sources:
+        return
+    emitted.add(key)
+    parent_net, child_net = parent_sources[0], child_sources[0]
+    link_id = _compiled_inter_sheet_link_id(
+        parent_document.id, child_document.id, symbol.source_object_id, entry_name
+    ).replace(":link:", ":bus_wide_link:", 1)
+    _append_inter_sheet_link_net(
+        link_nets,
+        link_id_counts,
+        link_id=link_id,
+        name=parent_net.name,
+        parent_net=parent_net,
+        child_net=child_net,
+        source_net_ids=tuple(net.id for net in (*parent_sources, *child_sources)),
+        aliases=(entry_name,),
+        hierarchy_parent_entry_name=entry_name,
+        hierarchy_link_name=parent_net.name,
+        hierarchy_child_name=port_name,
+        hierarchy_match_kind="name",
+    )
+
+
 def _append_bus_member_inter_sheet_links(
     link_nets: list[AltiumCompiledNet],
     link_id_counts: dict[str, int],
@@ -12412,6 +14593,7 @@ def _append_bus_member_inter_sheet_links(
     child_ports: tuple[object, ...],
 ) -> None:
     emitted_count = 0
+    emitted_wide_links: set[tuple[str, str, str, str]] = set()
     for bus_signal_index, member_name in enumerate(bus_members):
         parent_net = _exact_bus_member_net(
             physical_nets,
@@ -12474,6 +14656,19 @@ def _append_bus_member_inter_sheet_links(
                 ),
                 hierarchy_match_kind="name",
             )
+            _append_wide_bus_inter_sheet_link(
+                link_nets,
+                link_id_counts,
+                emitted_wide_links,
+                physical_nets=physical_nets,
+                parent_document=parent_document,
+                child_document=child_document,
+                symbol=symbol,
+                parent_scalar=parent_net,
+                child_scalar=child_net,
+                entry_name=entry_name,
+                port_name=port_name,
+            )
             emitted_count += 1
             stats["matched_count"] += 1
     if emitted_count == 0:
@@ -12504,6 +14699,14 @@ def _regular_inter_sheet_parent_net(
         entry_uid=entry_uid,
     )
     if parent_net is not None and inner_port is not None:
+        if not _repeat_entry_net_has_label(parent_net, inner_port):
+            # Altium reaches channel k's NAMEk by name, the label NAME plus
+            # the repeat value (its trace through name providers). An
+            # entry with no such label, one placed directly on its bus,
+            # joins no channel: a scalar child port reaches it with no bus
+            # index, and a bus is traced only with one
+            # (its trace through connection links).
+            return parent_entry_name, None
         parent_net = (
             _repeat_structural_parent_net(
                 physical_nets,
@@ -12514,6 +14717,14 @@ def _regular_inter_sheet_parent_net(
             or parent_net
         )
     return parent_entry_name, parent_net
+
+
+def _repeat_entry_net_has_label(net: AltiumCompiledNet, inner_port: str) -> bool:
+    key = altium_name_key(inner_port)
+    return any(
+        endpoint.role == "net_label" and altium_name_key(endpoint.name) == key
+        for endpoint in net.endpoints
+    )
 
 
 def _repeat_structural_parent_net(
@@ -12685,7 +14896,7 @@ def _child_port_net_candidates(
         child_net = _find_physical_net_with_port(
             physical_nets,
             physical_document_id=child_document.id,
-            port_uid=getattr(child_port, "unique_id", "") or "",
+            port_uid=_source_object_key(child_port),
             port_name=match_name,
         )
         if child_net is not None:
@@ -12894,12 +15105,12 @@ def _managed_port_collector_matches(port_name: str, entry_name: str) -> bool:
 
 
 def _entry_source_id(entry: object) -> str | None:
-    value = str(getattr(entry, "unique_id", "") or "")
+    value = _source_object_key(entry)
     return value or None
 
 
 def _port_source_id(port: "SchPortInfo") -> str | None:
-    value = str(getattr(port, "unique_id", "") or "")
+    value = _source_object_key(port)
     return value or None
 
 
@@ -13154,6 +15365,7 @@ def _build_inter_sheet_link_nets(
     *,
     effective_hierarchy_mode: str,
     project_base_dir: Path | None,
+    parent_harness_boundaries: list[_ParentHarnessBoundary] | None = None,
 ) -> tuple[
     tuple[AltiumCompiledNet, ...],
     dict[str, object],
@@ -13248,7 +15460,7 @@ def _build_inter_sheet_link_nets(
             entry_name = _inter_sheet_entry_display_name(entry)
             if not entry_name:
                 continue
-            entry_uid = str(getattr(entry, "unique_id", "") or "")
+            entry_uid = _source_object_key(entry)
             if (
                 _find_physical_net_with_sheet_entry(
                     physical_nets,
@@ -13261,8 +15473,9 @@ def _build_inter_sheet_link_nets(
             ):
                 continue
 
-            harness_type = str(getattr(entry, "harness_type", "") or "")
-            if harness_type:
+            if _typed_sheet_entry_interfaces_for_object(
+                parent_schdoc, symbol_info, entry
+            ):
                 _append_harness_inter_sheet_links(
                     link_nets,
                     link_id_counts,
@@ -13273,6 +15486,7 @@ def _build_inter_sheet_link_nets(
                     symbol=symbol,
                     symbol_info=symbol_info,
                     entry=entry,
+                    parent_harness_boundaries=parent_harness_boundaries,
                     parent_schdoc=parent_schdoc,
                     child_schdoc=child_schdoc,
                     definitions=harness_definitions,
@@ -13453,7 +15667,7 @@ def _compiled_net_power_names(net: AltiumCompiledNet) -> tuple[str, ...]:
 def _compiled_net_port_names(net: AltiumCompiledNet) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(
-            endpoint.name
+            _compiled_endpoint_signal_name(endpoint)
             for endpoint in net.endpoints
             if endpoint.role == "port" and endpoint.name
         )
@@ -13566,10 +15780,11 @@ def _compiled_net_port_relative_entries(
     for endpoint in net.endpoints:
         if endpoint.role not in {"port", "offsheet_connector"} or not endpoint.name:
             continue
-        key = _compiled_case_insensitive_key(endpoint.name)
+        signal_name = _compiled_endpoint_signal_name(endpoint)
+        key = _compiled_case_insensitive_key(signal_name)
         candidate = _CompiledPortRelativeEntry(
             key=key,
-            name=endpoint.name,
+            name=signal_name,
             has_cross_sheet=endpoint.role == "offsheet_connector",
             parent_id=endpoint.parent_id,
             object_kind=56 if endpoint.role == "offsheet_connector" else 57,
@@ -13585,10 +15800,28 @@ def _compiled_net_port_relative_entries(
     return tuple(entries_by_key.values())
 
 
+def _compiled_endpoint_signal_name(
+    endpoint: AltiumCompiledNetEndpoint,
+    candidates: Sequence[_SignalHarnessNameCandidate] = (),
+) -> str:
+    """Keep original label text separate from its scalar bus trace context."""
+    if endpoint.role == "net_label" and endpoint._harness_entries_path:
+        context_name = _compiled_contextual_net_label_name(endpoint, candidates)
+        if context_name is not None:
+            return context_name
+    if endpoint.role not in {"net_label", "port"} or endpoint._bus_signal_index is None:
+        return endpoint.name
+    members = _parse_bus_range(endpoint.name)
+    index = endpoint._bus_signal_index
+    return members[index] if 0 <= index < len(members) else endpoint.name
+
+
 def _compiled_net_label_names(net: AltiumCompiledNet) -> tuple[str, ...]:
     return tuple(
         dict.fromkeys(
-            endpoint.name
+            _compiled_endpoint_signal_name(
+                endpoint, net._signal_harness_name_candidates
+            )
             for endpoint in net.endpoints
             if endpoint.role == "net_label" and endpoint.name
         )
@@ -13792,13 +16025,19 @@ def _compiled_net_bus_range_label_bases(
 def _compiled_net_repeat_sheet_entry_bases(
     net: AltiumCompiledNet,
 ) -> tuple[str, ...]:
+    """The bases of Repeat(NAME) entries whose own net carries label NAME.
+
+    Only such an entry names its channels' NAMEk nets; an entry with no
+    label (placed directly on its bus) leaves its bus members as nets of
+    their own, as Altium's compile oracle lists them.
+    """
     return tuple(
         dict.fromkeys(
             inner_port
             for endpoint in net.endpoints
             if endpoint.role == "sheet_entry"
             for inner_port in [_parse_entry_repeat(endpoint.name)]
-            if inner_port is not None
+            if inner_port is not None and _repeat_entry_net_has_label(net, inner_port)
         )
     )
 
@@ -13956,6 +16195,184 @@ def _compiled_pin_evidence_occurrences(
     )
 
 
+def _compiled_merged_flat_pin_rows(
+    evidence_occurrences: Sequence[tuple[str, str, _CompiledComponentPinEvidence]],
+    global_signal_ids_by_pin: Mapping[tuple[str, int], str],
+) -> list[_CompiledManagedPinRow]:
+    if not evidence_occurrences or (
+        len(evidence_occurrences) == 1
+        and evidence_occurrences[0][2].subparts_count <= 1
+    ):
+        return []
+    ordered = sorted(evidence_occurrences, key=lambda item: item[2].current_part_id)
+    pins = _compiled_active_managed_pins(ordered, global_signal_ids_by_pin)
+    _compiled_append_unused_managed_pins(pins, ordered)
+    if len(ordered) > 1 or ordered[0][2].subparts_count > len(ordered):
+        _compiled_managed_pin_sort(pins)
+    return pins
+
+
+def _compiled_physical_pin_uids(
+    source_occurrences: tuple[tuple[str, str, int, str], ...],
+    component_pin_evidence: Mapping[str, Mapping[int, _CompiledComponentPinEvidence]],
+    physical_room_names_by_document_id: Mapping[str, str],
+    global_signal_ids_by_pin: Mapping[tuple[str, int], str],
+) -> tuple[str, ...]:
+    occurrences = _compiled_pin_evidence_occurrences(
+        source_occurrences,
+        component_pin_evidence,
+        physical_room_names_by_document_id,
+    )
+    if not occurrences:
+        return ()
+    ordered = sorted(occurrences, key=lambda item: item[2].current_part_id)
+    pins = _compiled_active_managed_pins(ordered, global_signal_ids_by_pin)
+    # The physical collector adds absent units from this local subset,
+    # even when those units occur in another document of the flat component.
+    _compiled_append_unused_managed_pins(pins, ordered)
+    _compiled_managed_pin_sort(pins)
+    duplicates = _compiled_duplicate_managed_pin_indices(pins)
+    return tuple(
+        pin.source_pin_uid for index, pin in enumerate(pins) if index not in duplicates
+    )
+
+
+def _compiled_physical_component_pin_uids(
+    components: tuple[AltiumCompiledComponent, ...],
+    flat_nets: tuple[AltiumCompiledNet, ...],
+    component_pin_evidence: Mapping[str, Mapping[int, _CompiledComponentPinEvidence]],
+    physical_room_names_by_document_id: Mapping[str, str],
+) -> dict[tuple[tuple[str, str, int, str], ...], tuple[str, ...]]:
+    global_signal_ids_by_pin = _compiled_global_signal_ids_by_source_pin(flat_nets)
+    result: dict[tuple[tuple[str, str, int, str], ...], tuple[str, ...]] = {}
+    for component in components:
+        by_document: dict[str, list[tuple[str, str, int, str]]] = {}
+        for occurrence in component._managed_source_component_occurrences:
+            by_document.setdefault(occurrence[0], []).append(occurrence)
+        for subset in by_document.values():
+            key = tuple(subset)
+            result[key] = _compiled_physical_pin_uids(
+                key,
+                component_pin_evidence,
+                physical_room_names_by_document_id,
+                global_signal_ids_by_pin,
+            )
+    return result
+
+
+def _compiled_duplicate_flat_pin_keys(
+    components: tuple[AltiumCompiledComponent, ...],
+    flat_nets: tuple[AltiumCompiledNet, ...],
+    component_pin_evidence: Mapping[str, Mapping[int, _CompiledComponentPinEvidence]],
+    physical_room_names_by_document_id: Mapping[str, str],
+) -> frozenset[tuple[str, int]]:
+    global_signal_ids_by_pin = _compiled_global_signal_ids_by_source_pin(flat_nets)
+    result: set[tuple[str, int]] = set()
+    for component in components:
+        occurrences = _compiled_pin_evidence_occurrences(
+            component._managed_source_component_occurrences,
+            component_pin_evidence,
+            physical_room_names_by_document_id,
+        )
+        pins = _compiled_merged_flat_pin_rows(occurrences, global_signal_ids_by_pin)
+        for index in _compiled_duplicate_managed_pin_indices(pins):
+            pin = pins[index]
+            if pin.physical_document_id and pin.source_pin_object_id:
+                result.add((pin.physical_document_id, pin.source_pin_object_id))
+    return frozenset(result)
+
+
+def _compiled_pin_source_is_duplicate(
+    item: AltiumCompiledNetItem | None,
+    source_pin_object_id: int,
+    duplicate_pin_keys: frozenset[tuple[str, int]],
+) -> bool:
+    return bool(
+        source_pin_object_id
+        and item is not None
+        and (item.physical_document_id, source_pin_object_id) in duplicate_pin_keys
+    )
+
+
+def _compiled_duplicate_flat_pin_item_ids(
+    net: AltiumCompiledNet,
+    duplicate_pin_keys: frozenset[tuple[str, int]],
+) -> tuple[frozenset[str], frozenset[str]]:
+    items_by_id = {item.id: item for item in net.items}
+    duplicate_terminal_ids = {
+        terminal.id
+        for terminal in net.terminals
+        if _compiled_pin_source_is_duplicate(
+            items_by_id.get(terminal.id),
+            terminal._source_pin_object_id,
+            duplicate_pin_keys,
+        )
+    }
+    duplicate_pin_item_ids = {
+        endpoint.id
+        for endpoint in net.endpoints
+        if endpoint.role == "pin"
+        and _compiled_pin_source_is_duplicate(
+            items_by_id.get(endpoint.id),
+            endpoint._source_pin_object_id,
+            duplicate_pin_keys,
+        )
+    }
+    return frozenset(duplicate_terminal_ids), frozenset(duplicate_pin_item_ids)
+
+
+def _compiled_removed_duplicate_pin_items(
+    items: tuple[AltiumCompiledNetItem, ...],
+    duplicate_terminal_ids: frozenset[str],
+    duplicate_pin_item_ids: frozenset[str],
+) -> tuple[AltiumCompiledNetItem, ...]:
+    return tuple(
+        replace(item, removed=True) if item.id in duplicate_pin_item_ids else item
+        for item in items
+        if item.id not in duplicate_terminal_ids
+    )
+
+
+def _compiled_remove_duplicate_flat_pin_items(
+    net: AltiumCompiledNet,
+    duplicate_pin_keys: frozenset[tuple[str, int]],
+) -> AltiumCompiledNet:
+    duplicate_terminal_ids, duplicate_pin_item_ids = (
+        _compiled_duplicate_flat_pin_item_ids(net, duplicate_pin_keys)
+    )
+    if not duplicate_terminal_ids and not duplicate_pin_item_ids:
+        return net
+    # MergeCommonPins keeps duplicate adapters in RemovedItems; the terminal
+    # projection is not a second adapter. Local and graph occurrences stay intact.
+    terminals = tuple(
+        terminal
+        for terminal in net.terminals
+        if terminal.id not in duplicate_terminal_ids
+    )
+    items = _compiled_removed_duplicate_pin_items(
+        net.items, duplicate_terminal_ids, duplicate_pin_item_ids
+    )
+    return replace(
+        net,
+        terminals=terminals,
+        terminal_ids=tuple(terminal.id for terminal in terminals),
+        items=items,
+        item_ids=tuple(item.id for item in items),
+    )
+
+
+def _compiled_remove_duplicate_flat_pins(
+    flat_nets: tuple[AltiumCompiledNet, ...],
+    duplicate_pin_keys: frozenset[tuple[str, int]],
+) -> tuple[AltiumCompiledNet, ...]:
+    if not duplicate_pin_keys:
+        return flat_nets
+    return tuple(
+        _compiled_remove_duplicate_flat_pin_items(net, duplicate_pin_keys)
+        for net in flat_nets
+    )
+
+
 def _compiled_component_pin_counts(
     components: tuple[AltiumCompiledComponent, ...],
     flat_nets: tuple[AltiumCompiledNet, ...],
@@ -14051,12 +16468,15 @@ def _compiled_group_has_terminalless_repeat_bus_structural(
 def _compiled_group_has_terminalless_bus_range_connector(
     group: list[AltiumCompiledNet],
 ) -> bool:
+    # Authored range text also belongs to scalar ordinal source adapters.
+    # Managed -1/-2 creation indices and absent ordinals describe the carrier.
     for net in group:
         if net.terminals:
             continue
         if any(
             endpoint.role.lower() in {"sheet_entry", "port"}
             and _parse_bus_range(endpoint.name)
+            and endpoint._bus_signal_index in {None, -1, -2}
             for endpoint in net.endpoints
         ):
             return True
@@ -14354,9 +16774,9 @@ def _compiled_hierarchical_channel_terminal_name_candidate(
         # Channel-expanded spellings win over root sheet-entry-named nets
         # independent of ChannelDesignatorFormatString token order: AD26
         # selects the source object by priority before expanding
-        # (NamingFunctionsProvider.Create registers eSheetEntry below ePort;
-        # SignalsCreatorUtils.ShouldBeNewSignalName compares ObjectPriority
-        # first and GetSignalFullName expands only the winner). The
+        # (Altium's naming functions rank a sheet entry below a port; its new
+        # signal name test compares object priority first, and only the
+        # winner's full name is expanded). The
         # original_name clause detects expansion when the format does not
         # lead with the base net name (e.g. $RoomName_$Component). This is
         # an approximation: equal-priority (sheet-entry vs sheet-entry)
@@ -14980,9 +17400,12 @@ def _compiled_net_first_list_entries(
         )
         if not endpoint.name or object_kind is None:
             continue
+        signal_name = _compiled_endpoint_signal_name(
+            endpoint, net._signal_harness_name_candidates
+        )
         candidate = _CompiledPortRelativeEntry(
-            key=_compiled_case_insensitive_key(endpoint.name),
-            name=endpoint.name,
+            key=_compiled_case_insensitive_key(signal_name),
+            name=signal_name,
             has_cross_sheet=False,
             parent_id=endpoint.parent_id,
             object_kind=object_kind,
@@ -15141,13 +17564,32 @@ def _compiled_port_merge_pairs(
         return []
     evidence: list[tuple[_CompiledPortRelativeEntry, str]] = []
     for physical_net in physical_by_id.values():
-        if not _compiled_net_is_scalar_inter_sheet_candidate(physical_net):
+        if not (
+            _compiled_net_is_scalar_inter_sheet_candidate(physical_net)
+            or _compiled_net_is_wide_port_carrier(physical_net)
+        ):
             continue
         evidence.extend(
             (entry, physical_net.id)
             for entry in _compiled_net_port_relative_entries(physical_net)
         )
     return _compiled_ordered_evidence_merge_pairs(evidence)
+
+
+def _compiled_net_is_wide_port_carrier(net: AltiumCompiledNet) -> bool:
+    """A bus carrier that holds a port: its wide signal leaves through the port
+    (Altium's local signal trace through ports at the creation index)."""
+    return (
+        net._contains_bus
+        and any(
+            endpoint.role == "port" and _parse_bus_range(endpoint.name)
+            for endpoint in net.endpoints
+        )
+        and not any(
+            endpoint.role in {"bus", "harness_port", "signal_harness"}
+            for endpoint in net.endpoints
+        )
+    )
 
 
 def _compiled_hierarchical_multisheet_connector_merge_pairs(
@@ -15248,7 +17690,10 @@ def _compiled_net_is_multisheet_relative_candidate(
 
 def _compiled_scoped_harness_entry_merge_pairs(
     physical_by_id: dict[str, AltiumCompiledNet],
+    source_routes: Mapping[str, Sequence[_SignalHarnessNameCandidate]] | None = None,
 ) -> list[tuple[str, str]]:
+    if source_routes is not None:
+        return _compiled_source_harness_entry_merge_pairs(physical_by_id, source_routes)
     harness_entry_roots: dict[tuple[str, tuple[str, ...]], str] = {}
     pairs: list[tuple[str, str]] = []
     for physical_net in physical_by_id.values():
@@ -15262,6 +17707,47 @@ def _compiled_scoped_harness_entry_merge_pairs(
                 harness_entry_roots[harness_key] = physical_net.id
             else:
                 pairs.append((existing_root, physical_net.id))
+    return pairs
+
+
+def _compiled_source_harness_entry_merge_pairs(
+    physical_by_id: Mapping[str, AltiumCompiledNet],
+    source_routes: Mapping[str, Sequence[_SignalHarnessNameCandidate]],
+) -> list[tuple[str, str]]:
+    roots: dict[tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str] = {}
+    label_roots: dict[
+        tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str
+    ] = {}
+    pairs: list[tuple[str, str]] = []
+    for net in physical_by_id.values():
+        doc_key = tuple(net.physical_document_ids)
+        for route in source_routes.get(net.id, ()):
+            if route.source_kind == "harness_entry":
+                key = (
+                    route.source_connection_link_id,
+                    _harness_path_key(route.harness_entries_path),
+                    route.bus_signal_index,
+                    doc_key,
+                )
+                existing = roots.setdefault(key, net.id)
+                if existing != net.id:
+                    pairs.append((existing, net.id))
+            elif (
+                route.source_kind == "net_label"
+                and route.value_from_source_object
+                and route.harness_entries_path
+            ):
+                # Same-sheet NetLabels on distinct SignalHarness carriers join
+                # matching harness member traces (Altium NetLabelsTrace).
+                label_key = (
+                    _compiled_case_insensitive_key(route.value_from_source_object),
+                    _harness_path_key(route.harness_entries_path),
+                    route.bus_signal_index,
+                    doc_key,
+                )
+                existing = label_roots.setdefault(label_key, net.id)
+                if existing != net.id:
+                    pairs.append((existing, net.id))
     return pairs
 
 
@@ -15336,7 +17822,36 @@ def _compiled_flat_harness_relation_merge_keys(
             if candidate.harness_entries_path
             and _compiled_harness_relation_is_global(candidate, hierarchy_mode)
         )
+        | dict.fromkeys(_compiled_harness_port_member_merge_keys(net))
     )
+
+
+def _compiled_harness_port_member_merge_keys(
+    net: AltiumCompiledNet,
+) -> Iterator[tuple[str, ...]]:
+    """A harness port member joins the same member of that port elsewhere,
+    whether or not a wired entry named it (Altium's port collection)."""
+    for endpoint in net.endpoints:
+        if not (
+            endpoint.role == "harness_entry"
+            and endpoint._harness_interface_name
+            and endpoint._harness_entries_path
+            and str(endpoint._source_occurrence_id or "").startswith("port:")
+        ):
+            continue
+        yield (
+            "relation",
+            "port_crosssheet",
+            _compiled_case_insensitive_key(endpoint._harness_interface_name),
+            *(
+                _compiled_case_insensitive_key(segment)
+                for segment in endpoint._harness_entries_path
+            ),
+            "bus_index",
+            "none"
+            if endpoint._bus_signal_index is None
+            else str(endpoint._bus_signal_index),
+        )
 
 
 def _compiled_harness_relation_is_global(
@@ -15403,13 +17918,97 @@ def _compiled_hierarchy_link_merge_pairs(
     return pairs
 
 
+def _compiled_group_has_wide_label_trace(group: Sequence[AltiumCompiledNet]) -> bool:
+    return any(
+        net._bus_signal_width > 0 and _compiled_net_has_endpoint_role(net, "net_label")
+        for net in group
+    )
+
+
+def _compiled_group_has_flattened_harness_port_member(
+    group: Sequence[AltiumCompiledNet],
+    physical_document_by_id: Mapping[str, AltiumCompiledPhysicalDocument],
+) -> bool:
+    """A harness port's member is a net item where flattening keeps the port.
+
+    Altium's compile oracle lists the member of a port on a sheet with no
+    parent sheet symbol as a net of IsInferredFromHarness port items, pin or
+    wired entry or not. A port linked to a parent sheet entry is consumed by
+    hierarchical flattening, as that entry is, and a harness entry is no
+    netlist item: such a member alone makes no net.
+    """
+    return any(
+        endpoint.role == "harness_entry"
+        and endpoint._harness_interface_name
+        and str(endpoint._source_occurrence_id or "").startswith("port:")
+        and _compiled_net_on_root_document(net, physical_document_by_id)
+        for net in group
+        for endpoint in net.endpoints
+    )
+
+
+def _compiled_net_on_root_document(
+    net: AltiumCompiledNet,
+    physical_document_by_id: Mapping[str, AltiumCompiledPhysicalDocument],
+) -> bool:
+    return any(
+        (document := physical_document_by_id.get(document_id)) is not None
+        and document.parent_sheet_symbol_id is None
+        for document_id in net.physical_document_ids
+    )
+
+
+def _compiled_group_has_scalar_sheet_entry(group: Sequence[AltiumCompiledNet]) -> bool:
+    # A Repeat entry is consumed by its channel links, as a linked entry is.
+    return any(
+        endpoint.role == "sheet_entry" and _parse_entry_repeat(endpoint.name) is None
+        for net in group
+        for endpoint in net.endpoints
+    )
+
+
+def _compiled_group_has_any_endpoint_role(
+    ordered_group: list[AltiumCompiledNet],
+    roles: tuple[str, ...],
+) -> bool:
+    return any(
+        _compiled_net_has_endpoint_role(net, role)
+        for net in ordered_group
+        for role in roles
+    )
+
+
+def _compiled_group_has_standalone_port_connector(
+    ordered_group: list[AltiumCompiledNet],
+    physical_document_by_id: dict[str, AltiumCompiledPhysicalDocument],
+) -> bool:
+    for net in ordered_group:
+        if not _compiled_net_has_endpoint_role(net, "port"):
+            continue
+        if _compiled_net_has_endpoint_role(net, "sheet_entry"):
+            continue
+        has_root_doc = any(
+            (doc := physical_document_by_id.get(document_id)) is not None
+            and doc.parent_sheet_symbol_id is None
+            for document_id in net.physical_document_ids
+        )
+        if not has_root_doc:
+            continue
+        if net.auto_named or any(
+            endpoint.role.lower() == "port" and _parse_bus_range(endpoint.name)
+            for endpoint in net.endpoints
+        ):
+            return True
+    return False
+
+
 def _compiled_terminal_less_flat_net_should_emit(
     ordered_group: list[AltiumCompiledNet],
     physical_document_by_id: dict[str, AltiumCompiledPhysicalDocument],
     repeat_bus_structural_bases_by_document_id: Mapping[str, Iterable[str]],
 ) -> bool:
-    has_harness_bundle = any(
-        _compiled_net_has_endpoint_role(net, "harness_port") for net in ordered_group
+    has_harness_bundle = _compiled_group_has_any_endpoint_role(
+        ordered_group, ("harness_port",)
     )
     has_repeat_bus_structural = _compiled_group_has_terminalless_repeat_bus_structural(
         ordered_group,
@@ -15418,53 +18017,36 @@ def _compiled_terminal_less_flat_net_should_emit(
     has_bus_range_connector = _compiled_group_has_terminalless_bus_range_connector(
         ordered_group
     )
-    has_standalone_port_connector = any(
-        _compiled_net_has_endpoint_role(net, "port")
-        and not _compiled_net_has_endpoint_role(net, "sheet_entry")
-        and any(
-            (
-                physical_document_by_id.get(document_id) is not None
-                and physical_document_by_id[document_id].parent_sheet_symbol_id is None
-            )
-            for document_id in net.physical_document_ids
-        )
-        and (
-            net.auto_named
-            or any(
-                endpoint.role.lower() == "port" and _parse_bus_range(endpoint.name)
-                for endpoint in net.endpoints
-            )
-        )
-        for net in ordered_group
+    has_standalone_port_connector = _compiled_group_has_standalone_port_connector(
+        ordered_group, physical_document_by_id
     )
-    has_final_connector_evidence = any(
-        _compiled_net_has_endpoint_role(net, role)
-        for net in ordered_group
-        for role in ("power_port", "port", "harness_entry")
+    has_final_connector_evidence = _compiled_group_has_any_endpoint_role(
+        ordered_group, ("power_port", "port", "harness_entry")
     )
-    has_terminal_less_final_name_evidence = any(
-        _compiled_net_has_endpoint_role(net, role)
-        for net in ordered_group
-        for role in ("net_label", "power_port", "harness_entry")
+    has_terminal_less_final_name_evidence = _compiled_group_has_any_endpoint_role(
+        ordered_group, ("net_label", "power_port", "harness_entry")
     )
-    has_harness_entry_evidence = any(
-        _compiled_net_has_endpoint_role(net, "harness_entry") for net in ordered_group
+    has_harness_entry_evidence = _compiled_group_has_any_endpoint_role(
+        ordered_group, ("harness_entry",)
     )
-    has_non_harness_terminal_less_evidence = any(
-        _compiled_net_has_endpoint_role(net, role)
-        for net in ordered_group
-        for role in (
+    has_non_harness_terminal_less_evidence = _compiled_group_has_any_endpoint_role(
+        ordered_group,
+        (
             "net_label",
             "power_port",
             "port",
             "offsheet_connector",
             "sheet_entry",
+        ),
+    )
+    has_sheet_entry_evidence = _compiled_group_has_scalar_sheet_entry(ordered_group)
+    if (
+        has_harness_entry_evidence
+        and not has_non_harness_terminal_less_evidence
+        and not _compiled_group_has_flattened_harness_port_member(
+            ordered_group, physical_document_by_id
         )
-    )
-    has_sheet_entry_evidence = any(
-        _compiled_net_has_endpoint_role(net, "sheet_entry") for net in ordered_group
-    )
-    if has_harness_entry_evidence and not has_non_harness_terminal_less_evidence:
+    ):
         return False
     if (
         not has_terminal_less_final_name_evidence
@@ -15472,9 +18054,20 @@ def _compiled_terminal_less_flat_net_should_emit(
         and not has_standalone_port_connector
     ):
         return False
-    if has_repeat_bus_structural and not has_final_connector_evidence:
+    # A whole wide label keeps its own trace (Altium's wide signal collection
+    # and signal information upgrade), Repeat metadata or not.
+    has_wide_label_trace = _compiled_group_has_wide_label_trace(ordered_group)
+    if (
+        has_repeat_bus_structural
+        and not has_final_connector_evidence
+        and not has_wide_label_trace
+    ):
         return False
-    if has_bus_range_connector and not has_standalone_port_connector:
+    if (
+        has_bus_range_connector
+        and not has_standalone_port_connector
+        and not has_wide_label_trace
+    ):
         return False
     if has_harness_bundle and not has_terminal_less_final_name_evidence:
         return False
@@ -15550,6 +18143,7 @@ def _compiled_flat_row_source_parts(
     link_rows: list[AltiumCompiledNet],
     *,
     final_name: str,
+    removed_port_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[
     list[str],
     tuple[str, ...],
@@ -15597,6 +18191,16 @@ def _compiled_flat_row_source_parts(
             for item in net.items
             if _compiled_flat_item_category(item) == category
         ]
+    )
+    # Altium's port collection puts matched hierarchical ports in the
+    # flattened removed items;
+    # the source/local rows and graphical endpoints remain available.
+    items = tuple(
+        replace(item, removed=True)
+        if item.kind == "port"
+        and (item.physical_document_id, item.object_id) in removed_port_keys
+        else item
+        for item in items
     )
     item_ids = tuple(item.id for item in items)
     physical_document_ids = _dedupe_compiled_net_values(
@@ -15657,6 +18261,438 @@ def _compiled_item_is_graphical_projection(item: AltiumCompiledNetItem) -> bool:
     )
 
 
+def _compiled_parent_entry_names(
+    physical_documents: Sequence[AltiumCompiledPhysicalDocument],
+    sheet_symbol_info_by_id: Mapping[str, "SchSheetSymbolInfo"],
+) -> dict[str, frozenset[str]]:
+    """Mirror StructureNavigator's all-parent source-schematic lookup."""
+    by_logical: defaultdict[str, set[str]] = defaultdict(set)
+    for document in physical_documents:
+        symbol = sheet_symbol_info_by_id.get(document.parent_sheet_symbol_id or "")
+        if symbol is None:
+            continue
+        by_logical[document.logical_document_id].update(
+            altium_name_key(_parse_entry_repeat(entry.name) or entry.name)
+            for entry in symbol.entries
+        )
+    return {
+        document.id: frozenset(by_logical[document.logical_document_id])
+        for document in physical_documents
+    }
+
+
+def _compiled_removed_hierarchy_port_keys(
+    physical_nets: Sequence[AltiumCompiledNet],
+    parent_entry_names: Mapping[str, frozenset[str]],
+) -> frozenset[tuple[str, str]]:
+    """Collect exact occurrence identities whose ports have parent entries."""
+    return frozenset(
+        (item.physical_document_id, item.object_id)
+        for net in physical_nets
+        for item in net.items
+        if item.kind == "port"
+        and item.object_id
+        and altium_name_key(item.name)
+        in parent_entry_names.get(item.physical_document_id, frozenset())
+    )
+
+
+def _compiled_dotted_harness_candidate_has_scalar(
+    net: AltiumCompiledNet, candidate: _SignalHarnessNameCandidate
+) -> bool:
+    return any(
+        endpoint.role == "net_label"
+        and not endpoint._harness_entries_path
+        and endpoint.object_id != candidate.source_element_id
+        and _compiled_endpoint_signal_name(endpoint) == candidate.value
+        for endpoint in net.endpoints
+    )
+
+
+def _compiled_dotted_harness_context_labels(
+    net: AltiumCompiledNet, candidate: _SignalHarnessNameCandidate
+) -> tuple[AltiumCompiledNetEndpoint, ...]:
+    return tuple(
+        endpoint
+        for endpoint in net.endpoints
+        if endpoint.role == "net_label"
+        and endpoint.object_id == candidate.source_element_id
+        and _harness_path_key(endpoint._harness_entries_path)
+        == _harness_path_key(candidate.harness_entries_path)
+        and endpoint._bus_signal_index == candidate.bus_signal_index
+        and endpoint._source_occurrence_id
+    )
+
+
+def _compiled_dotted_harness_context_interface_matches(
+    endpoint: AltiumCompiledNetEndpoint,
+    context_label: AltiumCompiledNetEndpoint,
+) -> bool:
+    return (
+        endpoint.role == "harness_entry"
+        and endpoint._source_occurrence_id == context_label._source_occurrence_id
+        and _harness_path_key(endpoint._harness_entries_path)
+        == _harness_path_key(context_label._harness_entries_path)
+        and endpoint._bus_signal_index == context_label._bus_signal_index
+        and altium_name_key(endpoint._harness_type_name)
+        == altium_name_key(context_label._harness_type_name)
+    )
+
+
+def _compiled_dotted_harness_candidate_has_interface(
+    net: AltiumCompiledNet, candidate: _SignalHarnessNameCandidate
+) -> bool:
+    return any(
+        _compiled_dotted_harness_context_interface_matches(endpoint, context_label)
+        for context_label in _compiled_dotted_harness_context_labels(net, candidate)
+        for endpoint in net.endpoints
+    )
+
+
+def _compiled_dotted_harness_candidates(
+    net: AltiumCompiledNet,
+) -> tuple[_SignalHarnessNameCandidate, ...]:
+    return tuple(
+        candidate
+        for candidate in net._signal_harness_name_candidates
+        if candidate.source_kind == "net_label"
+        and candidate.source_element_id
+        and candidate.source_connection_link_id
+        and candidate.harness_entries_path
+        and _compiled_dotted_harness_candidate_has_scalar(net, candidate)
+        and _compiled_dotted_harness_candidate_has_interface(net, candidate)
+    )
+
+
+def _compiled_dotted_harness_trace_links(
+    physical_by_id: Mapping[str, AltiumCompiledNet],
+    links: Sequence[AltiumCompiledNet],
+) -> dict[str, tuple[AltiumCompiledNet, ...]]:
+    grouped: dict[str, list[AltiumCompiledNet]] = {}
+    for link in links:
+        if link._hierarchy_match_kind != "harness_name":
+            continue
+        child = physical_by_id.get(link.child_net_id)
+        if child is None or not _compiled_dotted_harness_link_matches_child(
+            link, child
+        ):
+            continue
+        if link.parent_net_id not in physical_by_id:
+            continue
+        grouped.setdefault(child.id, []).append(link)
+    return {key: tuple(rows) for key, rows in grouped.items()}
+
+
+def _compiled_dotted_harness_carrier_keys(
+    physical_by_id: Mapping[str, AltiumCompiledNet],
+) -> frozenset[tuple[str, str]]:
+    return frozenset(
+        (document_id, candidate.source_element_id)
+        for source in physical_by_id.values()
+        for candidate in _compiled_dotted_harness_candidates(source)
+        for document_id in source.physical_document_ids
+    )
+
+
+def _compiled_is_whole_dotted_harness_carrier(
+    source: AltiumCompiledNet,
+    carrier_keys: frozenset[tuple[str, str]],
+) -> bool:
+    return (
+        not source.terminals
+        and bool(source.endpoints)
+        and all(
+            endpoint.role == "net_label"
+            and not endpoint._harness_entries_path
+            and all(
+                (document_id, endpoint.object_id) in carrier_keys
+                for document_id in source.physical_document_ids
+            )
+            for endpoint in source.endpoints
+        )
+    )
+
+
+def _compiled_dotted_harness_source_is_consumed(
+    source: AltiumCompiledNet,
+    flat: AltiumCompiledNet,
+    links: Sequence[AltiumCompiledNet],
+) -> bool:
+    return source.id in flat.source_net_ids and any(
+        link.id in flat.link_ids
+        and link.parent_net_id in flat.source_net_ids
+        and link.child_net_id == source.id
+        for link in links
+    )
+
+
+def _compiled_dotted_harness_context_excluded_ids(
+    source: AltiumCompiledNet,
+) -> frozenset[str]:
+    context_labels = tuple(
+        label
+        for candidate in _compiled_dotted_harness_candidates(source)
+        for label in _compiled_dotted_harness_context_labels(source, candidate)
+    )
+    return frozenset(label.id for label in context_labels) | frozenset(
+        endpoint.id
+        for endpoint in source.endpoints
+        if any(
+            _compiled_dotted_harness_context_interface_matches(endpoint, label)
+            for label in context_labels
+        )
+    )
+
+
+def _compiled_retained_dotted_harness_trace(
+    source: AltiumCompiledNet,
+    *,
+    net_index: int,
+) -> AltiumCompiledNet:
+    excluded = _compiled_dotted_harness_context_excluded_ids(source)
+    endpoints = tuple(row for row in source.endpoints if row.id not in excluded)
+    items = tuple(row for row in source.items if row.id not in excluded)
+    net = _rewrite_compiled_local_net_identity(
+        replace(
+            source,
+            endpoints=endpoints,
+            endpoint_ids=tuple(row.id for row in endpoints),
+            items=items,
+            item_ids=tuple(row.id for row in items),
+        ),
+        _compiled_flat_net_id(net_index, source.name),
+    )
+    return replace(
+        net,
+        scope="compiled_flat",
+        logical_document_id=None,
+        source_net_ids=(source.id,),
+        link_ids=(),
+    )
+
+
+def _compiled_dotted_harness_context_link_matches(
+    link: AltiumCompiledNet,
+    interface: AltiumCompiledNetEndpoint,
+    context_label: AltiumCompiledNetEndpoint,
+) -> bool:
+    return (
+        _compiled_dotted_harness_context_interface_matches(interface, context_label)
+        and interface.object_id in link._hierarchy_child_object_ids
+        and altium_name_key(interface._harness_interface_name)
+        == altium_name_key(link._hierarchy_child_name)
+    )
+
+
+def _compiled_dotted_harness_link_matches_child(
+    link: AltiumCompiledNet, child: AltiumCompiledNet
+) -> bool:
+    return any(
+        _compiled_dotted_harness_context_link_matches(link, interface, label)
+        for candidate in _compiled_dotted_harness_candidates(child)
+        for label in _compiled_dotted_harness_context_labels(child, candidate)
+        for interface in child.endpoints
+    )
+
+
+def _append_dotted_signal_harness_label_context(
+    net: object,
+    schdoc: "AltiumSchDoc",
+    interface: _TypedHarnessInterface,
+    member: ResolvedHarnessMember,
+    carrier: object,
+    options: NetlistOptions | None,
+) -> None:
+    carrier_id = _source_object_key(carrier)
+    connection_ids = _typed_harness_carrier_ids(schdoc, interface)
+    if not carrier_id or not connection_ids:
+        return
+    raw_name = str(getattr(carrier, "text", "") or "")
+    path = _runtime_harness_entries_path(member)
+    value = ".".join((raw_name, *_resolved_harness_member_values(member)))
+    for connection_id in sorted(connection_ids):
+        _append_signal_harness_name_candidate(
+            net,
+            _signal_harness_name_candidate(
+                value=value,
+                value_from_source_object=raw_name,
+                source_kind="net_label",
+                source_priority=_managed_name_priority(
+                    "net_label", options or NetlistOptions()
+                ),
+                source_element_id=carrier_id,
+                source_connection_link_id=connection_id,
+                harness_entries_path=path,
+                bus_signal_index=member.bus_signal_index,
+            ),
+        )
+    _append_local_net_endpoint(
+        net,
+        endpoint_id=(
+            f"typed_harness_label:{interface.source_occurrence_id}:{carrier_id}:"
+            f"{_harness_path_identity(path)}:{member.bus_signal_index}"
+        ),
+        role="net_label",
+        element_id=carrier_id,
+        object_id=carrier_id,
+        name=raw_name,
+        connection_point=cast(
+            tuple[int, int] | None, getattr(carrier, "connection_point", None)
+        ),
+        source_occurrence_id=interface.source_occurrence_id,
+        bus_signal_index=member.bus_signal_index,
+        harness_entries_path=path,
+        harness_type_name=interface.type_name,
+        harness_interface_name=interface.name,
+        harness_type_inferred=interface.type_inferred,
+    )
+
+
+def _compiled_contextual_net_label_name(
+    endpoint: AltiumCompiledNetEndpoint,
+    candidates: Sequence[_SignalHarnessNameCandidate],
+) -> str | None:
+    values = {
+        candidate.value
+        for candidate in candidates
+        if candidate.source_kind == "net_label"
+        and candidate.source_element_id == endpoint.object_id
+        and candidate.source_connection_link_id
+        and _harness_path_key(candidate.harness_entries_path)
+        == _harness_path_key(endpoint._harness_entries_path)
+        and candidate.bus_signal_index == endpoint._bus_signal_index
+    }
+    return next(iter(values)) if len(values) == 1 else None
+
+
+def _compiled_retained_dotted_harness_trace_nets(
+    flat_rows: Sequence[AltiumCompiledNet],
+    physical_by_id: Mapping[str, AltiumCompiledNet],
+    trace_links: Mapping[str, tuple[AltiumCompiledNet, ...]],
+) -> list[AltiumCompiledNet]:
+    rows: list[AltiumCompiledNet] = []
+    for source_id, links in trace_links.items():
+        source = physical_by_id[source_id]
+        if any(
+            _compiled_dotted_harness_source_is_consumed(source, flat, links)
+            for flat in flat_rows
+        ):
+            rows.append(
+                _compiled_retained_dotted_harness_trace(
+                    source, net_index=len(flat_rows) + len(rows)
+                )
+            )
+    return rows
+
+
+def _compiled_autogenerated_member_net_names(
+    flat_nets: Sequence[AltiumCompiledNet],
+    compile_options: AltiumProjectCompileOptions,
+    physical_documents: Sequence[AltiumCompiledPhysicalDocument] = (),
+) -> tuple[AltiumCompiledNet, ...]:
+    """Name the flat nets that nothing names as Altium does.
+
+    Altium gives each the next autogenerated global name, N000-k, from one
+    counter (Altium's next autogenerated name) in signal
+    creation order, skipping names other nets hold. A port names a net only
+    when ports may name nets.
+
+    - First the nets that only harness members hold (Altium processes harness
+      links before trace objects), by member name: signal creation
+      visits a harness's members in its definition order (entry unwinding),
+      and Altium keeps a definition's entries in alphanumeric order.
+    - Then the nets of unconnected ports, by document, then by port record.
+      Altium's trace object processing visits the project's documents in
+      order; within
+      one document Altium's order follows its object dictionary and changes
+      between runs (two compile oracles of one project number the same ports
+      differently), so record order stands in for it.
+    """
+    if compile_options.allow_port_net_names:
+        return tuple(flat_nets)
+    order = [
+        *_compiled_harness_member_net_order(flat_nets),
+        *_compiled_floating_port_net_order(flat_nets, physical_documents),
+    ]
+    renamed = set(order)
+    taken = {net.name for index, net in enumerate(flat_nets) if index not in renamed}
+    names: dict[int, str] = {}
+    counter = 0
+    for index in order:
+        counter += 1
+        while f"N000-{counter}" in taken:
+            counter += 1
+        names[index] = f"N000-{counter}"
+        taken.add(names[index])
+    # The flat net Id carries the published name (_build_flattened_compiled_nets).
+    return tuple(
+        replace(
+            net,
+            id=_compiled_flat_net_id(index, names[index]),
+            name=names[index],
+            original_name=names[index],
+            auto_named=True,
+        )
+        if index in names
+        else net
+        for index, net in enumerate(flat_nets)
+    )
+
+
+def _compiled_harness_member_net_order(
+    flat_nets: Sequence[AltiumCompiledNet],
+) -> list[int]:
+    members = {
+        index: min(endpoint.name for endpoint in net.endpoints)
+        for index, net in enumerate(flat_nets)
+        if not net.terminals
+        and net.endpoints
+        and all(endpoint.role == "harness_entry" for endpoint in net.endpoints)
+    }
+    return sorted(
+        members,
+        key=cmp_to_key(
+            lambda a, b: altium_alpha_numeric_compare(members[a], members[b]) or a - b
+        ),
+    )
+
+
+def _compiled_floating_port_net_order(
+    flat_nets: Sequence[AltiumCompiledNet],
+    physical_documents: Sequence[AltiumCompiledPhysicalDocument],
+) -> list[int]:
+    """The nets of unconnected ports, by document, then by port record."""
+    positions = {
+        document.id: index for index, document in enumerate(physical_documents)
+    }
+    rows: list[tuple[int, int, int]] = []
+    for index, net in enumerate(flat_nets):
+        record = _compiled_floating_port_record(net)
+        if record is None:
+            continue
+        document = min(
+            (positions.get(row, len(positions)) for row in net.physical_document_ids),
+            default=len(positions),
+        )
+        rows.append((document, record, index))
+    return [index for _, _, index in sorted(rows)]
+
+
+def _compiled_floating_port_record(net: AltiumCompiledNet) -> int | None:
+    """The record position r of a net of unconnected ports: only ports, no
+    terminal, named with its document-local placeholder N000-r."""
+    record = re.fullmatch(r"N000-(\d+)", net.name)
+    if (
+        record is None
+        or not net.auto_named
+        or net.terminals
+        or not net.endpoints
+        or any(endpoint.role != "port" for endpoint in net.endpoints)
+    ):
+        return None
+    return int(record.group(1))
+
+
 def _build_flattened_compiled_nets(
     physical_nets: tuple[AltiumCompiledNet, ...],
     inter_sheet_nets: tuple[AltiumCompiledNet, ...],
@@ -15676,6 +18712,7 @@ def _build_flattened_compiled_nets(
         net.id: net for net in physical_nets if net.scope == "physical_local"
     }
     physical_document_by_id = {document.id: document for document in physical_documents}
+
     repeat_bus_structural_bases_by_document_id = (
         _repeat_bus_structural_bases_by_physical_document_id(physical_nets)
     )
@@ -15692,6 +18729,14 @@ def _build_flattened_compiled_nets(
         "HIERARCHICAL",
         "STRICT_HIERARCHICAL",
     }
+    removed_port_keys = (
+        _compiled_removed_hierarchy_port_keys(
+            physical_nets,
+            _compiled_parent_entry_names(physical_documents, sheet_symbol_info_by_id),
+        )
+        if consume_hierarchy_links
+        else frozenset()
+    )
     power_merge_pairs = _compiled_first_list_merge_pairs(physical_by_id, hierarchy_mode)
     port_merge_pairs = _compiled_port_merge_pairs(physical_by_id, hierarchy_mode)
     effective_port_merge_pairs = _compiled_acyclic_merge_pairs(
@@ -15704,7 +18749,13 @@ def _build_flattened_compiled_nets(
         physical_sheet_symbols,
     )
     harness_merge_pairs = [
-        *_compiled_scoped_harness_entry_merge_pairs(physical_by_id),
+        *_compiled_scoped_harness_entry_merge_pairs(
+            physical_by_id,
+            {
+                net.id: net._signal_harness_name_candidates
+                for net in physical_by_id.values()
+            },
+        ),
         *_compiled_flat_harness_entry_merge_pairs(physical_by_id, hierarchy_mode),
     ]
     bus_member_label_merge_pairs = _compiled_scoped_bus_member_label_merge_pairs(
@@ -15777,11 +18828,22 @@ def _build_flattened_compiled_nets(
         consume_hierarchy_links=consume_hierarchy_links,
     )
 
+    dotted_carrier_keys = _compiled_dotted_harness_carrier_keys(physical_by_id)
+    dotted_trace_links = _compiled_dotted_harness_trace_links(
+        physical_by_id, inter_sheet_nets if consume_hierarchy_links else ()
+    )
     flat_rows: list[AltiumCompiledNet] = []
     for flat_index, root in enumerate(grouped_ids):
         source_net_ids = grouped_ids[root]
         group = [physical_by_id[source_id] for source_id in source_net_ids]
         link_rows = link_rows_by_root.get(root, [])
+        # Altium's harness link processing keeps whole carriers outside ordinary
+        # signals.
+        if all(
+            _compiled_is_whole_dotted_harness_carrier(source, dotted_carrier_keys)
+            for source in group
+        ):
+            continue
         naming_group = [*group, *link_rows]
         # Naming consumes raw provenance order. Terminal/source emission below
         # uses legacy merge-list order after the final name has been selected.
@@ -15814,6 +18876,7 @@ def _build_flattened_compiled_nets(
             naming_group,
             link_rows,
             final_name=name,
+            removed_port_keys=removed_port_keys,
         )
         if not terminals and not _compiled_terminal_less_flat_net_should_emit(
             ordered_group,
@@ -15845,10 +18908,8 @@ def _build_flattened_compiled_nets(
         )
 
     flat_rows.extend(
-        _missing_terminal_less_label_source_nets(
-            flat_rows,
-            physical_nets,
-            start_index=len(flat_rows),
+        _compiled_retained_dotted_harness_trace_nets(
+            flat_rows, physical_by_id, dotted_trace_links
         )
     )
     flat_rows = _coalesce_terminal_less_bus_label_rows(flat_rows)
@@ -15861,6 +18922,7 @@ def _build_flattened_compiled_nets(
             start_index=len(flat_rows),
         )
     )
+    flat_rows = _with_repeat_entry_carriers(flat_rows, physical_nets, inter_sheet_nets)
 
     def flat_sort_key(net: AltiumCompiledNet) -> tuple[object, int, int]:
         strict_power_depth = 0
@@ -15912,6 +18974,92 @@ def _build_flattened_compiled_nets(
             "power_merge_count": power_merge_count,
             "same_name_merge_count": same_name_merge_count,
         },
+    )
+
+
+def _with_repeat_entry_carriers(
+    flat_rows: list[AltiumCompiledNet],
+    physical_nets: Sequence[AltiumCompiledNet],
+    inter_sheet_nets: Sequence[AltiumCompiledNet],
+) -> list[AltiumCompiledNet]:
+    """A Repeat entry's parent net is an object of every channel's signal.
+
+    Altium traces the parent side of a Repeat(NAME) sheet entry once per
+    channel, with the channel's repeat value
+    (Altium's local signal trace through sheet entries), so the entry, its
+    wire and its label NAME belong to each channel net it reaches: the compile
+    oracle lists the label in every channel net. A parent net published on its
+    own keeps its own net.
+    """
+    carriers_by_link = _repeat_entry_carriers_by_link(physical_nets, inter_sheet_nets)
+    if not carriers_by_link:
+        return flat_rows
+    emitted = {source for row in flat_rows for source in row.source_net_ids}
+    return [
+        _with_repeat_entry_carrier_items(row, carriers_by_link, emitted)
+        for row in flat_rows
+    ]
+
+
+def _with_repeat_entry_carrier_items(
+    row: AltiumCompiledNet,
+    carriers_by_link: Mapping[str, Sequence[AltiumCompiledNet]],
+    emitted: set[str],
+) -> AltiumCompiledNet:
+    carriers = {
+        carrier.id: carrier
+        for link_id in row.link_ids
+        for carrier in carriers_by_link.get(link_id, ())
+        if carrier.id not in emitted
+    }
+    items = tuple(
+        replace(item, id=f"{row.id}:repeat_entry:{item.id}")
+        for carrier in carriers.values()
+        for item in carrier.items
+        if item.kind != "terminal"
+    )
+    if not items:
+        return row
+    return replace(
+        row,
+        item_ids=(*row.item_ids, *(item.id for item in items)),
+        items=(*row.items, *items),
+    )
+
+
+def _repeat_entry_carriers_by_link(
+    physical_nets: Sequence[AltiumCompiledNet],
+    inter_sheet_nets: Sequence[AltiumCompiledNet],
+) -> dict[str, tuple[AltiumCompiledNet, ...]]:
+    physical_by_id = {net.id: net for net in physical_nets}
+    result: dict[str, tuple[AltiumCompiledNet, ...]] = {}
+    for link in inter_sheet_nets:
+        entry_name = link._hierarchy_parent_entry_name
+        parent = physical_by_id.get(link.parent_net_id)
+        if parent is None or _parse_entry_repeat(entry_name) is None:
+            continue
+        carriers = tuple(
+            net
+            for net in physical_nets
+            if _is_repeat_entry_carrier(net, parent, altium_name_key(entry_name))
+        )
+        if carriers:
+            result[link.id] = carriers
+    return result
+
+
+def _is_repeat_entry_carrier(
+    net: AltiumCompiledNet, parent: AltiumCompiledNet, entry_key: str
+) -> bool:
+    """A pinless net on the parent's page that holds the Repeat entry."""
+    return (
+        not net.terminals
+        and bool(set(net.physical_document_ids) & set(parent.physical_document_ids))
+        and any(
+            endpoint.role == "sheet_entry"
+            and altium_name_key(endpoint.name) == entry_key
+            for endpoint in net.endpoints
+        )
     )
 
 
@@ -16027,77 +19175,6 @@ def _coalesce_terminal_less_bus_label_rows(
             index_by_name[key] = len(result)
         result.append(net)
     return result
-
-
-def _missing_terminal_less_label_source_nets(
-    flat_rows: list[AltiumCompiledNet],
-    physical_nets: tuple[AltiumCompiledNet, ...],
-    *,
-    start_index: int,
-) -> list[AltiumCompiledNet]:
-    terminal_flat_source_ids = {
-        source_id
-        for flat_net in flat_rows
-        if flat_net.terminals
-        for source_id in flat_net.source_net_ids
-    }
-    represented_zero_keys = {
-        (
-            altium_name_key(flat_net.name),
-            tuple(flat_net.physical_document_ids),
-        )
-        for flat_net in flat_rows
-        if not flat_net.terminals
-    }
-    rows: list[AltiumCompiledNet] = []
-    for physical_net in physical_nets:
-        if physical_net.id not in terminal_flat_source_ids:
-            continue
-        if physical_net.terminals:
-            continue
-        if not _compiled_net_label_names(physical_net):
-            continue
-        if not _compiled_net_has_endpoint_role(physical_net, "harness_entry"):
-            continue
-        endpoint_roles = {endpoint.role for endpoint in physical_net.endpoints}
-        if not endpoint_roles or not endpoint_roles <= {"net_label", "harness_entry"}:
-            continue
-        key = (
-            altium_name_key(physical_net.name),
-            tuple(physical_net.physical_document_ids),
-        )
-        if key in represented_zero_keys:
-            continue
-        net_label_endpoints = tuple(
-            endpoint
-            for endpoint in physical_net.endpoints
-            if endpoint.role == "net_label"
-        )
-        if not net_label_endpoints:
-            continue
-        endpoint_ids = tuple(endpoint.id for endpoint in net_label_endpoints)
-        rows.append(
-            AltiumCompiledNet(
-                id=_compiled_flat_net_id(start_index + len(rows), physical_net.name),
-                name=physical_net.name,
-                original_name=physical_net.original_name,
-                override_name=physical_net.override_name,
-                scope="compiled_flat",
-                physical_document_ids=physical_net.physical_document_ids,
-                auto_named=False,
-                single_pin=False,
-                endpoint_ids=endpoint_ids,
-                endpoints=net_label_endpoints,
-                item_ids=endpoint_ids,
-                items=tuple(
-                    _compiled_item_from_endpoint(endpoint)
-                    for endpoint in net_label_endpoints
-                ),
-                source_net_ids=(physical_net.id,),
-            )
-        )
-        represented_zero_keys.add(key)
-    return rows
 
 
 def _physical_sheet_symbol_interface_name(
@@ -16357,6 +19434,25 @@ def compile_design(
     source_documents: Sequence["AltiumSchDoc"] | None = None,
 ) -> AltiumCompiledDesign:
     """Compile a project design into its resolved schematic model."""
+    # Sources stay fixed during compilation; never retain these caches across
+    # generations, forced recompiles, exceptions or nested compile calls.
+    token = _harness_compile_cache.set(_HarnessCompileCache())
+    try:
+        return _compile_design(
+            design,
+            allow_device_sheet_editing=allow_device_sheet_editing,
+            source_documents=source_documents,
+        )
+    finally:
+        _harness_compile_cache.reset(token)
+
+
+def _compile_design(
+    design: "AltiumDesign",
+    *,
+    allow_device_sheet_editing: bool = False,
+    source_documents: Sequence["AltiumSchDoc"] | None = None,
+) -> AltiumCompiledDesign:
     sources = _compile_source_documents(design, source_documents)
     project = design.project
     project_base_dir = project.filepath.parent if project and project.filepath else None
@@ -16493,6 +19589,7 @@ def compile_design(
             compile_options=compile_options,
         ),
     )
+    parent_harness_boundaries: list[_ParentHarnessBoundary] = []
     inter_sheet_nets, inter_sheet_stats, inter_sheet_diagnostics = (
         _build_inter_sheet_link_nets(
             sources,
@@ -16502,6 +19599,7 @@ def compile_design(
             physical_nets,
             effective_hierarchy_mode=effective_hierarchy_mode,
             project_base_dir=project_base_dir,
+            parent_harness_boundaries=parent_harness_boundaries,
         )
     )
     flat_nets, net_flattening_stats = _build_flattened_compiled_nets(
@@ -16516,11 +19614,26 @@ def compile_design(
             schdoc_by_logical_id,
         ),
     )
+    flat_nets = _compiled_autogenerated_member_net_names(
+        flat_nets, compile_options, physical_documents
+    )
     components = _compiled_component_pin_counts(
         components,
         flat_nets,
         component_pin_evidence,
         {document.id: document.physical_room_name for document in physical_documents},
+    )
+    flat_nets = _compiled_remove_duplicate_flat_pins(
+        flat_nets,
+        _compiled_duplicate_flat_pin_keys(
+            components,
+            flat_nets,
+            component_pin_evidence,
+            {
+                document.id: document.physical_room_name
+                for document in physical_documents
+            },
+        ),
     )
     published_physical_nets = _published_physical_nets(physical_nets)
     net_flattening_stats["physical_net_count"] = len(published_physical_nets)
@@ -16580,9 +19693,15 @@ def compile_design(
         "local_connectivity": local_harness_endpoint_stats,
         "inter_sheet_linking": inter_sheet_stats,
         "net_flattening": net_flattening_stats,
-        "physical_sheet_symbol_count": len(physical_sheet_symbols),
+        "physical_sheet_symbol_count": _physical_sheet_symbol_placement_count(
+            physical_sheet_symbols
+        ),
     }
-    compile_diagnostics = [*diagnostics, *physical_diagnostics]
+    compile_diagnostics = [
+        *_skipped_variation_diagnostics(project),
+        *diagnostics,
+        *physical_diagnostics,
+    ]
     compile_diagnostics.extend(local_connectivity_diagnostics)
     compile_diagnostics.extend(inter_sheet_diagnostics)
     physical_documents = _managed_physical_document_order(physical_documents)
@@ -16600,25 +19719,38 @@ def compile_design(
         nets=compiled_nets,
         diagnostics=tuple(compile_diagnostics),
         compile=compile_block,
+        _parent_harness_boundaries=tuple(parent_harness_boundaries),
     )
     from .altium_compiled_schematic_graph_projection import (
-        build_compiled_schematic_graph,
+        _build_compiled_schematic_graph_with_page_context,
     )
 
     projection_diagnostics: list[AltiumCompileDiagnostic] = []
-    graph, physical_page_metadata = build_compiled_schematic_graph(
-        design,
-        compiled_design,
-        component_body_evidence=component_body_evidence,
-        compile_diagnostics=projection_diagnostics,
-        source_documents=sources,
+    graph, physical_page_metadata, page_context = (
+        _build_compiled_schematic_graph_with_page_context(
+            design,
+            compiled_design,
+            component_body_evidence=component_body_evidence,
+            compile_diagnostics=projection_diagnostics,
+            source_documents=sources,
+        )
     )
     return replace(
         compiled_design,
         diagnostics=(*compiled_design.diagnostics, *projection_diagnostics),
         compiled_schematic_graph=graph,
         physical_page_metadata=physical_page_metadata,
+        _realized_page_context=page_context,
         _component_body_evidence=component_body_evidence,
+        _physical_component_pin_uids=_compiled_physical_component_pin_uids(
+            components,
+            flat_nets,
+            component_pin_evidence,
+            {
+                document.id: document.physical_room_name
+                for document in physical_documents
+            },
+        ),
     )
 
 

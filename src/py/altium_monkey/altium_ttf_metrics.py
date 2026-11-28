@@ -9,9 +9,14 @@ resolution live in the shared resolver layer rather than in this module.
 import logging
 import struct
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
-from .altium_font_resolver import resolve_font_with_style
+from .altium_font_resolver import (
+    _font_face_offsets,
+    font_collection_face_offset,
+    resolve_font_with_style,
+)
 
 log = logging.getLogger(__name__)
 
@@ -21,12 +26,22 @@ class TrueTypeFont:
     Parse a font file and expose glyph metrics used by the text helpers.
     """
 
-    def __init__(self, font_path: str | Path) -> None:
+    def __init__(
+        self,
+        font_path: str | Path,
+        family: str | None = None,
+        *,
+        face_index: int | None = None,
+    ) -> None:
         """
         Load and parse a TrueType font file.
 
         Args:
             font_path: Path to .ttf file
+            family: In a collection, the face of this family (the first
+                face without one)
+            face_index: In a collection, the face at this index, in place of
+                ``family``
 
         Raises:
             ValueError: If file is not a valid TrueType font
@@ -34,6 +49,12 @@ class TrueTypeFont:
         """
         self.path = Path(font_path)
         self._data = self.path.read_bytes()
+        self._source_sha256 = sha256(self._data).hexdigest()
+        self._face_offset = (
+            font_collection_face_offset(self._data, family or "")
+            if face_index is None
+            else _font_face_offsets(self._data)[face_index]
+        )
 
         # Parse the font table directory (maps table tags to file offsets)
         self._tables = self._parse_table_directory()
@@ -53,6 +74,9 @@ class TrueTypeFont:
         if os2_metrics:
             # Use Windows-compatible metrics (usWinAscent, usWinDescent)
             self.ascender, self.descender, self.line_gap = os2_metrics
+            # GDI's cell is always the win ascent plus descent; GDI, unlike
+            # GDI+, does not read USE_TYPO_METRICS.
+            self.gdi_cell = self.ascender + self.descender
             # When USE_TYPO_METRICS is set (bit 7 of fsSelection), GDI+
             # reports sTypoAscender/sTypoDescender instead of
             # usWinAscent/usWinDescent for all cell metrics.  Variable
@@ -60,11 +84,18 @@ class TrueTypeFont:
             if self.use_typo_metrics and self.typo_ascender > 0:
                 self.ascender = self.typo_ascender
                 self.descender = self.typo_descender
+                # FontFamily.GetLineSpacing follows the same typo metrics:
+                # Altium's font line space ratio is 0 for Berkeley Mono,
+                # whose hhea sum (1200) is one unit below its typo cell (1201).
+                self.gdi_line_spacing = (
+                    self.typo_ascender + self.typo_descender + self.line_gap
+                )
         else:
             # Fall back to hhea (rare - most fonts have OS/2)
             self.ascender = hhea_asc
             self.descender = abs(hhea_desc)  # Make positive
             self.line_gap = hhea_gap
+            self.gdi_cell = self.ascender + self.descender
 
         # Build character-to-glyph mapping and get advance widths
         self.cmap = self._parse_cmap()
@@ -72,7 +103,12 @@ class TrueTypeFont:
         self.advance_heights = self._parse_vmtx()
 
         # Parse glyph bounding boxes for accurate RSB calculation
-        self.glyph_widths = self._parse_glyph_bounds()
+        self.glyph_widths, self.glyph_tops = self._parse_glyph_bounds()
+
+    @property
+    def source_sha256(self) -> str:
+        """Digest loaded metrics bytes, never a reread of the current path."""
+        return self._source_sha256
 
     def _parse_table_directory(self) -> dict[str, tuple[int, int]]:
         """
@@ -85,8 +121,8 @@ class TrueTypeFont:
         # uint16 entrySelector
         # uint16 rangeShift
 
-        sfnt_version = struct.unpack(">I", self._data[0:4])[0]
-        num_tables = struct.unpack(">H", self._data[4:6])[0]
+        sfnt_version = struct.unpack_from(">I", self._data, self._face_offset)[0]
+        num_tables = struct.unpack_from(">H", self._data, self._face_offset + 4)[0]
 
         # Check for valid TrueType
         if sfnt_version not in (0x00010000, 0x74727565):  # 1.0 or 'true'
@@ -97,10 +133,11 @@ class TrueTypeFont:
                 raise ValueError(f"Not a TrueType font: {self.path}")
 
         tables = {}
-        offset = 12  # After header
+        offset = self._face_offset + 12  # After the selected face header
 
         for _ in range(num_tables):
             # Table record: tag (4), checksum (4), offset (4), length (4)
+            # codec: TrueType table tag is four ASCII bytes
             tag = self._data[offset : offset + 4].decode("ascii")
             tbl_offset = struct.unpack(">I", self._data[offset + 8 : offset + 12])[0]
             tbl_length = struct.unpack(">I", self._data[offset + 12 : offset + 16])[0]
@@ -267,7 +304,7 @@ class TrueTypeFont:
             offset += 8
 
         if best_offset is None:
-            log.warning("No suitable cmap subtable found")
+            log.debug("No suitable cmap subtable found")
             return {}
 
         char_to_glyph = self._parse_cmap_subtable(cmap, best_offset)
@@ -304,7 +341,7 @@ class TrueTypeFont:
         elif format_type == 12:
             return self._parse_cmap_format12(cmap, offset)
         else:
-            log.warning(f"Unsupported cmap format: {format_type}")
+            log.debug(f"Unsupported cmap format: {format_type}")
             return {}
 
     def _parse_cmap_format4(self, cmap: bytes, offset: int) -> dict[int, int]:
@@ -505,7 +542,7 @@ class TrueTypeFont:
         except (KeyError, struct.error):
             return []
 
-    def _parse_glyph_bounds(self) -> list[int]:
+    def _parse_glyph_bounds(self) -> tuple[list[int], list[int]]:
         """
         Parse glyph bounding boxes from loca + glyf tables.
 
@@ -514,16 +551,17 @@ class TrueTypeFont:
             where glyph_width = xMax - xMin
 
         Returns:
-            List of glyph widths (xMax - xMin) indexed by glyph ID
+            Glyph widths (xMax - xMin) and glyph tops (yMax), both in design
+            units and indexed by glyph ID; empty lists when absent.
         """
         # Check if required tables exist (some fonts may not have glyf)
         if "loca" not in self._tables or "glyf" not in self._tables:
             log.debug("No loca/glyf tables - using fallback RSB")
-            return []
+            return [], []
 
         if "maxp" not in self._tables:
             log.debug("No maxp table - using fallback RSB")
-            return []
+            return [], []
 
         try:
             # 1. Get numGlyphs from maxp table
@@ -550,6 +588,7 @@ class TrueTypeFont:
             # 4. Parse glyf table headers to get bounding boxes
             glyf = self._get_table("glyf")
             glyph_widths = []
+            glyph_tops = []
 
             for i in range(num_glyphs):
                 start = offsets[i]
@@ -558,18 +597,20 @@ class TrueTypeFont:
                 if start == end:
                     # Empty glyph (e.g., space character)
                     glyph_widths.append(0)
+                    glyph_tops.append(0)
                 else:
                     # Glyph header: numberOfContours(2), xMin(2), yMin(2), xMax(2), yMax(2)
-                    # We only need xMin and xMax for width calculation
-                    xMin = struct.unpack(">h", glyf[start + 2 : start + 4])[0]
-                    xMax = struct.unpack(">h", glyf[start + 6 : start + 8])[0]
+                    xMin, _, xMax, yMax = struct.unpack(
+                        ">hhhh", glyf[start + 2 : start + 10]
+                    )
                     glyph_widths.append(xMax - xMin)
+                    glyph_tops.append(yMax)
 
-            return glyph_widths
+            return glyph_widths, glyph_tops
 
         except Exception as e:
             log.debug("Error parsing glyph bounds: %s", e)
-            return []
+            return [], []
 
     def get_advance(self, glyph_id: int) -> int:
         """
@@ -799,6 +840,59 @@ class TrueTypeFont:
         # Convert to em units (0-1 range)
         return rsb_units / self.units_per_em
 
+    def get_glyph_top(self, glyph_id: int) -> int:
+        """
+        Return a glyph's bounding-box top (yMax) in design units.
+
+        Glyphs without an outline, and fonts without glyph bounds, report 0.
+        """
+        if 0 <= glyph_id < len(self.glyph_tops):
+            return self.glyph_tops[glyph_id]
+        return 0
+
+    def get_kerning_sum(self, text: str) -> int:
+        """Return the summed legacy ``kern`` pair adjustments in design units."""
+        if len(text) < 2:
+            return 0
+        pairs = self._kerning_pairs()
+        if not pairs:
+            return 0
+        glyphs = [self.cmap.get(ord(char), 0) for char in text]
+        return sum(pairs.get(pair, 0) for pair in zip(glyphs, glyphs[1:]))
+
+    def _kerning_pairs(self) -> dict[tuple[int, int], int]:
+        cached = getattr(self, "_kerning_cache", None)
+        if cached is None:
+            try:
+                cached = self._parse_kern()
+            except (ValueError, struct.error):
+                cached = {}
+            self._kerning_cache = cached
+        return cached
+
+    def _parse_kern(self) -> dict[tuple[int, int], int]:
+        """Parse Windows version-0 horizontal format-0 ``kern`` subtables."""
+        if "kern" not in self._tables:
+            return {}
+        data = self._get_table("kern")
+        version, table_count = struct.unpack_from(">HH", data, 0)
+        if version != 0:
+            return {}
+        pairs: dict[tuple[int, int], int] = {}
+        offset = 4
+        for _ in range(table_count):
+            _, length, coverage = struct.unpack_from(">HHH", data, offset)
+            # Horizontal (bit 0), not minimum/cross-stream, format 0.
+            if coverage & 0x0F == 0x01 and coverage >> 8 == 0:
+                (pair_count,) = struct.unpack_from(">H", data, offset + 6)
+                for index in range(pair_count):
+                    left, right, value = struct.unpack_from(
+                        ">HHh", data, offset + 14 + index * 6
+                    )
+                    pairs[(left, right)] = pairs.get((left, right), 0) + value
+            offset += length
+        return pairs
+
 
 # =============================================================================
 # Module-Level Convenience Functions
@@ -809,11 +903,14 @@ class TrueTypeFont:
 # LRU cache with 32 slots should be plenty for typical schematic rendering
 # where only a few fonts (Arial, Times New Roman, etc.) are used.
 @lru_cache(maxsize=32)
-def get_font(font_path: str) -> TrueTypeFont:
+def get_font(
+    font_path: str, family: str | None = None, *, face_index: int | None = None
+) -> TrueTypeFont:
     """
-    Return a cached ``TrueTypeFont`` instance for a font file.
+    Return a cached ``TrueTypeFont`` instance for a font file: in a
+    collection, the face of ``family``, or the face at ``face_index``.
     """
-    return TrueTypeFont(font_path)
+    return TrueTypeFont(font_path, family, face_index=face_index)
 
 
 def measure_text(text: str, font_path: str, font_size_px: float) -> float:
@@ -877,7 +974,7 @@ def get_font_factor(font_name: str, bold: bool = False, italic: bool = False) ->
     Return the point-to-pixel factor for the resolved font.
     """
     font_path = get_font_path_with_style(font_name, bold, italic)
-    cache_key = font_path or f"missing|{font_name}|{bold}|{italic}"
+    cache_key = f"{font_path}|{font_name}|{bold}|{italic}"
     if cache_key in _font_factor_cache:
         return _font_factor_cache[cache_key]
 
@@ -889,12 +986,12 @@ def get_font_factor(font_name: str, bold: bool = False, italic: bool = False) ->
 
     try:
         # Load the resolved font and compute its factor.
-        font = get_font(font_path)
+        font = get_font(font_path, font_name)
         factor = font.get_factor()
         _font_factor_cache[cache_key] = factor
         return factor
     except Exception as e:
-        log.warning(f"Error getting font factor for '{font_name}': {e}")
+        log.debug(f"Error getting font factor for '{font_name}': {e}")
         _font_factor_cache[cache_key] = 8.0 / 9.0
         return 8.0 / 9.0
 

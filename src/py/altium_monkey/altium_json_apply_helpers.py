@@ -108,6 +108,7 @@ def load_bounded_json_source(
         if len(payload) > limits.max_json_input_bytes:
             raise ValueError("JSON input exceeds the byte limit")
         try:
+            # codec: JSON input is UTF-8 (RFC 8259)
             text = payload.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ValueError("JSON input is not valid UTF-8") from exc
@@ -227,6 +228,7 @@ def _measure_json_value(value: object, limit: int) -> None:
     size = 0
     try:
         for chunk in encoder.iterencode(value):
+            # codec: JSON size in UTF-8 bytes
             size += len(chunk.encode("utf-8"))
             if size > limit:
                 raise ValueError("JSON input exceeds the byte limit")
@@ -384,6 +386,7 @@ def _decode_base64_json_payload(
     value: str, context: str, max_binary_bytes: int
 ) -> bytes:
     try:
+        # codec: base64 text is ASCII
         encoded = value.encode("ascii")
     except UnicodeEncodeError as exc:
         raise ValueError(f"{context}.BinaryData is not ASCII base64") from exc

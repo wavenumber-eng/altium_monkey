@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "system_rename_template",
+    "source": "../outputs/system-rename-template",
+    "title": "Grouped System object rename template",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.system_rename_template.a0"
+}

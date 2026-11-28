@@ -57,6 +57,9 @@ def draftsman_mm_from_points(value_points: float) -> float:
     return float(value_points) / DRAFTSMAN_POINTS_PER_MM
 
 
+_XML_WHITESPACE = " \t\n\r"
+
+
 def _read_int_child(element: etree._Element, child_local_name: str) -> int | None:
     value = child_text(element, child_local_name)
     if value is None or not value.strip():
@@ -75,7 +78,24 @@ def _read_bool_child(element: etree._Element, child_local_name: str) -> bool | N
     value = child_text(element, child_local_name)
     if value is None or not value.strip():
         return None
-    return value.strip().lower() == "true"
+    return _xml_boolean(value)
+
+
+def _xml_boolean(value: str) -> bool:
+    """
+    Read a serialized bool as DataContractSerializer does (XmlConvert.ToBoolean).
+
+    XmlConvert trims XML whitespace and reads "true" and "1" as True and
+    "false" and "0" as False. It throws for any other text, so Altium cannot
+    load such a document; Monkey keeps opening it and reads that text as it
+    did before (True only for "true" in any letter case).
+    """
+    text = value.strip(_XML_WHITESPACE)
+    if text in {"true", "1"}:
+        return True
+    if text in {"false", "0"}:
+        return False
+    return text.lower() == "true"
 
 
 def _write_child_text(
@@ -158,7 +178,7 @@ _TINY_TRANSPARENT_PNG = base64.b64decode(
 
 
 class DraftsmanFontDecoration(IntFlag):
-    """Draftsman font decoration flags used by `FontStyleData.DecorationsV2`."""
+    """Draftsman font decoration flags stored in a font style's `DecorationsV2`."""
 
     NONE = 0
     ITALIC = 1
@@ -202,6 +222,9 @@ class DraftsmanNoteBorderStyle(IntEnum):
     ) -> "DraftsmanNoteBorderStyle":
         """Resolve a style from current V2 data with legacy fallback."""
 
+        # An undefined BorderStyleV2 reads as NONE, as Altium saves it back
+        # (probe runs 20260928T222045-reader-probes-projects-b7 and
+        # 20260928T221849-reader-probes-projects-b6: 42 saves as 0).
         if border_style_v2 is not None:
             try:
                 return cls(border_style_v2)
@@ -305,14 +328,23 @@ class DraftsmanColor:
 
     @classmethod
     def from_element(cls, element: etree._Element) -> Self | None:
-        """Read a Draftsman color from an XML element."""
+        """
+        Read a Draftsman color from an XML element.
 
+        A missing channel element reads 0, as Altium keeps it (Save As writes
+        `<A>0</A>`; probe runs 20260928T222045-reader-probes-projects-b7 and
+        20260928T221849-reader-probes-projects-b6, ADDevelop 26.10.1.6). A nil
+        element or a present but blank channel reads as no color.
+        """
+
+        if is_nil_element(element):
+            return None
         values: dict[str, int] = {}
         for channel_name in ("A", "R", "G", "B"):
-            channel_text = child_text(element, channel_name)
-            if channel_text is None or not channel_text.strip():
+            channel = _read_component_child(element, channel_name, int)
+            if channel is None:
                 return None
-            values[channel_name.lower()] = int(channel_text)
+            values[channel_name.lower()] = channel
         return cls(**values)
 
     @property
@@ -441,7 +473,7 @@ class DraftsmanFontStyle:
     """
 
     id: int
-    family_name: str
+    family_name: str | None
     size: float
     decorations: DraftsmanFontDecoration = DraftsmanFontDecoration.NONE
 
@@ -1667,7 +1699,7 @@ class AltiumDraftsmanDocument:
 
         requested_family = family_name.casefold()
         for style in self.font_styles:
-            if style.family_name.casefold() != requested_family:
+            if (style.family_name or "").casefold() != requested_family:
                 continue
             if abs(style.size - float(size)) > 1e-9:
                 continue
@@ -1977,11 +2009,22 @@ def _font_decorations_from_flags(
 
 
 def _font_style_from_element(element: etree._Element) -> DraftsmanFontStyle | None:
-    style_id = _read_int_child(element, "Id")
-    family_name = child_text(element, "FamilyName")
-    size = _read_float_child(element, "Size")
-    if style_id is None or family_name is None or size is None:
+    """
+    Read one FontStyleData, keeping it when a member is missing.
+
+    Altium keeps a style without `<FamilyName>` (it opens the drawing with no
+    dialog and holds a null family; probe runs
+    20260928T222045-reader-probes-projects-b7 and
+    20260928T221849-reader-probes-projects-b6). A missing FamilyName reads as
+    None; a missing Id or Size reads 0, the DataContractSerializer default. A
+    present but blank Id or Size is not covered by that evidence and still
+    drops the style.
+    """
+    style_id = _read_component_child(element, "Id", int)
+    size = _read_component_child(element, "Size", float)
+    if style_id is None or size is None:
         return None
+    family_name = child_text(element, "FamilyName")
     decorations = _read_int_child(element, "DecorationsV2")
     if decorations is None:
         decorations = _decoration_text_to_int(child_text(element, "Decorations"))
@@ -2099,21 +2142,53 @@ def _write_color_child(
     value.write_to_element(child)
 
 
+def _read_component_child[T: (int, float)](
+    element: etree._Element,
+    child_local_name: str,
+    parse: type[T],
+) -> T | None:
+    """
+    Read one member of a serialized struct (color channel, point coordinate).
+
+    DataContractSerializer leaves a missing member at its default, so Altium
+    keeps the struct with that member 0 (Save As writes `<Y>0</Y>` for a
+    point without `<Y>` and `<A>0</A>` for a color without `<A>`; probe runs
+    20260928T222045-reader-probes-projects-b7 and
+    20260928T221849-reader-probes-projects-b6). A present but blank member is
+    not covered by that evidence and still reads as no value.
+    """
+    child = first_child_by_local_name(element, child_local_name)
+    if child is None:
+        return parse(0)
+    if child.text is None or not child.text.strip():
+        return None
+    return parse(child.text)
+
+
+def _read_struct_members(
+    element: etree._Element,
+    child_local_name: str,
+    member_names: tuple[str, ...],
+) -> tuple[float, ...] | None:
+    child = first_child_by_local_name(element, child_local_name)
+    if child is None or is_nil_element(child):
+        return None
+    read = [_read_component_child(child, name, float) for name in member_names]
+    values = [value for value in read if value is not None]
+    if len(values) != len(member_names):
+        return None
+    return tuple(draftsman_mm_from_points(value) for value in values)
+
+
 def _read_point_child(
     element: etree._Element,
     child_local_name: str,
 ) -> DraftsmanPoint | None:
-    child = first_child_by_local_name(element, child_local_name)
-    if child is None:
+    values = _read_struct_members(element, child_local_name, ("X", "Y"))
+    if values is None:
         return None
-    x_mm = _read_float_child(child, "X")
-    y_mm = _read_float_child(child, "Y")
-    if x_mm is None or y_mm is None:
-        return None
-    return DraftsmanPoint(
-        x_mm=draftsman_mm_from_points(x_mm),
-        y_mm=draftsman_mm_from_points(y_mm),
-    )
+    x_mm, y_mm = values
+    return DraftsmanPoint(x_mm=x_mm, y_mm=y_mm)
 
 
 def _write_point_child(
@@ -2132,17 +2207,11 @@ def _read_size_child(
     element: etree._Element,
     child_local_name: str,
 ) -> DraftsmanSize | None:
-    child = first_child_by_local_name(element, child_local_name)
-    if child is None:
+    values = _read_struct_members(element, child_local_name, ("Width", "Height"))
+    if values is None:
         return None
-    width_mm = _read_float_child(child, "Width")
-    height_mm = _read_float_child(child, "Height")
-    if width_mm is None or height_mm is None:
-        return None
-    return DraftsmanSize(
-        width_mm=draftsman_mm_from_points(width_mm),
-        height_mm=draftsman_mm_from_points(height_mm),
-    )
+    width_mm, height_mm = values
+    return DraftsmanSize(width_mm=width_mm, height_mm=height_mm)
 
 
 def _write_size_child(
@@ -2161,21 +2230,13 @@ def _read_rect_child(
     element: etree._Element,
     child_local_name: str,
 ) -> DraftsmanRect | None:
-    child = first_child_by_local_name(element, child_local_name)
-    if child is None:
-        return None
-    x_mm = _read_float_child(child, "X")
-    y_mm = _read_float_child(child, "Y")
-    width_mm = _read_float_child(child, "Width")
-    height_mm = _read_float_child(child, "Height")
-    if x_mm is None or y_mm is None or width_mm is None or height_mm is None:
-        return None
-    return DraftsmanRect(
-        x_mm=draftsman_mm_from_points(x_mm),
-        y_mm=draftsman_mm_from_points(y_mm),
-        width_mm=draftsman_mm_from_points(width_mm),
-        height_mm=draftsman_mm_from_points(height_mm),
+    values = _read_struct_members(
+        element, child_local_name, ("X", "Y", "Width", "Height")
     )
+    if values is None:
+        return None
+    x_mm, y_mm, width_mm, height_mm = values
+    return DraftsmanRect(x_mm=x_mm, y_mm=y_mm, width_mm=width_mm, height_mm=height_mm)
 
 
 def _write_rect_child(
@@ -2196,20 +2257,14 @@ def _read_margin_child(
     element: etree._Element,
     child_local_name: str,
 ) -> DraftsmanMargin | None:
-    child = first_child_by_local_name(element, child_local_name)
-    if child is None:
+    values = _read_struct_members(
+        element, child_local_name, ("Left", "Top", "Right", "Bottom")
+    )
+    if values is None:
         return None
-    left_mm = _read_float_child(child, "Left")
-    top_mm = _read_float_child(child, "Top")
-    right_mm = _read_float_child(child, "Right")
-    bottom_mm = _read_float_child(child, "Bottom")
-    if left_mm is None or top_mm is None or right_mm is None or bottom_mm is None:
-        return None
+    left_mm, top_mm, right_mm, bottom_mm = values
     return DraftsmanMargin(
-        left_mm=draftsman_mm_from_points(left_mm),
-        top_mm=draftsman_mm_from_points(top_mm),
-        right_mm=draftsman_mm_from_points(right_mm),
-        bottom_mm=draftsman_mm_from_points(bottom_mm),
+        left_mm=left_mm, top_mm=top_mm, right_mm=right_mm, bottom_mm=bottom_mm
     )
 
 
@@ -2251,6 +2306,7 @@ def _write_bytes_child(
         child.set(nil_attribute, "true")
         return
     child.attrib.pop(nil_attribute, None)
+    # codec: base64 text is ASCII
     child.text = base64.b64encode(value).decode("ascii")
 
 

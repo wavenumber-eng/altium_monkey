@@ -1,0 +1,10 @@
+{
+  "contract": {
+    "stem": "vdoc_config",
+    "slug": "vdoc",
+    "source": "vdoc-config",
+    "title": "Vdoc",
+    "kind": "config"
+  },
+  "schema": "vdoc_config.a0"
+}

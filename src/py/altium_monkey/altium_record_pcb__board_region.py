@@ -8,9 +8,17 @@ encodes rigid-flex board-region semantics such as substack linkage and bend line
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 import re
 
+from .altium_pcb_bend_line_frame import (
+    BendLinePoints,
+    bend_line_anchor,
+    bend_line_from_board,
+    bend_line_to_board,
+)
 from .altium_pcb_property_helpers import clean_pcb_property_text as _clean_text
+from .altium_pcb_property_helpers import parse_pcb_int_token
 from .altium_record_pcb__region import AltiumPcbRegion
 
 _ALTIUM_COORDS_PER_MIL = 10000.0
@@ -20,6 +28,10 @@ _ALTIUM_COORDS_PER_MIL = 10000.0
 class AltiumPcbBendingLine:
     """
     Typed board-region bend-line payload from BENDINGLINE{N}=... properties.
+
+    `x1`/`y1`/`x2`/`y2` are the saved values, relative to the owning region's
+    bend-line anchor; `AltiumPcbBoardRegion.bending_line_points` gives the
+    board coordinates.
     """
 
     angle_deg: float | None = None
@@ -61,16 +73,17 @@ class AltiumPcbBendingLine:
             if not token:
                 return None
             try:
-                return float(token)
+                parsed = float(token)
             except (TypeError, ValueError):
                 return None
+            return parsed if math.isfinite(parsed) else None
 
         def _parse_int(token: str) -> int | None:
             if not token:
                 return None
             try:
                 return int(float(token))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
 
         return cls(
@@ -149,12 +162,80 @@ class AltiumPcbBoardRegion(AltiumPcbRegion):
         consumed = super().parse_from_binary(data, offset)
         self._load_typed_fields_from_properties()
         self._typed_signature_at_parse = self._typed_signature()
+        # Parent parsing seals the provisional typed defaults. Preserve raw
+        # passthrough against the fully loaded BoardRegion state instead.
+        self._raw_binary_signature = self._state_signature()
         return consumed
+
+    def _state_signature(self) -> tuple[object, ...]:
+        return super()._state_signature(), self._typed_signature()
 
     def serialize_to_binary(self) -> bytes:
         if self._typed_signature_at_parse != self._typed_signature():
             self._sync_typed_fields_to_properties()
         return super().serialize_to_binary()
+
+    @property
+    def bending_line_anchor(self) -> tuple[int, int] | None:
+        """
+        The low corner of the outline's bounding rectangle, in internal units.
+
+        Saved bend-line endpoints are relative to it; None for a region with
+        no outline.
+        """
+        return bend_line_anchor(self._outline_points())
+
+    def bending_line_points(self, line: AltiumPcbBendingLine) -> BendLinePoints | None:
+        """
+        A bend line's endpoints in board internal units.
+
+        None when the line lacks an endpoint coordinate or the region has no
+        outline.
+        """
+        x1, y1, x2, y2 = line.x1, line.y1, line.x2, line.y2
+        anchor = self.bending_line_anchor
+        if anchor is None or x1 is None or y1 is None or x2 is None or y2 is None:
+            return None
+        return bend_line_to_board((x1, y1, x2, y2), anchor)
+
+    def set_bending_line_points(
+        self,
+        line: AltiumPcbBendingLine,
+        points: BendLinePoints,
+    ) -> None:
+        """
+        Set a bend line from board internal-unit endpoints.
+
+        The line is fitted to the region outline and saved relative to its
+        anchor, as Altium saves it. Set the outline first.
+        """
+        saved = bend_line_from_board(points, self._outline_points())
+        if saved is None:
+            raise ValueError("a bend line needs the region outline to be set first")
+        line.x1, line.y1, line.x2, line.y2 = saved
+
+    @property
+    def custom_coverlays(self) -> bool:
+        """
+        Whether the user edited this region's coverlay outlines.
+
+        `CUSTOMCOVERLAYS`; absent is the default, False (the Layer Stack
+        Interchange notes, "Coverlay Outlines").
+        """
+        value = (self.properties or {}).get("CUSTOMCOVERLAYS", "")
+        return _clean_text(str(value or "")).upper() == "TRUE"
+
+    @custom_coverlays.setter
+    def custom_coverlays(self, value: bool) -> None:
+        """Set or clear `CUSTOMCOVERLAYS`; a cleared flag saves no key."""
+        properties = dict(self.properties or {})
+        properties.pop("CUSTOMCOVERLAYS", None)
+        if value:
+            properties["CUSTOMCOVERLAYS"] = "TRUE"
+        self.properties = _with_custom_coverlays_before_layerstack(properties)
+
+    def _outline_points(self) -> list[tuple[float, float]]:
+        return [(vertex.x_raw, vertex.y_raw) for vertex in self.outline_vertices]
 
     def _load_typed_fields_from_properties(self) -> None:
         props = self.properties or {}
@@ -186,10 +267,10 @@ class AltiumPcbBoardRegion(AltiumPcbRegion):
             )
         indexed_lines.sort(key=lambda item: item[0])
         self.bending_lines = [item for _, item in indexed_lines]
-        self.bending_line_count = int(
-            props.get("BENDINGLINECOUNT", len(self.bending_lines))
-            or len(self.bending_lines)
-        )
+        # A count that is not a number reads as the lines present; no
+        # evidence Altium drops the board region for it.
+        count = parse_pcb_int_token(props.get("BENDINGLINECOUNT", ""))
+        self.bending_line_count = len(self.bending_lines) if count is None else count
 
     def _sync_typed_fields_to_properties(self) -> None:
         props = {str(key): str(value) for key, value in (self.properties or {}).items()}

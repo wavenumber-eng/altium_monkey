@@ -1,0 +1,441 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.system_rename_template.a0",
+  "type": "object",
+  "properties": {
+    "project": {
+      "type": "string",
+      "minLength": 1,
+      "description": "PrjMbd path relative to this JSON file."
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "Same coverage qualification as the native terminal report; not permission to mutate."
+    },
+    "unresolved_endpoints": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InspectionEndpoint"
+      },
+      "description": "Pins without admitted canonical membership or child/System-only binding, never silently omitted."
+    },
+    "unresolved_connections": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/InspectionConnection"
+      },
+      "description": "Recorded links without one admitted canonical System partition; no guessed grouping."
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.system_rename_template.a0"
+    },
+    "system_nets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/RenameTemplateSystemNet"
+      },
+      "description": "System grouping and connections are review context. Execution selects exact project/net/source-field facts, freshly checked against the CLI-selected projects; it never derives edits from names or trusts the recorded coverage flag."
+    }
+  },
+  "required": [
+    "project",
+    "complete",
+    "unresolved_endpoints",
+    "unresolved_connections",
+    "issues",
+    "schema",
+    "system_nets"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {
+    "InspectionEndpoint": {
+      "type": "object",
+      "properties": {
+        "module": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connector": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pin_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_net": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "binding": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "exact"
+            },
+            {
+              "type": "string",
+              "const": "unresolved"
+            },
+            {
+              "type": "string",
+              "const": "not_applicable"
+            }
+          ]
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "module",
+        "board",
+        "connector",
+        "port",
+        "pin",
+        "pin_name",
+        "board_net",
+        "binding",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Readable persisted System pin with its admitted child binding. Nulls preserve unavailable facts; names never establish connectivity."
+    },
+    "InspectionConnection": {
+      "type": "object",
+      "properties": {
+        "designator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "description": "Copied Monkey MbsDoc ConnectionKind token."
+        },
+        "signals": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionSignal"
+          }
+        }
+      },
+      "required": [
+        "designator",
+        "kind",
+        "signals"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RenameTemplateSystemNet": {
+      "type": "object",
+      "properties": {
+        "system_net_id": {
+          "type": "string",
+          "description": "Existing root C0 canonical net identity."
+        },
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Known aliases; no primary System name is asserted."
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionConnection"
+          }
+        },
+        "board_nets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenameTemplateBoardNet"
+          }
+        }
+      },
+      "required": [
+        "system_net_id",
+        "names",
+        "connections",
+        "board_nets"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InspectionSignal": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "Copied Monkey LinkKind token for the recorded physical link."
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name_origin": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "defined"
+            },
+            {
+              "type": "string",
+              "const": "derived"
+            }
+          ]
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionEndpoint"
+          },
+          "description": "Persisted pin1/pin2 order, including unresolved endpoints."
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "name_origin",
+        "endpoints"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RenameTemplateBoardNet": {
+      "type": "object",
+      "properties": {
+        "instance_id": {
+          "type": "string",
+          "description": "Existing root-local C0 instance identity, distinguishing repeated occurrences even when their labels match."
+        },
+        "module": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board": {
+          "type": "string"
+        },
+        "project": {
+          "type": "string",
+          "description": "Path relative to this JSON file."
+        },
+        "net_id": {
+          "type": "string",
+          "description": "Existing Design-local canonical net identity within this project."
+        },
+        "net_name": {
+          "type": "string"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "auto_named": {
+          "type": "boolean"
+        },
+        "review": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "connector_pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InspectionEndpoint"
+          }
+        },
+        "new_netname": {
+          "type": "string",
+          "description": "Expected final compiled board-net name. Blank retains the current name. Every occurrence of the same project/net must agree."
+        },
+        "naming_objects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RenameTemplateObject"
+          }
+        }
+      },
+      "required": [
+        "instance_id",
+        "module",
+        "board",
+        "project",
+        "net_id",
+        "net_name",
+        "aliases",
+        "auto_named",
+        "review",
+        "connector_pins",
+        "new_netname",
+        "naming_objects"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RenameTemplateObject": {
+      "type": "object",
+      "properties": {
+        "sheet": {
+          "type": "string",
+          "description": "Schematic path relative to the child project."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Copied schematic source record kind, as in the native object CSV."
+        },
+        "field": {
+          "type": "string",
+          "description": "The existing source Name or Text property."
+        },
+        "value": {
+          "type": "string"
+        },
+        "object_uid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Persisted source UID; null means no admitted executable selector."
+        },
+        "owner_uid": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "review": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Existing object-template review flags; context, not mutation authority."
+        },
+        "new_value": {
+          "type": "string",
+          "description": "Blank retains the authored value. A rename still requires a current UID/owner selector and complete explicit reverse-net decisions."
+        }
+      },
+      "required": [
+        "sheet",
+        "kind",
+        "field",
+        "value",
+        "object_uid",
+        "owner_uid",
+        "review",
+        "new_value"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/system-rename-template.tsp. Do not edit."
+}

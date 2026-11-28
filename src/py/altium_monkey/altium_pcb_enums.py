@@ -211,6 +211,7 @@ def pcb_mechanical_layer_number_to_v7_saved_layer_id(
 class PcbGuidType(IntEnum):
     """Primitive GUID type ids used in `PrimitiveGuids/Data` records."""
 
+    NET = 0x0208
     COMPONENT = 0x0309
     ARC = 0x0D01
     PAD = 0x0E02
@@ -266,11 +267,16 @@ class PcbTextKind(str, Enum):
 
 class PcbBarcodeKind(IntEnum):
     """
-    PCB text barcode symbology for `PcbTextKind.BARCODE`.
+    PCB text barcode symbology for `PcbTextKind.BARCODE`, as Altium saves it
+    (the Texts6 record notes, "2D Barcodes: QR Code And Data Matrix").
+
+    Text records keep an unrecognized saved kind as its raw integer.
     """
 
     CODE_39 = 0
     CODE_128 = 1
+    QR_CODE = 2
+    DATA_MATRIX = 3
 
 
 class PcbBarcodeRenderMode(IntEnum):

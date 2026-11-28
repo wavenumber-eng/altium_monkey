@@ -5,7 +5,9 @@ Represents a component instance from Altium PcbDoc files.
 This is an Altium-specific data structure that stores raw parsed data.
 """
 
-from dataclasses import dataclass
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import TypeVar
 
@@ -14,6 +16,56 @@ from .altium_common_enums import ComponentKind
 from .altium_pcb_enums import PcbLibIdentifierKind, PcbTextAutoposition
 
 _EnumT = TypeVar("_EnumT", bound=IntEnum)
+
+
+def parse_pcb_record_int(value: object) -> int:
+    """
+    Read a PCB record integer field; text that is not a decimal integer is 0.
+
+    No Altium evidence refuses a board over one field's text (issue 134), so
+    the typed value takes the default and the record keeps the raw text.
+    """
+    text = "" if value is None else str(value).strip()
+    try:
+        # Altium reads an integer field with ``$`` as a hex prefix: ``$10`` is
+        # 16, and ``1.0`` is not an integer (probe run
+        # 20260928T190000-reader-probes-pcbdoc-b).
+        if text.startswith("$"):
+            return int(text[1:], 16)
+        return int(text, 10)
+    except ValueError:
+        return 0
+
+
+def parse_pcb_component_kind(record: Mapping[str, object]) -> ComponentKind | int:
+    """
+    The component kind of a Components6 record (V3, then V2, then legacy).
+
+    A value outside `ComponentKind` is kept as its integer: the schematic
+    reader casts the stored kind without a range check
+    (Altium's byte import), and nothing shows the PCB reader
+    differs.
+    """
+    legacy = parse_pcb_record_int(
+        record.get("COMPONENTKIND", record.get("ComponentKind", 0))
+    )
+    version2 = parse_pcb_record_int(
+        record.get("COMPONENTKINDVERSION2", record.get("ComponentKindVersion2", 0))
+    )
+    version3 = record.get("COMPONENTKINDVERSION3", record.get("ComponentKindVersion3"))
+    if version3 is not None:
+        # COMPONENTKINDVERSION3, when present, decides: net ties saved
+        # COMPONENTKIND=0|COMPONENTKINDVERSION3=4|COMPONENTKIND=4 load as kind 4
+        # (probe run 20260928T185144-reader-probes-pcbdoc-priority).
+        value = parse_pcb_record_int(version3)
+    elif version2 >= ComponentKind.STANDARD_NO_BOM:
+        value = version2
+    else:
+        value = legacy
+    try:
+        return ComponentKind(value)
+    except ValueError:
+        return value
 
 
 @public_api
@@ -36,8 +88,12 @@ class AltiumPcbComponent:
         union_index: User-union index from the component `UNIONINDEX` field.
         description: Component description (SOURCEDESCRIPTION field)
         parameters: Dict of component parameters from PrimitiveParameters/Data
+            (the first row of each name)
+        parameter_rows: Every (name, value) parameter row, in order, including
+            rows that repeat a name
         raw_record: Original text record dict from Components6/Data
-        component_kind: ComponentKind enum value (parsed from COMPONENTKIND/VERSION2/VERSION3 fields)
+        component_kind: ComponentKind enum value (parsed from COMPONENTKIND/VERSION2/VERSION3 fields);
+            a stored value outside ComponentKind is kept as its integer
 
     Position Format:
         - Stored as string with "mil" suffix (Altium format)
@@ -57,7 +113,13 @@ class AltiumPcbComponent:
     description: str = ""
     parameters: dict[str, object] | None = None
     raw_record: dict[str, object] | None = None
-    component_kind: ComponentKind = ComponentKind.STANDARD
+    component_kind: ComponentKind | int = ComponentKind.STANDARD
+    # Every PrimitiveParameters row of the component, in order, as (name,
+    # value); two rows may share a name, as Altium keeps both.
+    parameter_rows: tuple[tuple[str, str], ...] = ()
+    # The Components6 record payload this component was read from; unchanged
+    # fields are written back with its bytes.
+    _source_payload: bytes | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """
@@ -118,20 +180,19 @@ class AltiumPcbComponent:
         return tuple(part for part in str(value).split("\\") if part)
 
     @property
+    def locked(self) -> bool:
+        """Whether the component is locked (`LOCKED`); unlocked when omitted."""
+        return self._bool_flag("LOCKED", False)
+
+    @property
     def name_on(self) -> bool:
         return self._bool_flag("NAMEON", True)
 
     @property
     def comment_on(self) -> bool:
-        return self._bool_flag("COMMENTON", True)
-
-    @property
-    def value_on(self) -> bool:
-        return self._bool_flag("VALUEON", False)
-
-    @property
-    def designator_on(self) -> bool:
-        return self._bool_flag("DESIGNATORON", False)
+        # Altium shows no comment on a component that omits COMMENTON (the
+        # Components6 record notes, "Designator and comment display").
+        return self._bool_flag("COMMENTON", False)
 
     @property
     def name_auto_position(self) -> PcbTextAutoposition | None:
@@ -227,15 +288,20 @@ class AltiumPcbComponent:
     @staticmethod
     def _make_mils(s: str) -> float:
         """
-        Convert Altium position string to mils (float).
+        Convert Altium position/length string to mils (float).
 
         Args:
-            s: Position string (e.g., "27514.9995mil")
+            s: Length string with optional ``mil``, ``mm``, ``um``, or ``m``
+                suffix (bare numbers default to mils).
 
         Returns:
-            Position in mils (e.g., 27514.9995)
+            Length in mils; 0.0 for absent or non-finite values.
         """
-        return float(str(s).strip("mil"))
+        # A coordinate that is absent or not a finite number reads as 0, as
+        # Altium reads Board6 ORIGINX=abc (PY_STACK-042; Appz #739).
+        from .altium_board import AltiumBoard
+
+        return AltiumBoard._make_mils(s)
 
     @staticmethod
     def _normalize_layer(altium_layer: str) -> str:
@@ -271,9 +337,10 @@ class AltiumPcbComponent:
         if not rotation_str:
             return 0.0
         try:
-            return float(rotation_str)
+            value = float(rotation_str)
         except ValueError:
             return 0.0
+        return value if math.isfinite(value) else 0.0
 
     def get_x_mils(self, board_origin_x: float = 0.0) -> float:
         """

@@ -68,19 +68,25 @@ class AltiumPcbNet:
 
     # Raw record
     _raw_record: dict[str, Any] = field(default_factory=dict)
+    # The record payload this object was read from; unchanged fields are
+    # written back with its bytes.
+    _source_payload: bytes | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_record(cls, record: dict[str, Any]) -> "AltiumPcbNet":
+    def from_record(
+        cls, record: dict[str, Any], source: bytes | None = None
+    ) -> "AltiumPcbNet":
         """
         Parse net from Nets6/Data text record.
 
         Args:
-            record: Text record dict from get_records_in_section()
+            record: Text record fields from `decode_pcb_text_records`.
+            source: The record payload the fields were read from.
 
         Returns:
             AltiumPcbNet instance
         """
-        net = cls(_raw_record=record.copy())
+        net = cls(_raw_record=record.copy(), _source_payload=source)
 
         # Parse basic properties
         net.name = record.get("NAME", "")

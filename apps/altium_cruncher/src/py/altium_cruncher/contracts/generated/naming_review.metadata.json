@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "naming_review",
+    "source": "../outputs/naming-review",
+    "title": "Naming review",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.naming_review.a0"
+}

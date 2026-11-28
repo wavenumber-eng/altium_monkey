@@ -1,0 +1,999 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "fab.report.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "fab.report.a0"
+    },
+    "board": {
+      "type": "string",
+      "description": "The PcbDoc read."
+    },
+    "project": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The PrjPcb whose context the board is drawn with: the project given, or for\na PcbDoc given alone the first by name of those beside it or in the nearest\nfolder above it that list it; null when none lists it."
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FabDiagnostic"
+      },
+      "description": "The board's own diagnostics, of no file: how its project was found\n(`project_not_found`, `project_ambiguous`, `project_unreadable`), then the\nFab view's diagnostics of the whole board that no file lists, such as a\nvalue the board saves that is read as Altium's default\n(`source_value_defaulted`). The holes' and the profile's are the drill\nset's and the profile file's, the fonts' are `font_diagnostics`, and an\nerror of the whole board is listed by every file it concerns."
+    },
+    "gerber_folder": {
+      "type": "string",
+      "description": "The folder the files are written to."
+    },
+    "seconds": {
+      "$ref": "#/$defs/Seconds"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A failure that cost the whole board; null when it was written."
+    },
+    "stages": {
+      "$ref": "#/$defs/RecordSeconds",
+      "description": "Seconds per stage (`read`, `layers`)."
+    },
+    "layers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FabLayer"
+      }
+    },
+    "error_codes": {
+      "$ref": "#/$defs/RecordCount",
+      "description": "Each error code over the files, the board's own diagnostics and its font diagnostics, with its count; a font diagnostic counts once per board."
+    },
+    "warning_codes": {
+      "$ref": "#/$defs/RecordCount",
+      "description": "Each warning code over the files, the board's own diagnostics and its font diagnostics, with its count; a font diagnostic counts once per board."
+    },
+    "drill": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FabDrill"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Null when the board failed before its drill set."
+    },
+    "omitted": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FabOmitted"
+      }
+    },
+    "font_policy": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "altium"
+        },
+        {
+          "type": "string",
+          "const": "embedded_first"
+        }
+      ],
+      "description": "The Fab view's font policy: Altium's rule, or the board's embedded fonts first."
+    },
+    "installed_fonts": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FabInstalledFonts"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The installed-font list the board's fonts were judged by; null when the board failed before its fonts."
+    },
+    "fonts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FabFontUse"
+      },
+      "description": "One entry per font and style the board's TrueType Texts and barcode captions use, in the record order of each font's first Text; empty when the board failed before its fonts."
+    },
+    "font_diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FabDiagnostic"
+      },
+      "description": "The board's font diagnostics, each once with no layer: each warning and\nerror entry of `fonts` at its first Text, where Altium's load of the\nembedded fonts ends, each embedded copy that cannot be read and each font\nfile or folder that does not exist."
+    }
+  },
+  "required": [
+    "schema",
+    "board",
+    "project",
+    "diagnostics",
+    "gerber_folder",
+    "seconds",
+    "error",
+    "stages",
+    "layers",
+    "error_codes",
+    "warning_codes",
+    "drill",
+    "omitted",
+    "font_policy",
+    "installed_fonts",
+    "fonts",
+    "font_diagnostics"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "What `fab` wrote for one board, `<board>.fab-report.json` beside its Gerbers\nand NC drill files: every file with its status, item count, time and diagnostics,\nthe board's fonts and font diagnostics, and the error and warning codes over\nall of them. The command never stops on\na board; `error` names a failure that cost the whole board.",
+  "$defs": {
+    "FabDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "error"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "info"
+            }
+          ]
+        },
+        "code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The source record as Altium shows it (record, designators, place from the board origin); null for none."
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "message",
+        "source"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One diagnostic of a written file: content left out (`error`), drawn by a rule\nnot yet confirmed or approximated (`warning`), or left out by Altium too\n(`info`)."
+    },
+    "Seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "RecordSeconds": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/Seconds"
+      }
+    },
+    "FabLayer": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string",
+          "description": "The layer's display name, or the file's subject (profile, pad master, drill pair)."
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "conductor"
+            },
+            {
+              "type": "string",
+              "const": "solder_mask"
+            },
+            {
+              "type": "string",
+              "const": "paste"
+            },
+            {
+              "type": "string",
+              "const": "silkscreen"
+            },
+            {
+              "type": "string",
+              "const": "mechanical"
+            },
+            {
+              "type": "string",
+              "const": "profile"
+            },
+            {
+              "type": "string",
+              "const": "keepout"
+            },
+            {
+              "type": "string",
+              "const": "pad_master"
+            },
+            {
+              "type": "string",
+              "const": "drill_guide"
+            },
+            {
+              "type": "string",
+              "const": "drill_drawing"
+            },
+            {
+              "type": "string",
+              "const": "cutouts"
+            },
+            {
+              "type": "string",
+              "const": "pin1"
+            },
+            {
+              "type": "string",
+              "const": "diodes"
+            },
+            {
+              "type": "string",
+              "const": "capacitors"
+            },
+            {
+              "type": "string",
+              "const": "inductors"
+            },
+            {
+              "type": "string",
+              "const": "resistors"
+            },
+            {
+              "type": "string",
+              "const": "assembly_drawing"
+            },
+            {
+              "type": "string",
+              "const": "pad_labels"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "written"
+            },
+            {
+              "type": "string",
+              "const": "partial"
+            },
+            {
+              "type": "string",
+              "const": "empty"
+            },
+            {
+              "type": "string",
+              "const": "unavailable"
+            }
+          ],
+          "description": "`partial` when an error diagnostic names content the file lacks."
+        },
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Fab view items lowered into the file: each item the writer wrote\nsomething of, once however many objects it draws, but not one it left a\npart of out; a named region or a region of no area is not one. A drill\nguide or drawing counts each hole or counterhole it marks and each item\nplaced on its layer; the profile its outline and each cutout. Null when none were\nresolved."
+        },
+        "cause": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why an unavailable or empty file has no content; null otherwise."
+        },
+        "note": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the file is written although Altium's own may be empty; null otherwise."
+        },
+        "seconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FabDiagnostic"
+          },
+          "description": "The diagnostics of what the file draws: its layer's, each naming a fact\nthe file holds or leaves out, and the writer's. A pad master lists those\nof the pads whose lands it draws, a drill guide or drawing those of the\nholes it marks and of what is placed on its layer, each with the board's\nown errors (a panel's missing child board); a hole's other notes are the\ndrill set's."
+        }
+      },
+      "required": [
+        "file",
+        "layer",
+        "role",
+        "status",
+        "items",
+        "cause",
+        "note",
+        "seconds",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One Gerber file of the board, named with Altium's extension."
+    },
+    "RecordCount": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "$ref": "#/$defs/Count"
+      }
+    },
+    "FabDrill": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "written"
+            },
+            {
+              "type": "string",
+              "const": "partial"
+            },
+            {
+              "type": "string",
+              "const": "empty"
+            }
+          ]
+        },
+        "seconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FabDrillFile"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FabDiagnostic"
+          }
+        }
+      },
+      "required": [
+        "status",
+        "seconds",
+        "files",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "The board's NC drill set."
+    },
+    "FabOmitted": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "files": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "output",
+        "files",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "An Altium output the command does not write yet, with the reason."
+    },
+    "FabInstalledFonts": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "standard"
+            },
+            {
+              "type": "string",
+              "const": "standard and this machine"
+            },
+            {
+              "type": "string",
+              "const": "recorded"
+            }
+          ]
+        },
+        "font_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "font_folders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "font_files",
+        "font_folders"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "The installed-font list a board's fonts are judged by: the standard Windows\nlist alone (`standard`, `--standard-fonts-only`), with this machine's\ninstalled fonts (`standard and this machine`, the default on Windows) or a\nrecorded list, and the font files and folders that count as installed."
+    },
+    "FabFontUse": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string",
+          "description": "The font the Texts ask for."
+        },
+        "bold": {
+          "type": "boolean"
+        },
+        "italic": {
+          "type": "boolean"
+        },
+        "texts": {
+          "$ref": "#/$defs/Count",
+          "description": "How many Texts and barcode captions use it."
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Their layers by display name, in the record order of each layer's first Text, then by name."
+        },
+        "first_source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FabFontSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The first Text, the one of the lowest record index; null for none."
+        },
+        "altium": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "embedded"
+            },
+            {
+              "type": "string",
+              "const": "installed"
+            },
+            {
+              "type": "string",
+              "const": "replaced"
+            },
+            {
+              "type": "string",
+              "const": "default_face"
+            }
+          ],
+          "description": "Altium's answer, under every policy."
+        },
+        "replaced_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FabReplacedReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why Altium replaces the font with Arial; null when it does not."
+        },
+        "altium_face": {
+          "type": "string",
+          "description": "The face Altium draws, by its full name."
+        },
+        "face": {
+          "type": "string",
+          "description": "The face drawn here, by its full name."
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The board's embedded font record drawn; null when the face drawn is not one."
+        },
+        "policy": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "altium"
+            },
+            {
+              "type": "string",
+              "const": "embedded_first"
+            }
+          ]
+        },
+        "differs_from_altium": {
+          "type": "boolean",
+          "description": "Whether the policy draws another face than Altium."
+        },
+        "standard": {
+          "type": "boolean",
+          "description": "Whether the face drawn is on the standard Windows list."
+        },
+        "embedded": {
+          "type": "boolean",
+          "description": "Whether the board embeds a record of the face's full name."
+        },
+        "embedded_copy_differs": {
+          "type": "boolean",
+          "description": "Whether that record has other character widths than the installed file drawn."
+        },
+        "drawn_from": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "record"
+            },
+            {
+              "type": "string",
+              "const": "installed_file"
+            },
+            {
+              "type": "string",
+              "const": "embedded_copy"
+            },
+            {
+              "type": "string",
+              "const": "stand_in"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            }
+          ],
+          "description": "Where the glyphs are read from."
+        },
+        "file": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The file read, for an installed file or a stand-in; null otherwise."
+        },
+        "given_file": {
+          "type": "boolean",
+          "description": "Whether `file` is one the caller gave: one of the font files, a file in one of the font folders, or a font resolver's file."
+        },
+        "stand_in": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The stand-in family and face drawn in the face's place; null for none."
+        },
+        "stand_in_face": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "metric_compatible": {
+          "type": "boolean",
+          "description": "Whether the stand-in has the face's metrics."
+        },
+        "healed_shift": {
+          "$ref": "#/$defs/Count",
+          "description": "The collection shift of a repaired embedded copy drawn, else 0."
+        },
+        "simulated_bold": {
+          "type": "boolean",
+          "description": "Whether Windows' simulated bold and italic are drawn."
+        },
+        "simulated_italic": {
+          "type": "boolean"
+        },
+        "embedded_faces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The full names of the board's records of the family."
+        },
+        "installed_styles": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The family's installed styles, as Altium's font check tells them apart."
+        },
+        "unconfirmed": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The rule not yet checked against Altium that chooses or draws the face; null for none."
+        },
+        "installed_cff": {
+          "type": "boolean",
+          "description": "Whether an installed OpenType PostScript face of the family exists, which Altium does not count."
+        },
+        "code": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "text_font_missing"
+            },
+            {
+              "type": "string",
+              "const": "font_policy_differs"
+            },
+            {
+              "type": "string",
+              "const": "font_replaced"
+            },
+            {
+              "type": "string",
+              "const": "font_default_face"
+            },
+            {
+              "type": "string",
+              "const": "font_not_embedded"
+            },
+            {
+              "type": "string",
+              "const": "font_stand_in_approximate"
+            },
+            {
+              "type": "string",
+              "const": "font_rule_unconfirmed"
+            },
+            {
+              "type": "string",
+              "const": "font_embedded_copy_used"
+            },
+            {
+              "type": "string",
+              "const": "font_stand_in"
+            },
+            {
+              "type": "string",
+              "const": "font_drawn"
+            }
+          ],
+          "description": "The entry's code in the font diagnostic catalog."
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "error"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "info"
+            }
+          ]
+        },
+        "message": {
+          "type": "string",
+          "description": "The entry's line."
+        },
+        "advice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the user can do; null when there is nothing to do."
+        },
+        "policy_reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Under the embedded-first policy, what Altium draws instead and why; null otherwise."
+        }
+      },
+      "required": [
+        "family",
+        "bold",
+        "italic",
+        "texts",
+        "layers",
+        "first_source",
+        "altium",
+        "replaced_reason",
+        "altium_face",
+        "face",
+        "record",
+        "policy",
+        "differs_from_altium",
+        "standard",
+        "embedded",
+        "embedded_copy_differs",
+        "drawn_from",
+        "file",
+        "given_file",
+        "stand_in",
+        "stand_in_face",
+        "metric_compatible",
+        "healed_shift",
+        "simulated_bold",
+        "simulated_italic",
+        "embedded_faces",
+        "installed_styles",
+        "unconfirmed",
+        "installed_cff",
+        "code",
+        "severity",
+        "message",
+        "advice",
+        "policy_reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One font and style the board's TrueType Texts and barcode captions use: the\nentry of the Fab view's font report (Altium Monkey's fab_view contract,\n`FabFontUse`)."
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "FabDrillFile": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "round"
+            },
+            {
+              "type": "string",
+              "const": "slot"
+            },
+            {
+              "type": "string",
+              "const": "square"
+            },
+            {
+              "type": "string",
+              "const": "rect"
+            },
+            {
+              "type": "string",
+              "const": "counterhole"
+            },
+            {
+              "type": "string",
+              "const": "board_edge_rout"
+            }
+          ]
+        },
+        "plated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null for the board-edge rout."
+        },
+        "span": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The drill span's end layers, top first; null for the board-edge rout."
+        },
+        "holes": {
+          "$ref": "#/$defs/Count"
+        }
+      },
+      "required": [
+        "file",
+        "kind",
+        "plated",
+        "span",
+        "holes"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One NC drill file: a plating and drill span's holes, a side's counterholes, or the board-edge rout."
+    },
+    "FabFontSource": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "anyOf": [
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              ],
+              "items": false,
+              "minItems": 2
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its record, `[collection, index]`; null for a Text no collection holds."
+        },
+        "designator": {
+          "type": "string",
+          "description": "Its component's designator; empty for a free Text."
+        },
+        "location": {
+          "anyOf": [
+            {
+              "type": "array",
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "items": false,
+              "minItems": 2
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its location, `[x, y]` in board nanometres; null for none."
+        }
+      },
+      "required": [
+        "source",
+        "designator",
+        "location"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A font's first Text as the Fab view's font report names it (Altium Monkey's\nfab_view contract, `FabFontSource`)."
+    },
+    "FabReplacedReason": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "style_not_installed"
+        },
+        {
+          "type": "string",
+          "const": "style_not_embedded"
+        },
+        {
+          "type": "string",
+          "const": "not_found"
+        }
+      ],
+      "description": "Why Altium replaces a font with Arial: the family is installed without the\nTexts' style, embedded only in records Altium does not use for it, or neither\nembedded nor installed."
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/fab-report.tsp. Do not edit."
+}

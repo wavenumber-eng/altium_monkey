@@ -190,3 +190,13 @@ The sample uses experimental support modules such as
 modules are intentionally importable for experimentation, but their dataclasses
 and helper functions may change before the board-assembly-view API is promoted
 to a package-root public surface.
+
+## Guarantees & Stability Boundaries
+
+- **Containers:** Raw XML and legacy LZ4-compressed `.PCBDwf` files are
+  supported for reading. Saving currently writes raw XML containers
+  (`compression="lz4"` raises `NotImplementedError`; `compression="preserve"`
+  writes raw XML for LZ4 inputs so edited files remain Altium-openable).
+- **XML preservation:** Unknown page items, board views, dimensions, callouts,
+  tables, title-block templates, and cache payloads stay in the XML tree
+  unchanged on save. Full Draftsman rendering is out of scope.

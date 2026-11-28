@@ -61,65 +61,35 @@ class ResolvedHarnessDefinition:
 
 def resolve_harness_definitions(
     candidates: Iterable[HarnessDefinitionCandidate],
-    *,
-    max_depth: int = 64,
-    max_members_per_definition: int = 65_536,
-    max_total_members: int = 1_000_000,
 ) -> dict[str, ResolvedHarnessDefinition]:
     """Merge and unwind project definitions using managed ordering rules."""
-    if max_depth < 1 or max_members_per_definition < 1 or max_total_members < 1:
-        raise ValueError("harness definition limits must be positive")
     merged = _merge_candidates(tuple(candidates))
-    return _resolve_merged_definitions(
-        merged,
-        max_depth=max_depth,
-        max_members_per_definition=max_members_per_definition,
-        max_total_members=max_total_members,
-    )
+    return _resolve_merged_definitions(merged)
 
 
 def resolve_project_harness_definitions(
     candidate_groups: Iterable[Iterable[HarnessDefinitionCandidate]],
-    *,
-    max_depth: int = 64,
-    max_members_per_definition: int = 65_536,
-    max_total_members: int = 1_000_000,
 ) -> dict[str, ResolvedHarnessDefinition]:
     """Merge per-document definitions in managed project-provider order."""
-    if max_depth < 1 or max_members_per_definition < 1 or max_total_members < 1:
-        raise ValueError("harness definition limits must be positive")
     merged = _merge_project_definition_groups(
         tuple(_merge_candidates(tuple(group)) for group in candidate_groups)
     )
-    return _resolve_merged_definitions(
-        merged,
-        max_depth=max_depth,
-        max_members_per_definition=max_members_per_definition,
-        max_total_members=max_total_members,
-    )
+    return _resolve_merged_definitions(merged)
 
 
 def _resolve_merged_definitions(
     merged: dict[str, tuple[str, tuple[HarnessDefinitionEntry, ...]]],
-    *,
-    max_depth: int,
-    max_members_per_definition: int,
-    max_total_members: int,
 ) -> dict[str, ResolvedHarnessDefinition]:
-    resolved: dict[str, ResolvedHarnessDefinition] = {}
-    total_members = 0
-    for key, (type_name, entries) in merged.items():
-        members = _unwind_definition(
-            key,
-            merged,
-            max_depth=max_depth,
-            max_members=max_members_per_definition,
+    # Altium's harness definition processing (processing, unwinding each
+    # definition and expanding entry nests) has no depth, member, or total
+    # cap; the active-type guard in _append_unwound_members ends every
+    # cycle, so no size limit applies here (issue 134 audit PY-HARN-001..003).
+    return {
+        key: ResolvedHarnessDefinition(
+            type_name, entries, _unwind_definition(key, merged)
         )
-        total_members += len(members)
-        if total_members > max_total_members:
-            raise ValueError("total harness definition member limit exceeded")
-        resolved[key] = ResolvedHarnessDefinition(type_name, entries, members)
-    return resolved
+        for key, (type_name, entries) in merged.items()
+    }
 
 
 def _merge_project_definition_groups(
@@ -325,9 +295,6 @@ def _conflicting_entry_rank(
 def _unwind_definition(
     definition_key: str,
     definitions: dict[str, tuple[str, tuple[HarnessDefinitionEntry, ...]]],
-    *,
-    max_depth: int,
-    max_members: int,
 ) -> tuple[ResolvedHarnessMember, ...]:
     rows: list[ResolvedHarnessMember] = []
     _append_unwound_members(
@@ -336,8 +303,6 @@ def _unwind_definition(
         path=(),
         active_types=frozenset(),
         rows=rows,
-        max_depth=max_depth,
-        max_members=max_members,
     )
     return tuple(rows)
 
@@ -349,8 +314,6 @@ def _append_unwound_members(
     path: tuple[HarnessPathSegment, ...],
     active_types: frozenset[str],
     rows: list[ResolvedHarnessMember],
-    max_depth: int,
-    max_members: int,
 ) -> None:
     if definition_key in active_types:
         return
@@ -364,8 +327,6 @@ def _append_unwound_members(
             *path,
             HarnessPathSegment(entry.name, type_name, entry.source_identity),
         )
-        if len(next_path) > max_depth:
-            raise ValueError("harness definition depth limit exceeded")
         if entry.nested_type:
             _append_unwound_members(
                 altium_name_key(entry.nested_type),
@@ -373,50 +334,28 @@ def _append_unwound_members(
                 path=next_path,
                 active_types=next_active,
                 rows=rows,
-                max_depth=max_depth,
-                max_members=max_members,
             )
             continue
-        _append_leaf_members(next_path, rows, max_members=max_members)
+        _append_leaf_members(next_path, rows)
 
 
 def _append_leaf_members(
     path: tuple[HarnessPathSegment, ...],
     rows: list[ResolvedHarnessMember],
-    *,
-    max_members: int,
 ) -> None:
     bus_range = _parse_bus_range(path[-1].value)
     if bus_range is None:
-        _append_member(rows, ResolvedHarnessMember(path), max_members)
+        rows.append(ResolvedHarnessMember(path))
         return
-    width = abs(bus_range.end - bus_range.start) + 1
-    if width > max_members - len(rows):
-        raise ValueError("harness definition member limit exceeded")
     step = 1 if bus_range.start <= bus_range.end else -1
-    for signal_index, value in enumerate(
-        range(bus_range.start, bus_range.end + step, step)
-    ):
-        _append_member(
-            rows,
-            ResolvedHarnessMember(
-                path,
-                signal_index,
-                f"{bus_range.prefix}{value}",
-            ),
-            max_members,
+    rows.extend(
+        ResolvedHarnessMember(path, signal_index, f"{bus_range.prefix}{value}")
+        for signal_index, value in enumerate(
+            range(bus_range.start, bus_range.end + step, step)
         )
-
-
-def _append_member(
-    rows: list[ResolvedHarnessMember],
-    member: ResolvedHarnessMember,
-    max_members: int,
-) -> None:
-    if len(rows) >= max_members:
-        raise ValueError("harness definition member limit exceeded")
-    rows.append(member)
+    )
 
 
 def _utf16_ordinal_sort_key(value: str) -> bytes:
+    # codec: UTF-16 ordinal sort key, not file text
     return value.encode("utf-16-be", errors="surrogatepass")

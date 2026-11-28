@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+import math
+
+import re
+
 from .altium_pcb_enums import PadHoleShape, PadShape
+from .altium_pcb_layer_ref import (
+    PcbLayerLike,
+    _coerce_pcb_pad_authoring_layer_storage,
+)
+from .altium_pcb_mask_expansion import (
+    PcbMaskExpansionInput,
+    PcbMaskExpansionMode,
+    PcbMaskExpansionModeInput,
+    apply_pcb_mask_expansion_to_pad,
+    resolve_pcb_mask_expansion_with_manual_alias,
+)
+from .altium_pcb_text_codec import encode_pcb_ansi
 from .altium_record_pcb__pad import AltiumPcbPad
-from .altium_record_types import PcbLayer
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
 
 ROUNDED_RECTANGLE_ALT_SHAPE = 9
 ROUNDED_RECTANGLE_FULL_STACK_LAYER_CODE = 4
@@ -17,6 +33,325 @@ SLOT_HOLE_SHAPE = 2
 PadHoleShapeInput = PadHoleShape | int | str
 PadShapeInput = PadShape | int | str
 OptionalPadShapeInput = PadShapeInput | None
+_PAD_SUBRECORD2_DEFAULT = b"\x00"
+_PAD_SUBRECORD3_DEFAULT = b"\x04|&|0"
+_PAD_SUBRECORD4_DEFAULT = b"\x00"
+
+
+# Altium reads the last run of digits in a pad designator as a signed 32-bit
+# integer, even when letters follow it (the Pads6 record notes, "Pad
+# Designator Numbers Must Fit A Signed 32-Bit Integer").
+PAD_DESIGNATOR_NUMBER_MAX = 0x7FFFFFFF
+_DIGIT_RUN = re.compile(rb"[0-9]+")
+
+
+def validate_pad_designator_number(designator: str) -> None:
+    """
+    Refuse a pad designator whose number Altium cannot read.
+
+    Altium reads the last run of digits in the stored designator, whether or
+    not letters follow it, as a signed 32-bit integer; earlier runs are not
+    read, a minus sign is not part of the number, and leading zeros are fine.
+    A value above 2147483647 makes Altium refuse to add a PcbDoc pad, makes
+    Altium drop the pad and every later pad when it loads the board, and
+    loses a PcbLib footprint's pad and every later pad once the footprint is
+    shown or saved (capture runs 20260928T183655-I and 20260928T212846-I).
+    """
+    runs = _DIGIT_RUN.findall(encode_pcb_ansi(str(designator)))
+    if runs and int(runs[-1]) > PAD_DESIGNATOR_NUMBER_MAX:
+        raise ValueError(
+            f"Pad designator {designator!r} holds the number {int(runs[-1])} in "
+            f"its last digit run, above {PAD_DESIGNATOR_NUMBER_MAX}; Altium cannot "
+            "read it and drops the pad and every later pad"
+        )
+
+
+from .altium_pcb_stream_helpers import mil_to_internal_units
+
+
+def build_authored_pad(
+    *,
+    designator: str,
+    position_mils: tuple[float, float],
+    width_mils: float,
+    height_mils: float,
+    layer: PcbLayerLike = PcbLayer.TOP,
+    shape: PadShapeInput = PadShape.RECTANGLE,
+    rotation_degrees: float = 0.0,
+    hole_size_mils: float = 0.0,
+    plated: bool | None = None,
+    corner_radius_percent: int | float | None = None,
+    top_shape: OptionalPadShapeInput = None,
+    top_width_mils: float | None = None,
+    top_height_mils: float | None = None,
+    mid_shape: OptionalPadShapeInput = None,
+    mid_width_mils: float | None = None,
+    mid_height_mils: float | None = None,
+    bottom_shape: OptionalPadShapeInput = None,
+    bottom_width_mils: float | None = None,
+    bottom_height_mils: float | None = None,
+    pad_mode: int | None = None,
+    slot_length_mils: float = 0.0,
+    slot_rotation_degrees: float = 0.0,
+    hole_shape: PadHoleShapeInput = PadHoleShape.ROUND,
+    solder_mask_expansion: PcbMaskExpansionInput = None,
+    solder_mask_expansion_mode: PcbMaskExpansionModeInput | None = None,
+    solder_mask_expansion_mils: float | None = None,
+    paste_mask_expansion: PcbMaskExpansionInput = None,
+    paste_mask_expansion_mode: PcbMaskExpansionModeInput | None = None,
+    paste_mask_expansion_mils: float | None = None,
+    hole_positive_tolerance_mils: float | None = None,
+    hole_negative_tolerance_mils: float | None = None,
+    is_test_fab_top: bool = False,
+    is_test_fab_bottom: bool = False,
+    is_assy_testpoint_top: bool = False,
+    is_assy_testpoint_bottom: bool = False,
+    solder_mask_expansion_bottom_mils: float | None = None,
+) -> AltiumPcbPad:
+    """Create the shared modern source-free Pad record.
+
+    An omitted `plated` is plated exactly when the pad has a hole. A
+    `solder_mask_expansion_bottom_mils` saves a separate signed bottom solder
+    mask expansion (main SubRecord 5 +120 = 1, the value at +121), as Altium
+    saves one; without it the bottom side takes the top's expansion.
+    """
+    layer_storage = _coerce_pcb_pad_authoring_layer_storage(layer)
+    # A land may be zero or negative, as Altium saves it: old boards save -59.0551 mil
+    # lands around non-plated holes, and 0 x 0 hole-only pads. A local stack's bodies
+    # stay positive.
+    validate_finite(width_mils, "width_mils")
+    validate_finite(height_mils, "height_mils")
+    validate_non_negative(hole_size_mils, "hole_size_mils")
+    validate_non_negative(slot_length_mils, "slot_length_mils")
+    width_iu = mil_to_internal_units(width_mils)
+    height_iu = mil_to_internal_units(height_mils)
+    hole_iu = mil_to_internal_units(hole_size_mils)
+    slot_iu = mil_to_internal_units(slot_length_mils)
+    resolved_hole_shape = _resolve_authored_hole_shape(
+        hole_shape,
+        hole_size_iu=hole_iu,
+        slot_size_iu=slot_iu,
+    )
+
+    pad = AltiumPcbPad()
+    pad.designator = str(designator)
+    pad.layer = layer_storage.legacy_layer_id
+    pad.x = mil_to_internal_units(position_mils[0])
+    pad.y = mil_to_internal_units(position_mils[1])
+    pad.width = width_iu
+    pad.height = height_iu
+    pad.top_width = width_iu
+    pad.top_height = height_iu
+    pad.mid_width = width_iu
+    pad.mid_height = height_iu
+    pad.bot_width = width_iu
+    pad.bot_height = height_iu
+    apply_authored_pad_shape(
+        pad,
+        shape=shape,
+        width_iu=width_iu,
+        height_iu=height_iu,
+        corner_radius_percent=corner_radius_percent,
+    )
+    pad.rotation = float(rotation_degrees)
+    pad.layer_v7_save_id = layer_storage.v7_saved_layer_id
+    pad.hole_size = hole_iu
+    pad.is_plated = bool(hole_iu > 0) if plated is None else bool(plated)
+    pad.net_index = None
+    pad.component_index = None
+    pad.polygon_index = PCB_UNLINKED_INDEX
+    pad.union_index = 0xFFFFFFFF
+    pad.pad_mode = 0
+    pad.user_routed = True
+    pad._flags = 0x000C
+    pad._subrecord2_data = _PAD_SUBRECORD2_DEFAULT
+    pad._subrecord3_data = _PAD_SUBRECORD3_DEFAULT
+    pad._subrecord4_data = _PAD_SUBRECORD4_DEFAULT
+    _apply_authored_pad_local_stack_mils(
+        pad,
+        base_shape=shape,
+        base_width_iu=width_iu,
+        base_height_iu=height_iu,
+        top_shape=top_shape,
+        top_width_mils=top_width_mils,
+        top_height_mils=top_height_mils,
+        mid_shape=mid_shape,
+        mid_width_mils=mid_width_mils,
+        mid_height_mils=mid_height_mils,
+        bottom_shape=bottom_shape,
+        bottom_width_mils=bottom_width_mils,
+        bottom_height_mils=bottom_height_mils,
+        pad_mode=pad_mode,
+        corner_radius_percent=corner_radius_percent,
+    )
+    _apply_authored_pad_hole_shape(
+        pad,
+        resolved_hole_shape=resolved_hole_shape,
+        slot_size_iu=slot_iu,
+        slot_rotation_degrees=slot_rotation_degrees,
+    )
+    _apply_authored_pad_mask_expansions(
+        pad,
+        solder_mask_expansion=solder_mask_expansion,
+        solder_mask_expansion_mode=solder_mask_expansion_mode,
+        solder_mask_expansion_mils=solder_mask_expansion_mils,
+        paste_mask_expansion=paste_mask_expansion,
+        paste_mask_expansion_mode=paste_mask_expansion_mode,
+        paste_mask_expansion_mils=paste_mask_expansion_mils,
+    )
+    if (
+        hole_positive_tolerance_mils is not None
+        or hole_negative_tolerance_mils is not None
+    ):
+        pad.set_hole_tolerances_mils(
+            0.0
+            if hole_positive_tolerance_mils is None
+            else hole_positive_tolerance_mils,
+            0.0
+            if hole_negative_tolerance_mils is None
+            else hole_negative_tolerance_mils,
+        )
+    pad.is_test_fab_top = bool(is_test_fab_top)
+    pad.is_test_fab_bottom = bool(is_test_fab_bottom)
+    pad.is_assy_test_point_top = bool(is_assy_testpoint_top)
+    pad.is_assy_test_point_bottom = bool(is_assy_testpoint_bottom)
+    if solder_mask_expansion_bottom_mils is not None:
+        validate_finite(
+            solder_mask_expansion_bottom_mils, "solder_mask_expansion_bottom_mils"
+        )
+        pad.soldermask_expansion_separate_bottom = True
+        pad.soldermask_expansion_bottom_saved = mil_to_internal_units(
+            solder_mask_expansion_bottom_mils
+        )
+    return pad
+
+
+def _resolve_authored_hole_shape(
+    hole_shape: PadHoleShapeInput,
+    *,
+    hole_size_iu: int,
+    slot_size_iu: int,
+) -> PadHoleShape:
+    if slot_size_iu > 0 and hole_size_iu <= 0:
+        raise ValueError("slot_length_mils requires a positive hole_size_mils")
+    if slot_size_iu > 0 and slot_size_iu < hole_size_iu:
+        raise ValueError(
+            "slot_length_mils must be greater than or equal to hole_size_mils"
+        )
+    resolved = normalize_pad_hole_shape(hole_shape)
+    if slot_size_iu > 0:
+        if resolved not in (PadHoleShape.ROUND, PadHoleShape.SLOT):
+            raise ValueError("slotted pads cannot use square hole_shape")
+        return PadHoleShape.SLOT
+    if resolved == PadHoleShape.SLOT:
+        raise ValueError("hole_shape='slot' requires a positive slot_length_mils")
+    if hole_size_iu <= 0 and resolved != PadHoleShape.ROUND:
+        raise ValueError("non-round hole_shape requires a positive hole_size_mils")
+    return resolved
+
+
+def _apply_authored_pad_local_stack_mils(
+    pad: AltiumPcbPad,
+    *,
+    base_shape: PadShapeInput,
+    base_width_iu: int,
+    base_height_iu: int,
+    top_shape: OptionalPadShapeInput,
+    top_width_mils: float | None,
+    top_height_mils: float | None,
+    mid_shape: OptionalPadShapeInput,
+    mid_width_mils: float | None,
+    mid_height_mils: float | None,
+    bottom_shape: OptionalPadShapeInput,
+    bottom_width_mils: float | None,
+    bottom_height_mils: float | None,
+    pad_mode: int | None,
+    corner_radius_percent: int | float | None,
+) -> None:
+    apply_authored_pad_local_stack(
+        pad,
+        base_shape=base_shape,
+        base_width_iu=base_width_iu,
+        base_height_iu=base_height_iu,
+        top_shape=top_shape,
+        top_width_iu=_optional_mils_to_internal_units(top_width_mils),
+        top_height_iu=_optional_mils_to_internal_units(top_height_mils),
+        mid_shape=mid_shape,
+        mid_width_iu=_optional_mils_to_internal_units(mid_width_mils),
+        mid_height_iu=_optional_mils_to_internal_units(mid_height_mils),
+        bottom_shape=bottom_shape,
+        bottom_width_iu=_optional_mils_to_internal_units(bottom_width_mils),
+        bottom_height_iu=_optional_mils_to_internal_units(bottom_height_mils),
+        pad_mode=pad_mode,
+        corner_radius_percent=corner_radius_percent,
+    )
+
+
+def _optional_mils_to_internal_units(value_mils: float | None) -> int | None:
+    if value_mils is None:
+        return None
+    return mil_to_internal_units(value_mils)
+
+
+def _apply_authored_pad_hole_shape(
+    pad: AltiumPcbPad,
+    *,
+    resolved_hole_shape: PadHoleShape,
+    slot_size_iu: int,
+    slot_rotation_degrees: float,
+) -> None:
+    if slot_size_iu > 0:
+        pad.hole_shape = SLOT_HOLE_SHAPE
+        pad.slot_size = slot_size_iu
+        pad.slot_rotation = float(slot_rotation_degrees)
+    elif resolved_hole_shape == PadHoleShape.SQUARE:
+        pad.hole_shape = SQUARE_HOLE_SHAPE
+    else:
+        pad.hole_shape = ROUND_HOLE_SHAPE
+
+
+def _apply_authored_pad_mask_expansions(
+    pad: AltiumPcbPad,
+    *,
+    solder_mask_expansion: PcbMaskExpansionInput,
+    solder_mask_expansion_mode: PcbMaskExpansionModeInput | None,
+    solder_mask_expansion_mils: float | None,
+    paste_mask_expansion: PcbMaskExpansionInput,
+    paste_mask_expansion_mode: PcbMaskExpansionModeInput | None,
+    paste_mask_expansion_mils: float | None,
+) -> None:
+    values = (
+        solder_mask_expansion,
+        solder_mask_expansion_mode,
+        solder_mask_expansion_mils,
+        paste_mask_expansion,
+        paste_mask_expansion_mode,
+        paste_mask_expansion_mils,
+    )
+    if not any(value is not None for value in values):
+        return
+    apply_pcb_mask_expansion_to_pad(
+        pad,
+        paste=resolve_pcb_mask_expansion_with_manual_alias(
+            value=paste_mask_expansion,
+            mode=paste_mask_expansion_mode,
+            expansion_mils=paste_mask_expansion_mils,
+            field_name="paste_mask_expansion",
+            default_mode=PcbMaskExpansionMode.NONE,
+        ),
+        solder=resolve_pcb_mask_expansion_with_manual_alias(
+            value=solder_mask_expansion,
+            mode=solder_mask_expansion_mode,
+            expansion_mils=solder_mask_expansion_mils,
+            field_name="solder_mask_expansion",
+            default_mode=PcbMaskExpansionMode.NONE,
+        ),
+    )
+
+
+def validate_finite(value: float, name: str) -> None:
+    if not math.isfinite(float(value)):
+        raise ValueError(f"{name} must be finite")
 
 
 def validate_non_negative(value: float, name: str) -> None:
@@ -339,13 +674,25 @@ def _exact_corner_layer_token(pad: AltiumPcbPad) -> str:
     """
     Layer token for a fractional corner percent on the simple pad path.
 
-    Native evidence covers single-layer SMD pads only, so fractional
-    authoring is restricted to TOP/BOTTOM pads rather than inventing
-    unproven multilayer CornerRadiusChamfer storage.
+    Native evidence covers single-layer pads only, so fractional authoring
+    is restricted to them rather than inventing unproven multilayer
+    CornerRadiusChamfer storage. A pad on Top or Bottom copper names its
+    side. A pad placed directly on a paste, solder mask or mechanical layer
+    has one body, the simple pad's Top slot, and Altium saves its corner as
+    ``TOP``.
     """
     if pad.layer in (int(PcbLayer.TOP), int(PcbLayer.BOTTOM)):
         return PcbLayer(pad.layer).name
+    try:
+        layer = PcbLayer(pad.layer)
+    except ValueError:
+        layer = None
+    if layer is not None and (
+        layer.is_paste_mask() or layer.is_solder_mask() or layer.is_mechanical()
+    ):
+        return PcbLayer.TOP.name
     raise ValueError(
         "fractional corner_radius_percent is only supported for pads on the "
-        "top or bottom layer; use a whole-number percent for other pads"
+        "top or bottom layer or on a paste, solder mask or mechanical layer; "
+        "use a whole-number percent for other pads"
     )

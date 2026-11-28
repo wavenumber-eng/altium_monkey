@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.schematic_page_diagnostics.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.schematic_page_diagnostics.a0"
+    },
+    "definition_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "instance_path": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "[] is the root occurrence."
+    },
+    "realized_page_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "document_path": {
+      "type": "string",
+      "description": "Native CAD source path of the page.",
+      "minLength": 1
+    },
+    "status": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "written"
+        },
+        {
+          "type": "string",
+          "const": "unavailable"
+        }
+      ]
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SchematicPageDiagnostic"
+      },
+      "description": "In source record order; document-level diagnostics first."
+    }
+  },
+  "required": [
+    "schema",
+    "definition_ref",
+    "instance_path",
+    "realized_page_ref",
+    "document_path",
+    "status",
+    "diagnostics"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Drawing diagnostics of one schematic page, beside its SVG and Paint IR.",
+  "$defs": {
+    "SchematicPageDiagnostic": {
+      "type": "object",
+      "properties": {
+        "severity": {
+          "$ref": "#/$defs/SchematicDiagnosticSeverity"
+        },
+        "code": {
+          "type": "string",
+          "description": "Altium Monkey's drawing diagnostic code, or page_unavailable for a page left out.",
+          "minLength": 1
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchematicDiagnosticSourceKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The drawn scene's source kind, null for a page left out (no scene)."
+        },
+        "source_slot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Source record slot of the object, null for the document or the page."
+        },
+        "command_index": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Paint IR command the SVG writer left out, null otherwise."
+        },
+        "source_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The object's Paint IR source key, null when there is none."
+        }
+      },
+      "required": [
+        "severity",
+        "code",
+        "detail",
+        "source_kind",
+        "source_slot",
+        "command_index",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SchematicDiagnosticSeverity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "error"
+        },
+        {
+          "type": "string",
+          "const": "warning"
+        },
+        {
+          "type": "string",
+          "const": "info"
+        }
+      ],
+      "description": "error: the object, or the whole page, was left out. warning: drawn by a rule\nnot yet checked against Altium. info: skipped the way Altium skips it."
+    },
+    "SchematicDiagnosticSourceKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "schdoc"
+        },
+        {
+          "type": "string",
+          "const": "schlib_symbol"
+        },
+        {
+          "type": "string",
+          "const": "schlib_part"
+        },
+        {
+          "type": "string",
+          "const": "physical_page"
+        },
+        {
+          "type": "string",
+          "const": "object"
+        },
+        {
+          "type": "string",
+          "const": "synthetic"
+        }
+      ],
+      "description": "The Paint IR source kind of the drawn scene."
+    },
+    "Count": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/design-review-manifest.tsp. Do not edit."
+}

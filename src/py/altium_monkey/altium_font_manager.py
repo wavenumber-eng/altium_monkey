@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Protocol, TypedDict
 
+from .altium_serializer import read_dotnet_short
+
 if TYPE_CHECKING:
     from .altium_ole import AltiumOleFile
     from .altium_record_sch__sheet import AltiumSchSheet
@@ -137,25 +139,14 @@ def _record_value(record: Mapping[str, object], field: str) -> object | None:
     )
 
 
-def _record_int(record: Mapping[str, object], field: str, default: int) -> int:
+def _record_i16(record: Mapping[str, object], field: str, default: int) -> int:
+    """Altium's short-integer read, as Altium's font table import reads
+    FontIdCount, Size and Rotation: text int.TryParse rejects reads 0, and a
+    value wraps to 16 bits (an unchecked short cast)."""
     value = _record_value(record, field)
     if value is None:
         return default
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        digits = text[1:] if text.startswith(("+", "-")) else text
-        if digits.isascii() and digits.isdigit():
-            return int(text)
-    raise _font_value_error(field, "expected an integer")
-
-
-def _record_i16(record: Mapping[str, object], field: str, default: int) -> int:
-    value = _record_int(record, field, default)
-    if not -(1 << 15) <= value <= (1 << 15) - 1:
-        raise _font_value_error(field, "expected a signed 16-bit integer")
-    return value
+    return read_dotnet_short(value)
 
 
 def _record_bool(record: Mapping[str, object], field: str) -> bool:
@@ -321,8 +312,10 @@ class FontIDManager:
         """
         fonts_dict: dict[int, _FontSpec] = {}
 
-        font_count = _record_int(record, "FontIdCount", 0)
-        if not 0 <= font_count <= cls.MAX_FONTS:
+        # A count of 0 or less imports no fonts (the import loop runs no
+        # iterations); the portable 999-font limit still applies.
+        font_count = max(0, _record_i16(record, "FontIdCount", 0))
+        if font_count > cls.MAX_FONTS:
             raise _font_value_error(
                 "FontIdCount", f"expected a value from 0 through {cls.MAX_FONTS}"
             )

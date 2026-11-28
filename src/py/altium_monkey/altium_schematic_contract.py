@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from typing import NoReturn
@@ -11,30 +12,41 @@ from typing import NoReturn
 
 _I64_MIN = -(2**63)
 _I64_MAX = 2**63 - 1
+# Half the 64-bit range, as Rust's uncapped default, so sums stay exact.
+_UNCAPPED = (1 << 63) - 1
+_WS_RE = re.compile(r"[ \t\r\n]+")
+_PLAIN_STR_RE = re.compile(r'"([^"\\\x00-\x1f]*)"')
+_DIGITS_RE = re.compile(r"[0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
 class SchematicContractLimits:
-    """Caller-lowerable resource ceilings for schematic contract codecs."""
+    """Caller-lowerable resource ceilings for schematic contract codecs.
 
-    max_input_bytes: int = 1_073_741_824
-    max_output_bytes: int = 1_073_741_824
+    Altium has no such limits, so every count and byte default is uncapped
+    (``_UNCAPPED``, half the 64-bit range, as in Rust) and running out of
+    memory is the only bound. The recursion depth keeps a finite default for
+    stack safety. Callers may lower any limit.
+    """
+
+    max_input_bytes: int = _UNCAPPED
+    max_output_bytes: int = _UNCAPPED
     max_recursion_depth: int = 128
-    max_components: int = 1_000_000
-    max_nets: int = 1_000_000
-    max_terminals: int = 4_000_000
-    max_endpoints: int = 4_000_000
-    max_graphical_links: int = 4_000_000
-    max_source_pages: int = 8_000_000
-    max_aliases: int = 8_000_000
-    max_hierarchy_paths: int = 8_000_000
-    max_hierarchy_levels: int = 8_000_000
-    max_parameter_pairs: int = 32_000_000
-    max_json_values: int = 32_000_000
-    max_array_elements: int = 32_000_000
-    max_object_members: int = 32_000_000
-    max_string_bytes: int = 16_777_215
-    max_total_string_bytes: int = 8_589_934_592
+    max_components: int = _UNCAPPED
+    max_nets: int = _UNCAPPED
+    max_terminals: int = _UNCAPPED
+    max_endpoints: int = _UNCAPPED
+    max_graphical_links: int = _UNCAPPED
+    max_source_pages: int = _UNCAPPED
+    max_aliases: int = _UNCAPPED
+    max_hierarchy_paths: int = _UNCAPPED
+    max_hierarchy_levels: int = _UNCAPPED
+    max_parameter_pairs: int = _UNCAPPED
+    max_json_values: int = _UNCAPPED
+    max_array_elements: int = _UNCAPPED
+    max_object_members: int = _UNCAPPED
+    max_string_bytes: int = _UNCAPPED
+    max_total_string_bytes: int = _UNCAPPED
 
     def __post_init__(self) -> None:
         for contract_field in fields(self):
@@ -87,6 +99,8 @@ class JsonPreflightResult:
 
     schema: str | None
     schema_present: bool
+    profile: str | None = None
+    profile_present: bool = False
 
 
 class _ContractPreflightState:
@@ -96,10 +110,14 @@ class _ContractPreflightState:
     total_string_bytes: int
 
     def _charge_string(self, value: str, path: str) -> None:
-        try:
-            size = len(value.encode("utf-8"))
-        except UnicodeEncodeError:
-            self._error("invalid_json", path, "lone surrogate in string")
+        if value.isascii():
+            size = len(value)
+        else:
+            try:
+                # codec: JSON text and size in UTF-8
+                size = len(value.encode("utf-8"))
+            except UnicodeEncodeError:
+                self._error("invalid_json", path, "lone surrogate in string")
         if size > self.limits.max_string_bytes:
             self._error("string_limit", path, "decoded string limit exceeded")
         self.total_string_bytes += size
@@ -114,6 +132,7 @@ class _ContractPreflightState:
 class _JsonScanner(_ContractPreflightState):
     def __init__(self, text: str, limits: SchematicContractLimits) -> None:
         self.text = text
+        self._len = len(text)
         self.limits = limits
         self.index = 0
         self.total_string_bytes = 0
@@ -122,22 +141,26 @@ class _JsonScanner(_ContractPreflightState):
         self.object_members = 0
         self.schema: str | None = None
         self.schema_present = False
+        self.profile: str | None = None
+        self.profile_present = False
 
     def scan(self) -> JsonPreflightResult:
         self._skip_whitespace()
-        if self.index == len(self.text):
+        if self.index == self._len:
             self._error("invalid_json", "", "empty JSON input")
         self._parse_value("", 0)
         self._skip_whitespace()
-        if self.index != len(self.text):
+        if self.index != self._len:
             self._error("invalid_json", "", "trailing data")
-        return JsonPreflightResult(self.schema, self.schema_present)
+        return JsonPreflightResult(
+            self.schema, self.schema_present, self.profile, self.profile_present
+        )
 
     def _parse_value(self, path: str, depth: int) -> None:
         self.json_values += 1
         if self.json_values > self.limits.max_json_values:
             self._error("member_limit", path, "JSON value limit exceeded")
-        if self.index >= len(self.text):
+        if self.index >= self._len:
             self._error("invalid_json", path, "unexpected end of input")
         token = self.text[self.index]
         if token == "{":
@@ -148,13 +171,16 @@ class _JsonScanner(_ContractPreflightState):
             self._parse_scalar(token, path)
 
     def _parse_scalar(self, token: str, path: str) -> None:
-        if self._starts_with_nonfinite_number():
-            self._error("invalid_json", "", "non-finite numbers are invalid JSON")
         if token == '"':
             value = self._parse_string(path)
             if path == "/schema":
                 self.schema = value
-        elif token == "t":
+            elif path == "/profile":
+                self.profile = value
+            return
+        if token in "NI-" and self._starts_with_nonfinite_number():
+            self._error("invalid_json", "", "non-finite numbers are invalid JSON")
+        if token == "t":
             self._literal("true", path)
         elif token == "f":
             self._literal("false", path)
@@ -188,7 +214,7 @@ class _JsonScanner(_ContractPreflightState):
             self._skip_whitespace()
 
     def _parse_object_member(self, path: str, depth: int, keys: set[str]) -> None:
-        if self.index >= len(self.text) or self.text[self.index] != '"':
+        if self.index >= self._len or self.text[self.index] != '"':
             self._error("invalid_json", path, "object key must be a string")
         key = self._parse_string(path)
         if key in keys:
@@ -204,6 +230,8 @@ class _JsonScanner(_ContractPreflightState):
         child_path = pointer_child(path, key)
         if path == "" and key == "schema":
             self.schema_present = True
+        elif path == "" and key == "profile":
+            self.profile_present = True
         self._parse_value(child_path, depth)
 
     def _parse_array(self, path: str, depth: int) -> None:
@@ -227,10 +255,16 @@ class _JsonScanner(_ContractPreflightState):
             self._skip_whitespace()
 
     def _parse_string(self, path: str) -> str:
+        match = _PLAIN_STR_RE.match(self.text, self.index)
+        if match is not None:
+            self.index = match.end()
+            decoded = match.group(1)
+            self._charge_string(decoded, path)
+            return decoded
         start = self.index
         self.index += 1
         escaped = False
-        while self.index < len(self.text):
+        while self.index < self._len:
             character = self.text[self.index]
             if escaped:
                 self._consume_string_escape(character, path)
@@ -283,12 +317,12 @@ class _JsonScanner(_ContractPreflightState):
             self._validate_integer_range(start, path)
 
     def _parse_number_sign(self, path: str) -> None:
-        if self._consume("-") and self.index == len(self.text):
+        if self._consume("-") and self.index == self._len:
             self._error("invalid_json", path, "incomplete number")
 
     def _parse_integer_part(self, path: str) -> None:
         if self._consume("0"):
-            if self.index < len(self.text) and self.text[self.index].isdigit():
+            if self.index < self._len and self.text[self.index].isdigit():
                 self._error("invalid_json", path, "leading zero in number")
             return
         self._consume_required_digits(path, "invalid number")
@@ -300,19 +334,19 @@ class _JsonScanner(_ContractPreflightState):
         return True
 
     def _parse_exponent(self, path: str) -> bool:
-        if self.index >= len(self.text) or self.text[self.index] not in "eE":
+        if self.index >= self._len or self.text[self.index] not in "eE":
             return False
         self.index += 1
-        if self.index < len(self.text) and self.text[self.index] in "+-":
+        if self.index < self._len and self.text[self.index] in "+-":
             self.index += 1
         self._consume_required_digits(path, "invalid exponent")
         return True
 
     def _consume_required_digits(self, path: str, detail: str) -> None:
-        if self.index >= len(self.text) or not self.text[self.index].isdigit():
+        match = _DIGITS_RE.match(self.text, self.index)
+        if match is None:
             self._error("invalid_json", path, detail)
-        while self.index < len(self.text) and self.text[self.index].isdigit():
-            self.index += 1
+        self.index = match.end()
 
     def _validate_integer_range(self, start: int, path: str) -> None:
         value = int(self.text[start : self.index])
@@ -331,11 +365,12 @@ class _JsonScanner(_ContractPreflightState):
             self._error("depth_limit", path, "JSON recursion depth exceeded")
 
     def _skip_whitespace(self) -> None:
-        while self.index < len(self.text) and self.text[self.index] in " \t\r\n":
-            self.index += 1
+        match = _WS_RE.match(self.text, self.index)
+        if match is not None:
+            self.index = match.end()
 
     def _consume(self, token: str) -> bool:
-        if self.index < len(self.text) and self.text[self.index] == token:
+        if self.index < self._len and self.text[self.index] == token:
             self.index += 1
             return True
         return False
@@ -350,18 +385,33 @@ def preflight_json_text(
         raise SchematicContractError("type_mismatch", "", "expected JSON text")
     if text.startswith("\ufeff"):
         raise SchematicContractError("json_bom", "", "UTF-8 BOM is forbidden")
-    size = 0
-    for character in text:
+    if text.isascii():
+        if len(text) > active.max_input_bytes:
+            raise SchematicContractError(
+                "input_too_large", "", "JSON input byte limit exceeded"
+            )
+    elif len(text) * 4 <= active.max_input_bytes:
         try:
-            size += len(character.encode("utf-8"))
+            # codec: JSON text and size in UTF-8
+            text.encode("utf-8")
         except UnicodeEncodeError as error:
             raise SchematicContractError(
                 "invalid_json", "", "lone surrogate outside an admitted string"
             ) from error
-        if size > active.max_input_bytes:
-            raise SchematicContractError(
-                "input_too_large", "", "JSON input byte limit exceeded"
-            )
+    else:
+        size = 0
+        for character in text:
+            try:
+                # codec: JSON text and size in UTF-8
+                size += len(character.encode("utf-8"))
+            except UnicodeEncodeError as error:
+                raise SchematicContractError(
+                    "invalid_json", "", "lone surrogate outside an admitted string"
+                ) from error
+            if size > active.max_input_bytes:
+                raise SchematicContractError(
+                    "input_too_large", "", "JSON input byte limit exceeded"
+                )
     return _JsonScanner(text, active).scan()
 
 
@@ -379,6 +429,7 @@ def preflight_json_bytes(
     if raw.startswith(b"\xef\xbb\xbf"):
         raise SchematicContractError("json_bom", "", "UTF-8 BOM is forbidden")
     try:
+        # codec: JSON text and size in UTF-8
         text = raw.decode("utf-8")
     except UnicodeDecodeError as error:
         raise SchematicContractError("invalid_utf8", "", str(error)) from error
@@ -396,9 +447,13 @@ def preflight_mapping(
     state.visit(mapping, "", 0)
     schema_present = "schema" in mapping
     schema_value = mapping.get("schema")
+    profile_present = "profile" in mapping
+    profile_value = mapping.get("profile")
     return JsonPreflightResult(
         schema_value if isinstance(schema_value, str) else None,
         schema_present,
+        profile_value if isinstance(profile_value, str) else None,
+        profile_present,
     )
 
 

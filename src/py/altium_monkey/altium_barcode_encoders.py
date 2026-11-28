@@ -261,6 +261,75 @@ def encode_code39(text: str, include_checksum: bool = False) -> BarcodeEncoding:
     return BarcodeEncoding(bits=bits, symbology="Code 39", content=text)
 
 
+# How full-ASCII Code 39 expands 'H' and 'h'. ISO/IEC 16388's full-ASCII
+# table, the one Monkey draws: 'H' is the symbol H and 'h' is "+H". Altium's
+# table holds ('H', "H ") where ('h', "+H") belongs, and Altium appends
+# every entry whose key matches (the Texts6 record notes, "1D Barcode
+# Encoding And Geometry"), so 'H' expands
+# to "HH " and 'h' is dropped. That puts other data in a manufactured barcode
+# than its text. Altium's table is a private test hook, not a user option:
+# the comparison harnesses reproduce Altium's outputs with it ("MECH" draws
+# as "MECHH ": AOD-011), and Altium's saved barcode widths
+# count its modules.
+
+
+def _full_ascii_code39_table(altium_table: bool = False) -> dict[str, str]:
+    """
+    Return the full-ASCII Code 39 expansion, keyed by input character.
+    """
+    table = {chr(0): "%U", " ": " ", "-": "-", ".": ".", "/": "/O", ":": "/Z"}
+    table["@"] = "%V"
+    table["`"] = "%W"
+    table.update({chr(code): "$" + chr(64 + code) for code in range(1, 27)})
+    table.update({chr(27 + i): "%" + c for i, c in enumerate("ABCDE")})
+    table.update({c: "/" + chr(65 + i) for i, c in enumerate("!\"#$%&'()*+,")})
+    table.update({c: "%" + s for c, s in zip(";<=>?", "FGHIJ", strict=True)})
+    table.update({c: "%" + s for c, s in zip("[\\]^_", "KLMNO", strict=True)})
+    table.update({c: "%" + s for c, s in zip("{|}~\x7f", "PQRST", strict=True)})
+    table.update({c: c for c in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"})
+    table.update({c: "+" + c.upper() for c in "abcdefghijklmnopqrstuvwxyz"})
+    if altium_table:
+        table["H"] = "HH "
+        del table["h"]
+    return table
+
+
+_CODE39_FULL_ASCII_TABLES = {
+    altium_table: _full_ascii_code39_table(altium_table)
+    for altium_table in (False, True)
+}
+
+
+def code39_full_ascii_bits(text: str, *, _altium_table: bool = False) -> list[bool]:
+    """
+    Encode text as full-ASCII Code 39 bits, laid out as Altium lays them out.
+
+        Each character expands through the full-ASCII table, characters
+        without an entry drop out, and the '*' start and stop symbols frame
+        the result. Empty text
+        encodes nothing; text whose expansion is empty leaves the lone start
+        symbol. ISO/IEC 16388's table; ``_altium_table`` is the private
+        test hook for Altium's own (see the table above).
+    """
+    if not text:
+        return []
+    table = _CODE39_FULL_ASCII_TABLES[bool(_altium_table)]
+    symbols = "".join(table.get(ch, "") for ch in text)
+    if not symbols:
+        return list(_CODE39_TABLE["*"][1])
+    return encode_code39(symbols).bits
+
+
+def _altium_code39_bits(text: str) -> list[bool]:
+    """
+    Encode text with Altium's own full-ASCII table, as Altium sizes it.
+
+        Altium's saved barcode widths count the modules of its own encoding
+        (its duplicated 'H'), whatever a drawing of the text uses.
+    """
+    return code39_full_ascii_bits(text, _altium_table=True)
+
+
 # ================================================================== #
 # Code 128
 # ================================================================== #
@@ -432,8 +501,6 @@ _A_TABLE = (
     " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"
     + "".join(chr(i) for i in range(32))
 )
-_AB_TABLE = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_"
-_A_ONLY_TABLE = "".join(chr(i) for i in range(32))
 
 _START_A = 103
 _START_B = 104
@@ -457,41 +524,17 @@ def _should_use_c_table(next_chars: str, current_encoding: int) -> bool:
     return not (next_chars[1] < "0" or next_chars[1] > "9")
 
 
-def _should_use_a_table(next_chars: str, current_encoding: int) -> bool:
+def _should_use_a_table(next_chars: str) -> bool:
     """
     Check if Code A should be used.
 
-        Prefer Code A as the default code set for shared A/B characters. Code B is
-        used only when the content requires it.
+        Altium takes Code A for every character Code A holds, from any code
+        set, and Code B only for a character Code A lacks: a shared
+        character after lowercase switches back to A even when more
+        lowercase follows (Code 128 texts of 120 and 200 characters, Altium
+        26.10.1.6).
     """
-    ch = next_chars[0]
-    # Character requires Code A (not in the B table).
-    if ch not in _B_TABLE and ch in _A_TABLE:
-        return True
-    # Already in Code A: stay if character is valid
-    if current_encoding == _START_A and ch in _A_TABLE:
-        return True
-    # Initial code set selection: prefer A for shared A/B characters.
-    if current_encoding == 0 and ch in _A_TABLE:
-        return True
-    # After Code C (digit pairs), prefer A for shared A/B characters
-    if current_encoding == _START_C and ch in _A_TABLE:
-        return True
-    # After Code B for lowercase, switch back to A for shared characters
-    if current_encoding == _START_B and ch in _AB_TABLE:
-        # Only switch back to A if no more B-only characters follow
-        has_b_only = False
-        for c in next_chars:
-            if c in _AB_TABLE:
-                continue
-            if c not in _A_TABLE:
-                # B-only character (lowercase): stay in B.
-                has_b_only = True
-                break
-            break
-        if not has_b_only:
-            return True
-    return False
+    return next_chars[0] in _A_TABLE
 
 
 def _get_code_index_list(content: str) -> list[int] | None:
@@ -518,7 +561,7 @@ def _get_code_index_list(content: str) -> list[int] | None:
             i += 2
             continue
 
-        if _should_use_a_table(remaining, current):
+        if _should_use_a_table(remaining):
             if current != _START_A:
                 indices.append(_START_A if current == 0 else _CODE_A)
                 current = _START_A
@@ -547,18 +590,19 @@ def encode_code128(text: str) -> BarcodeEncoding:
     Encode text as Code 128 barcode.
 
         Auto-selects Code A, B, or C subsets. Supports full ASCII printable range.
+        Any length: Altium encodes the whole content, with no fixed ceiling.
 
         Args:
-            text: Text to encode (1-80 characters)
+            text: Text to encode (one character or more)
 
         Returns:
             BarcodeEncoding with bit pattern
 
         Raises:
-            ValueError: If text is empty, too long, or contains unencodable characters
+            ValueError: If text is empty or contains unencodable characters
     """
-    if not text or len(text) > 80:
-        raise ValueError(f"Code 128 content length must be 1-80, got {len(text)}")
+    if not text:
+        raise ValueError("Code 128 content must not be empty")
 
     indices = _get_code_index_list(text)
     if indices is None:

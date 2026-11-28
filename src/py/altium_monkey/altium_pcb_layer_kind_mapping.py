@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from .altium_pcb_enums import MechanicalLayerKind
+from .altium_pcb_text_codec import decode_pcb_utf16, encode_pcb_utf16
 from .altium_record_types import PcbLayer
 
 LAYER_KIND_MAPPING_DEFAULT_UNKNOWN = 0
@@ -235,6 +236,29 @@ def mechanical_layer_kind_to_data_token(
     return _MECHANICAL_LAYER_KIND_TOKENS[coerce_mechanical_layer_kind(kind)]
 
 
+def _u32_at(data: bytes, offset: int) -> int:
+    if offset + 4 > len(data):
+        return 0
+    return int(struct.unpack_from("<I", data, offset)[0])
+
+
+def _stored_mechanical_layer_kind(value: int) -> MechanicalLayerKind:
+    """
+    The kind a stored LayerKindMapping value names.
+
+    A value `MechanicalLayerKind` does not name (a later Altium version's
+    kind) is kept as a pseudo-member holding the raw value, so the entry
+    reads and writes back unchanged; the Rust reader keeps `Unknown(raw)`.
+    """
+    try:
+        return MechanicalLayerKind(value)
+    except ValueError:
+        member = int.__new__(MechanicalLayerKind, value)
+        member._name_ = f"UNKNOWN_{value}"
+        member._value_ = value
+        return member
+
+
 @dataclass(frozen=True)
 class PcbLayerKindMapping:
     """Decoded `LayerKindMapping/Data` stream."""
@@ -242,6 +266,8 @@ class PcbLayerKindMapping:
     format_version: str = "1.0"
     unknown: int = LAYER_KIND_MAPPING_DEFAULT_UNKNOWN
     entries: tuple[tuple[int, MechanicalLayerKind], ...] = ()
+    # Bytes after the last complete entry, written back after the entries.
+    trailing: bytes = b""
 
     @classmethod
     def make_default(cls) -> "PcbLayerKindMapping":
@@ -249,26 +275,36 @@ class PcbLayerKindMapping:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLayerKindMapping":
-        if len(data) < 16:
-            raise ValueError("Invalid LayerKindMapping stream")
-        text_len = struct.unpack_from("<I", data, 0)[0]
-        offset = 4
-        if len(data) < offset + text_len + 8:
-            raise ValueError("Invalid LayerKindMapping stream")
-        version = data[offset : offset + text_len].decode("utf-16le").rstrip("\x00")
-        offset += text_len
-        unknown, entry_count = struct.unpack_from("<II", data, offset)
-        offset += 8
-        expected_len = offset + (entry_count * 8)
-        if len(data) != expected_len:
-            raise ValueError("Invalid LayerKindMapping stream length")
+        """
+        Decode the stream as far as its bytes go.
 
-        entries: list[tuple[int, MechanicalLayerKind]] = []
-        for _ in range(entry_count):
-            layer_id, kind_value = struct.unpack_from("<II", data, offset)
-            offset += 8
-            entries.append((layer_id, MechanicalLayerKind(kind_value)))
-        return cls(format_version=version, unknown=unknown, entries=tuple(entries))
+        No evidence that a short stream, an entry count larger than the
+        entries present, bytes after the entries, or an unnamed kind value
+        makes Altium refuse a file (Altium isolates each storage section,
+        the reader tolerance notes), so each entry present is read and the rest
+    kept.
+        """
+        text_len = _u32_at(data, 0)
+        version_end = min(len(data), 4 + text_len)
+        version_bytes = bytes(data[4:version_end])
+        # A dangling odd byte is not a UTF-16 unit.
+        version = decode_pcb_utf16(version_bytes[: len(version_bytes) // 2 * 2])
+        unknown = _u32_at(data, version_end)
+        entry_count = _u32_at(data, version_end + 4)
+        offset = min(len(data), version_end + 8)
+        entries_end = offset + min(entry_count, (len(data) - offset) // 8) * 8
+        entries = tuple(
+            (layer_id, _stored_mechanical_layer_kind(kind_value))
+            for layer_id, kind_value in struct.iter_unpack(
+                "<II", data[offset:entries_end]
+            )
+        )
+        return cls(
+            format_version=version.rstrip("\x00"),
+            unknown=unknown,
+            entries=entries,
+            trailing=bytes(data[entries_end:]),
+        )
 
     @property
     def mapping(self) -> Mapping[int, MechanicalLayerKind]:
@@ -283,13 +319,14 @@ class PcbLayerKindMapping:
         )
 
     def to_bytes(self) -> bytes:
-        version_bytes = (self.format_version + "\x00").encode("utf-16le")
+        version_bytes = encode_pcb_utf16(self.format_version + "\x00")
         buf = bytearray()
         buf.extend(struct.pack("<I", len(version_bytes)))
         buf.extend(version_bytes)
         buf.extend(struct.pack("<II", int(self.unknown), len(self.entries)))
         for layer_id, kind in self.entries:
             buf.extend(struct.pack("<II", int(layer_id), int(kind)))
+        buf.extend(self.trailing)
         return bytes(buf)
 
     def with_layer_kind(
@@ -314,4 +351,5 @@ class PcbLayerKindMapping:
             format_version=self.format_version,
             unknown=self.unknown,
             entries=tuple(entries),
+            trailing=self.trailing,
         )

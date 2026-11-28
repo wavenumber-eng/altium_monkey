@@ -2,37 +2,36 @@
 Parse PCB text primitive records.
 """
 
-import html
 import logging
 import struct
 from typing import TYPE_CHECKING
 
+from .altium_pcb_subrecord import read_pcb_subrecord, zero_filled
 from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_record_pcb__svg_support import (
-    svg_layer_ref,
-    svg_matches_requested_layer,
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    decode_pcb_utf16,
+    encode_pcb_ansi,
+    encode_pcb_utf16,
 )
-from .altium_record_types import PcbGraphicalObject, PcbLayer, PcbRecordType
+from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
+    PcbGraphicalObject,
+    PcbRecordType,
+)
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import PcbLayerRegistry, PcbPrimitiveLayerState
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
-    from .altium_text_to_polygon import (
-        BarcodeRenderer,
-        FontPathResolver,
-        StrokeTextRenderer,
-        TrueTypeTextRenderer,
-    )
 
 log = logging.getLogger(__name__)
 
-
-def _mm_to_svg_x(ctx: "PcbSvgRenderContext", x_mm: float) -> float:
-    return ctx.x_to_svg(x_mm / 0.0254)
-
-
-def _mm_to_svg_y(ctx: "PcbSvgRenderContext", y_mm: float) -> float:
-    return ctx.y_to_svg(y_mm / 0.0254)
+# Main-subrecord bytes through the designator flag (offset 41), and the end of
+# the text fields the serializer writes (offset 137).
+_TEXT_HEADER_BYTES = 42
+_TEXT_SERIALIZED_FIELDS_END = 137
+# The frame tail follows the 93-byte barcode block, at offset 230. Older
+# main subrecords (226 and 230 bytes) end before it.
+_TEXT_TAIL_OFFSET = 230
 
 
 def _decode_fixed_utf16le(data: bytes) -> str:
@@ -49,10 +48,7 @@ def _decode_fixed_utf16le(data: bytes) -> str:
         if data[i] == 0 and data[i + 1] == 0:
             end = i
             break
-    try:
-        return bytes(data[:end]).decode("utf-16-le")
-    except UnicodeDecodeError:
-        return bytes(data[:end]).decode("utf-16-le", errors="replace")
+    return decode_pcb_utf16(bytes(data[: end - end % 2]))
 
 
 class AltiumPcbText(PcbGraphicalObject):
@@ -68,7 +64,7 @@ class AltiumPcbText(PcbGraphicalObject):
         rotation: Rotation angle (degrees, 0 deg = horizontal)
         stroke_width: Line width for stroke fonts (internal units)
         layer: Layer number (1=TOP, 32=BOTTOM, etc.)
-        component_index: Links to component (uint16, 0xFFFF=unlinked)
+        component_index: Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
         is_mirrored: True if text is mirrored
         is_comment: True if this is a component comment/value
         is_designator: True if this is a component designator
@@ -85,11 +81,12 @@ class AltiumPcbText(PcbGraphicalObject):
         # Offset 1: flags1 (bit2=~locked, bit3=user_routed)
         self.user_routed: bool = True
         # Offset 2: flags2 (always 0 for text, no keepout mode)
-        # Offset 3-4: net_index (from base class, always 0xFFFF for text)
-        # Offset 5-6: polygon_index (always 0xFFFF, text never in polygons)
-        self.polygon_index: int = 0xFFFF
+        # Offset 3-4: net_index (from base class, always PCB_UNLINKED_INDEX for text)
+        # Offset 5-6: polygon_index (always PCB_UNLINKED_INDEX, text never in polygons)
+        self.polygon_index: int = PCB_UNLINKED_INDEX
         # Offset 7-8: component_index (from base class)
-        # Offset 9-12: union_index (0xFFFFFFFF = none)
+        # Offsets 9-12: compatibility union projection over native Coordinate
+        # and Dimension relationship words (issue #138).
         self.union_index: int = 0xFFFFFFFF
 
         # --- Geometry fields (offsets 13-41) ---
@@ -113,10 +110,9 @@ class AltiumPcbText(PcbGraphicalObject):
         self.margin_border_width: int = 0  # Internal units
 
         # --- Fields beyond widestring_index (offsets 119+) ---
-        # Offsets 119-122: TEXT-specific union_index (int32)
-        # Unlike Track/Fill/Arc where header offset 9-12 holds the real union_index,
-        # TEXT always stores 0xFFFFFFFF at offset 9-12 and puts the actual union_index here.
-        # Confirmed by 17,476 JSON UNIONINDEX matches across 522K texts in 744 files.
+        # Offsets 119-122: native Text UnionIndex (int32). Native offsets 9 and
+        # 11 are separate Coordinate and Dimension u16 relationships; issue
+        # #138 owns correction of the current combined offset-9 projection.
         self.text_union_index: int = 0
         self.use_inverted_rectangle: bool = False
         self.textbox_rect_width: int = 0  # Internal units
@@ -169,6 +165,9 @@ class AltiumPcbText(PcbGraphicalObject):
         self._font_name_raw: bytes | None = None  # 64 bytes at content[46:110]
         self._barcode_font_name_raw: bytes | None = None  # 64 bytes at bc[24:88]
         self._subrecord2_raw: bytes | None = None  # Original SR2 bytes for round-trip
+        # The text the stored SR2 bytes were read with; they are written back
+        # only while text_content still equals it.
+        self._subrecord2_text: str | None = None
         self._flags1_raw: int = 0x04  # Full raw flags1 byte (bit2=~locked default)
         self._font_type_offset43: int | None = (
             None  # Original font_type at offset 43 (before bc[23] overwrite)
@@ -201,22 +200,6 @@ class AltiumPcbText(PcbGraphicalObject):
 
         return self.layer_state(registry=registry).ref
 
-    @staticmethod
-    def _read_subrecord_payload(data: bytes, cursor: int) -> tuple[bytes, int, int]:
-        if len(data) < cursor + 4:
-            raise ValueError("Data too short for SubRecord length")
-        subrecord_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-        if len(data) < cursor + subrecord_len:
-            raise ValueError(
-                f"SubRecord truncated: expected {subrecord_len} bytes, got {len(data) - cursor}"
-            )
-        return (
-            data[cursor : cursor + subrecord_len],
-            cursor + subrecord_len,
-            subrecord_len,
-        )
-
     def _parse_shared_header_and_geometry(self, content: bytes) -> int:
         pos = 0
         self.layer = content[pos]
@@ -233,14 +216,14 @@ class AltiumPcbText(PcbGraphicalObject):
         pos += 1
 
         net_raw = struct.unpack("<H", content[pos : pos + 2])[0]
-        self.net_index = None if net_raw == 0xFFFF else net_raw
+        self.net_index = None if net_raw == PCB_UNLINKED_INDEX else net_raw
         pos += 2
 
         self.polygon_index = struct.unpack("<H", content[pos : pos + 2])[0]
         pos += 2
 
         self.component_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.component_index == 0xFFFF:
+        if self.component_index == PCB_UNLINKED_INDEX:
             self.component_index = None
         pos += 2
 
@@ -340,16 +323,16 @@ class AltiumPcbText(PcbGraphicalObject):
         return pos + 93
 
     def _parse_tail_fields(self, content: bytes, pos: int) -> None:
-        remaining = len(content) - pos
-        if remaining >= 2:
-            self.is_frame = content[pos] != 0
-            pos += 1
-            self.is_offset_border = content[pos] != 0
-            pos += 1
-        else:
-            self.is_frame = (
-                self.textbox_rect_height != 0 and self.textbox_rect_width != 0
-            )
+        # A main subrecord that ends before the tail has no frame byte, and
+        # Altium's Gerber draws such texts unframed whatever their text box.
+        if len(content) - pos < 2:
+            self.is_frame = False
+            self.is_offset_border = False
+            return
+        self.is_frame = content[pos] != 0
+        pos += 1
+        self.is_offset_border = content[pos] != 0
+        pos += 1
 
         if len(content) - pos < 20:
             return
@@ -365,27 +348,19 @@ class AltiumPcbText(PcbGraphicalObject):
         self.snap_point_y = struct.unpack("<i", content[pos : pos + 4])[0]
 
     def _parse_subrecord2(self, data: bytes, cursor: int) -> int:
-        self._subrecord2_pascal = False
-        if cursor + 4 > len(data):
+        if cursor >= len(data):
             return cursor
 
-        subrecord2_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-        if cursor + subrecord2_len > len(data):
-            return cursor + subrecord2_len
-
-        subrecord2_content = data[cursor : cursor + subrecord2_len]
+        subrecord2_content, cursor, subrecord2_len = read_pcb_subrecord(data, cursor)
         self._subrecord2_raw = bytes(subrecord2_content)
-        cursor += subrecord2_len
         if subrecord2_len >= 1 and subrecord2_content[0] == subrecord2_len - 1:
-            self._subrecord2_pascal = True
             text_bytes = subrecord2_content[1:]
         else:
+            # Older Monkey releases wrote the text and a NUL here.
             text_bytes = subrecord2_content
         if not self.text_content and text_bytes:
-            self.text_content = text_bytes.decode("ascii", errors="replace").rstrip(
-                "\x00"
-            )
+            self.text_content = decode_pcb_ansi(text_bytes).rstrip("\x00")
+        self._subrecord2_text = self.text_content
         return cursor
 
     def parse_from_binary(self, data: bytes, offset: int = 0) -> int:
@@ -418,25 +393,32 @@ class AltiumPcbText(PcbGraphicalObject):
             )
         cursor += 1
 
-        content, cursor, subrecord_len = self._read_subrecord_payload(data, cursor)
+        # A main subrecord shorter than the 42-byte header, or one cut by the
+        # stream end, is read from the bytes present with the missing fields
+        # zero (reader probes PY_RECORDS-021: a 30-byte designator text loads
+        # as a free text). Altium reads two subrecords for every Text record,
+        # whatever the main length (PY_PCBDOC-028), so the second is always
+        # read when bytes follow.
+        content, cursor, subrecord_len = read_pcb_subrecord(data, cursor)
         self._original_sr1_len: int = subrecord_len
         self._raw_sr1_content: bytes = bytes(content)
-
-        if len(content) < 42:
-            log.warning(
-                f"TEXT SubRecord shorter than expected: {len(content)} bytes (expected >=42)"
-            )
+        content = zero_filled(content, _TEXT_HEADER_BYTES)
 
         pos = self._parse_shared_header_and_geometry(content)
-        if subrecord_len < 123:
-            self._raw_binary = data[offset:cursor]
-            self._raw_binary_signature = self._state_signature()
-            return cursor - offset
-
         pos = self._parse_extended_text_fields(content, pos)
         pos = self._parse_barcode_block_if_present(content, pos)
-        self._parse_tail_fields(content, pos)
+        self._parse_tail_fields(content, _TEXT_TAIL_OFFSET)
         cursor = self._parse_subrecord2(data, cursor)
+        if (
+            len(content) - _TEXT_TAIL_OFFSET < 2
+            and not self.is_inverted
+            and "\r" in (self._subrecord2_text or "")
+        ):
+            # Altium makes a record without the frame tail a multiline frame
+            # when it is not inverted and its inline text holds a carriage
+            # return, and its Gerber lays the lines out in the saved text box
+            # (Texts6 record notes, "Frame tail").
+            self.is_frame = True
 
         self._raw_binary = data[offset:cursor]
         self._raw_binary_signature = self._state_signature()
@@ -454,6 +436,8 @@ class AltiumPcbText(PcbGraphicalObject):
             and self.widestring_index in widestrings_table
         ):
             self.text_content = widestrings_table[self.widestring_index]
+        if self._subrecord2_raw is not None:
+            self._subrecord2_text = self.text_content
 
     def _state_signature(self) -> tuple:
         """
@@ -465,15 +449,17 @@ class AltiumPcbText(PcbGraphicalObject):
             bool(self.user_routed),
             int(self._flags1_raw),
             bool(self.is_keepout),
-            int(self.net_index) if self.net_index is not None else 0xFFFF,
+            int(self.net_index) if self.net_index is not None else PCB_UNLINKED_INDEX,
             int(self.polygon_index),
-            int(self.component_index) if self.component_index is not None else 0xFFFF,
+            int(self.component_index)
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX,
             int(self.union_index),
             int(self.x),
             int(self.y),
             int(self.height),
             int(self.stroke_font_type),
-            float(self.rotation),
+            struct.pack("<d", self.rotation),
             bool(self.is_mirrored),
             int(self.stroke_width),
             bool(self.is_comment),
@@ -519,7 +505,7 @@ class AltiumPcbText(PcbGraphicalObject):
         """
         Encode a UTF-16LE null-terminated string into a fixed-size field.
         """
-        raw = (text or "").encode("utf-16-le")
+        raw = encode_pcb_utf16(text or "")
         truncated = raw[: max(0, size_bytes - 2)]
         # Keep UTF-16 code unit alignment when truncating.
         if len(truncated) % 2 != 0:
@@ -547,7 +533,7 @@ class AltiumPcbText(PcbGraphicalObject):
         if not text and raw_original is not None and len(raw_original) == size_bytes:
             return bytes(raw_original)
 
-        encoded = (text or "").encode("utf-16-le")
+        encoded = encode_pcb_utf16(text or "")
         # Truncate to fit within field (leave room for null terminator)
         if len(encoded) > size_bytes - 2:
             encoded = encoded[: size_bytes - 2]
@@ -593,7 +579,7 @@ class AltiumPcbText(PcbGraphicalObject):
         content[1] = flags1
         content[2] = 0x02 if self.is_keepout else 0x00
         net_val = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.net_index is None
             else max(0, min(0xFFFF, int(self.net_index)))
         )
@@ -603,7 +589,7 @@ class AltiumPcbText(PcbGraphicalObject):
             "<H",
             content,
             7,
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.component_index is None
             else max(0, min(0xFFFF, int(self.component_index))),
         )
@@ -683,15 +669,16 @@ class AltiumPcbText(PcbGraphicalObject):
         struct.pack_into("<i", content, 248, int(self.snap_point_y))
 
     def _build_subrecord2_bytes(self) -> bytes:
-        if self._subrecord2_raw is not None:
+        text = self.text_content or ""
+        if self._subrecord2_raw is not None and text == self._subrecord2_text:
             return self._subrecord2_raw
-
-        subrecord2_text = self.text_content or ""
-        if getattr(self, "_subrecord2_pascal", False):
-            str_bytes = subrecord2_text.encode("ascii", errors="replace")
-            if len(str_bytes) <= 0xFF:
-                return bytes([len(str_bytes)]) + str_bytes
-        return subrecord2_text.encode("utf-8", errors="replace") + b"\x00"
+        # Altium always writes a one-byte length and the text's first 255
+        # best-fit ANSI bytes; the whole text is in the string table
+        # (WideStrings6, or the PcbLib footprint WideStrings). Every corpus
+        # Texts6 and PcbLib text record has this form, and Altium crashes
+        # loading a longer inline string.
+        str_bytes = encode_pcb_ansi(text)[:0xFF]
+        return bytes([len(str_bytes)]) + str_bytes
 
     def serialize_to_binary(self) -> bytes:
         """
@@ -710,12 +697,21 @@ class AltiumPcbText(PcbGraphicalObject):
             return self._raw_binary
 
         target_len = getattr(self, "_original_sr1_len", 252)
-        content = self._initialize_serialization_content(target_len)
-        self._serialize_shared_header(content)
-        self._serialize_geometry_block(content)
-        self._serialize_text_fields(content)
-        self._serialize_barcode_block(content, target_len)
-        self._serialize_tail_blocks(content, target_len)
+        # A shorter source keeps its length (at least the 42-byte header);
+        # fields past it are written to a work buffer and not stored, as the
+        # source did not store them.
+        work = bytearray(
+            zero_filled(
+                bytes(self._initialize_serialization_content(target_len)),
+                _TEXT_SERIALIZED_FIELDS_END,
+            )
+        )
+        self._serialize_shared_header(work)
+        self._serialize_geometry_block(work)
+        self._serialize_text_fields(work)
+        self._serialize_barcode_block(work, target_len)
+        self._serialize_tail_blocks(work, target_len)
+        content = work[: max(target_len, _TEXT_HEADER_BYTES)]
         subrecord2_bytes = self._build_subrecord2_bytes()
 
         record = bytearray()
@@ -749,10 +745,16 @@ class AltiumPcbText(PcbGraphicalObject):
         """
         Get effective justification for rendering.
 
-                When is_justification_valid is False, the binary stores 5 (CENTER_CENTER)
-                which is wrong - use LEFT_BOTTOM (3) as fallback per record format source.
+                A frame aligns its lines by its saved justification whether or
+                not the justification-valid flag is set: Altium's Gerber
+                (ADDevelop 26.10.1.6) aligns frames saved with justifications
+                1, 3, 5, 7 and 9 and the flag clear by them.
+                Otherwise the saved byte counts only with the flag (it ties X/Y
+                to the snap point), and a Text without it is left-bottom (3).
         """
         if self.is_justification_valid:
+            return self.textbox_rect_justification
+        if self.is_frame and 1 <= self.textbox_rect_justification <= 9:
             return self.textbox_rect_justification
         return 3  # LEFT_BOTTOM
 
@@ -790,276 +792,6 @@ class AltiumPcbText(PcbGraphicalObject):
         Get barcode minimum bar width in mils.
         """
         return self._from_internal_units(self.barcode_min_width)
-
-    def _resolve_svg_color(
-        self,
-        ctx: "PcbSvgRenderContext",
-        stroke: str | None,
-    ) -> str:
-        if stroke is not None:
-            return stroke
-        try:
-            return ctx.layer_color(PcbLayer(int(self.layer)))
-        except ValueError:
-            return "#808080"
-
-    def _svg_metadata_attrs(
-        self,
-        ctx: "PcbSvgRenderContext",
-        *,
-        include_metadata: bool,
-    ) -> list[str]:
-        if not include_metadata:
-            return []
-
-        meta_attrs = [
-            'data-primitive="text"',
-            f'data-font-type="{self.font_type}"',
-        ]
-        layer_ref = svg_layer_ref(self)
-        if layer_ref is not None:
-            meta_attrs.extend(ctx.layer_metadata_attrs_for_ref(layer_ref))
-        else:
-            meta_attrs.extend(ctx.layer_metadata_attrs(int(self.layer)))
-        meta_attrs.extend(
-            ctx.relationship_metadata_attrs(
-                component_index=self.component_index,
-            )
-        )
-        if self.is_designator:
-            meta_attrs.append('data-text-role="designator"')
-        elif self.is_comment:
-            meta_attrs.append('data-text-role="comment"')
-        else:
-            meta_attrs.append('data-text-role="free"')
-        return meta_attrs
-
-    def _render_polygon_text_result(
-        self,
-        result: object,
-        *,
-        ctx: "PcbSvgRenderContext",
-        color: str,
-        meta_attrs: list[str],
-    ) -> list[str]:
-        from .altium_text_to_polygon import TextPolygonResult
-
-        if not isinstance(result, TextPolygonResult):
-            return []
-
-        def _append_contour(
-            parts: list[str],
-            contour: list[tuple[float, float]],
-        ) -> bool:
-            points = contour
-            if len(points) >= 2 and points[0] == points[-1]:
-                points = points[:-1]
-            if len(points) < 3:
-                return False
-            first = points[0]
-            parts.append(
-                f"M {ctx.fmt(_mm_to_svg_x(ctx, first[0]))} {ctx.fmt(_mm_to_svg_y(ctx, first[1]))}"
-            )
-            for px, py in points[1:]:
-                parts.append(
-                    f"L {ctx.fmt(_mm_to_svg_x(ctx, px))} {ctx.fmt(_mm_to_svg_y(ctx, py))}"
-                )
-            parts.append("Z")
-            return True
-
-        if self.is_inverted:
-            parts: list[str] = []
-            for char_polys in result.characters:
-                for poly in char_polys:
-                    _append_contour(parts, poly.outline)
-                    for hole in poly.holes:
-                        _append_contour(parts, hole)
-            if parts:
-                attrs = [
-                    f'd="{" ".join(parts)}"',
-                    f'fill="{html.escape(color)}"',
-                    'fill-rule="evenodd"',
-                    'stroke="none"',
-                ]
-                attrs.extend(meta_attrs)
-                return [f"<path {' '.join(attrs)}/>"]
-
-        elements: list[str] = []
-        for char_polys in result.characters:
-            for poly in char_polys:
-                if not poly.outline:
-                    continue
-                parts: list[str] = []
-                if not _append_contour(parts, poly.outline):
-                    continue
-                for hole in poly.holes:
-                    _append_contour(parts, hole)
-                attrs = [
-                    f'd="{" ".join(parts)}"',
-                    f'fill="{html.escape(color)}"',
-                    'fill-rule="evenodd"',
-                    'stroke="none"',
-                ]
-                attrs.extend(meta_attrs)
-                elements.append(f"<path {' '.join(attrs)}/>")
-        return elements
-
-    def _render_stroke_text_result(
-        self,
-        result: object,
-        *,
-        ctx: "PcbSvgRenderContext",
-        color: str,
-        meta_attrs: list[str],
-    ) -> list[str]:
-        from .altium_text_to_polygon import StrokeTextResult
-
-        if not isinstance(result, StrokeTextResult):
-            return []
-
-        elements = []
-        stroke_width = max(float(result.stroke_width_mm), 0.001)
-        for x1_mm, y1_mm, x2_mm, y2_mm in result.lines:
-            attrs = [
-                f'x1="{ctx.fmt(_mm_to_svg_x(ctx, x1_mm))}"',
-                f'y1="{ctx.fmt(_mm_to_svg_y(ctx, y1_mm))}"',
-                f'x2="{ctx.fmt(_mm_to_svg_x(ctx, x2_mm))}"',
-                f'y2="{ctx.fmt(_mm_to_svg_y(ctx, y2_mm))}"',
-                f'stroke="{html.escape(color)}"',
-                f'stroke-width="{ctx.fmt(stroke_width)}"',
-                'stroke-linecap="round"',
-                'fill="none"',
-            ]
-            attrs.extend(meta_attrs)
-            elements.append(f"<line {' '.join(attrs)}/>")
-        return elements
-
-    def _fallback_text_geometry_box(
-        self,
-        *,
-        ctx: "PcbSvgRenderContext",
-        color: str,
-        resolved_text: str,
-        meta_attrs: list[str],
-    ) -> list[str]:
-        x = ctx.x_to_svg(self.x_mils)
-        y = ctx.y_to_svg(self.y_mils)
-        height_mm = max(self.height_mils * 0.0254, 0.05)
-        width_mm = max(len(resolved_text) * height_mm * 0.6, height_mm * 0.5)
-        y_top = y - height_mm * 0.8
-        y_bottom = y + height_mm * 0.2
-        path_d = (
-            f"M {ctx.fmt(x)} {ctx.fmt(y_top)} "
-            f"L {ctx.fmt(x + width_mm)} {ctx.fmt(y_top)} "
-            f"L {ctx.fmt(x + width_mm)} {ctx.fmt(y_bottom)} "
-            f"L {ctx.fmt(x)} {ctx.fmt(y_bottom)} Z"
-        )
-        attrs = [
-            f'd="{path_d}"',
-            'fill="none"',
-            f'stroke="{html.escape(color)}"',
-            f'stroke-width="{ctx.fmt(max(height_mm * 0.05, 0.02))}"',
-            'stroke-dasharray="0.2 0.1"',
-        ]
-        attrs.extend(meta_attrs)
-        attrs.append('data-text-fallback="geometry-box"')
-        return [f"<path {' '.join(attrs)}/>"]
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | PcbLayerRef | None = None,
-        text_as_polygons: bool = True,
-        truetype_renderer: "TrueTypeTextRenderer | None" = None,
-        stroke_renderer: "StrokeTextRenderer | None" = None,
-        barcode_renderer: "BarcodeRenderer | None" = None,
-        font_resolver: "FontPathResolver | None" = None,
-    ) -> list[str]:
-        """
-        Render PCB text as geometry (polygon contours or stroke segments).
-        """
-        if ctx is None:
-            return []
-        layer_ref = svg_layer_ref(self)
-        if not svg_matches_requested_layer(self, for_layer, layer_ref):
-            return []
-        raw_text = self.text_content or ""
-        resolved_text = (
-            ctx.substitute_special_strings(raw_text)
-            if hasattr(ctx, "substitute_special_strings")
-            else raw_text
-        )
-        if not resolved_text or not resolved_text.strip():
-            return []
-        allow_fallback = bool(
-            getattr(
-                getattr(ctx, "options", None), "allow_text_geometry_fallback", False
-            )
-        )
-        color = self._resolve_svg_color(ctx, stroke)
-        meta_attrs = self._svg_metadata_attrs(ctx, include_metadata=include_metadata)
-
-        try:
-            from .altium_text_to_polygon import (
-                render_pcb_text,
-            )
-
-            result = render_pcb_text(
-                self,
-                truetype_renderer=truetype_renderer,
-                stroke_renderer=stroke_renderer,
-                barcode_renderer=barcode_renderer,
-                font_resolver=font_resolver,
-                text_override=resolved_text,
-            )
-            if result is not None:
-                polygon_elements = self._render_polygon_text_result(
-                    result,
-                    ctx=ctx,
-                    color=color,
-                    meta_attrs=meta_attrs,
-                )
-                if polygon_elements:
-                    return polygon_elements
-                stroke_elements = self._render_stroke_text_result(
-                    result,
-                    ctx=ctx,
-                    color=color,
-                    meta_attrs=meta_attrs,
-                )
-                if stroke_elements:
-                    return stroke_elements
-                # Renderer succeeded but produced no geometry (e.g. an
-                # embedded TrueType font where the requested glyph has
-                # ``numberOfContours == 0``). Altium itself silently emits
-                # nothing for such records, so match that behavior rather
-                # than treating it as a fatal error.
-                return []
-        except Exception as exc:
-            if not allow_fallback:
-                raise RuntimeError(
-                    f"Failed to render PCB text geometry for layer {self.layer} text={resolved_text[:48]!r}"
-                ) from exc
-            log.exception(
-                "Failed to render text geometry for layer %s text=%r; using fallback box",
-                self.layer,
-                resolved_text[:48],
-            )
-
-        if not allow_fallback:
-            raise RuntimeError(
-                f"PCB text geometry renderer produced no output for layer {self.layer} text={resolved_text[:48]!r}"
-            )
-
-        return self._fallback_text_geometry_box(
-            ctx=ctx,
-            color=color,
-            resolved_text=resolved_text,
-            meta_attrs=meta_attrs,
-        )
 
     def __repr__(self) -> str:
         text_preview = (

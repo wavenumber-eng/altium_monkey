@@ -8,9 +8,13 @@ footprints between PcbLib and PcbDoc builder flows.
 from __future__ import annotations
 
 import copy
+import logging
+import math
 import zlib
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Iterable
 
+from .altium_pcb_stream_helpers import read_binary_record_stream
 from .altium_record_pcb__model import AltiumPcbModel
 
 if TYPE_CHECKING:
@@ -18,46 +22,74 @@ if TYPE_CHECKING:
     from .altium_pcblib_builder import PcbLibBuilder
 
 
+log = logging.getLogger(__name__)
+
 ModelEntry = tuple[AltiumPcbModel, bytes]
 ResolvedBodyModelEntry = tuple[object, AltiumPcbModel, bytes]
 
 
-def _try_decompress_model_payload(payload: bytes) -> bytes:
-    try:
-        return zlib.decompress(payload)
-    except zlib.error:
-        return bytes(payload)
+def _pose_angle(value: object) -> float | None:
+    """
+    A model or body rotation as a pose key; None when it is not a finite
+    number, which forms no exact key and never raises
+    (Appz #739). Altium's writer keeps a rotation three decimals cannot hold
+    exactly, so the written pose is the value itself.
+    """
+    angle = float(value)  # type: ignore[arg-type]
+    return angle if math.isfinite(angle) else None
+
+
+def _pose_offset(value: object) -> int | None:
+    """A model or body Z offset in internal units; None when not finite."""
+    offset = float(value)  # type: ignore[arg-type]
+    return int(round(offset)) if math.isfinite(offset) else None
+
+
+def _entries_with_payloads(
+    model_records: list[AltiumPcbModel],
+    payload_for_index: Callable[[int], bytes | None],
+) -> list[ModelEntry]:
+    """
+    Pair each model record with its stored payload and inflate it.
+
+    A payload that is not zlib data makes Altium's Models section fail, so
+    no embedded model is loaded; Altium never uses the stored bytes as the
+    model (reader probe PY_MISC-020, runs
+    20260928T215740-reader-probes-pcbdoc-rerun and
+    20260928T215806-reader-probes-pcbdoc-models-fresh).
+    """
+    entries: list[ModelEntry] = []
+    for index, model in enumerate(model_records):
+        payload = payload_for_index(index)
+        if payload is None:
+            continue
+        try:
+            # A stream that ends early, such as one missing only its adler32,
+            # inflates as far as it goes: Altium reads it (RS_PCBDOC-029 probe
+            # run 20260928T215806-reader-probes-pcbdoc-models-fresh).
+            model.embedded_data = zlib.decompressobj().decompress(payload)
+        except zlib.error:
+            log.warning("Models were not loaded: model %d is not zlib data", index)
+            return []
+        entries.append((model, payload))
+    return entries
 
 
 def parse_model_records_from_bytes(data: bytes | None) -> list[AltiumPcbModel]:
     if not data:
         return []
-
-    records: list[AltiumPcbModel] = []
-    offset = 0
-    while offset + 4 <= len(data):
-        model = AltiumPcbModel()
-        bytes_consumed = model.parse_from_binary(data, offset)
-        if bytes_consumed <= 0:
-            break
-        records.append(model)
-        offset += bytes_consumed
-    return records
+    # A model record that cannot be read ends the list with the records before
+    # it; the edit never refuses the file (issue 134).
+    return read_binary_record_stream(data, AltiumPcbModel)
 
 
 def collect_pcblib_embedded_model_entries(
     raw_models_data: bytes | None,
     raw_models: dict[int, bytes],
 ) -> list[ModelEntry]:
-    model_records = parse_model_records_from_bytes(raw_models_data)
-    entries: list[ModelEntry] = []
-    for index, model in enumerate(model_records):
-        payload = raw_models.get(index)
-        if payload is None:
-            continue
-        model.embedded_data = _try_decompress_model_payload(payload)
-        entries.append((model, payload))
-    return entries
+    return _entries_with_payloads(
+        parse_model_records_from_bytes(raw_models_data), raw_models.get
+    )
 
 
 def collect_pcbdoc_embedded_model_entries(
@@ -71,14 +103,9 @@ def collect_pcbdoc_embedded_model_entries(
         else [model for model in models if model.is_embedded]
     )
 
-    entries: list[ModelEntry] = []
-    for index, model in enumerate(model_records):
-        payload = raw_streams.get(f"Models/{index}")
-        if payload is None:
-            continue
-        model.embedded_data = _try_decompress_model_payload(payload)
-        entries.append((model, payload))
-    return entries
+    return _entries_with_payloads(
+        model_records, lambda index: raw_streams.get(f"Models/{index}")
+    )
 
 
 def resolve_footprint_body_model_entries(
@@ -91,10 +118,10 @@ def resolve_footprint_body_model_entries(
     for model, payload in model_entries:
         model_signature = (
             str(model.id).upper(),
-            float(model.rotation_x),
-            float(model.rotation_y),
-            float(model.rotation_z),
-            int(round(float(model.z_offset))),
+            _pose_angle(model.rotation_x),
+            _pose_angle(model.rotation_y),
+            _pose_angle(model.rotation_z),
+            _pose_offset(model.z_offset),
         )
         entries_by_id.setdefault(model_signature[0], []).append(
             (model_signature, model, payload)
@@ -108,10 +135,10 @@ def resolve_footprint_body_model_entries(
 
         desired_signature = (
             model_id,
-            float(getattr(body, "model_3d_rotx", 0.0)),
-            float(getattr(body, "model_3d_roty", 0.0)),
-            float(getattr(body, "model_3d_rotz", 0.0)),
-            int(round(float(getattr(body, "model_3d_dz", 0.0)))),
+            _pose_angle(getattr(body, "model_3d_rotx", 0.0)),
+            _pose_angle(getattr(body, "model_3d_roty", 0.0)),
+            _pose_angle(getattr(body, "model_3d_rotz", 0.0)),
+            _pose_offset(getattr(body, "model_3d_dz", 0.0)),
         )
         candidates = entries_by_id.get(model_id, [])
 
@@ -128,10 +155,16 @@ def resolve_footprint_body_model_entries(
         model, payload = resolved_entry
         if not str(getattr(body, "model_name", "") or "").strip("\x00"):
             body.model_name = str(getattr(model, "name", "") or "")
-        if not str(getattr(body, "model_source", "") or "").strip("\x00"):
-            model_source = str(getattr(model, "model_source", "") or "")
+        saved_source = getattr(body, "properties", {}).get("MODEL.MODELSOURCE")
+        model_source = str(getattr(model, "model_source", "") or "")
+        # A body that saved no source (it reads MODEL_SOURCE_DEFAULT) or an
+        # empty one takes its catalog entry's source, when that has one. A
+        # saved source, including an explicit "Undefined", is the body's own.
+        if (
+            saved_source is None or not str(saved_source).strip("\x00")
+        ) and model_source.strip("\x00"):
             body.model_source = model_source + (
-                "\x00" if model_source and not model_source.endswith("\x00") else ""
+                "" if model_source.endswith("\x00") else "\x00"
             )
         if not getattr(body, "model_checksum", None):
             body.model_checksum = int(getattr(model, "checksum", 0)) & 0xFFFFFFFF
@@ -162,10 +195,10 @@ def copy_footprint_with_models_into_builder(
     for body, model, payload in resolved_entries:
         signature = (
             str(getattr(body, "model_id", "") or "").upper(),
-            float(getattr(body, "model_3d_rotx", 0.0)),
-            float(getattr(body, "model_3d_roty", 0.0)),
-            float(getattr(body, "model_3d_rotz", 0.0)),
-            int(round(float(getattr(body, "model_3d_dz", 0.0)))),
+            _pose_angle(getattr(body, "model_3d_rotx", 0.0)),
+            _pose_angle(getattr(body, "model_3d_roty", 0.0)),
+            _pose_angle(getattr(body, "model_3d_rotz", 0.0)),
+            _pose_offset(getattr(body, "model_3d_dz", 0.0)),
             str(getattr(model, "name", "") or ""),
             str(getattr(model, "model_source", "") or ""),
             int(getattr(model, "checksum", 0)) & 0xFFFFFFFF,

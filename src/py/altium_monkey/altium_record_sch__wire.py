@@ -1,18 +1,19 @@
 """Schematic record model for SchRecordType.WIRE."""
 
-from typing import TYPE_CHECKING, Any
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 from .altium_record_types import (
+    saved_line_width,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
     SchPointMils,
     SchRecordType,
-    color_to_hex,
-    rgb_to_win32_color,
 )
 from ._sch_managed_defaults import WIRE_COLOR
 from .altium_serializer import (
@@ -31,61 +32,96 @@ from .altium_sch_record_helpers import (
 )
 
 
-def wire_like_junction_geometry_ops(
-    geometry_points: list[tuple[float, float]],
-    *,
-    source_points: list[tuple[int, int]],
-    connection_points: set[tuple[int, int]],
-    suppressed_points: set[tuple[int, int]] | None = None,
-    units_per_px: int,
-    size_px: float,
-    color_raw: int,
-) -> list[Any]:
-    """
-    Build oracle-style rounded-rectangle junction ops for matching path vertices.
-    """
-    from .altium_sch_geometry_oracle import (
-        SchGeometryOp,
-        _geometry_item_length,
-        make_pen,
-        make_solid_brush,
-    )
+# Auto-junction radius in DXP units (10 mil) by the connection's widest line
+# width, from Altium's line width and BusLineWidth. A dot is
+# the larger of this and the preference radius.
+WIRE_JUNCTION_RADIUS_BY_WIDTH = (0.0, 1.0, 3.0, 5.0)
+BUS_JUNCTION_RADIUS_BY_WIDTH = (2.0, 3.0, 5.0, 7.0)
 
-    radius_units = _geometry_item_length(size_px / 2.0, units_per_px=units_per_px)
-    junction_brush = make_solid_brush(color_raw)
-    junction_pen = make_pen(color_raw)
-    operations = []
-    suppressed_points = suppressed_points or set()
-    for (geometry_x, geometry_y), source_point in zip(
-        geometry_points, source_points, strict=False
-    ):
-        if source_point not in connection_points:
-            continue
-        if source_point in suppressed_points:
-            continue
-        operations.append(
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=geometry_x,
-                center_y=geometry_y,
-                half_width=radius_units,
-                half_height=radius_units,
-                corner_x_radius=radius_units,
-                corner_y_radius=radius_units,
-                brush=junction_brush,
-            )
-        )
-        operations.append(
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=geometry_x,
-                center_y=geometry_y,
-                half_width=radius_units,
-                half_height=radius_units,
-                corner_x_radius=radius_units,
-                corner_y_radius=radius_units,
-                pen=junction_pen,
-            )
-        )
-    return operations
+
+class _ConnectedLine(Protocol):
+    """A wire or bus polyline as the auto-junction sizing reads it."""
+
+    @property
+    def line_width(self) -> int: ...
+
+    @property
+    def points(self) -> Sequence[CoordPoint]: ...
+
+
+def connection_line_widths(
+    connection_points: set[tuple[int, int]], lines: Iterable["_ConnectedLine"]
+) -> dict[tuple[int, int], int]:
+    """Return the widest line width at each connection point it touches.
+
+    A line touches a point at one of its vertices or anywhere along a segment.
+    """
+    by_x: dict[int, list[int]] = defaultdict(list)
+    by_y: dict[int, list[int]] = defaultdict(list)
+    for x, y in connection_points:
+        by_x[x].append(y)
+        by_y[y].append(x)
+    widths: dict[tuple[int, int], int] = {}
+    for line in lines:
+        width = int(line.line_width or 0)
+        for point in _touched_points(line, connection_points, by_x, by_y):
+            widths[point] = max(widths.get(point, 0), width)
+    return widths
+
+
+def _touched_points(
+    line: "_ConnectedLine",
+    connection_points: set[tuple[int, int]],
+    by_x: Mapping[int, list[int]],
+    by_y: Mapping[int, list[int]],
+) -> Iterator[tuple[int, int]]:
+    points = [(point.x, point.y) for point in line.points]
+    yield from (point for point in points if point in connection_points)
+    for start, end in zip(points, points[1:], strict=False):
+        yield from _segment_interior_points(start, end, by_x, by_y)
+
+
+def _segment_interior_points(
+    start: tuple[int, int],
+    end: tuple[int, int],
+    by_x: Mapping[int, list[int]],
+    by_y: Mapping[int, list[int]],
+) -> Iterator[tuple[int, int]]:
+    (x1, y1), (x2, y2) = start, end
+    if x1 == x2:
+        low, high = sorted((y1, y2))
+        yield from ((x1, y) for y in by_x.get(x1, ()) if low < y < high)
+    elif y1 == y2:
+        low, high = sorted((x1, x2))
+        yield from ((x, y1) for x in by_y.get(y1, ()) if low < x < high)
+
+
+def _junction_sizes(
+    ctx: "_PaintSourceContext", kind: str, preference_px: float
+) -> dict[tuple[int, int], float]:
+    """Return junction dot diameters at connections with wider lines."""
+    widths = (
+        ctx._bus_connection_widths if kind == "bus" else ctx._wire_connection_widths
+    )
+    return {
+        point: junction_diameter_px(ctx, kind, preference_px, point) for point in widths
+    }
+
+
+def junction_diameter_px(
+    ctx: "_PaintSourceContext",
+    kind: str,
+    preference_px: float,
+    point: tuple[int, int],
+) -> float:
+    """Return the auto-junction dot diameter Altium draws at ``point``."""
+    bus = kind == "bus"
+    widths = ctx._bus_connection_widths if bus else ctx._wire_connection_widths
+    if point not in widths:
+        return preference_px
+    radii = BUS_JUNCTION_RADIUS_BY_WIDTH if bus else WIRE_JUNCTION_RADIUS_BY_WIDTH
+    scale = ctx.scale if ctx.scale else 1.0
+    return max(preference_px, 2.0 * radii[min(widths[point], 3)] * scale)
 
 
 class AltiumSchWire(SchGraphicalObject):
@@ -178,7 +214,7 @@ class AltiumSchWire(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             r, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         # Note: Wire does NOT support LineStyle, IsSolid, Transparent - ignore if present
 
         # Wire-specific fields (per native file format implementation)
@@ -209,7 +245,7 @@ class AltiumSchWire(SchGraphicalObject):
         self.points = []
 
         if point_count > 0 or extra_point_count > 0:
-            # Managed SchDataVertices accepts extended points even when the
+            # Managed Altium's vertices accepts extended points even when the
             # primary count is zero.
             for i in range(point_count):
                 x, x_frac = read_indexed_coord(r, f"X{i + 1}")
@@ -231,7 +267,10 @@ class AltiumSchWire(SchGraphicalObject):
                 self.points.append(CoordPoint(x, y, x_frac, y_frac))
                 i += 1
 
-        self._source_points = tuple(self.points)
+        self._source_points = tuple(
+            CoordPoint(point.x, point.y, point.x_frac, point.y_frac)
+            for point in self.points
+        )
         self._source_line_width = self.line_width
         self._source_underline_color = self.underline_color
         self._source_assigned_interface = self.assigned_interface
@@ -312,8 +351,8 @@ class AltiumSchWire(SchGraphicalObject):
     def _write_wire_fields(
         self, record: dict[str, object], serializer: AltiumSerializer
     ) -> None:
-        self._serialize_managed_family_int(
-            record, serializer, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, serializer, Fields.LINE_WIDTH.canonical, self.line_width
         )
         self._serialize_managed_family_color(
             record,
@@ -446,113 +485,4 @@ class AltiumSchWire(SchGraphicalObject):
             used_utf8_sidecar=used_utf8_sidecar,
             was_present=was_present,
             force=True,
-        )
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        kind: str = "wire",
-        object_id: str = "eWire",
-        default_color_raw: int = 0,
-        stroke_width_mils_override: float | None = None,
-        junction_color_raw: int = 0x000000,
-        junction_size_px: float = 4.0,
-    ) -> Any:
-        """
-        Build an oracle-aligned geometry record for a wire-like path.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-        from .altium_sch_svg_renderer import DEFAULT_LINE_WIDTH, LINE_WIDTH_MILS
-
-        if len(self.points) < 2:
-            return None
-
-        raw_points = [(float(point.x), float(point.y)) for point in self.points]
-        svg_points = [
-            tuple(float(v) for v in ctx.transform_coord_precise(point))
-            for point in self.points
-        ]
-        geometry_points = [
-            svg_coord_to_geometry(
-                x,
-                y,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            for x, y in svg_points
-        ]
-
-        stroke_width_mils = (
-            float(stroke_width_mils_override)
-            if stroke_width_mils_override is not None
-            else float(LINE_WIDTH_MILS.get(self.line_width, DEFAULT_LINE_WIDTH))
-        )
-        inflate = max(stroke_width_mils, 1.0)
-        min_x = min(point[0] for point in raw_points) - inflate
-        max_x = max(point[0] for point in raw_points) + inflate
-        min_y = min(point[1] for point in raw_points) - inflate
-        max_y = max(point[1] for point in raw_points) + inflate
-
-        color_raw = (
-            int(self.color) if self.color is not None else int(default_color_raw)
-        )
-        if all(
-            ctx.is_segment_fully_under_compile_mask(start.x, start.y, end.x, end.y)
-            for start, end in zip(self.points, self.points[1:], strict=False)
-        ):
-            masked_hex = ctx.apply_compile_mask_color(color_to_hex(color_raw), True)
-            color_raw = rgb_to_win32_color(
-                int(masked_hex[1:3], 16),
-                int(masked_hex[3:5], 16),
-                int(masked_hex[5:7], 16),
-            )
-        pen = make_pen(
-            color_raw,
-            width=_geometry_item_length(stroke_width_mils, units_per_px=units_per_px),
-        )
-
-        operations = [SchGeometryOp.lines(geometry_points, pen=pen)]
-        operations.extend(
-            wire_like_junction_geometry_ops(
-                geometry_points,
-                source_points=[(point.x, point.y) for point in self.points],
-                connection_points=ctx.connection_points,
-                suppressed_points=(
-                    ctx.explicit_junction_points
-                    if getattr(ctx, "native_svg_export", False)
-                    else set()
-                ),
-                units_per_px=units_per_px,
-                size_px=junction_size_px,
-                color_raw=junction_color_raw,
-            )
-        )
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind=kind,
-            object_id=object_id,
-            bounds=SchGeometryBounds(
-                left=int(round(min_x * 100000)),
-                top=int(round(max_y * 100000)),
-                right=int(round(max_x * 100000)),
-                bottom=int(round(min_y * 100000)),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
         )

@@ -1,12 +1,12 @@
 """Schematic record model for SchRecordType.BEZIER."""
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
 
 from .altium_record_types import (
+    saved_line_width,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
@@ -23,8 +23,7 @@ from .altium_sch_record_helpers import (
     read_indexed_coord,
     validate_indexed_coord,
 )
-from .altium_sch_svg_renderer import LINE_WIDTH_MILS, SchSvgRenderContext
-from ._sch_managed_numeric import managed_internal_coord, unchecked_i32 as _managed_i32
+from ._sch_managed_numeric import unchecked_i32 as _managed_i32
 
 
 _ManagedPoint = tuple[int, int]
@@ -167,7 +166,7 @@ class AltiumSchBezier(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             r, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         self._apply_imported_color_defaults(area_color=False)
         self._apply_nonpersisted_area_color_default()
         # Note: Bezier does NOT support LineStyle - ignore if present in file
@@ -258,8 +257,8 @@ class AltiumSchBezier(SchGraphicalObject):
             self._remove_field(record, ["ExtraLocationCount", "EXTRALOCATIONCOUNT"])
 
         # Write line width conditionally
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
         # Note: Bezier does NOT serialize LineStyle (per native file format implementation)
         self._remove_field(record, [Fields.LINE_STYLE.pascal, Fields.LINE_STYLE.upper])
@@ -343,89 +342,3 @@ class AltiumSchBezier(SchGraphicalObject):
         )
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build an oracle-aligned geometry record for this bezier curve.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        if len(self.vertices) < 4:
-            return None
-
-        internal_points = [
-            (
-                managed_internal_coord(vertex.x, vertex.x_frac),
-                managed_internal_coord(vertex.y, vertex.y_frac),
-            )
-            for vertex in self.vertices
-        ]
-        flattened_spans = [
-            [ctx.transform_point(x / 100_000.0, y / 100_000.0) for x, y in span]
-            for span in _managed_bezier_spans(internal_points)
-        ]
-
-        stroke_width_mils = LINE_WIDTH_MILS.get(self.line_width, 1.0)
-        pen = make_pen(
-            int(self.color) if self.color is not None else 0,
-            width=0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                stroke_width_mils * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            ),
-            line_join="pljRound",
-        )
-
-        operations: list[SchGeometryOp] = [
-            SchGeometryOp.lines(
-                [
-                    svg_coord_to_geometry(
-                        point[0],
-                        point[1],
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                    )
-                    for point in span
-                ],
-                pen=pen,
-            )
-            for span in flattened_spans
-        ]
-
-        xs = [float(vertex.x) for vertex in self.vertices]
-        ys = [float(vertex.y) for vertex in self.vertices]
-        inflate = stroke_width_mils + 2.0
-
-        unique_id = cast(str, self.unique_id)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=unique_id,
-            kind="bezier",
-            object_id="eBezier",
-            bounds=SchGeometryBounds(
-                left=int(round((min(xs) - inflate) * 100000)),
-                top=int(round((max(ys) + inflate) * 100000)),
-                right=int(round((max(xs) + inflate) * 100000)),
-                bottom=int(round((min(ys) - inflate) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )

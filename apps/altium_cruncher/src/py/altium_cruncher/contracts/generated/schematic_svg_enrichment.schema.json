@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/schematic_svg_enrichment.b0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.schematic.svg.enrichment.b0"
+    },
+    "source": {
+      "$ref": "#/$defs/SchematicSvgEnrichmentSource"
+    },
+    "view": {
+      "$ref": "#/$defs/SchematicSvgEnrichmentView"
+    }
+  },
+  "required": [
+    "schema",
+    "source",
+    "view"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "title": "Compiled Schematic SVG Enrichment b0",
+  "$defs": {
+    "SchematicSvgEnrichmentSource": {
+      "type": "object",
+      "properties": {
+        "altium_schdoc_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page_occurrence_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_key": {
+          "type": "string",
+          "const": "sch.dwg_scene"
+        }
+      },
+      "required": [
+        "altium_schdoc_file",
+        "page_occurrence_ref",
+        "artifact_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SchematicSvgEnrichmentView": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "compiled_schematic_page"
+        },
+        "profile": {
+          "type": "string",
+          "const": "design_review"
+        },
+        "sheet_name": {
+          "type": "string"
+        },
+        "sheet_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "page_occurrence_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "artifact_key": {
+          "type": "string",
+          "const": "sch.dwg_scene"
+        },
+        "physical_page_metadata": {
+          "$ref": "#/$defs/SchematicSvgEnrichmentViewPhysicalPageMetadata"
+        }
+      },
+      "required": [
+        "kind",
+        "profile",
+        "sheet_name",
+        "sheet_file",
+        "page_occurrence_ref",
+        "artifact_key",
+        "physical_page_metadata"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SchematicSvgEnrichmentViewPhysicalPageMetadata": {
+      "type": "object",
+      "properties": {},
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/schematic-svg-enrichment.tsp. Do not edit."
+}

@@ -108,7 +108,9 @@ def _en_us_collator() -> _IcuCollator:
 
 def managed_en_us_compare(left: str, right: str) -> int:
     """Compare text with the pinned AD26 en-US current-culture contract."""
+    # codec: UTF-8 input to the ICU collator API
     left_bytes = left.encode("utf-8")
+    # codec: UTF-8 input to the ICU collator API
     right_bytes = right.encode("utf-8")
     if len(left_bytes) > (1 << 31) - 1 or len(right_bytes) > (1 << 31) - 1:
         raise ValueError("managed collation input exceeds the ICU Int32 boundary")

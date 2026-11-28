@@ -87,7 +87,7 @@ class PcbMaskExpansion:
 
     @classmethod
     def none(cls) -> "PcbMaskExpansion":
-        """Return a no-opening/no-rule mask-expansion setting."""
+        """Return raw mode zero; this does not reliably suppress Altium apertures."""
         return cls(PcbMaskExpansionMode.NONE)
 
     @classmethod

@@ -8,6 +8,11 @@ The stream uses ordinary Altium length-prefixed text records:
 
 from __future__ import annotations
 
+from .altium_pcb_mask_expansion import (
+    PcbMaskExpansionInput,
+    PcbMaskExpansionMode,
+    resolve_pcb_mask_expansion,
+)
 from .altium_pcb_property_helpers import (
     clean_pcb_property_text as _clean_text,
     parse_pcb_int_token as _parse_int_token,
@@ -84,14 +89,8 @@ class AltiumPcbExtendedPrimitiveInformation(PcbLengthPrefixedPropertyRecordMixin
 
         set_pcb_text_property(props, "PRIMITIVEOBJECTID", self.primitive_object_id)
         set_pcb_text_property(props, "TYPE", self.info_type)
-        set_pcb_text_property(
-            props, "PASTEMASKEXPANSIONMODE", self.paste_mask_expansion_mode
-        )
-        set_pcb_text_property(
-            props,
-            "PASTEMASKEXPANSION_MANUAL",
-            self.paste_mask_expansion_manual_token,
-        )
+        # A new record takes Altium's order, solder before paste
+        #; a read record keeps its own order.
         set_pcb_text_property(
             props, "SOLDERMASKEXPANSIONMODE", self.solder_mask_expansion_mode
         )
@@ -99,6 +98,14 @@ class AltiumPcbExtendedPrimitiveInformation(PcbLengthPrefixedPropertyRecordMixin
             props,
             "SOLDERMASKEXPANSION_MANUAL",
             self.solder_mask_expansion_manual_token,
+        )
+        set_pcb_text_property(
+            props, "PASTEMASKEXPANSIONMODE", self.paste_mask_expansion_mode
+        )
+        set_pcb_text_property(
+            props,
+            "PASTEMASKEXPANSION_MANUAL",
+            self.paste_mask_expansion_manual_token,
         )
         self.properties = props
 
@@ -131,12 +138,86 @@ def parse_extended_primitive_information_stream(
     while pos + 4 <= total:
         record_len = int.from_bytes(raw[pos : pos + 4], byteorder="little")
         pos += 4
-        if record_len <= 0 or pos + record_len > total:
+        # A zero-length record is framed and kept as a record with no
+        # fields; only a length past the stream end stops the walk.
+        if pos + record_len > total:
             break
         payload = raw[pos : pos + record_len]
         pos += record_len
         out.append(AltiumPcbExtendedPrimitiveInformation.from_payload(payload))
     return out
+
+
+MASK_RECORD_OBJECT_IDS = ("Track", "Arc", "Fill", "Region", "Polygon")
+
+
+def build_mask_record(
+    *,
+    primitive_index: int,
+    primitive_object_id: str,
+    solder_mask_expansion: PcbMaskExpansionInput = None,
+    paste_mask_expansion: PcbMaskExpansionInput = None,
+) -> AltiumPcbExtendedPrimitiveInformation:
+    """
+    Build one primitive's own Mask record as Altium saves it, any mode.
+
+    `PrimitiveIndex`, `PrimitiveObjectID`, `Type=Mask`, then the solder side and the
+    paste side, each its mode (`None`, `Rule` or `Manual`) and, for Manual, its
+    expansion in mils, in PcbDoc and PcbLib alike. A side left out saves `None`. Every
+    Altium-saved Mask record puts solder first. Rust's `PcbRegionMaskRecord` encodes the
+    same bytes.
+    """
+    if primitive_object_id not in MASK_RECORD_OBJECT_IDS:
+        raise ValueError(
+            "primitive_object_id must be Track, Arc, Fill, Region or Polygon"
+        )
+    item = AltiumPcbExtendedPrimitiveInformation()
+    item.primitive_index = int(primitive_index)
+    item.primitive_object_id = primitive_object_id
+    item.info_type = "Mask"
+    for side, value in (
+        ("solder", solder_mask_expansion),
+        ("paste", paste_mask_expansion),
+    ):
+        expansion = (
+            None
+            if value is None
+            else resolve_pcb_mask_expansion(
+                value=value,
+                mode=None,
+                expansion_mils=None,
+                field_name=f"{side}_mask_expansion",
+            )
+        )
+        mode = PcbMaskExpansionMode.NONE if expansion is None else expansion.mode
+        token = ""
+        if mode == PcbMaskExpansionMode.MANUAL:
+            token = _format_mask_mil_token(
+                int(round(float(expansion.expansion_mils) * 10000.0))
+            )
+        setattr(item, f"{side}_mask_expansion_mode", _MASK_MODE_NAMES[mode])
+        setattr(item, f"{side}_mask_expansion_manual_token", token)
+    item._sync_typed_fields_to_properties()
+    item._typed_signature_at_parse = item._typed_signature()
+    item._properties_raw_signature = item._properties_signature()
+    item.raw_record_payload = None
+    return item
+
+
+_MASK_MODE_NAMES = {
+    PcbMaskExpansionMode.NONE: "None",
+    PcbMaskExpansionMode.RULE: "Rule",
+    PcbMaskExpansionMode.MANUAL: "Manual",
+}
+
+
+def _format_mask_mil_token(value_iu: int) -> str:
+    """Internal units as Altium writes a mil length: no trailing zeros."""
+    sign = "-" if value_iu < 0 else ""
+    whole, fraction = divmod(abs(int(value_iu)), 10000)
+    if fraction == 0:
+        return f"{sign}{whole}mil"
+    return f"{sign}{whole}.{fraction:04d}".rstrip("0") + "mil"
 
 
 def build_mask_expansion_extended_primitive_information(

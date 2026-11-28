@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.socket_connect.a0",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "string",
+      "const": "x3.events.a0"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "const": "connect"
+    }
+  },
+  "required": [
+    "protocol",
+    "request_id",
+    "kind"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {},
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/events.tsp. Do not edit."
+}

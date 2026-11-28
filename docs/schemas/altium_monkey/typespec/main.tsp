@@ -5,3 +5,6 @@ import "./hierarchy-a1.tsp";
 import "./netlist-a0.tsp";
 import "./netlist-b0.tsp";
 import "./schematic-bom-a0.tsp";
+import "./structural-graph-c0.tsp";
+import "./compiled-view-c0.tsp";
+import "./compilation-c0.tsp";

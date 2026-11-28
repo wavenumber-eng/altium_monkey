@@ -7,8 +7,6 @@ from enum import Enum
 from typing import Iterable, Mapping
 
 MAX_DECODED_BMP_RGBA_BYTES = 256 * 1024 * 1024
-MAX_EMBEDDED_SVG_MARKUP_DELIMITERS = 65_536
-MAX_EMBEDDED_SVG_FIELD_MARKERS = 65_536
 
 
 class SchEmbeddedImageFormat(str, Enum):
@@ -65,11 +63,17 @@ class SchEmbeddedImagePayload:
 
     @property
     def preferred_data(self) -> bytes:
-        return self.native_data if self.native_data else self.raw_data
+        if self.native_data:
+            return self.native_data
+        return self.preview_data if self.preview_data else self.raw_data
 
     @property
     def preferred_format(self) -> SchEmbeddedImageFormat | None:
-        return self.native_format if self.native_format else self.raw_format
+        if self.native_format:
+            return self.native_format
+        if self.preview_data:
+            return SchEmbeddedImageFormat.BMP
+        return self.raw_format
 
     @property
     def preferred_size_px(self) -> tuple[int, int] | None:
@@ -83,10 +87,6 @@ class SchEmbeddedImagePayload:
 
 class SchEmbeddedImageLinkError(ValueError):
     """An embedded IMAGE record cannot be linked or stored unambiguously."""
-
-
-class SchEmbeddedImagePayloadError(ValueError):
-    """A payload has recognizable wrapper framing but invalid metadata."""
 
 
 @dataclass(frozen=True)
@@ -166,33 +166,28 @@ def image_size_px_from_data(data: bytes) -> tuple[int, int] | None:
 
 
 def decode_sch_embedded_image_payload(data: bytes) -> SchEmbeddedImagePayload:
+    """
+    Split one Storage image as Altium's image cache does.
+
+    A BMP preview followed by a class-name length byte, the class name and
+    the native bytes gives the native image when Altium's image-stream check
+    accepts it for that class; any other wrapper gives the preview bitmap.
+    Altium's image cache catches every decode failure, so no content refuses the
+    file: bytes that are no image load as an IMAGE without a picture.
+    """
     raw_format = detect_image_format(data)
-    if raw_format == SchEmbeddedImageFormat.BMP and parse_bmp_info(data) is None:
-        raise SchEmbeddedImagePayloadError("invalid embedded BMP metadata")
     wrapper = _decode_altium_wrapper(data)
     if wrapper is None:
         return SchEmbeddedImagePayload(raw_data=data, raw_format=raw_format)
     native_class, native_data, preview_data = wrapper
-    native_format = detect_image_format(native_data)
     return SchEmbeddedImagePayload(
         raw_data=data,
         raw_format=raw_format,
         preview_data=preview_data,
         native_class=native_class,
         native_data=native_data,
-        native_format=native_format,
+        native_format=detect_image_format(native_data) if native_data else None,
     )
-
-
-def _validate_schdoc_embedded_image_payload(data: bytes) -> None:
-    """Validate one SchDoc payload, including its exact preview-only fallback."""
-    try:
-        decode_sch_embedded_image_payload(data)
-    except SchEmbeddedImagePayloadError:
-        bmp = parse_bmp_info(data)
-        if bmp is not None and data[bmp.file_size :] == b"\x0bTDibGraphic":
-            return
-        raise
 
 
 def decode_bmp_rgba(data: bytes) -> tuple[int, int, bytes] | None:
@@ -213,20 +208,25 @@ def decode_bmp_rgba(data: bytes) -> tuple[int, int, bytes] | None:
     if bmp.pixel_offset + (row_bytes * height) > len(data):
         return None
 
-    rgba = bytearray(output_size)
+    # The fourth byte of a 32-bit BI_RGB pixel is reserved; Altium draws
+    # these bitmaps opaque, as GDI+ does. RGB channel copies retain this alpha.
+    rgba = bytearray(b"\xff") * output_size
     top_down = bmp.height < 0
     for source_row in range(height):
         dest_row = source_row if top_down else (height - 1 - source_row)
         source_offset = bmp.pixel_offset + source_row * row_bytes
         dest_offset = dest_row * width * 4
-        for pixel in range(width):
-            source_index = source_offset + pixel * bytes_per_pixel
-            dest_index = dest_offset + pixel * 4
-            b = data[source_index]
-            g = data[source_index + 1]
-            r = data[source_index + 2]
-            a = data[source_index + 3] if bmp.bits_per_pixel == 32 else 0xFF
-            rgba[dest_index : dest_index + 4] = bytes((r, g, b, a))
+        pixel_end = source_offset + width * bytes_per_pixel
+        dest_end = dest_offset + width * 4
+        rgba[dest_offset:dest_end:4] = data[
+            source_offset + 2 : pixel_end : bytes_per_pixel
+        ]
+        rgba[dest_offset + 1 : dest_end : 4] = data[
+            source_offset + 1 : pixel_end : bytes_per_pixel
+        ]
+        rgba[dest_offset + 2 : dest_end : 4] = data[
+            source_offset:pixel_end:bytes_per_pixel
+        ]
     return (width, height, bytes(rgba))
 
 
@@ -258,45 +258,46 @@ def bmp_alpha_extrema(data: bytes) -> tuple[int, int] | None:
     return (min(alpha_bytes), max(alpha_bytes))
 
 
-def _decode_altium_wrapper(data: bytes) -> tuple[str, bytes, bytes] | None:
+def _decode_altium_wrapper(
+    data: bytes,
+) -> tuple[str | None, bytes | None, bytes] | None:
+    """
+    The class, native bytes and preview of a wrapped image, with no class or
+    native bytes when Altium's image cache falls back to the preview: the class
+    runs to the end of the data, or IsValidImageStream rejects the native
+    bytes for the class (an unknown class included). The class name is read
+    with Encoding.UTF8.GetString, which replaces bad bytes.
+    """
     bmp = parse_bmp_info(data)
     if bmp is None:
         return None
     preview_len = bmp.file_size
     if preview_len <= 0 or preview_len >= len(data):
         return None
-    native_class, class_end = _decode_wrapper_class(data, preview_len)
-    native_data = data[class_end:]
-    if not native_data:
-        raise SchEmbeddedImagePayloadError("embedded image native payload is empty")
-    if not _native_payload_matches_class(native_class, native_data):
-        raise SchEmbeddedImagePayloadError(
-            f"native payload does not match embedded image class {native_class!r}"
-        )
-    return native_class, native_data, data[:preview_len]
-
-
-def _decode_wrapper_class(data: bytes, preview_len: int) -> tuple[str, int]:
-    class_len = data[preview_len]
+    preview = data[:preview_len]
     class_start = preview_len + 1
-    class_end = class_start + class_len
-    if class_len == 0 or class_end > len(data):
-        raise SchEmbeddedImagePayloadError("invalid embedded image class length")
-    try:
-        native_class = data[class_start:class_end].decode("utf-8")
-    except UnicodeDecodeError:
-        raise SchEmbeddedImagePayloadError(
-            "embedded image class is not valid UTF-8"
-        ) from None
-    if native_class not in ALTIUM_IMAGE_CLASS_FORMATS:
-        raise SchEmbeddedImagePayloadError(
-            f"unknown embedded image class: {native_class!r}"
-        )
-    return native_class, class_end
+    class_end = class_start + data[preview_len]
+    if class_end >= len(data):
+        return None, None, preview
+    # codec: GetRawImageData reads the class with Encoding.UTF8.GetString
+    native_class = data[class_start:class_end].decode("utf-8", "replace")
+    native_data = data[class_end:]
+    if native_class not in ALTIUM_IMAGE_CLASS_FORMATS or not (
+        _native_payload_matches_class(native_class, native_data)
+    ):
+        return None, None, preview
+    return native_class, native_data, preview
 
 
 def image_storage_key(filename: str, orientation: int) -> str:
-    """Return the managed Storage key for an IMAGE filename/orientation pair."""
+    """
+    Return the managed Storage key for an IMAGE filename/orientation pair.
+
+    Altium's imported extended warehouse processing builds this key
+    for every embedded IMAGE; Altium's rotation-to-text conversion throws
+    ApplicationException for an orientation outside 0..3, and the importer
+    does not catch it, so Altium does not open such a file.
+    """
     if orientation not in range(4):
         raise SchEmbeddedImageLinkError(f"invalid IMAGE orientation: {orientation}")
     if orientation == 0:
@@ -349,14 +350,25 @@ def resolve_embedded_image_data(
     storage: Mapping[str, bytes], filename: str, orientation: int
 ) -> bytes | None:
     """Resolve IMAGE bytes by its case-insensitive managed Storage key."""
-    index = _build_storage_index(storage)
-    return index.get(image_storage_key(filename, orientation).lower())
+    entry = _build_storage_index(storage).get(
+        image_storage_key(filename, orientation).lower()
+    )
+    return entry[1] if entry else None
 
 
 def resolve_embedded_image_group(
     storage: Mapping[str, bytes], records: Iterable[tuple[str, int]]
 ) -> list[bytes | None]:
-    """Resolve an IMAGE record sequence with the managed rotated-only fallback."""
+    """
+    Resolve an IMAGE record sequence as
+    Altium's imported extended warehouse processing does.
+
+    Each Storage entry, in stream order, attaches to the image group whose
+    key it names (ignoring case); an entry whose name is only a filename also
+    attaches to the first group of that filename, which for a filename with
+    no unrotated IMAGE is its first rotated group. The first entry to reach a
+    group wins.
+    """
     record_list = list(records)
     storage_index = _build_storage_index(storage)
     fallback_orientations: dict[str, int | None] = {}
@@ -372,27 +384,19 @@ def resolve_embedded_image_group(
         exact = storage_index.get(image_storage_key(filename, orientation).lower())
         fallback_orientation = fallback_orientations[filename.lower()]
         if orientation != fallback_orientation:
-            resolved.append(exact)
+            resolved.append(exact[1] if exact else None)
             continue
         bare = storage_index.get(filename.lower())
-        if exact is not None and bare is not None and exact != bare:
-            raise SchEmbeddedImageLinkError(
-                f"conflicting bare and rotated IMAGE payloads for {filename!r}"
-            )
-        resolved.append(bare if bare is not None else exact)
+        candidates = [entry for entry in (exact, bare) if entry is not None]
+        resolved.append(min(candidates)[1] if candidates else None)
     return resolved
 
 
-def _build_storage_index(storage: Mapping[str, bytes]) -> dict[str, bytes]:
-    index: dict[str, bytes] = {}
-    for key, data in storage.items():
-        folded = key.lower()
-        existing = index.get(folded)
-        if existing is not None and existing != data:
-            raise SchEmbeddedImageLinkError(
-                f"ambiguous embedded IMAGE linkage for {key!r}"
-            )
-        index.setdefault(folded, data)
+def _build_storage_index(storage: Mapping[str, bytes]) -> dict[str, tuple[int, bytes]]:
+    """Each Storage name (ignoring case) with its first entry's position and data."""
+    index: dict[str, tuple[int, bytes]] = {}
+    for position, (key, data) in enumerate(storage.items()):
+        index.setdefault(key.lower(), (position, data))
     return index
 
 
@@ -504,21 +508,10 @@ def _valid_metafile_payload(
     return data[40:44] == b" EMF" and 88 <= declared_size <= len(data)
 
 
-class _SvgUnsafeDoctype(Exception):
-    pass
-
-
-def _svg_is_well_formed(
-    data: bytes,
-    delimiter_limit: int = MAX_EMBEDDED_SVG_MARKUP_DELIMITERS,
-    field_marker_limit: int = MAX_EMBEDDED_SVG_FIELD_MARKERS,
-) -> bool:
+def _svg_is_well_formed(data: bytes) -> bool:
+    """Monkey's stand-in for Altium's check of an SVG image stream."""
     from xml.parsers import expat
 
-    # roxmltree sizes its node and attribute buffers from these delimiters before
-    # parsing.  Apply the same conservative portable preflight in both languages.
-    if data.count(b"<") > delimiter_limit or data.count(b"=") > field_marker_limit:
-        return False
     parser = expat.ParserCreate(namespace_separator="}")
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     root_name: str | None = None
@@ -528,20 +521,11 @@ def _svg_is_well_formed(
         if root_name is None:
             root_name = name.rsplit("}", 1)[-1]
 
-    def reject_doctype(
-        _name: str,
-        _system_id: str | None,
-        _public_id: str | None,
-        _has_internal_subset: bool,
-    ) -> None:
-        raise _SvgUnsafeDoctype
-
     parser.StartElementHandler = start_element
-    parser.StartDoctypeDeclHandler = reject_doctype
     parser.ExternalEntityRefHandler = lambda *_args: 0
     try:
         parser.Parse(data, True)
-    except (expat.ExpatError, _SvgUnsafeDoctype):
+    except expat.ExpatError:
         return False
     return root_name is not None and root_name.lower() == "svg"
 
@@ -563,8 +547,10 @@ def _svg_size_px(data: bytes) -> tuple[int, int] | None:
     from xml.etree import ElementTree
 
     try:
+        # codec: SVG image data is UTF-8 XML
         text = data.decode("utf-8")
     except UnicodeDecodeError:
+        # codec: SVG image data is UTF-8 XML
         text = data.decode("utf-8", errors="ignore")
 
     def parse_dimension(value: str | None) -> int | None:

@@ -1,20 +1,17 @@
 """Schematic record model for SchRecordType.DESIGNATOR."""
 
-import math
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
 
 from .altium_record_types import (
+    saved_byte_enum,
     CoordPoint,
     ReadOnlyState,
     SchRecordType,
     TextJustification,
     TextOrientation,
-    color_to_hex,
-    rgb_to_win32_color,
 )
 from ._sch_managed_defaults import TEXT_COLOR
 from .altium_record_sch__parameter import AltiumSchParameter
@@ -29,12 +26,18 @@ from .altium_sch_record_helpers import (
     detect_case_mode_method_from_dotted_uppercase_fields,
     serialize_present_coord_point,
 )
-from .altium_sch_svg_renderer import SchSvgRenderContext
+from ._sch_paint_source_context import _PaintSourceContext, modify_color
 from .altium_text_metrics import (
-    get_baseline_offset,
-    measure_text_height,
     measure_text_width,
 )
+
+# Altium LabelTextSuperscriptGap (20 mil) between a label and its superscript.
+SUPERSCRIPT_GAP_PX = 2.0
+
+
+def superscript_point_size(point_size: float) -> int:
+    """Return the point size Altium draws a label's superscript at."""
+    return int(point_size * 2 / 3.0 + 1e-6)
 
 
 class AltiumSchDesignator(AltiumSchParameter):
@@ -130,7 +133,11 @@ class AltiumSchDesignator(AltiumSchParameter):
         self.location = CoordPoint(loc_x, loc_y, loc_x_frac, loc_y_frac)
 
         # Core fields
-        self.name, self._has_name = s.read_str(record, Fields.NAME, default="")
+        # Altium reads Name through its parameter list, where a %UTF8% pair
+        # replaces the ordinary pair (Altium's %UTF8% field read).
+        self.name, self._has_name, self._used_utf8_name = read_dynamic_string_field(
+            s, record, r, Fields.NAME, default=""
+        )
         text_value, self._has_text, self._used_utf8_text = read_dynamic_string_field(
             s,
             record,
@@ -146,11 +153,18 @@ class AltiumSchDesignator(AltiumSchParameter):
         orient_val, self._has_orientation = s.read_int(
             record, Fields.ORIENTATION, default=0
         )
-        self.orientation = TextOrientation(orient_val)
+        self.orientation = saved_byte_enum(
+            TextOrientation, orient_val, "Orientation", TextOrientation.DEGREES_0
+        )
         justification_val, self._has_justification = s.read_int(
             record, Fields.JUSTIFICATION, default=0
         )
-        self.justification = TextJustification(justification_val)
+        self.justification = saved_byte_enum(
+            TextJustification,
+            justification_val,
+            "Justification",
+            TextJustification.BOTTOM_LEFT,
+        )
         self.is_hidden, self._has_is_hidden = s.read_bool(
             record, Fields.IS_HIDDEN, default=False
         )
@@ -166,7 +180,9 @@ class AltiumSchDesignator(AltiumSchParameter):
         ro_val, self._has_read_only_state = s.read_int(
             record, Fields.READ_ONLY_STATE, default=0
         )
-        self.read_only_state = ReadOnlyState(ro_val)
+        self.read_only_state = saved_byte_enum(
+            ReadOnlyState, ro_val, "ReadOnlyState", ReadOnlyState.NONE
+        )
 
         _, _ = s.read_bool(
             record,
@@ -250,13 +266,18 @@ class AltiumSchDesignator(AltiumSchParameter):
         serializer: AltiumSerializer,
         raw_record: _RecordFields | None,
     ) -> None:
-        if self._has_name or self.name != self._source_name or raw_record is None:
-            serializer.write_str(
+        # An unchanged Name and its %UTF8% pair stay exactly as read; an edit
+        # rewrites both, so a stale sidecar cannot shadow the new name.
+        if self.name != self._source_name or raw_record is None:
+            write_dynamic_string_field(
+                serializer,
                 record,
                 Fields.NAME,
                 self.name,
-                raw_record,
-                force=self.name != self._source_name,
+                raw_record=raw_record,
+                used_utf8_sidecar=self._used_utf8_name,
+                was_present=self._has_name,
+                force=True,
             )
 
         text_value = self._sanitize_text(self.text)
@@ -291,7 +312,9 @@ class AltiumSchDesignator(AltiumSchParameter):
             serializer.write_int(
                 record,
                 Fields.ORIENTATION,
-                self.orientation.value,
+                self._saved_enum_code(
+                    Fields.ORIENTATION, self.orientation, TextOrientation.DEGREES_0
+                ),
                 raw_record,
                 force=self.orientation != self._source_orientation,
             )
@@ -301,7 +324,11 @@ class AltiumSchDesignator(AltiumSchParameter):
             serializer.write_int(
                 record,
                 Fields.JUSTIFICATION,
-                self.justification.value,
+                self._saved_enum_code(
+                    Fields.JUSTIFICATION,
+                    self.justification,
+                    TextJustification.BOTTOM_LEFT,
+                ),
                 raw_record,
                 force=self.justification != self._source_justification,
             )
@@ -355,7 +382,9 @@ class AltiumSchDesignator(AltiumSchParameter):
             serializer.write_int(
                 record,
                 Fields.READ_ONLY_STATE,
-                self.read_only_state.value,
+                self._saved_enum_code(
+                    Fields.READ_ONLY_STATE, self.read_only_state, ReadOnlyState.NONE
+                ),
                 raw_record,
                 force=self.read_only_state != self._source_read_only_state,
             )
@@ -377,173 +406,54 @@ class AltiumSchDesignator(AltiumSchParameter):
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
 
-    def to_geometry(
+    def _display_override_keys(self) -> list[str]:
+        keys = [str(self.unique_id)] if self.unique_id else []
+        parent_unique_id = str(
+            getattr(getattr(self, "parent", None), "unique_id", "") or ""
+        )
+        if parent_unique_id:
+            keys.append(f"component:{parent_unique_id}:designator")
+        return keys
+
+    def _display_superscript(
+        self, ctx: _PaintSourceContext, override_keys: list[str]
+    ) -> str | None:
+        """Return the project superscript drawn after this designator."""
+        if self.orientation.value != 0:
+            # Only unrotated superscripts have captured Altium evidence.
+            return None
+        return next(
+            (
+                ctx._designator_superscripts[key]
+                for key in override_keys
+                if key in ctx._designator_superscripts
+            ),
+            None,
+        )
+
+    def _superscript_scale(self, ctx: _PaintSourceContext) -> float:
+        point_size = ctx.get_font_line_height(self.font_id)
+        return superscript_point_size(point_size) / point_size
+
+    def _superscript_reserved_width(
         self,
-        ctx: SchSvgRenderContext | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp]":
-        """
-        Build the geometry record emitted for this designator.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_font_payload,
-            make_solid_brush,
-            svg_coord_to_geometry,
-            wrap_record_operations,
+        ctx: _PaintSourceContext,
+        superscript: str | None,
+        font_size_for_width: float,
+    ) -> float:
+        """Return the width Altium adds to the label bounds for a superscript."""
+        if superscript is None:
+            return 0.0
+        font_name, _, is_bold, is_italic, _ = ctx.get_font_info(self.font_id)
+        return SUPERSCRIPT_GAP_PX + measure_text_width(
+            superscript,
+            font_size_for_width * self._superscript_scale(ctx),
+            font_name,
+            bold=is_bold,
+            italic=is_italic,
         )
 
-        display_text = self.text or ""
-        if ctx is not None:
-            override_keys = []
-            if self.unique_id:
-                override_keys.append(str(self.unique_id))
-            parent_unique_id = str(
-                getattr(getattr(self, "parent", None), "unique_id", "") or ""
-            )
-            if parent_unique_id:
-                override_keys.append(f"component:{parent_unique_id}:designator")
-            for override_key in override_keys:
-                if override_key in ctx.designator_text_overrides:
-                    display_text = ctx.designator_text_overrides[override_key]
-                    break
-
-        if (
-            ctx is not None
-            and (not self.is_hidden or id(self) in ctx._visible_hidden_parameter_ids)
-            and display_text
-        ):
-            baseline_x, baseline_y = ctx.transform_coord_precise(self.location)
-
-            fill_raw = int(self.color) if self.color is not None else 0
-            fill_hex = color_to_hex(fill_raw)
-            fill_hex = ctx.apply_compile_mask_color(
-                fill_hex, ctx.component_compile_masked is True
-            )
-            fill_raw = rgb_to_win32_color(
-                int(fill_hex[1:3], 16),
-                int(fill_hex[3:5], 16),
-                int(fill_hex[5:7], 16),
-            )
-            angle = self.orientation.value * 90
-            rotation_deg = float(-angle)
-
-            font_name, font_size_px, is_bold, is_italic, is_underline = (
-                ctx.get_font_info(self.font_id)
-            )
-            font_size_for_width = ctx.get_font_size_for_width(self.font_id)
-            text_width = measure_text_width(
-                display_text,
-                font_size_for_width,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            text_height = measure_text_height(
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-                use_altium_algorithm=False,
-            )
-            baseline_offset = get_baseline_offset(font_size_px, font_name)
-
-            justification = self.justification.value
-            h_align = justification % 3
-            v_align = justification // 3
-
-            h_offset = 0.0
-            if h_align == 1:
-                h_offset = text_width / 2.0
-            elif h_align == 2:
-                h_offset = text_width
-
-            v_offset = 0.0
-            if v_align == 0:
-                v_offset = baseline_offset
-            elif v_align == 1:
-                v_offset = -(text_height / 2.0 - baseline_offset)
-            elif v_align == 2:
-                v_offset = -(text_height - baseline_offset)
-
-            if angle == 0:
-                baseline_x -= h_offset
-                baseline_y -= v_offset
-            elif angle == 90:
-                baseline_y += h_offset
-                baseline_x -= v_offset
-            elif angle == 180:
-                baseline_x += h_offset
-                baseline_y += v_offset
-            elif angle == 270:
-                baseline_y -= h_offset
-                baseline_x += v_offset
-
-            point_size = float(int(font_size_px))
-
-            theta = math.radians(rotation_deg)
-            geometry_x_px = baseline_x + point_size * math.sin(theta)
-            geometry_y_px = baseline_y - point_size * math.cos(theta)
-            geometry_x, geometry_y = svg_coord_to_geometry(
-                geometry_x_px,
-                geometry_y_px,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-
-            operations = [
-                SchGeometryOp.string(
-                    x=geometry_x,
-                    y=geometry_y,
-                    text=display_text,
-                    font=make_font_payload(
-                        name=font_name,
-                        size_px=font_size_px,
-                        units_per_px=units_per_px,
-                        rotation=rotation_deg,
-                        underline=is_underline,
-                        italic=is_italic,
-                        bold=is_bold,
-                        strikeout=False,
-                    ),
-                    brush=make_solid_brush(fill_raw),
-                )
-            ]
-            if not wrap_record:
-                return operations
-
-            return SchGeometryRecord(
-                handle=f"{document_id}\\{self.unique_id}",
-                unique_id=self.unique_id,
-                kind="designator",
-                object_id="eDesignator",
-                bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-                operations=wrap_record_operations(
-                    self.unique_id,
-                    operations,
-                    units_per_px=units_per_px,
-                ),
-            )
-
-        if not wrap_record:
-            return []
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="designator",
-            object_id="eDesignator",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=[
-                SchGeometryOp.push_transform([1, 0, 0, 1, 0, -(units_per_px * 1000)]),
-                SchGeometryOp.begin_group(),
-                SchGeometryOp.begin_group("DocumentMainGroup"),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.pop_transform(),
-            ],
-        )
+    def _superscript_color(self, ctx: _PaintSourceContext) -> int:
+        """Return the record color faded 70% toward the sheet, as Altium does."""
+        color = int(self.color) if self.color is not None else 0
+        return modify_color(70, color, ctx.sheet_area_color)

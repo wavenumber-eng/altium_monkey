@@ -1,23 +1,31 @@
-# API Patterns
+# Core API Patterns
 
-This page describes the public authoring and mutation patterns for the current
-`altium-monkey` release. It intentionally does not present historical fluent or
-builder-style schematic APIs as the recommended path.
+This page explains how `altium-monkey` separates **low-level document access
+and mutation**, **high-level library/design/fabrication workflows**, and
+**turnkey CLI automation**, along with shared ownership and unit conventions.
 
-The preferred rule is simple: use the high-level container classes and their
-public methods, then call `save(...)`. Drop to raw records only when you are
-preserving existing data or handling a file feature that does not yet have a
-stable public helper.
+## Three Abstraction Tiers
 
-The project strives to keep documented public APIs compatible between releases.
-As more Altium file capabilities are modeled, some APIs may still change.
-Compatibility-affecting changes and migration notes are documented in release
-notes.
+Choose the highest tier that fits your task:
 
-For domain-specific starting points, use [SchDoc](../schdoc.md),
-[SchLib](../schlib.md), [PcbDoc](../pcbdoc.md), [PcbLib](../pcblib.md),
-[PrjPcb](../prjpcb.md), [AltiumDesign](../altium_design.md), and
-[IntLib](../intlib.md).
+| Tier | What It Owns | Primary Entry Points | Best For |
+| --- | --- | --- | --- |
+| **1. Turnkey CLI (`altium-cruncher`)** | Config-driven manufacturing, rendering, BOM/PnP, design review, library & project automation | `acr fab`, `acr gerbz`, `acr ipc2581`, `acr pcb-svg`, `acr toon`, `acr bom`, `acr pnp`, `acr design`, `acr extract` ([CLI Guides](../cli/index.md)) | Repeatable CI/CD jobs, release packages, and zero-code desktop workflows |
+| **2. High-Level Python Workflows** | Normalized views, compilation, rendering, asset inventories, and library operations | `board.fab()` / `FabView`, `AltiumDesign` / `AltiumCompilation` / `AltiumCompiledView`, `AltiumSystem`, `to_paint_ir()` / `to_svg()`, `asset_inventory()` / `extract_asset()`, `split()` / `merge()`, `AltiumIntLib.create_from_libraries()` | Custom exporters, DRC/review apps, BOM/PLM integrations, library pipelines, and asset extraction |
+| **3. Low-Level Document Access & Mutation** | Direct document containers, typed records, helper authoring, and raw preservation | `AltiumSchDoc` / `AltiumSchLib` (`ObjectCollection`, `make_sch_*`, `add_object`), `AltiumPcbDoc` / `AltiumPcbLib` (`add_*` helpers, typed record lists), `AltiumPrjPcb`, `AltiumDraftsmanDocument` | Authoring new schematics, boards, and footprints, targeted record edits, and preserving unsupported source records |
+
+The practical rule is simple: use the **high-level workflow APIs** for
+fabrication, rendering, compilation, and asset/library extraction; use the
+**container helpers** (`add_object`, `add_track`, `add_pad`, ...) for authoring
+and mutation; drop to raw record lists only when preserving existing data or
+handling a feature that does not yet have a public helper.
+
+For domain-specific guides, see:
+
+- **PCB Domain**: [PcbDoc](../pcbdoc.md), [PCB Layers & Stackups](../pcb_layer_stacks.md), [PcbLib](../pcblib.md), [Fab & FabView](../fab.md), [Virtual Fab Layers](../virtual_layers.md)
+- **Schematic Domain**: [SchDoc](../schdoc.md), [SchLib](../schlib.md), [Schematic Rendering & Paint IR](../sch_paint_ir.md)
+- **Projects, Design & Multi-Board**: [PrjPcb](../prjpcb.md), [AltiumDesign & Compiled Design](../altium_design.md), [Multi-Board Systems](../multiboard.md), [IntLib](../intlib.md)
+- **Asset & Library Extraction**: [Asset & Library Extraction](assets.md)
 
 ## Main Containers
 
@@ -40,7 +48,10 @@ helper-oriented rather than `ObjectCollection`-oriented. Use methods such as
 `add_via(...)`, `add_text(...)`, `add_component_from_pcblib(...)`,
 `add_extruded_3d_body(...)`, and `add_embedded_3d_model(...)`. Parsed PCB
 records are available through typed lists such as `pcbdoc.tracks`,
-`pcbdoc.pads`, `pcbdoc.components`, and `pcbdoc.component_bodies`.
+`pcbdoc.pads`, `pcbdoc.components`, and `pcbdoc.component_bodies`. For
+synthesizing new `.PcbDoc` files from scratch — including typed
+`AltiumLayerStackDocument`, `.stackup`, `.stackupx`, and rigid-flex stacks via
+`set_layer_stack_document(...)` — use `PcbDocBuilder`.
 
 `AltiumPcbLib` is the PCB footprint-library container. Use
 `AltiumPcbLib.add_footprint(...)`, `AltiumPcbLib.add_existing_footprint(...)`,
@@ -53,9 +64,8 @@ footprint methods such as `footprint.add_pad(...)`,
 Project-level helpers such as `AltiumPrjPcb`, `AltiumPrjPcbBuilder`,
 `AltiumOutJob`, and `AltiumIntLib` are separate from the document object
 systems. They handle project metadata, output jobs, and integrated-library
-source extraction. `AltiumPrjPcbBuilder` remains a narrow public helper for
-simple project-file generation; it should not be confused with the historical
-schematic fluent builder style.
+source extraction. `AltiumPrjPcbBuilder` is the narrow public helper for
+minimal new `.PrjPcb` file generation.
 
 For integrated-library migration, `AltiumIntLib.component_parse_error` reports
 malformed component cross-reference metadata while still allowing embedded
@@ -89,12 +99,12 @@ For PcbDoc and PcbLib authoring, use the high-level `add_*` methods. They keep
 the record lists, net tables, embedded model streams, layer references, and
 authoring metadata synchronized. PCB `layer=` arguments accept legacy
 `PcbLayer` values and documented V7-aware `PcbLayerRef` values or semantic
-tokens; see [PCB layers](pcb_layers.md) before working with V7 saved layer ids,
-Mechanical 17+ metadata, or AD 26.8.1 extended signal-layer metadata. Save with
-`save(...)` when finished.
+tokens; see [PCB Layers & Layer Stacks](../pcb_layer_stacks.md) before working
+with V7 saved layer ids, Mechanical 17+ metadata, or extended signal-layer
+metadata. Save with `save(...)` when finished.
 
 For single-item inspection and extraction, use
-[`asset_inventory(...)`](extractable_assets.md). `AltiumPcbDoc`,
+[`asset_inventory(...)`](assets.md). `AltiumPcbDoc`,
 `AltiumPcbLib`, `AltiumSchDoc`, and `AltiumSchLib` can return typed selectable
 assets and stable `AltiumAssetRef` handles for one footprint, symbol, embedded
 model, embedded font, or opaque embedded payload.
@@ -171,7 +181,7 @@ relevant tests.
 
 Stable public patterns:
 
-- `AltiumSchDoc.from_file(...)`, `schdoc.add_object(...)`,
+- `AltiumSchDoc(...)`, `schdoc.add_object(...)`,
   `schdoc.remove_object(...)`, `schdoc.add_component_from_library(...)`,
   `schdoc.clear_template()`, `schdoc.apply_template(...)`,
   `schdoc.extract_template(...)`, `schdoc.extract_embedded_images(...)`,
@@ -183,6 +193,10 @@ Stable public patterns:
   `merge(...)`, `asset_inventory(...)`, `extract_asset(...)`, and `save(...)`.
 - `AltiumPcbDoc` high-level `add_*`, extraction, rendering, and `save(...)`
   methods.
+- `PcbDocBuilder` for synthesizing new `.PcbDoc` files, including typed
+  `AltiumLayerStackDocument`, `.stackup`, `.stackupx`, and rigid-flex stacks
+  via `set_layer_stack_document(...)` (see [PcbDoc](../pcbdoc.md) and
+  [PCB Layers & Layer Stacks](../pcb_layer_stacks.md)).
 - `AltiumPcbVia` fields for via geometry, IPC-4761 type, IPC-4761 feature
   rows, propagation delay in picoseconds, tenting, fabrication testpoint, and
   assembly testpoint metadata.
@@ -201,18 +215,21 @@ Use with care:
   the raw SchDoc Storage payload and may contain Altium wrapper bytes; use
   `schdoc.extract_embedded_images(...)` for normal image export.
 - Direct edits to PCB typed lists such as `pcbdoc.tracks` or `pcbdoc.pads`.
-- Passing serialized V7 saved layer ids as PCB `layer=` arguments unless the
-  method explicitly documents a V7 override. Current ordinary layer arguments
-  use the legacy/TV6 `PcbLayer` enum, which is limited to Top, Mid1..Mid30,
-  Bottom, Mechanical 1..16, and the documented legacy non-copper layers.
+- Passing raw serialized V7 saved layer ids (or stripped low-byte V7 layer
+  indexes, which collide with legacy `PcbLayer` bytes such as Mid31 vs. Bottom)
+  as bare `int` PCB `layer=` arguments. Pass `PcbLayer`, `PcbLayerRef` (for
+  example, `PcbLayerRef.from_v7_saved_layer_id(...)`), or documented semantic
+  layer tokens instead; see [PCB Layers & Layer Stacks](../pcb_layer_stacks.md)
+  for the exact V7 authoring gates.
 - Manual management of `IndexInSheet`, `OwnerIndex`, font indexes, component
   indexes, net indexes, model checksums, stream names, or binary stream order.
 - Low-level serializer fields that expose Altium's native units or native enum
   encodings.
-- Builder classes that still exist for internal compatibility or project-file
-  helpers. Do not use old SchDoc/SchLib fluent builder patterns as the public
-  authoring style. For PCB, prefer `AltiumPcbDoc` and `AltiumPcbLib` methods
-  even though internal builder machinery may still be used by those methods.
+- Internal builder modules (`altium_pcblib_builder.PcbLibBuilder` and
+  `altium_pcbdoc_layer_stack_builder.PcbDocLayerStackBuilder`). Prefer
+  `AltiumPcbLib` / `AltiumPcbFootprint` for footprint libraries and
+  `AltiumPcbDoc` / `PcbDocBuilder` (with `AltiumLayerStackDocument`) for PCB
+  authoring instead.
 
 Direct record manipulation is reasonable when preserving parsed data, doing a
 small targeted mutation that does not affect ownership or indexes, or working
@@ -233,9 +250,8 @@ PCB and PcbLib authoring are metric-friendly in real workflows, but the current
 high-level methods use explicit `*_mils` parameter names. Footprint dimensions,
 package drawings, drills, body geometry, and STEP-derived dimensions are often
 specified in millimeters, so convert metric source data before passing it to
-these methods. The intended public direction is small metric helpers such as
-`mm_to_mils(...)`, `point_mm(...)`, `bounds_mm(...)`, and `points_mm(...)`
-rather than duplicating every PCB method as a separate `*_mm` API.
+these methods (`altium-monkey` intentionally avoids duplicating every PCB
+method as a separate `*_mm` API).
 
 Low-level record fields may expose Altium internal units. Those fields are
 useful for round-trip preservation and serializer work, but they should not be
@@ -297,12 +313,11 @@ and
 For integrated library source recovery, see
 [`intlib_extract_sources`](../../examples/intlib_extract_sources/README.md).
 
-For read-only embedded PCB/PcbLib model, font, and opaque payload inventory,
-see [`embedded_assets`](embedded_assets.md).
-
-For typed asset inventory and one-item extraction, see
+For read-only embedded PCB/PcbLib model, font, and opaque payload inventory as
+well as typed single-asset extraction, see
+[Asset & Library Extraction](assets.md) and
 [`extractable_asset_inventory`](../../examples/extractable_asset_inventory/README.md).
 
 For project-level compiled schematic output, repeated sheets, resolved channel
-designators, and Design a2 to Design b0 migration, see
-[`compiled_design`](compiled_design.md).
+designators, and Design b0 / Compilation C0 usage, see
+[AltiumDesign & Compiled Design](../altium_design.md).

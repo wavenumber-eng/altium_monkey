@@ -1,21 +1,17 @@
 """Schematic record model for SchRecordType.ELLIPTICAL_ARC."""
 
-import math
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
 
-from .altium_record_sch__arc import AltiumSchArc, _normalize_native_arc_angle
-from .altium_record_types import LineWidth, SchRecordType
+from .altium_record_sch__arc import AltiumSchArc
+from .altium_record_types import SchRecordType
 from .altium_serializer import AltiumSerializer, Fields
 from .altium_sch_record_helpers import (
-    _coord_scalar_to_native_units,
     SecondaryRadiusMilsMixin,
     detect_case_mode_method_from_uppercase_fields,
 )
-from .altium_sch_svg_renderer import LINE_WIDTH_MILS, SchSvgRenderContext
 
 
 class AltiumSchEllipticalArc(SecondaryRadiusMilsMixin, AltiumSchArc):
@@ -99,121 +95,6 @@ class AltiumSchEllipticalArc(SecondaryRadiusMilsMixin, AltiumSchArc):
         )
 
     _detect_case_mode = detect_case_mode_method_from_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this elliptical arc.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_arc_angles,
-            _geometry_item_length,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        cx, cy = ctx.transform_coord_precise(self.location)
-        radius_units = _coord_scalar_to_native_units(self.radius, self.radius_frac)
-        secondary_radius_units = _coord_scalar_to_native_units(
-            self.secondary_radius,
-            self.secondary_radius_frac,
-        )
-        rx = radius_units * ctx.scale
-        ry = secondary_radius_units * ctx.scale
-        renderable = radius_units > 0.0 and secondary_radius_units > 0.0
-        source_start_angle = _normalize_native_arc_angle(float(self.start_angle))
-        source_end_angle = _normalize_native_arc_angle(
-            0.0 if not self._has_end_angle else float(self.end_angle)
-        )
-        missing_end_angle_quarter = not self._has_end_angle and math.isclose(
-            float(self.start_angle), 270.0
-        )
-
-        operations: list[SchGeometryOp] = []
-        if renderable:
-            center_x, center_y = svg_coord_to_geometry(
-                cx,
-                cy,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            geometry_start_angle, geometry_end_angle = _geometry_item_arc_angles(
-                source_start_angle,
-                source_end_angle,
-                rotation=ctx.rotation,
-                mirror_x=ctx.mirror,
-            )
-            operations.append(
-                SchGeometryOp.arc(
-                    center_x=center_x,
-                    center_y=center_y,
-                    width=_geometry_item_length(
-                        rx * 2.0,
-                        units_per_px=units_per_px,
-                    ),
-                    height=_geometry_item_length(
-                        ry * 2.0,
-                        units_per_px=units_per_px,
-                    ),
-                    start_angle=geometry_start_angle,
-                    end_angle=geometry_end_angle,
-                    pen=make_pen(
-                        int(self.color) if self.color is not None else 0,
-                        width=0
-                        if self.line_width == LineWidth.SMALLEST
-                        else _geometry_item_length(
-                            LINE_WIDTH_MILS.get(self.line_width, 1.0)
-                            * ctx.get_stroke_scale(),
-                            units_per_px=units_per_px,
-                        ),
-                        line_join="pljRound",
-                    ),
-                )
-            )
-
-        center_x_mils = float(self.location.x)
-        center_y_mils = float(self.location.y)
-        if renderable:
-            left_inflate_x = 2.0 if missing_end_angle_quarter else radius_units + 2.0
-            right_inflate_x = radius_units + 2.0
-            inflate_y = secondary_radius_units + 2.0
-            bounds = SchGeometryBounds(
-                left=int(round((center_x_mils - left_inflate_x) * 100000)),
-                top=int(round((center_y_mils + inflate_y) * 100000)),
-                right=int(round((center_x_mils + right_inflate_x) * 100000)),
-                bottom=int(round((center_y_mils - inflate_y) * 100000)),
-            )
-        else:
-            # Native Altium suppresses degenerate elliptical arcs where either axis is zero.
-            bounds = SchGeometryBounds(
-                left=int(round(center_x_mils * 100000)),
-                top=int(round(center_y_mils * 100000)),
-                right=int(round(center_x_mils * 100000)),
-                bottom=int(round(center_y_mils * 100000)),
-            )
-
-        unique_id = str(self.unique_id or "")
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{unique_id}",
-            unique_id=unique_id,
-            kind="ellipticalarc",
-            object_id="eEllipticalArc",
-            bounds=bounds,
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         return (

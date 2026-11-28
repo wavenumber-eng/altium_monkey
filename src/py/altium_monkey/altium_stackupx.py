@@ -12,14 +12,18 @@ import uuid
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element
 
+from .altium_layer_stack_document import _layer_side, _native_dielectric_type_id
+
 from .altium_pcb_stream_helpers import format_mil_value as _format_mil_value
 from .altium_pcb_layer_ref import PcbLayerRef, PcbLayerResolutionError
+from .altium_pcb_text_codec import decode_pcb_ansi
 from .altium_record_types import PcbLayer
 from .altium_text_helpers import normalized_object_text as _value_text
 
 if TYPE_CHECKING:
     from .altium_layer_stack_document import (
         AltiumLayerPair,
+        AltiumLayerPairSpan,
         AltiumLayerStackDocument,
         AltiumPhysicalStack,
         AltiumStackLayer,
@@ -44,8 +48,8 @@ class StackupXLayerType(StrEnum):
     """Well-known Altium Layer Stack Manager layer ``TypeId`` GUIDs.
 
     Use these as ``StackupXLayer.type_id`` values when authoring stacks so
-    callers never need to know the raw GUIDs. Source-backed from the AD
-    ``Altium.LayerStackManager.LayerSchema`` constants.
+    callers never need to know the raw GUIDs. They are the Layer Stack
+    Manager's layer schema GUIDs.
     """
 
     ABSTRACT = "5ee2359d-ad77-4dad-bd77-5a2334695235"
@@ -279,6 +283,8 @@ class StackupXTransmissionLine:
 
 @dataclass(frozen=True)
 class StackupXImpedanceProfile:
+    """Impedance settings with a separate, optional decoded custom label."""
+
     id: str = field(default_factory=_generated_stackupx_id, kw_only=True)
     auto_name: str
     profile_type: str
@@ -286,6 +292,7 @@ class StackupXImpedanceProfile:
     tolerance: str
     transmission_lines: tuple[StackupXTransmissionLine, ...]
     raw_attributes: tuple[tuple[str, str], ...]
+    custom_name: str | None = None
 
     @property
     def transmission_line_count(self) -> int:
@@ -295,6 +302,7 @@ class StackupXImpedanceProfile:
         return {
             "id": self.id,
             "auto_name": self.auto_name,
+            "custom_name": self.custom_name,
             "type": self.profile_type,
             "impedance": self.impedance,
             "tolerance": self.tolerance,
@@ -505,6 +513,7 @@ class AltiumStackupXDocument:
         *,
         source_path: str = "",
     ) -> "AltiumStackupXDocument":
+        # codec: StackupX XML file bytes are UTF-8
         return cls.from_bytes(text.encode("utf-8"), source_path=source_path)
 
     @classmethod
@@ -514,7 +523,35 @@ class AltiumStackupXDocument:
         *,
         source_path: str = "",
     ) -> "AltiumStackupXDocument":
-        root = ET.fromstring(data)
+        return cls._from_root(ET.fromstring(data), source_path=source_path)
+
+    @classmethod
+    def from_embedded_bytes(cls, data: bytes) -> "AltiumStackupXDocument":
+        """
+        Parse the StackupX XML a PcbDoc embeds in Board6 `V9_STACKCUSTOMDATA`.
+
+        Altium writes this XML in the ANSI code page, without a declaration and
+        with its UTF-16 byte-order mark written as ``?``, so the bytes decode
+        as PCB ANSI text, not UTF-8 (an
+        Altium-saved board stores byte 0xB5 in a via AutoName).
+        """
+        if data.startswith(b"\xef\xbb\xbf"):
+            # A UTF-8 byte-order mark names the encoding, as an XML reader
+            # takes it (XML 1.0 appendix F); a container revised in 2025
+            # stores one before ``<StackupDocument``.
+            # codec: a BOM-marked StackupX container is UTF-8
+            return cls._from_root(ET.fromstring(data[3:].decode("utf-8")))
+        if data.startswith(b"?<"):
+            data = data[1:]
+        return cls._from_root(ET.fromstring(decode_pcb_ansi(data)))
+
+    @classmethod
+    def _from_root(
+        cls,
+        root: Element,
+        *,
+        source_path: str = "",
+    ) -> "AltiumStackupXDocument":
         if _local_name(root.tag) != "StackupDocument":
             raise ValueError(
                 f"Expected StackupDocument root, got {_local_name(root.tag)}"
@@ -552,12 +589,15 @@ class AltiumStackupXDocument:
         ET.register_namespace("", STACKUPX_NAMESPACE)
         root = _to_xml_element(self)
         ET.indent(root, space="  ")
-        return ET.tostring(root, encoding="unicode", short_empty_elements=True) + "\n"
+        text = ET.tostring(root, encoding="unicode", short_empty_elements=True)
+        # Literal text-node CRs normalize to LF when XML is read again.
+        return text.replace("\r", "&#13;") + "\n"
 
     def to_bytes(self) -> bytes:
         """
         Serialize this document as UTF-8 `.stackupx` XML bytes.
         """
+        # codec: StackupX XML file bytes are UTF-8
         return self.to_text().encode("utf-8")
 
     def write(self, path: str | Path) -> Path:
@@ -582,6 +622,14 @@ class AltiumStackupXDocument:
         Manager. Use the generated id defaults or supply GUID strings.
         """
         _guard_board_writable_ids(self)
+        return self._to_layer_stack_document_as_read()
+
+    def _to_layer_stack_document_as_read(self) -> "AltiumLayerStackDocument":
+        """
+        The layer-stack view without the GUID guard, for StackupX read from a
+        PcbDoc: Altium opens a board whose embedded ids are not GUIDs; only its
+        Layer Stack Manager rejects them.
+        """
         from .altium_layer_stack_document import (
             AltiumImpedanceProfile,
             AltiumLayerRegistry,
@@ -627,7 +675,7 @@ class AltiumStackupXDocument:
                         v7_layer_id=v7_saved_layer_id,
                         source_layer_id=v7_saved_layer_id,
                         source_record_id=layer.id,
-                        side=_side_from_layer_name(layer.name),
+                        side=_layer_side(legacy_layer_id, v7_saved_layer_id),
                         enabled=_stackupx_layer_enabled(layer),
                         used_by_primitives=_stackupx_layer_used_by_primitives(layer),
                         source_aliases=(f"stackupx:{layer.type_id}",),
@@ -739,6 +787,7 @@ class AltiumStackupXDocument:
                     source_family="stackupx",
                     source_record_id=profile.id,
                     name=profile.auto_name,
+                    custom_name=profile.custom_name,
                     profile_type=profile.profile_type,
                     impedance=profile.impedance,
                     tolerance=profile.tolerance,
@@ -941,6 +990,7 @@ def _parse_impedance_profiles(
         StackupXImpedanceProfile(
             id=_attribute(profile, "Id"),
             auto_name=_attribute(profile, "AutoName"),
+            custom_name=profile.get("CustomName"),
             profile_type=_attribute(profile, "Type"),
             impedance=_attribute(profile, "Impedance"),
             tolerance=_attribute(profile, "Tolerance"),
@@ -1170,27 +1220,38 @@ def _to_layer_pairs(
     pair_index_start: int,
     layer_tokens_by_id: dict[str, str],
 ) -> list["AltiumLayerPair"]:
-    from .altium_layer_stack_document import AltiumLayerPair
+    from .altium_layer_stack_document import (
+        AltiumLayerPair,
+        _bound_stackupx_span,
+        _stackupx_span_groups,
+    )
 
     layers_by_id = {layer.id: layer for layer in stack.layers}
     pairs: list[AltiumLayerPair] = []
-    for span in tuple(stack.via_spans) + tuple(stack.drill_spans):
-        start = layers_by_id.get(span.start_layer_id)
-        stop = layers_by_id.get(span.stop_layer_id)
-        pairs.append(
-            AltiumLayerPair(
+    for is_drill, spans in _stackupx_span_groups(stack):
+        for index, span in enumerate(spans):
+            pair = AltiumLayerPair(
                 pair_index=pair_index_start + len(pairs),
                 low_layer_token=layer_tokens_by_id.get(
-                    span.start_layer_id, _span_layer_token(start)
+                    span.start_layer_id,
+                    _span_layer_token(layers_by_id.get(span.start_layer_id)),
                 ),
                 high_layer_token=layer_tokens_by_id.get(
-                    span.stop_layer_id, _span_layer_token(stop)
+                    span.stop_layer_id,
+                    _span_layer_token(layers_by_id.get(span.stop_layer_id)),
                 ),
                 source_substack_refs=(stack.id,),
                 drill_pair_type_raw=_span_type_raw(span),
                 is_backdrill=(span.span_type == "BackDrill"),
             )
-        )
+            pairs.append(
+                replace(
+                    pair,
+                    stackupx_spans=(
+                        _bound_stackupx_span(pair, stack.id, index, is_drill, span),
+                    ),
+                )
+            )
     return pairs
 
 
@@ -1287,15 +1348,6 @@ def _standard_token_from_layer_name(name: str) -> str | None:
         suffix = normalized[len(prefix) :]
         if suffix.isdigit():
             return f"MID{int(suffix)}"
-    return None
-
-
-def _side_from_layer_name(name: str) -> str | None:
-    normalized = _normalized_layer_name(name)
-    if normalized.startswith("TOP"):
-        return "top"
-    if normalized.startswith("BOTTOM"):
-        return "bottom"
     return None
 
 
@@ -1506,6 +1558,8 @@ def _append_impedance_profiles(
                 "Tolerance": profile.tolerance,
             },
         )
+        if profile.custom_name is not None:
+            profile_element.set("CustomName", profile.custom_name)
         lines_element = ET.SubElement(profile_element, _qname("TransmissionLines"))
         for line in profile.transmission_lines:
             line_attrs = _transmission_line_attributes(line)
@@ -1628,8 +1682,55 @@ def _export_stacks(document: "AltiumLayerStackDocument") -> tuple[StackupXStack,
     if substack_exports:
         return substack_exports
     return tuple(
-        _export_stack(document, index, stack, strict_scoped_pairs=len(stacks) > 1)
+        _export_stack(
+            document,
+            index,
+            _stackupx_scoped_stack(document, stacks, stack),
+            strict_scoped_pairs=len(stacks) > 1,
+        )
         for index, stack in enumerate(stacks)
+    )
+
+
+def _stackupx_scoped_stack(
+    document: "AltiumLayerStackDocument",
+    stacks: tuple["AltiumPhysicalStack", ...],
+    stack: "AltiumPhysicalStack",
+) -> "AltiumPhysicalStack":
+    """
+    Name a one-substack board's StackupX stack after that substack.
+
+    Altium's StackupX stack is the substack, not the master stack: boards
+    store V9_STACKCUSTOMDATA with the V9_SUBSTACK0_ID GUID (not
+    V9_MASTERSTACK_ID), their `.stackupx` exports use LAYERSUBSTACK_V8_0ID, and
+    `.stackup` scopes via spans as VIASPAN_V8_{substack}. Native layer pairs
+    are scoped by that substack too, so this is the scope they bind under. A
+    cavity board's one editor substack beside its service substacks is the
+    same.
+    """
+    substacks = _editor_substacks(document)
+    if len(stacks) != 1 or len(substacks) != 1:
+        return stack
+    substack_ref = str(getattr(substacks[0], "source_stackup_ref", "") or "")
+    try:
+        uuid.UUID(substack_ref.strip().strip("{}"))
+    except ValueError:
+        return stack
+    return replace(stack, stack_ref=substack_ref)
+
+
+def _editor_substacks(document: "AltiumLayerStackDocument") -> tuple[object, ...]:
+    """
+    Return the substacks Altium's Layer Stack Manager saves as StackupX stacks.
+
+    A service substack (a cavity's) is managed: the manager writes it into no
+    StackupX stack and no span (the Layer Stack Interchange notes, "StackupX
+    To Model Bridge").
+    """
+    return tuple(
+        substack
+        for substack in tuple(document.substacks or ())
+        if getattr(substack, "service_stackup", None) is not True
     )
 
 
@@ -1637,7 +1738,7 @@ def _export_pcbdoc_substack_stacks(
     document: "AltiumLayerStackDocument",
     stacks: tuple["AltiumPhysicalStack", ...],
 ) -> tuple[StackupXStack, ...]:
-    substacks = tuple(document.substacks or ())
+    substacks = _editor_substacks(document)
     if len(stacks) != 1 or not _should_export_substacks_as_stackupx_stacks(substacks):
         return ()
 
@@ -1776,6 +1877,7 @@ def _export_stack(
     strict_scoped_pairs: bool,
 ) -> StackupXStack:
     stack_ref = getattr(stack, "stack_ref", "")
+    _check_span_diagnostics(document, str(stack_ref))
     layers = _export_layers(stack)
     stack_id = _existing_or_stackupx_guid(
         stack_ref,
@@ -1800,6 +1902,8 @@ def _export_stack(
             strict_scoped_pairs=strict_scoped_pairs,
         ),
         default_pairs=not is_flex and not tuple(document.layer_pairs or ()),
+        source_layers=tuple(getattr(stack, "layers", ())),
+        stored_span_types=_pairs_keep_span_types(document),
     )
     return StackupXStack(
         id=stack_id,
@@ -1826,27 +1930,24 @@ def _layer_pairs_for_stack(
     scoped_matches = tuple(
         pair
         for pair in pairs
-        if tuple(getattr(pair, "source_substack_refs", ()) or ())
-        and stack_ref
-        in {
-            _normalized_guid_key(ref)
-            for ref in tuple(getattr(pair, "source_substack_refs", ()) or ())
-        }
+        if stack_ref in {_normalized_guid_key(ref) for ref in pair.source_substack_refs}
     )
     if scoped_matches:
         return scoped_matches
-    if strict_scoped_pairs and any(
-        tuple(getattr(pair, "source_substack_refs", ()) or ()) for pair in pairs
-    ):
+    if strict_scoped_pairs and any(pair.source_substack_refs for pair in pairs):
         return ()
     if bool(getattr(stack, "is_flex", False)):
         return ()
-    unscoped_pairs = tuple(
-        pair
-        for pair in pairs
-        if not tuple(getattr(pair, "source_substack_refs", ()) or ())
-    )
-    return unscoped_pairs or pairs
+    return _fallback_layer_pairs(pairs)
+
+
+def _fallback_layer_pairs(
+    pairs: tuple[AltiumLayerPair, ...],
+) -> tuple[AltiumLayerPair, ...]:
+    unscoped = tuple(pair for pair in pairs if not pair.source_substack_refs)
+    # Imported occurrences have explicit scope authority. Preserve the legacy
+    # fallback only for pairs without retained scoped metadata.
+    return unscoped or tuple(pair for pair in pairs if not pair.stackupx_spans)
 
 
 def _export_layers(stack: object) -> tuple[StackupXLayer, ...]:
@@ -2162,45 +2263,276 @@ def _export_spans(
     layers: tuple[StackupXLayer, ...],
     layer_pairs: tuple[object, ...],
     *,
+    source_layers: tuple[AltiumStackLayer, ...] = (),
     default_pairs: bool = True,
+    stored_span_types: bool = False,
 ) -> tuple[tuple[StackupXSpan, ...], tuple[StackupXSpan, ...]]:
-    token_layers = _layers_by_pair_token(layers)
+    from .altium_pcb_layer_context import PcbDrillPairKind
+
     pairs = layer_pairs or (_default_export_pairs(layers) if default_pairs else ())
-    via_spans: list[StackupXSpan] = []
-    drill_spans: list[StackupXSpan] = []
-    for pair in pairs:
-        start = token_layers.get(_pair_token(getattr(pair, "low_layer_token", "")))
-        stop = token_layers.get(_pair_token(getattr(pair, "high_layer_token", "")))
-        if start is None or stop is None:
+    via_spans, drill_spans, pending = _retained_pair_spans(stack_id, layers, pairs)
+    token_layers = _source_pair_token_layers(source_layers, layers) if pending else {}
+    for pair in pending:
+        endpoints = _pending_span_endpoints(pair, token_layers, layers)
+        if endpoints is None:
             continue
-        if bool(getattr(pair, "is_backdrill", False)):
-            drill_spans.append(
-                _export_span(
-                    stack_id=stack_id,
-                    index=len(drill_spans),
-                    kind="drill-span",
-                    prefix="BD",
-                    span_type="BackDrill",
-                    start=start,
-                    stop=stop,
-                    layers=layers,
-                )
-            )
-        else:
-            raw_type = _via_span_type_raw(pair)
-            via_spans.append(
-                _export_span(
-                    stack_id=stack_id,
-                    index=len(via_spans),
-                    kind="via-span",
-                    prefix=_via_span_name_prefix(raw_type),
-                    span_type=_stackupx_span_type(raw_type),
-                    start=start,
-                    stop=stop,
-                    layers=layers,
-                )
-            )
+        start, stop = endpoints
+        # Altium imports no counterhole pair and no pair of one layer as a
+        # span (the Layer Stack Interchange notes, "StackupX To Model Bridge").
+        if start == stop or (
+            not stored_span_types
+            and getattr(pair, "drill_pair_type_raw", None)
+            == PcbDrillPairKind.COUNTER_HOLE
+        ):
+            continue
+        # Altium saves a span LOW -> HIGH, or HIGH -> LOW for an INVERTED
+        # pair.
+        if getattr(pair, "is_inverted", None) is True:
+            start, stop = stop, start
+        _append_generated_pair_span(
+            stack_id,
+            layers,
+            pair,
+            start,
+            stop,
+            via_spans,
+            drill_spans,
+            stored_span_types=stored_span_types,
+        )
     return tuple(via_spans), tuple(drill_spans)
+
+
+# The AutoName prefix and StackupX type of each stored span `Type` ordinal
+# (`_span_type_raw` order). The prefixes are Altium's via span auto names.
+_STORED_SPAN_TYPES = (
+    ("Thru", "ThruVia"),
+    ("Blind", "BlindVia"),
+    ("Buried", "BuriedVia"),
+    ("\u03bcVia", "StackedMicroVia"),
+)
+
+
+def _pairs_keep_span_types(document: "AltiumLayerStackDocument") -> bool:
+    """
+    Return whether the document's pairs keep stored span types.
+
+    A Board6 pair saves its drill pair type (`DRILLPAIRTYPE`) in
+    `drill_pair_type_raw`; a pair read from StackupX or `.stackup` keeps its
+    span `Type` ordinal there instead.
+    """
+    return getattr(document.source, "origin", "") in ("stackupx", "stackup")
+
+
+def _via_span_type(
+    pair: object,
+    start: StackupXLayer,
+    stop: StackupXLayer,
+    layers: tuple[StackupXLayer, ...],
+    *,
+    stored_span_types: bool,
+) -> tuple[str, str]:
+    """
+    Return the AutoName prefix and StackupX type of a native pair's via span.
+
+    A stored StackupX type is kept. A Board6 pair's span is the one Altium's
+    Layer Stack Manager saves, typed by the owning stack's own copper, not the
+    board's (Altium's via span correction): both ends outer is through, one
+    end outer blind and none buried. A microvia drill pair is a stacked microvia
+    across one copper step and a skip microvia otherwise
+    (Altium's stackup import of a via type).
+    """
+    from .altium_pcb_layer_context import PcbDrillPairKind
+
+    raw = getattr(pair, "drill_pair_type_raw", None)
+    if stored_span_types:
+        if isinstance(raw, int) and 0 <= raw < len(_STORED_SPAN_TYPES):
+            return _STORED_SPAN_TYPES[raw]
+        return _STORED_SPAN_TYPES[0]
+    copper = _span_copper_layers(start, stop, layers)
+    if raw == PcbDrillPairKind.MICRO_VIA:
+        if abs(copper.index(start) - copper.index(stop)) == 1:
+            return "\u03bcVia", "StackedMicroVia"
+        return "SkipV", "SkipMicroVia"
+    outer = (copper[0], copper[-1])
+    if start in outer and stop in outer:
+        return "Thru", "ThruVia"
+    if start in outer or stop in outer:
+        return "Blind", "BlindVia"
+    return "Buried", "BuriedVia"
+
+
+def _pending_span_endpoints(
+    pair: object, tokens: dict[str, str], layers: tuple[StackupXLayer, ...]
+) -> tuple[StackupXLayer, StackupXLayer] | None:
+    start = tokens.get(_pair_token(getattr(pair, "low_layer_token", "")))
+    stop = tokens.get(_pair_token(getattr(pair, "high_layer_token", "")))
+    if start is None or stop is None:
+        if getattr(pair, "stackupx_spans", ()):
+            raise ValueError(
+                "Changed StackupX span pair has an unresolved endpoint token"
+            )
+        return None
+    return _unique_span_layer(start, layers), _unique_span_layer(stop, layers)
+
+
+def _append_generated_pair_span(
+    stack_id: str,
+    layers: tuple[StackupXLayer, ...],
+    pair: object,
+    start: StackupXLayer,
+    stop: StackupXLayer,
+    via_spans: list[StackupXSpan],
+    drill_spans: list[StackupXSpan],
+    *,
+    stored_span_types: bool,
+) -> None:
+    is_drill = bool(getattr(pair, "is_backdrill", False))
+    if is_drill:
+        prefix, span_type = "BD", "BackDrill"
+    else:
+        prefix, span_type = _via_span_type(
+            pair, start, stop, layers, stored_span_types=stored_span_types
+        )
+    target = drill_spans if is_drill else via_spans
+    kind = "drill-span" if is_drill else "via-span"
+    target.append(
+        _export_span(
+            stack_id=stack_id,
+            index=_unused_span_index(target, kind, stack_id),
+            kind=kind,
+            prefix=prefix,
+            span_type=span_type,
+            start=start,
+            stop=stop,
+            layers=layers,
+        )
+    )
+
+
+def _unused_span_index(spans: list[StackupXSpan], kind: str, stack_id: str) -> int:
+    used = {_normalized_guid_key(span.id) for span in spans}
+    index = len(spans)
+    while _normalized_guid_key(_stackupx_guid(kind, stack_id, index)) in used:
+        index += 1
+    return index
+
+
+def _retained_pair_spans(
+    stack_id: str,
+    layers: tuple[StackupXLayer, ...],
+    pairs: tuple[object, ...],
+) -> tuple[list[StackupXSpan], list[StackupXSpan], list[object]]:
+    from .altium_layer_stack_document import AltiumLayerPair
+
+    occurrences: list[AltiumLayerPairSpan] = []
+    pending: list[object] = []
+    for pair in pairs:
+        retained = ()
+        if isinstance(pair, AltiumLayerPair):
+            retained = _applicable_pair_spans(pair, stack_id)
+        if retained:
+            occurrences.extend(retained)
+        else:
+            pending.append(pair)
+    vias = _ordered_retained_spans(occurrences, layers, is_drill=False)
+    drills = _ordered_retained_spans(occurrences, layers, is_drill=True)
+    return vias, drills, pending
+
+
+def _applicable_pair_spans(
+    pair: AltiumLayerPair, stack_id: str
+) -> tuple[AltiumLayerPairSpan, ...]:
+    from .altium_layer_stack_document import _layer_pair_span_state
+
+    result = []
+    for span in pair.stackupx_spans:
+        if _normalized_guid_key(span.stack_ref) != _normalized_guid_key(stack_id):
+            continue
+        if span._pair_state is None:
+            raise ValueError(
+                "StackupX span metadata is not bound to its owning layer pair"
+            )
+        if span._pair_state == _layer_pair_span_state(pair):
+            result.append(span)
+    return tuple(result)
+
+
+def _ordered_retained_spans(
+    occurrences: list[AltiumLayerPairSpan],
+    layers: tuple[StackupXLayer, ...],
+    *,
+    is_drill: bool,
+) -> list[StackupXSpan]:
+    rows = sorted(
+        (row for row in occurrences if row.is_drill_span == is_drill),
+        key=lambda row: row.span_index,
+    )
+    if len({row.span_index for row in rows}) != len(rows):
+        raise ValueError("StackupX span order is ambiguous within the owning stack")
+    if len({_normalized_guid_key(row.source_span_id) for row in rows}) != len(rows):
+        raise ValueError("StackupX span identity is ambiguous within the owning stack")
+    return [_retained_span(row, layers) for row in rows]
+
+
+def _retained_span(
+    row: AltiumLayerPairSpan, layers: tuple[StackupXLayer, ...]
+) -> StackupXSpan:
+    if not _is_guid_text(row.source_span_id):
+        raise ValueError("StackupX span identity must be a GUID")
+    start = _unique_span_layer(row.start_layer_id, layers)
+    stop = _unique_span_layer(row.stop_layer_id, layers)
+    return StackupXSpan(
+        id=row.source_span_id,
+        auto_name=row.auto_name,
+        span_type=row.span_type,
+        start_layer_id=start.id,
+        stop_layer_id=stop.id,
+        raw_attributes=(),
+    )
+
+
+def _unique_span_layer(
+    source_id: str, layers: tuple[StackupXLayer, ...]
+) -> StackupXLayer:
+    matches = [
+        layer
+        for layer in layers
+        if _normalized_guid_key(layer.id) == _normalized_guid_key(source_id)
+    ]
+    if len(matches) != 1 or matches[0].family != "copper":
+        raise ValueError(
+            "StackupX span endpoint must identify one copper layer in its owning stack"
+        )
+    return matches[0]
+
+
+def _source_pair_token_layers(
+    source_layers: tuple[AltiumStackLayer, ...], layers: tuple[StackupXLayer, ...]
+) -> dict[str, str]:
+    from .altium_layer_stack_document import _layer_pair_token
+
+    if not source_layers:
+        return {key: row.id for key, row in _layers_by_pair_token(layers).items()}
+    result: dict[str, str] = {}
+    for index, source in enumerate(
+        row for row in source_layers if row.family != "paste"
+    ):
+        if source.family != "copper":
+            continue
+        token = _pair_token(_layer_pair_token(source))
+        # Source rows retain native IDs or imported local IDs. Export order cannot
+        # reconstruct that namespace, especially after substack selection.
+        source_id = _existing_or_stackupx_guid(
+            source.source_record_id, index, source.display_name
+        )
+        result[token] = source_id
+    return result
+
+
+def _check_span_diagnostics(document: AltiumLayerStackDocument, stack_ref: str) -> None:
+    for scope, reason in document.stackupx_span_diagnostics:
+        if not scope or _normalized_guid_key(scope) == _normalized_guid_key(stack_ref):
+            raise ValueError(f"Cannot export StackupX span in stack {scope}: {reason}")
 
 
 @dataclass(frozen=True)
@@ -2560,6 +2892,7 @@ def _export_impedance_profile(
     return StackupXImpedanceProfile(
         id=profile_id,
         auto_name=str(getattr(profile, "name", "") or f"Profile {index}"),
+        custom_name=cast(str | None, getattr(profile, "custom_name", None)),
         profile_type=_impedance_profile_type_name(profile),
         impedance=str(getattr(profile, "impedance", "") or ""),
         tolerance=str(getattr(profile, "tolerance", "") or ""),
@@ -2777,11 +3110,7 @@ def _type_id_for_layer(layer: object) -> str:
         return _COPPER_SIGNAL_TYPE_ID
     if family == "dielectric":
         dielectric_type = getattr(layer, "dielectric_type", None)
-        if dielectric_type == 2:
-            return "1a79611a-039d-4d40-a204-53c26c50f8b5"
-        if dielectric_type == 0:
-            return "136c62ef-1fa6-4897-ae71-7e797b632b92"
-        return "92b02d5e-8d69-48a8-880e-ac4b77db099d"
+        return _native_dielectric_type_id(dielectric_type).lower()
     raise ValueError(f"Unsupported layer family for .stackupx export: {family}")
 
 
@@ -2846,26 +3175,6 @@ def _pair_token(value: object) -> str:
     return str(value).strip().upper()
 
 
-def _via_span_type_raw(pair: object) -> int:
-    return _int_or_default(getattr(pair, "drill_pair_type_raw", None), 0)
-
-
-def _int_or_default(value: object, default: int) -> int:
-    if isinstance(value, int):
-        return value
-    return default
-
-
-def _stackupx_span_type(span_type_raw: int) -> str:
-    mapping = {
-        0: "ThruVia",
-        1: "BlindVia",
-        2: "BuriedVia",
-        3: "StackedMicroVia",
-    }
-    return mapping.get(span_type_raw, "ThruVia")
-
-
 def _span_type_raw(span: StackupXSpan) -> int | None:
     mapping = {
         "ThruVia": 0,
@@ -2876,14 +3185,24 @@ def _span_type_raw(span: StackupXSpan) -> int | None:
     return mapping.get(span.span_type)
 
 
-def _via_span_name_prefix(span_type_raw: int) -> str:
-    if span_type_raw == 2:
-        return "Buried"
-    if span_type_raw == 3:
-        return "MicroVia"
-    if span_type_raw == 1:
-        return "Blind"
-    return "Thru"
+def _span_copper_layers(
+    start: StackupXLayer,
+    stop: StackupXLayer,
+    layers: tuple[StackupXLayer, ...],
+) -> list[StackupXLayer]:
+    """
+    Return the owning stack's copper a span is numbered and typed by.
+    """
+    copper_layers = [
+        layer
+        for layer in layers
+        if layer.family == "copper" and layer.is_enabled is not False
+    ]
+    if start not in copper_layers or stop not in copper_layers:
+        # Inactive master stacks can retain native spans whose endpoints are
+        # disabled. Keep their established full-stack ordinal convention.
+        copper_layers = [layer for layer in layers if layer.family == "copper"]
+    return copper_layers
 
 
 def _span_name(
@@ -2892,7 +3211,7 @@ def _span_name(
     stop: StackupXLayer,
     layers: tuple[StackupXLayer, ...],
 ) -> str:
-    copper_layers = [layer for layer in layers if layer.family == "copper"]
+    copper_layers = _span_copper_layers(start, stop, layers)
     first = copper_layers.index(start) + 1
     last = copper_layers.index(stop) + 1
     return f"{prefix} {first}:{last}"
@@ -2903,7 +3222,7 @@ def _dielectric_type_from_type_id(type_id: str) -> int | None:
     if token == "1a79611a-039d-4d40-a204-53c26c50f8b5":
         return 2
     if token == "136c62ef-1fa6-4897-ae71-7e797b632b92":
-        return 0
+        return 1
     if token == "8de65238-89ed-47c5-bbf8-0f6f02d1899c":
         return 4
     return None

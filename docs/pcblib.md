@@ -75,9 +75,10 @@ Some parsed footprint records expose V7 side metadata such as `v7_layer_id`,
 region, and component-body helpers can author ordinary numbered mechanical
 layers through Mechanical53 with `PcbLayerRef` or semantic tokens. Do not pass
 serialized V7 saved layer ids as ordinary `layer=` values unless a method
-explicitly documents that override. See [PCB layers](api_patterns/pcb_layers.md)
-for the current public boundary, including the still-gated PcbLib V7-only
-signal-layer cases.
+explicitly documents that override. See
+[PCB Layers & Layer Stacks](pcb_layer_stacks.md) for the full layer ID schemes
+and authoring matrix (including the still-gated PcbLib V7-only signal-layer
+cases).
 
 ## Pads, Mask, And Paste
 
@@ -111,12 +112,13 @@ through `PadHoleShape`. Square holes require a positive drill size. Slotted
 holes require `slot_length_mils`.
 
 `add_pad(...)` accepts fractional `corner_radius_percent` values for
-rounded-rectangle pads on the top or bottom layer, matching Altium's exact
-percent storage. Read the exact value back with
-`pad.corner_radius_percent_exact` or resolve the effective radius with
-`pad.corner_radius_mils_on_layer(layer)`. Whole-number percents keep the
-legacy integer-only storage, so existing output is unchanged. See the
-[PcbLib format contract](format_contracts/pcblib.md) for the storage details.
+rounded-rectangle pads on the top or bottom layer, matching Altium's dual-lane
+storage (legacy rounded integer percent in the pad record plus exact fractional
+percents in the per-footprint `CornerRadiusChamfer` stream). Read values back
+with `pad.corner_radius_percentage`, `pad.corner_radius_percent_exact`, or
+resolve the effective radius with `pad.corner_radius_mils_on_layer(layer)`.
+Whole-number percents keep legacy integer-only storage so existing output is
+unchanged; round-tripped libraries preserve both lanes.
 
 Custom pads can set the anchor pad independently from the outline:
 `anchor_width_mils`, `anchor_height_mils`, `anchor_rotation_degrees`, and
@@ -179,10 +181,20 @@ and 3). TrueType text preserves `font_name`, `bold`, `italic`, inverted-text
 flags, and inverted margins for save/readback and downstream transcode.
 
 Barcode footprint text uses `font_kind="barcode"` or `PcbTextKind.BARCODE` and
-accepts the same barcode option names as PcbDoc text authoring:
-`barcode_kind`, `barcode_render_mode`, `barcode_full_size_mils`,
-`barcode_margin_mils`, `barcode_min_width_mils`, `barcode_show_text`, and
-`barcode_inverted`.
+accepts the same barcode options and defaults as `AltiumPcbDoc.add_text(...)`:
+
+- `barcode_kind` (`PcbBarcodeKind.CODE_39`, `CODE_128`, `QR_CODE`, or
+  `DATA_MATRIX`; default `CODE_39`)
+- `barcode_render_mode` (`PcbBarcodeRenderMode.BY_MIN_WIDTH` or
+  `BY_FULL_WIDTH`; default `BY_FULL_WIDTH`)
+- `barcode_full_size_mils` (default `(1050.0, 210.0)`),
+  `barcode_margin_mils` (default `(20.0, 20.0)`),
+  `barcode_min_width_mils` (default `0.0`), `barcode_show_text` (default
+  `True`), `barcode_inverted` (default `True`), and `font_name` (default
+  `"Arial"`, sets `barcode_font_name`).
+
+For 2D symbologies (`QR_CODE` and `DATA_MATRIX`), saved box dimensions are
+computed automatically from the encoded matrix and module width.
 
 ```python
 footprint.add_text(
@@ -235,7 +247,7 @@ selected.pcblib.save("selected_footprint.PcbLib")
 ```
 
 For the shared reference and JSON contract, see
-[extractable assets](api_patterns/extractable_assets.md).
+[Asset & Library Extraction](api_patterns/assets.md).
 
 ## Embedded Asset Inventory
 
@@ -256,22 +268,25 @@ payload = pcblib.get_embedded_model_payload(model.index)
 
 The focused inventory emits the `altium_monkey.pcb.embedded_assets.a0` JSON
 shape through `to_dict()`. For the focused JSON contract, see
-[embedded PCB assets](api_patterns/embedded_assets.md).
+[Asset & Library Extraction](api_patterns/assets.md#focused-embedded-pcb-assets-embedded_asset_inventory).
 
 ## SVG Rendering
 
-`AltiumPcbFootprint.to_svg(...)` and `to_layer_svgs(...)` accept
-`PcbSvgRenderOptions`. Footprint SVG output includes a root `viewBox` by
-default, computed from the footprint primitives in millimeter coordinates.
-Set `PcbSvgRenderOptions(include_view_box=False)` to omit only that root
-attribute.
+`AltiumPcbFootprint.to_svg(**options)` and `to_layer_svgs(**options)` draw the
+footprint from its Fab view, as `AltiumPcbDoc.to_svg` draws a board, and return
+a `FabOutput`. Each image is framed by what the footprint draws, in millimetres
+about the footprint origin.
 
-Layer keys and SVG filenames use stable layer tokens. Legacy layers use
-`PcbLayer.to_json_name()` tokens; V7 mechanical layers use `PcbLayerRef` tokens
-such as `MECHANICAL33`. Use `PcbLayer.to_display_name()` only for default UI
-labels. PcbLib footprints do not have a board signal stack, but library
-mechanical-layer registry names are used for custom mechanical display labels
-when available.
+```python
+footprint = AltiumPcbLib.from_file("parts.PcbLib").footprints[0]
+annotations = [{"kind": "pad_labels"}, {"kind": "origin_marker"}]
+svg = footprint.to_svg(scale=10.0, annotations=annotations)["board.svg"].text
+layers = footprint.to_layer_svgs(layers=("TOP", "TOPOVERLAY", "DRILLS"))
+```
+
+Images are named by layer key (`TOP.svg`, `MECHANICAL33.svg`) and the holes
+`DRILLS.svg`; a group's `data-layer` is the layer's display name, the
+library's mechanical layer names where it has them.
 
 ## Mechanical Layer Kinds
 
@@ -326,7 +341,7 @@ Start with:
 10. [`pcblib_synthesize_power_resistor_lib`](../examples/pcblib_synthesize_power_resistor_lib/README.md)
 11. [`extractable_asset_inventory`](../examples/extractable_asset_inventory/README.md)
 12. [`embedded_asset_inventory`](../examples/embedded_asset_inventory/README.md)
-13. [`pcb_v7_mechanical_layer_track_rows`](../examples/pcb_v7_mechanical_layer_track_rows/README.md)
+13. [`pcbdoc_extended_mechanical_layers`](../examples/pcbdoc_extended_mechanical_layers/README.md)
 
 See [API patterns](api_patterns/index.md) for the differences between schematic
 and PCB object systems.

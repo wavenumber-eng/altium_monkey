@@ -1095,6 +1095,7 @@ class Netlist:
 
     def to_json_text(self, *, limits: "SchematicContractLimits | None" = None) -> str:
         """Serialize canonical compact netlist b0 JSON text."""
+        # codec: JSON text is UTF-8
         return self.to_json_bytes(limits=limits).decode("utf-8")
 
     def to_json_bytes(

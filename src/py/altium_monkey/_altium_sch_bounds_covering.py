@@ -12,7 +12,7 @@ from ._altium_record_sch__harness_layout import (
     HarnessCoveredItem,
 )
 from ._altium_sch_bounds_source_tree import _BoundsSourceTree
-from .altium_sch_geometry_oracle import SchGeometryBounds
+from ._sch_native_bounds import _NativeSchBounds
 
 
 _CoveringBorders = Iterable[Iterable[tuple[int, int]]]
@@ -21,7 +21,7 @@ _CoveringBorders = Iterable[Iterable[tuple[int, int]]]
 @dataclass(frozen=True, slots=True)
 class _BoundsCoveringIndex:
     tree: _BoundsSourceTree
-    own_bounds: Mapping[int, SchGeometryBounds]
+    own_bounds: Mapping[int, _NativeSchBounds]
     polygon_count: int
     point_count: int
 
@@ -101,7 +101,7 @@ def _covering_bound_point(point: tuple[int, int]) -> tuple[int, int]:
 
 def _reduce_covering_border_bounds(
     polygons: _CoveringBorders, budget: _CoveringBoundsBudget
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     left = bottom = 2_147_483_647
     right = top = -2_147_483_647
     for polygon in polygons:
@@ -113,7 +113,7 @@ def _reduce_covering_border_bounds(
             right, top = max(right, x), max(top, y)
     # Empty polygons, including an empty first polygon, do not end the scan.
     # Keep the engine sentinel and its INT_MIN-point extrema behavior intact.
-    return SchGeometryBounds(left=left, bottom=bottom, right=right, top=top)
+    return _NativeSchBounds(left=left, bottom=bottom, right=right, top=top)
 
 
 def _validate_covering_bounds_source(tree: _BoundsSourceTree, index: int) -> None:
@@ -140,7 +140,7 @@ def _build_bounds_covering_index(
     if min(max_coverings, max_polygons, max_points) < 0:
         raise ValueError("covering bounds limits cannot be negative")
     budget = _CoveringBoundsBudget(max_polygons, max_points)
-    reduced: dict[int, SchGeometryBounds] = {}
+    reduced: dict[int, _NativeSchBounds] = {}
     for index, polygons in sources:
         if len(reduced) == max_coverings:
             raise ValueError("covering bounds source limit exceeded")

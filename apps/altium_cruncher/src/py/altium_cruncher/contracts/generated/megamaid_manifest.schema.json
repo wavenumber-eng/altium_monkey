@@ -1,0 +1,571 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/megamaid_manifest.b0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.megamaid_manifest.b0"
+    },
+    "kind": {
+      "type": "string",
+      "const": "megamaid"
+    },
+    "input_project": {
+      "type": "string",
+      "minLength": 1
+    },
+    "output_root": {
+      "type": "string",
+      "minLength": 1
+    },
+    "variants": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "bom_pnp_config": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schdoc_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pcbdoc_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "bom": {
+      "$ref": "#/$defs/MegamaidManifestBom"
+    },
+    "pnp": {
+      "$ref": "#/$defs/MegamaidManifestPnp"
+    },
+    "netlist": {
+      "$ref": "#/$defs/Netlist"
+    },
+    "document_jsons": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MegamaidManifestDocumentJsonsItem"
+      }
+    },
+    "library_jsons": {
+      "$ref": "#/$defs/MegamaidManifestLibraryJsons"
+    },
+    "notes": {
+      "$ref": "#/$defs/MegamaidManifestNotes"
+    },
+    "schlib": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MegamaidManifestSchlibItem"
+      }
+    },
+    "pcblib": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MegamaidManifestPcblibItem"
+      }
+    },
+    "embedded_assets": {
+      "$ref": "#/$defs/MegamaidManifestEmbeddedAssets"
+    },
+    "sch_images": {
+      "$ref": "#/$defs/MegamaidManifestSchImages"
+    }
+  },
+  "required": [
+    "schema",
+    "kind",
+    "input_project",
+    "output_root",
+    "variants",
+    "bom_pnp_config",
+    "schdoc_count",
+    "pcbdoc_count",
+    "bom",
+    "pnp",
+    "netlist",
+    "document_jsons",
+    "library_jsons",
+    "notes",
+    "schlib",
+    "pcblib",
+    "embedded_assets",
+    "sch_images"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "title": "Altium Cruncher MegaMaid Manifest b0",
+  "$defs": {
+    "MegamaidManifestBom": {
+      "type": "object",
+      "properties": {
+        "output_kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomOutput"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestPnp": {
+      "type": "object",
+      "properties": {
+        "output_kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PnpOutput"
+          }
+        },
+        "skipped": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Netlist": {
+      "type": "object",
+      "properties": {
+        "design_json": {
+          "type": "string",
+          "minLength": 1
+        },
+        "design_schema": {
+          "type": "string",
+          "const": "altium_monkey.design.b0"
+        },
+        "compiled_schematic_graph_schema": {
+          "type": "string",
+          "const": "altium_monkey.compiled_schematic_graph.a0"
+        },
+        "component_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "net_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "page_occurrence_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "graphical_artifact_link_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "design_json",
+        "design_schema",
+        "compiled_schematic_graph_schema",
+        "component_count",
+        "net_count",
+        "page_occurrence_count",
+        "graphical_artifact_link_count"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestDocumentJsonsItem": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "json": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestLibraryJsons": {
+      "type": "object",
+      "properties": {
+        "schlib": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LibraryJsonEntry"
+          }
+        },
+        "pcblib": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/LibraryJsonEntry"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestNotes": {
+      "type": "object",
+      "properties": {
+        "notes_json": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestSchlibItem": {
+      "type": "object",
+      "properties": {
+        "source_schdocs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "combined_schlib": {
+          "type": "string"
+        },
+        "split_dir": {
+          "type": "string"
+        },
+        "symbol_count": {
+          "type": "integer"
+        },
+        "split_file_count": {
+          "type": "integer"
+        },
+        "split_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "split_results_by_schdoc": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchdocSplitResult"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestPcblibItem": {
+      "type": "object",
+      "properties": {
+        "source_pcbdoc": {
+          "type": "string"
+        },
+        "combined_pcblib": {
+          "type": "string"
+        },
+        "split_dir": {
+          "type": "string"
+        },
+        "footprint_count": {
+          "type": "integer"
+        },
+        "split_file_count": {
+          "type": "integer"
+        },
+        "split_files": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestEmbeddedAssets": {
+      "type": "object",
+      "properties": {
+        "fonts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EmbeddedAsset"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/EmbeddedAsset"
+          }
+        },
+        "font_file_count": {
+          "type": "integer"
+        },
+        "model_file_count": {
+          "type": "integer"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MegamaidManifestSchImages": {
+      "type": "object",
+      "properties": {
+        "images": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SchematicImage"
+          }
+        },
+        "image_file_count": {
+          "type": "integer"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BomOutput": {
+      "type": "object",
+      "properties": {
+        "variant": {
+          "type": "string"
+        },
+        "component_count": {
+          "type": "integer"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "variant",
+        "component_count",
+        "artifacts"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    },
+    "PnpOutput": {
+      "type": "object",
+      "properties": {
+        "variant": {
+          "type": "string"
+        },
+        "placement_count": {
+          "type": "integer"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "variant",
+        "placement_count",
+        "artifacts"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LibraryJsonEntry": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "json": {
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "combined"
+            },
+            {
+              "type": "string",
+              "const": "split"
+            }
+          ]
+        }
+      },
+      "required": [
+        "source",
+        "kind",
+        "json",
+        "scope"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SchdocSplitResult": {
+      "type": "object",
+      "properties": {
+        "source_schdoc": {
+          "type": "string"
+        },
+        "split_results": {
+          "$ref": "#/$defs/RecordBoolean"
+        }
+      },
+      "required": [
+        "source_schdoc",
+        "split_results"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "EmbeddedAsset": {
+      "type": "object",
+      "properties": {
+        "source_pcbdoc": {
+          "type": "string"
+        },
+        "source_name": {
+          "type": "string"
+        },
+        "output_file": {
+          "type": "string"
+        },
+        "deduplicated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_pcbdoc",
+        "source_name",
+        "output_file",
+        "deduplicated"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SchematicImage": {
+      "type": "object",
+      "properties": {
+        "source_schdoc": {
+          "type": "string"
+        },
+        "source_name": {
+          "type": "string"
+        },
+        "output_file": {
+          "type": "string"
+        },
+        "deduplicated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source_schdoc",
+        "source_name",
+        "output_file",
+        "deduplicated"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordBoolean": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {
+        "type": "boolean"
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/megamaid-manifest.tsp. Do not edit."
+}

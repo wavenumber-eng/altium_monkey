@@ -47,21 +47,33 @@ log = logging.getLogger(__name__)
 DOUBLE_TOLERANCE = 1e-06
 
 # Invalid characters for OLE stream names
-# Implementation note: serializer parameter implementation:24 invalidNameChars
 INVALID_STREAM_CHARS = frozenset('\\/:*?"<>|!')
 MAX_STREAM_NAME_LEN = 31
 
-# Special characters for MBCS processing
-# Implementation note: StrUtils.ProcessMBCSString
+# Special characters for Altium's MBCS conversion
 MBCS_ESCAPE_CHAR = "\u008e"  # byte 142 - escape character
 BROKEN_BAR_CHAR = "\u00a6"  # U+00A6 - escaped pipe
 
 # Binary string encoding
-# Binary strings use DXP.Utils.EncodingDefault (Windows-1252/ANSI), NOT UTF-8!
+# Binary strings use Altium's default encoding (Windows-1252/ANSI), NOT UTF-8!
 BINARY_STRING_ENCODING = "cp1252"
 
 _ASCII_WHITESPACE = " \t\n\r\v\f"
-_ASCII_INTEGER = re.compile(r"[+-]?[0-9](?:_?[0-9])*")
+# .NET number parsing (NumberStyles.Integer and Float): white space is U+0009
+# to U+000D and U+0020, a leading sign is '+' or '-', digits are ASCII, and
+# trailing U+0000 characters are accepted (Number.TrailingZeros).
+_DOTNET_WHITESPACE = " \t\n\v\f\r"
+_DOTNET_INTEGER = re.compile(r"[+-]?[0-9]+", re.ASCII)
+# Altium's number parse: NumberStyles.AllowLeadingSign | AllowDecimalPoint with '.'
+_DOTNET_DECIMAL = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", re.ASCII)
+# Altium's exponent number parse adds AllowExponent.
+_DOTNET_DECIMAL_EXPONENT = re.compile(
+    r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII
+)
+# Single.TryParse(string): NumberStyles.Float | AllowThousands (',' groups)
+_DOTNET_SINGLE = re.compile(
+    r"[+-]?(?:[0-9][0-9,]*(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", re.ASCII
+)
 _ASCII_FLOAT = re.compile(
     r"[+-]?(?:(?:[0-9](?:_?[0-9])*)(?:\.(?:[0-9](?:_?[0-9])*)?)?"
     r"|\.(?:[0-9](?:_?[0-9])*))(?:[eE][+-]?(?:[0-9](?:_?[0-9])*))?"
@@ -78,17 +90,118 @@ _U32_MIN = 0
 _U32_MAX = (1 << 32) - 1
 
 
-def _parse_ascii_integer(value: object, minimum: int, maximum: int) -> int:
-    """Parse the reviewed portable decimal grammar within a signed width."""
+def _dotnet_number_text(value: object, *, white_space: bool) -> str:
+    """The text .NET number parsing reads: surrounding white space (when the
+    style allows it) and trailing U+0000 characters removed."""
+    text = str(value)
+    if white_space:
+        text = text.lstrip(_DOTNET_WHITESPACE).rstrip("\x00")
+        return text.rstrip(_DOTNET_WHITESPACE)
+    return text.rstrip("\x00")
+
+
+def try_parse_dotnet_integer(value: object, minimum: int, maximum: int) -> int | None:
+    """
+    Parse an integer field as .NET ``int``/``long``/``uint.TryParse`` does
+    (NumberStyles.Integer), returning None where TryParse fails.
+
+    White space (U+0009 to U+000D, U+0020) may surround one optionally signed run of
+    ASCII digits, and trailing U+0000 characters are accepted; a value outside
+    ``[minimum, maximum]`` fails. Altium's schematic reader reads integers this way (the
+    integer read, the short-integer read, the byte read, the unsigned read, the long
+    read);
+    each reader decides what a failure reads as. An ``int`` value set by a program is
+    checked against the range only.
+    """
     if isinstance(value, bool):
-        raise ValueError("boolean is not an integer field value")
-    text = str(value).strip(_ASCII_WHITESPACE)
-    if _ASCII_INTEGER.fullmatch(text) is None:
-        raise ValueError("expected an ASCII decimal integer")
-    parsed = int(text.replace("_", ""), 10)
-    if not minimum <= parsed <= maximum:
-        raise ValueError(f"integer is outside [{minimum}, {maximum}]")
-    return parsed
+        return None
+    if isinstance(value, int):
+        return value if minimum <= value <= maximum else None
+    text = _dotnet_number_text(value, white_space=True)
+    # 21 significant digits exceed every width read here; checking first also
+    # keeps int() away from very long digit runs.
+    if not _DOTNET_INTEGER.fullmatch(text) or len(text.lstrip("+-0")) > 20:
+        return None
+    parsed = int(text)
+    return parsed if minimum <= parsed <= maximum else None
+
+
+def read_dotnet_short(value: object) -> int:
+    """
+    Altium's short-integer read: ``int.TryParse`` then an unchecked
+    ``(short)`` cast, so a value wraps to 16 bits; unparsable text reads 0.
+    """
+    parsed = try_parse_dotnet_integer(value, _I32_MIN, _I32_MAX)
+    if parsed is None:
+        return 0
+    return ((parsed + 0x8000) & 0xFFFF) - 0x8000
+
+
+def _dotnet_special_real(text: str, infinity: str) -> float | None:
+    """
+    The infinity and NaN spellings .NET real parsing accepts after the number
+    grammar fails (Number.TryParseFloat): the format's infinity and NaN
+    symbols, ignoring case and surrounding white space, with an optional
+    sign.
+    """
+    folded = text.strip().casefold()
+    signed_nan = {"nan", "+nan", "-nan"}
+    if folded in {infinity.casefold(), "+" + infinity.casefold()}:
+        return math.inf
+    if folded == "-" + infinity.casefold():
+        return -math.inf
+    return math.nan if folded in signed_nan else None
+
+
+def try_parse_dotnet_double(value: object, *, exponent: bool = False) -> float | None:
+    """
+    Parse a real field as Altium's number parse does (``double.TryParse`` with
+    NumberStyles.AllowLeadingSign | AllowDecimalPoint and '.' as the decimal
+    separator), or Altium's exponent number parse when ``exponent`` is set (adds
+    AllowExponent), returning None where it fails.
+
+    No white space or group separator is accepted; trailing U+0000 characters
+    are. A value too large for a double reads as +/-Infinity, and "Infinity",
+    "-Infinity" and "NaN" (any case) read as those values. Altium reads
+    doubles this way in its double and Pascal real reads (no exponent) and in
+    Altium's ASCII only double import (exponent).
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = _dotnet_number_text(value, white_space=False)
+    grammar = _DOTNET_DECIMAL_EXPONENT if exponent else _DOTNET_DECIMAL
+    if grammar.fullmatch(text):
+        return float(text)
+    return _dotnet_special_real(text, "Infinity")
+
+
+def try_parse_dotnet_single(value: object) -> float | None:
+    """
+    Parse a real field as ``Single.TryParse(string)`` does (NumberStyles.Float
+    | AllowThousands, with ',' groups in the whole part and '.' as the decimal
+    separator), returning the value rounded to single precision, or None
+    where it fails. A value too large for a single reads as +/-Infinity, and
+    the infinity sign U+221E and "NaN" read as those values.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return _to_single(float(value))
+    text = _dotnet_number_text(value, white_space=True)
+    if _DOTNET_SINGLE.fullmatch(text):
+        return _to_single(float(text.replace(",", "")))
+    return _dotnet_special_real(text, _MANAGED_FLOAT_INFINITY)
+
+
+def _to_single(value: float) -> float:
+    if not math.isfinite(value):
+        return value
+    try:
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+    except OverflowError:
+        return math.copysign(math.inf, value)
 
 
 def _parse_ascii_float(value: object, *, single: bool) -> float:
@@ -142,9 +255,7 @@ def require_coordinate_wire_parts(
 
 def real_num_equal(r1: float, r2: float) -> bool:
     """
-    Check if two doubles are equal within tolerance.
-
-    Implementation note: GeomUtils.RealNumEqual()
+    Check if two doubles are equal within tolerance, as Altium compares reals.
 
     Args:
         r1: First double value
@@ -209,8 +320,6 @@ def sanitize_stream_name(name: str) -> str:
     Replaces invalid characters with '_' and truncates to 31 chars.
     Matches the stream-name sanitization used by Altium records.
 
-    Implementation note: serializer parameter implementation:294-308
-
     Args:
         name: Raw stream name
 
@@ -236,9 +345,7 @@ def escape_pipe(value: str) -> str:
 
     Pipe (|) is the field separator, so it must be escaped as broken bar.
     Also handles the MBCS escape character by doubling it.
-    Matches native GetSafeParamValue().
-
-    Implementation note: native implementation:1905-1930
+    Matches Altium's safe parameter value.
 
     Args:
         value: Raw string value
@@ -280,9 +387,7 @@ def process_mbcs_string(value: str) -> str:
     - Single escape (MBCS_ESCAPE_CHAR once) -> pipe
     - Broken bar -> pipe
 
-    Matches native StrUtils.ProcessMBCSString().
-
-    Implementation note: StrUtils.ProcessMBCSString
+    Matches Altium's MBCS conversion.
 
     Args:
         value: String with MBCS encoding
@@ -319,9 +424,8 @@ def parse_utf8_field_name(name: str) -> tuple[str, bool]:
     Parse field name for UTF-8 prefix.
 
     Returns (clean_name, is_utf8).
-    If name contains %UTF8%, returns the name without prefix and True.
-
-    Implementation note: StrUtils.ParseWideUtfData
+    If name contains %UTF8%, returns the name without prefix and True, as
+    Altium's %UTF8% field read does.
 
     Args:
         name: Field name possibly containing %UTF8% prefix
@@ -376,8 +480,11 @@ def write_dynamic_string_field(
     """
     Write a dynamic-string field using the Altium `%UTF8%` sidecar contract.
 
-    When `used_utf8_sidecar` is true, preserve the legacy ANSI fallback field and
-    update the actual case-insensitive sidecar key found in the source record.
+    A field read from its %UTF8% pair keeps both stored pairs while its value
+    is unchanged. A new value is stored in that %UTF8% pair, which Altium reads
+    in place of the Windows-1252 pair (Altium's %UTF8% field read), in the form
+    Altium's parameter-value writer gives it (a pipe as
+    U+00A6, U+008E doubled) and trimmed (Altium's parameter-list writer).
     """
     field_def = serializer._get_field_def(field)
     utf8_pascal = f"%UTF8%{field_def.pascal}"
@@ -389,7 +496,11 @@ def write_dynamic_string_field(
         return
 
     if used_utf8_sidecar:
-        _write_existing_dynamic_sidecar(record, matching_utf8_keys, utf8_pascal, value)
+        if _stored_sidecar_text(raw_record, utf8_pascal) == value:
+            return
+        _write_existing_dynamic_sidecar(
+            record, matching_utf8_keys, utf8_pascal, stored_sidecar_value(value)
+        )
         return
 
     if was_present or value:
@@ -398,6 +509,32 @@ def write_dynamic_string_field(
         serializer.remove_field(record, field_def)
     for key in matching_utf8_keys:
         record.pop(key)
+
+
+def _write_beside_stored_sidecar(
+    record: dict[str, object],
+    raw_record: Mapping[str, object],
+    key: str,
+    value: str,
+) -> bool:
+    """
+    Settle a written field whose stored record also has its %UTF8% pair.
+
+    Altium reads the %UTF8% text in place of the ordinary pair
+    (Altium's %UTF8% field read), so a value equal to that text is unchanged
+    and keeps both stored pairs, while a new value drops the stored %UTF8%
+    pair so the record writer adds one for the new value. Returns False when
+    the stored record has no %UTF8% pair for ``key``.
+    """
+    stored = _stored_sidecar_text(raw_record, f"%UTF8%{key}")
+    if stored is None:
+        return False
+    if value == stored:
+        record[key] = raw_record[key]
+        return True
+    for sidecar in _matching_case_insensitive_keys(record, f"%UTF8%{key}"):
+        record.pop(sidecar)
+    return True
 
 
 def _matching_case_insensitive_keys(
@@ -424,13 +561,30 @@ def _write_existing_dynamic_sidecar(
     record: dict[str, object],
     matching_keys: tuple[str, ...],
     default_key: str,
-    value: str,
+    stored_value: str,
 ) -> None:
     output_key = matching_keys[0] if matching_keys else default_key
     for key in matching_keys:
         if key != output_key:
             record.pop(key)
-    record[output_key] = value
+    record[output_key] = stored_value
+
+
+def stored_sidecar_value(value: str) -> str:
+    """The %UTF8% text Altium's writer stores for ``value``."""
+    from .altium_utilities import altium_sidecar_text
+
+    return altium_sidecar_text(value)
+
+
+def _stored_sidecar_text(
+    raw_record: Mapping[str, object] | None, utf8_field: str
+) -> str | None:
+    """The processed text of a stored %UTF8% pair, or None when there is none."""
+    if raw_record is None:
+        return None
+    keys = _matching_case_insensitive_keys(raw_record, utf8_field)
+    return process_mbcs_string(str(raw_record[keys[0]])) if keys else None
 
 
 # =============================================================================
@@ -444,8 +598,6 @@ class SerializerMode(Enum):
 
     ASCII: String-based key=value pairs (mode=0 in native)
     BINARY: Raw binary data (mode=1 in native)
-
-    Implementation note: serializer parameter implementation:968-976
     """
 
     ASCII = 0
@@ -664,8 +816,6 @@ def read_binary_blob_ascii(record: dict, field_name: str) -> bytes | None:
     - {field}_Len: compressed length (int)
     - {field}: hex-encoded compressed data
 
-    Implementation note: serializer parameter implementation:927-965 WriteBinary
-
     Args:
         record: Source record dict
         field_name: Base field name (without _Len suffix)
@@ -697,8 +847,6 @@ def write_binary_blob_ascii(record: dict, field_name: str, data: bytes) -> None:
     Writes:
     - {field}_Len: compressed length
     - {field}: hex-encoded compressed data (UPPERCASE)
-
-    Implementation note: serializer parameter implementation:927-965 WriteBinary
 
     Args:
         record: Target record dict
@@ -1145,24 +1293,69 @@ class AltiumSerializer:
         value, exists = field_def.find_value_in_record(record)
         if not exists:
             return default, False
-        try:
-            return _parse_ascii_integer(value, _I32_MIN, _I32_MAX), True
-        except (ValueError, TypeError):
+        parsed = try_parse_dotnet_integer(value, _I32_MIN, _I32_MAX)
+        if parsed is None:
             log.warning(f"Invalid int value for {field_def.canonical}: {value}")
             return default, True
+        return parsed, True
 
-    def _read_int_checked(
-        self, record: dict[str, object], field: FieldDef | str, default: int = 0
+    def read_dotnet_int(
+        self, record: Mapping[str, object], field: FieldDef | str
     ) -> tuple[int, bool]:
-        """Read a signed i32 and raise for malformed or out-of-range input."""
+        """
+        Read an integer as Altium's integer read does: ``int.TryParse``
+        of the stored text, and 0 when the field is missing, unparsable, or
+        outside Int32 (Altium's integer import).
+
+        Returns:
+            (value, was_present)
+        """
+        value, exists = self._get_field_def(field).find_value_in_record(record)
+        if not exists:
+            return 0, False
+        parsed = try_parse_dotnet_integer(value, _I32_MIN, _I32_MAX)
+        return (0 if parsed is None else parsed), True
+
+    def read_short(
+        self, record: Mapping[str, object], field: FieldDef | str
+    ) -> tuple[int, bool]:
+        """
+        Read an integer as Altium's short-integer read does (see
+        `read_dotnet_short`): wrapped to 16 bits, 0 when missing or
+        unparsable (Altium's short-integer import).
+
+        Returns:
+            (value, was_present)
+        """
+        value, exists = self._get_field_def(field).find_value_in_record(record)
+        return (read_dotnet_short(value) if exists else 0), exists
+
+    def read_byte(
+        self, record: Mapping[str, object], field: FieldDef | str
+    ) -> tuple[int, bool]:
+        """
+        Read an integer as Altium's byte read does: ``int.TryParse``,
+        0 when missing or unparsable, then ``Convert.ToByte`` (Altium's byte import).
+
+        Returns:
+            (value, was_present)
+
+        Raises:
+            ValueError: The value is an integer outside 0..255; Convert.ToByte
+                throws OverflowException and Altium does not open the file.
+        """
         field_def = self._get_field_def(field)
         value, exists = field_def.find_value_in_record(record)
         if not exists:
-            return default, False
-        try:
-            return _parse_ascii_integer(value, _I32_MIN, _I32_MAX), True
-        except (TypeError, ValueError) as error:
-            raise ValueError(f"{field_def.canonical}: {error}") from error
+            return 0, False
+        parsed = try_parse_dotnet_integer(value, _I32_MIN, _I32_MAX)
+        if parsed is None:
+            return 0, True
+        if not 0 <= parsed <= 0xFF:
+            raise ValueError(
+                f"{field_def.canonical} {parsed} is outside 0..255 (Convert.ToByte)"
+            )
+        return parsed, True
 
     def read_bool(
         self, record: dict, field: FieldDef | str, default: bool = False
@@ -1170,7 +1363,9 @@ class AltiumSerializer:
         """
         Read boolean field from record.
 
-        Altium uses 'T'/'F' strings, or '1'/'0', or actual booleans.
+        Altium's Boolean read reads only the exact text "T" as true
+        ("t", "TRUE" and "1" read false). A bool or int a program set is read
+        as its truth value.
 
         Args:
             record: Source record dict
@@ -1187,7 +1382,7 @@ class AltiumSerializer:
             if isinstance(value, bool):
                 return value, True
             if isinstance(value, str):
-                return value.upper() in ("T", "TRUE", "1"), True
+                return value == "T", True
             if isinstance(value, int):
                 return value != 0, True
             return default, True
@@ -1234,10 +1429,8 @@ class AltiumSerializer:
         value, exists = field_def.find_value_in_record(record)
 
         if exists:
-            try:
-                return _parse_ascii_integer(value, _U32_MIN, _U32_MAX), True
-            except (ValueError, TypeError):
-                return default, True
+            parsed = try_parse_dotnet_integer(value, _U32_MIN, _U32_MAX)
+            return (default if parsed is None else parsed), True
         return default, False
 
     def read_coord(
@@ -1246,7 +1439,11 @@ class AltiumSerializer:
         """
         Read coordinate with fractional part.
 
-        Reads both the integer and fractional parts of a coordinate.
+        Reads both the integer and fractional parts of a coordinate as Altium's
+        coordinate import does: the whole part with the short-integer read (wrapped to
+        16 bits, 0 when unparsable) and the fraction with the integer read (0 when
+        unparsable or outside Int32).
+
         Args:
             record: Source record dict
             base: Base field name (e.g., 'Location', 'Corner')
@@ -1262,15 +1459,8 @@ class AltiumSerializer:
             field_def = _simple_field_def(base)
             frac_def = _simple_field_def(f"{base}_Frac")
 
-        value, present = self.read_int(record, field_def, default=0)
-        if not _I16_MIN <= value <= _I16_MAX:
-            log.warning(
-                "Invalid coord whole value for %s: %s",
-                field_def.canonical,
-                value,
-            )
-            value = 0
-        frac, _ = self.read_int(record, frac_def, default=0)
+        value, present = self.read_short(record, field_def)
+        frac, _ = self.read_dotnet_int(record, frac_def)
 
         return value, frac, present
 
@@ -1295,11 +1485,7 @@ class AltiumSerializer:
         value, present = field.find_value_in_record(record)
         if not present:
             return False
-        try:
-            _parse_ascii_integer(value, minimum, maximum)
-        except (TypeError, ValueError):
-            return True
-        return False
+        return try_parse_dotnet_integer(value, minimum, maximum) is None
 
     def write_coord(
         self,
@@ -1351,8 +1537,9 @@ class AltiumSerializer:
         """
         Read font ID field with translation.
 
-        If font_manager is provided, translates file font ID to internal ID.
-        Otherwise returns raw font ID.
+        Altium's font id import reads the ID with the short-integer read (wrapped to 16
+        bits) and translates it; when the field is missing or unparsable it translates
+        ``default`` instead. With no font_manager nothing is translated.
 
         Args:
             record: Source record dict
@@ -1365,18 +1552,10 @@ class AltiumSerializer:
         """
         field_def = self._get_field_def(field)
         value, exists = field_def.find_value_in_record(record)
-        if not exists:
-            return default, False
-        try:
-            raw_id = _parse_ascii_integer(value, _I16_MIN, _I16_MAX)
-        except (TypeError, ValueError):
-            return default, True
-
+        parsed = try_parse_dotnet_integer(value, _I32_MIN, _I32_MAX) if exists else None
+        raw_id = default if parsed is None else read_dotnet_short(parsed)
         if font_manager:
-            # Apply in_translator if available
-            internal_id = font_manager.translate_in(raw_id)
-            return internal_id, True
-
+            return font_manager.translate_in(raw_id), exists
         return raw_id, exists
 
     # =========================================================================
@@ -1544,17 +1723,15 @@ class AltiumSerializer:
         Returns:
             (value, was_present) - the value and whether field was in record
 
-        Implementation note: serializer parameter implementation ReadFloat
+        Altium's single-precision read parses with ``Single.TryParse`` (see
+        `try_parse_dotnet_single`) and reads 0 when that fails.
         """
         field_def = self._get_field_def(field)
         value, exists = field_def.find_value_in_record(record)
 
         if exists:
-            try:
-                return _parse_ascii_float(value, single=True), True
-            except (ValueError, TypeError):
-                log.warning(f"Invalid float value for {field_def.canonical}: {value}")
-                return default, True
+            parsed = try_parse_dotnet_single(value)
+            return (0.0 if parsed is None else parsed), True
         return default, False
 
     def read_double(
@@ -1563,7 +1740,9 @@ class AltiumSerializer:
         """
         Read double field from record (ASCII string format).
 
-        Supports both regular decimal notation and scientific notation (1.5E-3).
+        Altium's double read parses with Altium's number parse (see
+        `try_parse_dotnet_double`: no exponent, no white space, +/-Infinity on
+        overflow) and reads 0 when that fails, so "1.5E-3" reads 0.
 
         Args:
             record: Source record dict
@@ -1572,20 +1751,13 @@ class AltiumSerializer:
 
         Returns:
             (value, was_present) - the value and whether field was in record
-
-        The binary-field reader accepts only restricted decimal syntax, while
-        the ASCII-field reader accepts exponent notation. This public helper
-        deliberately follows the broader ASCII syntax.
         """
         field_def = self._get_field_def(field)
         value, exists = field_def.find_value_in_record(record)
 
         if exists:
-            try:
-                return _parse_ascii_float(value, single=False), True
-            except (ValueError, TypeError):
-                log.warning(f"Invalid double value for {field_def.canonical}: {value}")
-                return default, True
+            parsed = try_parse_dotnet_double(value)
+            return (0.0 if parsed is None else parsed), True
         return default, False
 
     def read_long(
@@ -1601,18 +1773,16 @@ class AltiumSerializer:
 
         Returns:
             (value, was_present) - the value and whether field was in record
-
-        Implementation note: serializer parameter implementation ReadLong
         """
         field_def = self._get_field_def(field)
         value, exists = field_def.find_value_in_record(record)
 
         if exists:
-            try:
-                return _parse_ascii_integer(value, _I64_MIN, _I64_MAX), True
-            except (ValueError, TypeError):
+            parsed = try_parse_dotnet_integer(value, _I64_MIN, _I64_MAX)
+            if parsed is None:
                 log.warning(f"Invalid long value for {field_def.canonical}: {value}")
                 return default, True
+            return parsed, True
         return default, False
 
     def write_float(
@@ -1632,8 +1802,6 @@ class AltiumSerializer:
             value: Value to write
             raw_record: Original raw record for round-trip
             skip_if_zero: If True, skip writing if value is zero
-
-        Implementation note: serializer parameter implementation WriteFloat
         """
         value = _parse_ascii_float(value, single=True)
         if skip_if_zero and value == 0.0:
@@ -1664,7 +1832,7 @@ class AltiumSerializer:
             skip_if_zero: If True, skip writing if value is within DOUBLE_TOLERANCE of zero
             format_n3: If True, use N3 format (3 decimal places)
 
-        Implementation note: serializer parameter implementation WriteDouble, DoubleToString uses "N3" format
+        With ``format_n3`` the value is written in the "N3" format, as Altium writes it.
         """
         value = _parse_ascii_float(value, single=False)
         if skip_if_zero and real_num_equal(0.0, value):
@@ -1696,8 +1864,6 @@ class AltiumSerializer:
             raw_record: Original raw record for round-trip
             skip_if_default: If True, skip writing if value equals default
             default: Default value for skip_if_default check
-
-        Implementation note: serializer parameter implementation WriteLong
         """
         value = _require_integer_width(value, _I64_MIN, _I64_MAX)
         if skip_if_default and value == default:
@@ -1747,6 +1913,17 @@ class AltiumSerializer:
             if exists:
                 # Preserve original key from raw record
                 record[existing_key] = value
+                if _write_beside_stored_sidecar(
+                    record, raw_record, existing_key, value
+                ):
+                    return
+                if value != raw_record.get(existing_key):
+                    from .altium_utilities import source_spelling
+
+                    # Keep the stored spelling of a value Altium reads trimmed.
+                    record[existing_key] = source_spelling(
+                        raw_record, existing_key, value
+                    )
                 return
             elif not force:
                 # Round-trip mode: don't add fields that weren't in original

@@ -8,15 +8,47 @@ including board outline geometry from the Board6/Data record.
 import logging
 import math
 import re
-from dataclasses import dataclass, field
-from typing import Any
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Literal
 
 from .altium_pcb_stream_helpers import (
     parse_altium_bool_token as _parse_altium_bool_token,
 )
 from .altium_pcb_stream_helpers import parse_altium_int_token as _parse_altium_int_token
+from .altium_pcb_property_helpers import parse_pcb_int_token as _parse_pcb_int_token
 
 log = logging.getLogger(__name__)
+
+StackFamily = Literal["v9", "v8", "legacy"]
+
+# Master keys in Altium's reader registration order (ADDevelop 26.10.1.6):
+# the first present key selects the family (the Layer Stack Interchange
+# notes).
+_NATIVE_STACK_MASTER_KEYS: tuple[tuple[StackFamily, str], ...] = (
+    ("v9", "V9_MASTERSTACK_ID"),
+    ("v8", "LAYERMASTERSTACK_V8ID"),
+    ("legacy", "LAYER1NAME"),
+)
+
+
+def native_stack_family(record: Mapping[str, object]) -> StackFamily | None:
+    """
+    Return the Board6 layer-stack family Altium's reader selects.
+
+    Altium takes the first family whose master key is present, V9 then V8
+    then legacy, and that family alone supplies the master stack, the
+    substacks and the stack rows. Keys match case-insensitively. Altium's
+    handling of a present but blank master key is unknown, so a
+    blank deciding key returns ``None`` and callers keep the earlier
+    row-presence rule.
+    """
+    values = {str(key).upper(): value for key, value in record.items()}
+    for family, key in _NATIVE_STACK_MASTER_KEYS:
+        if key in values:
+            return family if str(values[key] or "").strip() else None
+    return None
+
 
 # Regex patterns for V9 indexed fields
 _V9_STACK_RE = re.compile(r"^V9_STACK_LAYER(\d+)_(.+)$", re.IGNORECASE)
@@ -24,6 +56,10 @@ _V9_CACHE_RE = re.compile(r"^V9_CACHE_LAYER(\d+)_(.+)$", re.IGNORECASE)
 _PLANE_NETNAME_RE = re.compile(r"^PLANE(\d+)NETNAME$", re.IGNORECASE)
 _HOLESHAPE_HASH_INDEX_RE = re.compile(r"^HASHVALUE#(\d+)$", re.IGNORECASE)
 _LAYER_PAIR_LOW_RE = re.compile(r"^LAYERPAIR(\d+)LOW$", re.IGNORECASE)
+_VIA_TYPE_LOW_RE = re.compile(r"^VIATYPE(\d+)LOW$", re.IGNORECASE)
+_MECHANICAL_ENABLED_CACHE_RE = re.compile(
+    r"^V9_CACHE_LAYER(\d+)_MECHENABLED$", re.IGNORECASE
+)
 _SUBSTACK_FIELD_FAMILIES = (
     (
         re.compile(r"^V9_SUBSTACK(\d+)_ID$", re.IGNORECASE),
@@ -68,6 +104,13 @@ _SUBSTACK_FIELD_FAMILIES = (
         "v8",
     ),
 )
+# The master ISFLEX key each selected family supplies (no cross-family
+# fall-through); the legacy family has none.
+_MASTER_IS_FLEX_KEYS: dict[StackFamily | None, tuple[str, ...]] = {
+    "v9": ("V9_MASTERSTACK_ISFLEX",),
+    "v8": ("LAYERMASTERSTACK_V8ISFLEX",),
+    "legacy": (),
+}
 _HOLESHAPE_HASH_KEY_VALUE_RE = re.compile(
     r"^\[([-\d]+)\]\[([-\d]+)\]\[([-\d]+)\]\[([-\d]+)\](?:\[[^\]]*\])?$",
     re.IGNORECASE,
@@ -321,7 +364,8 @@ def resolve_outline_arc_segment(
 
     sa = start_vertex.start_angle_deg
     ea = start_vertex.end_angle_deg
-    if sa is None or ea is None:
+    # Angles that are not finite numbers cannot disambiguate (Appz #739).
+    if sa is None or ea is None or not (math.isfinite(sa) and math.isfinite(ea)):
         return clockwise, sweep
 
     # If SA/EA are available, use them to disambiguate direction and major arcs.
@@ -486,6 +530,150 @@ class AltiumBoardSubstack:
     raw_stackup_type: str = ""
 
 
+def _substack_row(
+    raw_record: Mapping[str, object],
+    field_template: Mapping[str, str],
+    index: int,
+    family_name: str,
+) -> AltiumBoardSubstack:
+    """One Board6 substack row, as stored."""
+    field_names = {
+        field_name: template.format(index=index)
+        for field_name, template in field_template.items()
+    }
+
+    def text(field_name: str) -> str:
+        return str(raw_record.get(field_names[field_name], "") or "").strip()
+
+    def flag(field_name: str) -> bool | None:
+        return _parse_altium_bool_token(raw_record.get(field_names[field_name]))
+
+    return AltiumBoardSubstack(
+        index=index,
+        field_family=family_name,
+        source_stackup_ref=text("id"),
+        name=text("name") or f"Board Layer Stack {index}",
+        is_flex=flag("is_flex"),
+        show_top_dielectric=flag("show_top_dielectric"),
+        show_bottom_dielectric=flag("show_bottom_dielectric"),
+        service_stackup=flag("service"),
+        used_by_primitives=flag("used_by_primitives"),
+        raw_stackup_type=text("stackup_type"),
+    )
+
+
+_OUTLINE_FLOAT_FIELDS = ("VX", "VY", "CX", "CY", "R", "SA", "EA")
+_LENGTH_MILS_RE = re.compile(
+    r"^\s*(?P<number>[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*(?P<unit>mil|mm|um|m)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _parse_length_mils(value: object) -> float | None:
+    """Parse an Altium length string with optional ``mil``/``mm``/``um``/``m`` suffix into mils."""
+    text = str(value).strip()
+    if not text:
+        return None
+    match = _LENGTH_MILS_RE.match(text)
+    if match is None:
+        return None
+    try:
+        number = float(match.group("number"))
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    unit = (match.group("unit") or "mil").lower()
+    if unit == "mil":
+        result = number
+    elif unit == "mm":
+        result = number / 0.0254
+    elif unit == "um":
+        result = number / 25.4
+    elif unit == "m":
+        result = number / 0.0000254
+    else:
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _outline_float(value: object, previous: float) -> float:
+    """A Board6 outline number (optional ``mil``/``mm``/``um``/``m`` suffix), else ``previous``."""
+    if value is None:
+        return 0.0
+    parsed = _parse_length_mils(value)
+    return previous if parsed is None else parsed
+
+
+def _display_unit(value: object) -> int:
+    """Board6 DISPLAYUNIT as Altium reads it: 1.0 is 1, empty text is 0."""
+    parsed = _parse_pcb_int_token(value)
+    return 0 if parsed is None else parsed
+
+
+def _outline_kind(value: object) -> int:
+    """A Board6 outline KIND: a decimal integer, else 0."""
+    try:
+        return int(str(value if value is not None else "0").strip())
+    except ValueError:
+        return 0
+
+
+class LegacyLayerChainLoopError(ValueError):
+    """A Board6 ``LAYERnNEXT`` chain that returns to a layer already walked."""
+
+
+def legacy_layer_chain(record: Mapping[str, object]) -> tuple[int, ...]:
+    """
+    The legacy copper layers from Top along ``LAYERnNEXT``, as Altium walks them.
+
+    The walk ends at a NEXT that names no copper or plane layer with a
+    ``LAYERnCOPTHICK`` field (0, an unknown id, a mechanical layer), and the
+    stack is the layers reached. A NEXT that returns to a walked layer makes
+    Altium's whole Board6 section fail (reader probes PY_STACK-003/017, runs
+    20260928T190001-reader-probes-pcbdoc-c and
+    20260928T220314-reader-probes-pcbdoc-followup: LAYER1NEXT=57 or 200
+    leaves Top only; 1 -> 32 -> 1 fails Board6).
+
+    Raises:
+        LegacyLayerChainLoopError: When the chain loops.
+    """
+    chain: list[int] = []
+    layer_id = 1
+    while _is_legacy_stack_layer(record, layer_id):
+        if layer_id in chain:
+            raise LegacyLayerChainLoopError(
+                f"LAYER{chain[-1]}NEXT returns to layer {layer_id}"
+            )
+        chain.append(layer_id)
+        layer_id = _parse_altium_int_token(record.get(f"LAYER{layer_id}NEXT")) or 0
+    return tuple(chain)
+
+
+def _is_legacy_stack_layer(record: Mapping[str, object], layer_id: int) -> bool:
+    from .altium_record_types import PcbLayer
+
+    try:
+        layer = PcbLayer(layer_id)
+    except ValueError:
+        return False
+    is_plane = PcbLayer.INTERNAL_PLANE_1 <= layer <= PcbLayer.INTERNAL_PLANE_16
+    return (layer.is_copper() or is_plane) and f"LAYER{layer_id}COPTHICK" in record
+
+
+def _legacy_chain_loops(record: Mapping[str, object]) -> bool:
+    """Whether a board whose stack is the legacy chain has a looping chain."""
+    if any(_V9_STACK_RE.match(str(key)) for key in record) or any(
+        str(key).upper().startswith("LAYER_V8_") for key in record
+    ):
+        return False
+    try:
+        legacy_layer_chain(record)
+    except LegacyLayerChainLoopError:
+        return True
+    return False
+
+
 @dataclass(frozen=True)
 class AltiumBoardLayerPair:
     """
@@ -647,7 +835,12 @@ class AltiumBoard:
         Return typed rigid/flex substack definitions from board metadata.
         """
         raw_record = self.raw_record or {}
+        # The selected stack family alone supplies the substacks; without a
+        # decided family the earlier V9, legacy, V8 order applies.
+        selected = native_stack_family(raw_record)
         for index_pattern, field_template, family_name in _SUBSTACK_FIELD_FAMILIES:
+            if selected is not None and family_name != selected:
+                continue
             indices = sorted(
                 {
                     int(match.group(1))
@@ -659,48 +852,19 @@ class AltiumBoard:
             if not indices:
                 continue
 
-            results: list[AltiumBoardSubstack] = []
-            seen_refs: set[str] = set()
+            # Altium keeps a row with an empty ID as a substack with that empty
+            # ID, and a repeated ID merges into the first row's slot with the
+            # later row's properties (reader probe PY_STACK-045, run
+            # 20260928T190001-reader-probes-pcbdoc-c).
+            by_ref: dict[str, AltiumBoardSubstack] = {}
             for index in indices:
-                field_names = {
-                    field_name: template.format(index=index)
-                    for field_name, template in field_template.items()
-                }
-                source_stackup_ref = str(
-                    raw_record.get(field_names["id"], "") or ""
-                ).strip()
-                if not source_stackup_ref or source_stackup_ref in seen_refs:
-                    continue
-                seen_refs.add(source_stackup_ref)
-                name = str(raw_record.get(field_names["name"], "") or "").strip()
-                results.append(
-                    AltiumBoardSubstack(
-                        index=index,
-                        field_family=family_name,
-                        source_stackup_ref=source_stackup_ref,
-                        name=name or f"Board Layer Stack {index}",
-                        is_flex=_parse_altium_bool_token(
-                            raw_record.get(field_names["is_flex"])
-                        ),
-                        show_top_dielectric=_parse_altium_bool_token(
-                            raw_record.get(field_names["show_top_dielectric"])
-                        ),
-                        show_bottom_dielectric=_parse_altium_bool_token(
-                            raw_record.get(field_names["show_bottom_dielectric"])
-                        ),
-                        service_stackup=_parse_altium_bool_token(
-                            raw_record.get(field_names["service"])
-                        ),
-                        used_by_primitives=_parse_altium_bool_token(
-                            raw_record.get(field_names["used_by_primitives"])
-                        ),
-                        raw_stackup_type=str(
-                            raw_record.get(field_names["stackup_type"], "") or ""
-                        ).strip(),
-                    )
+                row = _substack_row(raw_record, field_template, index, family_name)
+                first = by_ref.get(row.source_stackup_ref)
+                by_ref[row.source_stackup_ref] = (
+                    row if first is None else replace(row, index=first.index)
                 )
-            if results:
-                return tuple(results)
+            if by_ref:
+                return tuple(by_ref.values())
         return ()
 
     @property
@@ -720,7 +884,11 @@ class AltiumBoard:
 
     @property
     def master_stack_is_flex(self) -> bool | None:
-        for key in ("V9_MASTERSTACK_ISFLEX", "LAYERMASTERSTACK_V8ISFLEX"):
+        keys = _MASTER_IS_FLEX_KEYS.get(
+            native_stack_family(self.raw_record or {}),
+            ("V9_MASTERSTACK_ISFLEX", "LAYERMASTERSTACK_V8ISFLEX"),
+        )
+        for key in keys:
             parsed = _parse_altium_bool_token((self.raw_record or {}).get(key))
             if parsed is not None:
                 return parsed
@@ -754,34 +922,40 @@ class AltiumBoard:
         Return typed drill-pair metadata from board settings.
         """
         raw_record = self.raw_record or {}
+        # Altium reads the drill pairs from the ViaType rows when the board
+        # saves any, and from the LayerPair rows otherwise (Altium 26.10.1.6;
+        # the Layer Stack Interchange notes). A board can
+        # save its microvia pair types only on its ViaType rows.
+        family = "LAYERPAIR"
+        low_re = _LAYER_PAIR_LOW_RE
+        if any(_VIA_TYPE_LOW_RE.match(str(key or "")) for key in raw_record):
+            family = "VIATYPE"
+            low_re = _VIA_TYPE_LOW_RE
         pair_indices = sorted(
             {
                 int(match.group(1))
                 for key in raw_record
-                for match in [_LAYER_PAIR_LOW_RE.match(str(key or ""))]
+                for match in [low_re.match(str(key or ""))]
                 if match is not None
             }
         )
         pairs: list[AltiumBoardLayerPair] = []
         for pair_index in pair_indices:
             low_layer_token = str(
-                raw_record.get(f"LAYERPAIR{pair_index}LOW", "") or ""
+                raw_record.get(f"{family}{pair_index}LOW", "") or ""
             ).strip()
             high_layer_token = str(
-                raw_record.get(f"LAYERPAIR{pair_index}HIGH", "") or ""
+                raw_record.get(f"{family}{pair_index}HIGH", "") or ""
             ).strip()
             if not low_layer_token or not high_layer_token:
                 continue
             source_substack_refs: list[str] = []
-            for key, value in sorted(raw_record.items(), key=lambda item: str(item[0])):
-                if (
-                    re.match(
-                        rf"^LAYERPAIR{pair_index}SUBSTACK_\d+$",
-                        str(key or ""),
-                        re.IGNORECASE,
-                    )
-                    is None
-                ):
+            substack_items = sorted(raw_record.items(), key=lambda item: str(item[0]))
+            substack_field_re = re.compile(
+                rf"^{family}{pair_index}SUBSTACK_\d+$", re.IGNORECASE
+            )
+            for key, value in substack_items:
+                if substack_field_re.match(str(key or "")) is None:
                     continue
                 ref = str(value or "").strip()
                 if ref and ref not in source_substack_refs:
@@ -793,19 +967,19 @@ class AltiumBoard:
                     high_layer_token=high_layer_token,
                     source_substack_refs=tuple(source_substack_refs),
                     drill_pair_type_raw=_parse_altium_int_token(
-                        raw_record.get(f"LAYERPAIR{pair_index}DRILLPAIRTYPE")
+                        raw_record.get(f"{family}{pair_index}DRILLPAIRTYPE")
                     ),
                     is_backdrill=_parse_altium_bool_token(
-                        raw_record.get(f"LAYERPAIR{pair_index}BACKDRILL")
+                        raw_record.get(f"{family}{pair_index}BACKDRILL")
                     ),
                     is_inverted=_parse_altium_bool_token(
-                        raw_record.get(f"LAYERPAIR{pair_index}INVERTED")
+                        raw_record.get(f"{family}{pair_index}INVERTED")
                     ),
                     drill_guide=_parse_altium_bool_token(
-                        raw_record.get(f"LAYERPAIR{pair_index}DRILLGUIDE")
+                        raw_record.get(f"{family}{pair_index}DRILLGUIDE")
                     ),
                     drill_drawing=_parse_altium_bool_token(
-                        raw_record.get(f"LAYERPAIR{pair_index}DRILLDRAWING")
+                        raw_record.get(f"{family}{pair_index}DRILLDRAWING")
                     ),
                 )
             )
@@ -819,9 +993,7 @@ class AltiumBoard:
         raw_record = self.raw_record or {}
         enabled: list[int] = []
         for key, value in raw_record.items():
-            match = re.match(
-                r"^V9_CACHE_LAYER(\d+)_MECHENABLED$", str(key or ""), re.IGNORECASE
-            )
+            match = _MECHANICAL_ENABLED_CACHE_RE.match(str(key or ""))
             if match is None or str(value or "").strip().upper() != "TRUE":
                 continue
             raw_v7_id = raw_record.get(f"V9_CACHE_LAYER{match.group(1)}_LAYERID")
@@ -832,6 +1004,47 @@ class AltiumBoard:
                 continue
             enabled.append(v7_id)
         return tuple(enabled)
+
+    @property
+    def rigid_flex_advanced(self) -> bool:
+        """
+        Whether the board is in Advanced Rigid-Flex mode.
+
+        Board6 saves ``RIGIDFLEXADVANCED=TRUE`` (Altium's advanced rigid-flex
+        mode). Altium opens a board without it in
+        Standard mode, and its plane films differ there: an Advanced board's
+        plane pulls back from the edge of the regions whose substack holds it,
+        a Standard board's from the board outline.
+        """
+        return (
+            _parse_altium_bool_token((self.raw_record or {}).get("RIGIDFLEXADVANCED"))
+            is True
+        )
+
+    @property
+    def enabled_mechanical_layer_numbers(self) -> tuple[int, ...]:
+        """
+        Return the mechanical layer numbers the board enables, ascending.
+
+        Three record forms carry the flag: ``LAYER57MECHENABLED`` to
+        ``LAYER72MECHENABLED`` for Mechanical 1 to 16, ``LAYERV7_<i>MECHENABLED``
+        for Mechanical 17 + i, and the V9 cache rows with their V7 layer id.
+        """
+        raw_record = self.raw_record or {}
+        numbers = {v7_id & 0xFFFF for v7_id in self.enabled_mechanical_v7_save_ids}
+        numbers.update(
+            number
+            for number in range(1, 17)
+            if _parse_altium_bool_token(
+                raw_record.get(f"LAYER{56 + number}MECHENABLED")
+            )
+        )
+        numbers.update(
+            17 + index
+            for index in range(16)
+            if _parse_altium_bool_token(raw_record.get(f"LAYERV7_{index}MECHENABLED"))
+        )
+        return tuple(sorted(numbers))
 
     @property
     def component_layer_flip_map(self) -> dict[int, int]:
@@ -876,15 +1089,21 @@ class AltiumBoard:
     @staticmethod
     def _make_mils(s: str) -> float:
         """
-        Convert Altium position string to mils (float).
+        Convert Altium position/length string to mils (float).
 
         Args:
-            s: Position string (e.g., "27514.9995mil")
+            s: Length string with optional ``mil``, ``mm``, ``um``, or ``m``
+                suffix (bare numbers default to mils).
 
         Returns:
-            Position in mils (e.g., 27514.9995)
+            Length in mils; 0.0 for text that is not a finite length, as Altium
+            reads it (reader probe PY_STACK-042, run
+            20260928T220314-reader-probes-pcbdoc-followup: ORIGINX=abc is 0mil).
         """
-        return float(str(s).strip("mil"))
+        if s is None:
+            return 0.0
+        parsed = _parse_length_mils(s)
+        return 0.0 if parsed is None else parsed
 
     @classmethod
     def from_record(cls, record: dict[str, Any]) -> "AltiumBoard":
@@ -897,6 +1116,15 @@ class AltiumBoard:
         Returns:
             AltiumBoard instance
         """
+        if _legacy_chain_loops(record):
+            # Altium fails the whole Board6 section and opens the board with
+            # default board settings (see `legacy_layer_chain`): the settings
+            # of a new blank board, which the PcbDoc builder writes.
+            log.warning("Board6 was not loaded: its LAYERnNEXT chain loops")
+            from .altium_pcbdoc_builder import PcbDocBoardData
+
+            return PcbDocBoardData.default().board
+
         origin_x = 0.0
         origin_y = 0.0
 
@@ -906,9 +1134,52 @@ class AltiumBoard:
         if "ORIGINY" in record:
             origin_y = cls._make_mils(str(record["ORIGINY"]))
 
-        # Parse layer stackup (layers 1-32)
+        layer_stackup = cls._parse_legacy_stackup(record)
+
+        # Parse display unit. Altium reads DISPLAYUNIT= as 0 and 1.0 as 1
+        # (reader probe PY_PCBDOC-002, run 20260928T190001-reader-probes-pcbdoc-c).
+        display_unit = _display_unit(record.get("DISPLAYUNIT"))
+
+        # Parse V9 layer stack and cache. Altium reads V9 stack rows only
+        # when the V9 family is selected.
+        v9_stack = (
+            []
+            if native_stack_family(record) in ("v8", "legacy")
+            else cls._parse_v9_stack(record)
+        )
+        v9_layer_cache = cls._parse_v9_cache(record)
+
+        if v9_stack:
+            log.debug(
+                "V9 stack: %d layers, cache: %d entries",
+                len(v9_stack),
+                len(v9_layer_cache),
+            )
+        elif layer_stackup:
+            log.debug("Legacy stackup: %d layers (no V9 data)", len(layer_stackup))
+
+        board = cls(
+            origin_x=origin_x,
+            origin_y=origin_y,
+            layer_stackup=layer_stackup,
+            v9_stack=v9_stack,
+            v9_layer_cache=v9_layer_cache,
+            display_unit=display_unit,
+            raw_record=record,
+        )
+
+        # Parse board outline polygon from indexed VX/VY/KIND fields
+        board.outline = board._parse_outline_from_record(record)
+
+        return board
+
+    @classmethod
+    def _parse_legacy_stackup(
+        cls, record: dict[str, Any]
+    ) -> list["AltiumLayerStackup"]:
+        """Parse the legacy layer stackup (layers 1-32) from Board6 fields."""
         # Layer 1 = TOP, Layers 2-31 = internal signal layers, Layer 32 = BOTTOM
-        layer_stackup = []
+        layer_stackup: list[AltiumLayerStackup] = []
 
         for layer_id in range(1, 33):
             # Check if layer has any definition
@@ -984,37 +1255,7 @@ class AltiumBoard:
                     layer.layer_prev = 0
 
             layer_stackup.append(layer)
-
-        # Parse display unit
-        display_unit = int(record.get("DISPLAYUNIT", "0"))
-
-        # Parse V9 layer stack and cache
-        v9_stack = cls._parse_v9_stack(record)
-        v9_layer_cache = cls._parse_v9_cache(record)
-
-        if v9_stack:
-            log.debug(
-                "V9 stack: %d layers, cache: %d entries",
-                len(v9_stack),
-                len(v9_layer_cache),
-            )
-        elif layer_stackup:
-            log.debug("Legacy stackup: %d layers (no V9 data)", len(layer_stackup))
-
-        board = cls(
-            origin_x=origin_x,
-            origin_y=origin_y,
-            layer_stackup=layer_stackup,
-            v9_stack=v9_stack,
-            v9_layer_cache=v9_layer_cache,
-            display_unit=display_unit,
-            raw_record=record,
-        )
-
-        # Parse board outline polygon from indexed VX/VY/KIND fields
-        board.outline = board._parse_outline_from_record(record)
-
-        return board
+        return layer_stackup
 
     @classmethod
     def _parse_v9_stack(cls, record: dict[str, Any]) -> list[AltiumLayerV9]:
@@ -1121,14 +1362,17 @@ class AltiumBoard:
         if not cache_fields:
             return {}
 
+        from .altium_layer_stack_document import default_cache_layer_name
+
         cache: dict[int, str] = {}
         for idx in sorted(cache_fields):
             fields = cache_fields[idx]
-            name = fields.get("NAME", "")
             try:
                 layer_id = int(fields.get("LAYERID", "0"))
             except (ValueError, TypeError):
                 continue
+            # A blank NAME takes the layer's default name, as Altium restores it.
+            name = fields.get("NAME", "") or default_cache_layer_name(layer_id)
             if layer_id and name:
                 cache[layer_id] = name
 
@@ -1183,40 +1427,36 @@ class AltiumBoard:
             AltiumBoardOutline with vertices parsed from record
         """
         vertices = []
+        # A value that is not a number keeps the previous vertex's value for
+        # that field, and a KIND that is not an integer reads 0 (reader probe
+        # PY_STACK-043, run 20260928T220314-reader-probes-pcbdoc-followup:
+        # VX3=x takes VX2's value, KIND2=1.5 is a line). Altium was observed
+        # for VX and KIND; the arc fields follow the same rule.
+        previous: dict[str, float] = {}
         i = 0
-        while True:
-            vx_key = f"VX{i}"
-            vy_key = f"VY{i}"
-            if vx_key not in record or vy_key not in record:
-                break
-
-            kind = int(record.get(f"KIND{i}", "0"))
-            x_mils = float(str(record[vx_key]).strip("mil"))
-            y_mils = float(str(record[vy_key]).strip("mil"))
-
-            if kind == 1:
-                # Arc segment
-                cx = float(str(record.get(f"CX{i}", "0")).strip("mil"))
-                cy = float(str(record.get(f"CY{i}", "0")).strip("mil"))
-                r = float(str(record.get(f"R{i}", "0")).strip("mil"))
-                sa = float(str(record.get(f"SA{i}", "0")))
-                ea = float(str(record.get(f"EA{i}", "0")))
+        while f"VX{i}" in record and f"VY{i}" in record:
+            values = {
+                name: _outline_float(record.get(f"{name}{i}"), previous.get(name, 0.0))
+                for name in _OUTLINE_FLOAT_FIELDS
+            }
+            previous = values
+            if _outline_kind(record.get(f"KIND{i}")) == 1:
                 vertices.append(
                     BoardOutlineVertex(
-                        x_mils=x_mils,
-                        y_mils=y_mils,
+                        x_mils=values["VX"],
+                        y_mils=values["VY"],
                         is_arc=True,
-                        center_x_mils=cx,
-                        center_y_mils=cy,
-                        radius_mils=r,
-                        start_angle_deg=sa,
-                        end_angle_deg=ea,
+                        center_x_mils=values["CX"],
+                        center_y_mils=values["CY"],
+                        radius_mils=values["R"],
+                        start_angle_deg=values["SA"],
+                        end_angle_deg=values["EA"],
                     )
                 )
             else:
-                # Line segment
-                vertices.append(BoardOutlineVertex(x_mils=x_mils, y_mils=y_mils))
-
+                vertices.append(
+                    BoardOutlineVertex(x_mils=values["VX"], y_mils=values["VY"])
+                )
             i += 1
 
         # Remove closing duplicate vertex (last == first)

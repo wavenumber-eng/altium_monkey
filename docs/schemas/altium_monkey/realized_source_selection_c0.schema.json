@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:altium-monkey:schema:realized_source_selection_c0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_monkey.realized_source_selection.c0"
+    },
+    "realized_page_ref": {
+      "$ref": "#/$defs/CompilationIdentity"
+    },
+    "physical_selection": {
+      "$ref": "urn:altium-monkey:schema:source_selection_c0"
+    }
+  },
+  "required": [
+    "schema",
+    "realized_page_ref",
+    "physical_selection"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Keep drawing scope separate from the historical physical query result.",
+  "$defs": {
+    "CompilationIdentity": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Opaque local identity; native source selectors are not model references."
+    }
+  }
+}

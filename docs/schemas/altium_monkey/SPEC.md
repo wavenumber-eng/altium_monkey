@@ -1,6 +1,6 @@
 # Altium Monkey Contract Specification
 
-Version family: `a0`/`a1`/`a2`/`b0`
+Version family: `a0`/`a1`/`a2`/`b0`/`c0`
 
 This directory documents the JSON-shaped contracts emitted directly by
 `altium-monkey`. These contracts are Altium-oriented API payloads. They are not
@@ -10,7 +10,29 @@ the generic cross-CAD `design_a0` data-model contract.
 
 - `design_b0.schema.json`: schema for current `altium_monkey.design.b0`
 - `compiled_schematic_graph_a0.schema.json`: standalone schema for
-  `altium_monkey.compiled_schematic_graph.a0`
+  `altium_monkey.compiled_schematic_graph.a0` (embedded in Design b0)
+- `compiled_schematic_graph_b0.schema.json`: schema for
+  `altium_monkey.compiled_schematic_graph.b0` (embedded in `CompiledViewC0`)
+- `compilation_c0.schema.json`: schema for `altium_monkey.compilation.c0`
+- `compiled_view_c0.schema.json`: schema for `altium_monkey.compiled_view.c0`
+- `structural_graph_c0.schema.json`: schema for
+  `altium_monkey.structural_graph.c0`
+- `source_selection_c0.schema.json`: query report schema for
+  `altium_monkey.source_selection.c0`
+- `realized_source_selection_c0.schema.json`: realized-page query schema for
+  `altium_monkey.realized_source_selection.c0`
+- `net_explanation_c0.schema.json`: query report schema for
+  `altium_monkey.net_explanation.c0`
+- `net_sources_c0.schema.json`: query report schema for
+  `altium_monkey.net_sources.c0`
+- `realized_net_sources_c0.schema.json`: realized-page query schema for
+  `altium_monkey.realized_net_sources.c0`
+- `paint_bindings_c0.schema.json`: Paint IR occurrence binding schema for
+  `altium_monkey.paint_bindings.c0`
+- `paint_occurrence_selection_c0.schema.json`: query report schema for
+  `altium_monkey.paint_occurrence_selection.c0`
+- `paint_occurrences_for_net_c0.schema.json`: query report schema for
+  `altium_monkey.paint_occurrences_for_net.c0`
 - `schematic_hierarchy_a1.schema.json`: standalone schema for
   `altium_monkey.schematic_hierarchy.a1`
 - `netlist_b0.schema.json`: schema for current `altium_monkey.netlist.b0`
@@ -33,6 +55,8 @@ the generic cross-CAD `design_a0` data-model contract.
   `altium_monkey.pcb.embedded_assets.a0`
 - `extractable_assets_a0.schema.json`: schema for
   `altium_monkey.extractable_assets.a0`
+- `sch_paint_ir_a0.schema.json`: TypeSpec-owned schema for the source-faithful
+  schematic Paint IR a0 display list
 
 The prose specification is intentionally kept next to the machine-readable
 schemas so downstream tools and AI agents can discover the contract intent
@@ -42,9 +66,10 @@ The SchDoc and SchLib envelopes are described in the
 [schematic interoperability format contract](../../format_contracts/schematic_interop.md).
 
 The reviewed [`typespec/`](typespec/main.tsp) sources are published with this
-bundle. They define six schematic transport roots: Design b0, compiled-graph
-a0, hierarchy a1, Netlist a0, Netlist b0, and schematic-BOM a0. The new Netlist
-b0 and schematic-BOM a0 schemas are synchronized from those definitions.
+bundle. They define both the established schematic transport roots (Design b0,
+compiled-graph a0, hierarchy a1, Netlist a0, Netlist b0, and schematic-BOM a0)
+and the checked C0 / B0 contract family (`structural-graph-c0.tsp`,
+`compiled-view-c0.tsp`, and `compilation-c0.tsp`).
 Previously published same-ID schema artifacts, including Design b0 and Netlist
 a0, are kept byte-for-byte stable even when a newer generator would format an
 equivalent model differently. A semantic shape change requires a new schema ID.
@@ -174,7 +199,9 @@ Each component contains:
 
 - `prefix`
 - `type`
-- `pin_count`
+- `pin_count`: total physical package pin count across all parts of a compiled
+  component (for multi-part symbols such as `U1A`..`U1D`, this is the combined
+  pin count of the physical package, not a single schematic sub-part)
 
 ### Schematic Hierarchy
 
@@ -203,8 +230,8 @@ compact projection of
 `AltiumDesign.compile()` for user-facing design JSON consumers. It contains the
 compiled model schema, summary counts, compile options, annotation metadata, and
 compile statistics. It intentionally does not embed the full compiled model;
-call `design.compile().to_dict()` when a lower-level diagnostic or oracle
-payload is needed.
+call `design.compile().to_dict()` when a lower-level diagnostic payload is
+needed.
 
 The optional root `diagnostics` array is emitted by the same flag. It
 aggregates public diagnostics from the compile owner, annotation parser,
@@ -260,8 +287,11 @@ Design JSON net rows retain Design b0's established embedded-net shape with
 filename-only `source_sheets` and may add compiled name-source provenance. They
 are not standalone Netlist b0 rows.
 
-- `aliases`: alternate net names discovered while merging compiled
-  connectivity
+- `aliases`: alternate scoped net names discovered while merging compiled
+  connectivity; **not globally unique** across nets (distinct nets on different
+  sheets, channels, or harness instances may legitimately share an alias such as
+  a local port or harness-member name). Key nets by `uid` or `name`, not
+  `aliases`.
 - `name_sources`: optional source records for the winning name and other
   candidate names, such as labels, ports, sheet entries, power ports, and
   compiled aliases
@@ -394,9 +424,42 @@ stable component, logical/physical designator, and structured source-page
 identity; metadata and parameters; and inverse `fitted`/`dnp` flags. The
 list-returning `AltiumDesign.to_bom()` API remains supported.
 
-`SchematicContractLimits` lets callers lower the reviewed resource ceilings.
-`SchematicContractError` exposes a stable error `code`, JSON Pointer `path`, and
-detail for schema, type, resource, and semantic failures.
+`SchematicContractLimits` lets callers lower resource ceilings (count and byte
+ceilings default to uncapped `2^63 - 1`, matching Altium, while recursion depth
+stays `128`). `SchematicContractError` exposes a stable error `code`, JSON
+Pointer `path`, and detail for schema, type, resource, and semantic failures.
+
+## `altium_monkey.compilation.c0`, `compiled_view.c0`, and `structural_graph.c0`
+
+Emitters: `AltiumCompilation`, `AltiumCompiledView`, `AltiumStructuralGraph`,
+and `PreparedSchematicGraphics`.
+
+The C0 family separates recursive electrical membership, compiled source
+provenance, engineering metadata, and Paint IR drawing bindings into checked,
+TypeSpec-owned contracts shared across single designs (`.PrjPcb` / `.SchDoc`)
+and multiboard systems (`.PrjMbd`):
+
+- `altium_monkey.structural_graph.c0`: recursive electrical definitions
+  (`definitions[]` with `instances`, `terminals`, `nets`, `net_bridges` for Net
+  Ties of Altium kinds 3 and 4, transitive `bridged_groups`, and `gaps`).
+  Identities are opaque nonempty strings; names never establish connectivity.
+- `altium_monkey.compiled_view.c0`: detached checked electrical and source
+  relationships over the structural graph. Design definitions embed
+  `altium_monkey.compiled_schematic_graph.b0` (`pages`, authored `fields`,
+  exact `source_bindings`, `naming_gaps`, and `issues`). Queries emit
+  `altium_monkey.source_selection.c0`, `altium_monkey.net_explanation.c0`, and
+  `altium_monkey.net_sources.c0`.
+- `altium_monkey.compilation.c0`: complete checked Design or System compilation
+  combining structural definitions, component metadata, variants, realized
+  schematic pages/bodies/contacts/local islands/hierarchy links, and board
+  placements. Realized-page queries emit
+  `altium_monkey.realized_source_selection.c0` and
+  `altium_monkey.realized_net_sources.c0`.
+- `altium_monkey.paint_bindings.c0`: links every Paint IR group
+  `occurrence_id` (tied to `paint_sha256`) to exact `source_keys` with
+  `source_binding_status`. Live graphics queries emit
+  `altium_monkey.paint_occurrence_selection.c0` and
+  `altium_monkey.paint_occurrences_for_net.c0`.
 
 ## `altium_monkey.pcb.svg.enrichment.a0`
 

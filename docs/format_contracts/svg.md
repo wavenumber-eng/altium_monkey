@@ -10,47 +10,34 @@ format, not a full replacement for the source Altium files.
 - `include_view_box=False` omits only the root `viewBox` attribute.
 - Omitting the `viewBox` does not change geometry, metadata, filenames, layer
   keys, or element identifiers.
-- Strict schematic oracle modes may omit the root `viewBox` by default so they
-  preserve the comparison surface used by renderer tests.
 - SVG DOM `id` values are render-output identifiers. Downstream tools should
   prefer documented `data-*` metadata when semantic identity is needed.
 
 ## Schematic SVG
 
-SchDoc and SchLib SVG output uses schematic pixel-canvas coordinates. The
-renderer converts source schematic coordinates into the emitted SVG coordinate
-space before writing geometry.
+Canonical SchDoc, SchLib and physical-page SVG methods draw directly through
+schematic Paint IR A0. Source operands use mils; the SVG adapter performs output
+scaling and Y-axis conversion. `SchPaintSvgOptions` selects presentation size,
+viewport, text/path output, optional fallback-font embedding and metadata.
+The default includes a root `viewBox` and filters editor grid/hotspot adornments;
+SchDoc SVG also defaults to static planning. Doc and physical Paint IR command
+comparisons can select `SchPaintView.editor()`. SchLib comparisons select their
+explicit symbol/part/display-mode source snapshot without a view keyword.
+These command comparisons are separate from SVG presentation.
 
-The normal schematic SVG root carries document identity attributes:
+Persisted source UIDs may identify source groups. SchLib source-ordinal groups
+use the governed collision-resolved identifiers. The default A0 adapter does
+not promise the old root `data-doc-id`/`data-doc-ver` attributes, physical page
+attributes or every generated legacy helper wrapper. `include_group_metadata`
+exposes occurrence, role and paint-pass attributes; `wrap_components` exposes
+component wrappers. None converts opaque Paint IR source keys into graph IDs.
 
-- `data-doc-id`: the schematic document id used for this render. For parsed
-  SchDoc output this is normally the sheet file UniqueID; for SchLib symbol
-  output it is a synthesized symbol render id.
-- `data-doc-ver`: the schematic SVG renderer contract version for this root
-  shape.
+Public SVG recovers only reviewed unsupported-appearance branches, retaining
+available content with exact logged diagnostics and an incomplete-preview
+marker. Strict Paint IR remains independent; partial SVG is not an Altium
+reference pass. Validation, limits, invariants and programming errors remain
+strict.
 
-The normal schematic SVG group shape is:
-
-- `<g id="scene">`: top-level scene group
-- `<g id="DocumentMainGroup">`: document-level drawing group
-- `<g id="<data-doc-id>">`: drawing group for the rendered sheet or symbol
-- optional background and mask groups when the selected render options require
-  them
-- source-record groups such as `<g id="<record UniqueID>">` for rendered
-  records that have a source UniqueID
-
-Most schematic graphical records render inside a group whose SVG `id` is the
-source record UniqueID. Component groups use the component UniqueID. Pin,
-wire, label, port, sheet-entry, harness, and power-port records use their own
-record UniqueIDs when available. Some synthetic or helper geometry may not have
-a stable source-owned id and should not be treated as semantic identity.
-
-Logical-sheet SVG does not embed a document-level JSON metadata payload. The
-project-level `AltiumDesign.to_physical_svg(page_occurrence_ref)` boundary does
-embed graph scope as attributes: the root carries
-`data-page-occurrence-ref` and `data-artifact-key="sch.dwg_scene"`; a retained
-record group selected by a graphical link additionally carries
-`data-element-id`, `data-graph-target-type`, and `data-graph-target-ref`.
 The authoritative relationship sidecar remains the
 `AltiumDesign.to_json(...)` and `Netlist.to_json(...)` payload:
 
@@ -76,361 +63,120 @@ For schematic visualization, use the SVG as the drawing surface and the design
 or netlist JSON as the semantic lookup table. Do not infer electrical meaning
 from rendered text strings or group nesting alone.
 
-In repeated/channel projects, a schematic SVG still renders the logical source
-sheet. The physical review selector is the tuple of canonical page occurrence
-ref, artifact key `sch.dwg_scene`, and source record element id from
-`AltiumDesign.to_json()["compiled_schematic_graph"]`. A consumer that renders
-or annotates an instantiated page should select the page occurrence first,
-then resolve its scoped graphical links to component, terminal, local-net,
-hierarchy-occurrence, or page targets.
+Physical rendering uses
+`AltiumDesign.to_physical_svg(page_occurrence_ref, options=...)` and the existing
+compiled physical designator selection. Strict JSON consumers use
+`to_physical_paint_ir(page_occurrence_ref)` independently. Consumers retain the
+canonical page occurrence and `sch.dwg_scene` graphical-link scope in the
+semantic sidecar; application enrichment is separate from the core SVG adapter.
+`get_physical_document_id_for_page(...)` transports the existing selected
+physical-document ID without a new semantic join or schema.
 
-`AltiumDesign.to_physical_svg(page_occurrence_ref)` is the project-level API for
-that physical-page rendering. It renders the selected logical SchDoc geometry
-with compiled physical designator text before IR/SVG emission, and the SVG root
-uses the canonical page occurrence id as both `data-doc-id` and
-`data-page-occurrence-ref`. `AltiumDesign.to_physical_ir()` is
-the corresponding IR boundary for consumers that need geometry JSON instead of
-SVG.
-
-Embedded schematic images preserve the best available payload. Native PNG,
-JPEG, GIF, SVG, and WebP payloads are embedded with their natural media type.
-Plain BMP payloads are decoded to PNG for browser-compatible SVG output.
-Alpha data is preserved when it exists in the stored image payload.
-
-Schematic text is measured through the font resolver before SVG is emitted.
-Installed system fonts are preferred, and callers can add search roots through
-`ALTIUM_FONT_DIRS`. Common Altium/Windows font families can fall back to
-bundled open-source fonts when unavailable: Arimo for Arial and Microsoft Sans
-Serif-style families, Tinos for Times New Roman-style families, and Cousine for
-Courier New or monospace families. When bundled fallback fonts are used,
-font resolution and measurement use those faces in all modes. SVG attachment is
-separate: the compact default emits no font payload, while
-`SchSvgRenderOptions(embed_bundled_fallback_fonts=True)` embeds only the exact
-package-owned fallback faces required by painted `<text>` elements. Installed,
-configured, alias, explicit-path, test, and general-search fonts are never
-attached. Polygon text has no browser-font dependency and does not attach a
-face. The renderer writes no font sidecars. Compact output can render
-differently on a viewer that does not have the selected fallback family.
+Paint IR image resources carry normalized PNG bytes and declared source-pixel
+crop/destination operands. The SVG adapter preserves resource bytes and applies
+that crop. Font measurement uses the package font resolver.
+`SchPaintSvgOptions(embed_bundled_fallback_fonts=True)` is not supported by the
+Paint IR A0 SVG adapter and raises `SchPaintRenderError`; use
+`SchPaintSvgOptions(text_mode="paths")` when a self-contained SVG must render
+identically without host fonts.
 
 ## PCB SVG
 
-PcbDoc and PcbLib SVG output uses millimeter coordinates. PCB SVG filenames and
-dictionary keys use stable layer tokens such as `TOP`, `BOTTOM`, and
-`TOPOVERLAY`.
+PcbDoc and PcbLib images are lowerings of the board's or the footprint's Fab
+view through the Fab SVG writer (`altium_monkey.fab.svg`): `Fab.to_svg` and
+`Fab.to_layer_svgs`, their board shortcuts `AltiumPcbDoc.to_svg` and
+`to_layer_svgs` (see the PcbDoc contract), and `AltiumPcbFootprint.to_svg` and
+`to_layer_svgs` (below). Each returns a `FabOutput`: `to_svg` one file,
+`board.svg`; `to_layer_svgs` one `<key>.svg` per layer key of the view, its
+dielectrics aside, and `DRILLS.svg`, the holes, every image in one frame so
+the images overlay.
 
-Human-facing PCB layer labels are separate from stable layer tokens.
-`data-layer-name` and JSON layer maps carry token-oriented names.
-`data-layer-display-name` carries a user-facing label. Parsed PcbDoc output
-uses the resolved board layer stack when one is available and otherwise falls
-back to the default layer display label.
+Coordinates are millimetres with +Y down: a board point `(x, y)` in
+nanometres, +Y up, is written at `((x - ox) / 1000000, (oy - y) / 1000000)`.
+The root states the unit and the origin (`data-unit-nm`, `data-origin-nm`),
+so a reader recovers board coordinates, and every coordinate is rounded once
+to 1 nm. The `viewBox` is the frame: the profile's box when the view has a
+profile, else the box of what the images draw, the origin marker's box joined
+where it is asked for. `width` and `height` are the frame in millimetres
+times the `scale` option.
 
-PcbLib footprints do not own a board signal stack, but PcbLib mechanical layer
-registry metadata can provide custom mechanical display labels. When no
-library registry label is available, footprint SVG output falls back to the
-default display label.
+A layer image names its layer on the root: `data-layer` (Altium's name for
+it), `data-role`, `data-side` and `data-polarity` (a plane's negative film is
+`negative`). `board.svg` holds one group per key in paint order,
+`<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top"
+data-polarity="positive">`: by default the copper, mask, paste and overlay
+keys bottom side first, so the top side shows on top, a plane as its copper,
+then the mechanical, keep-out and profile keys, then the holes knocked out in
+white (`data-layer="Holes" data-role="holes"`). The `layers` option names the
+keys and their order (`PROFILE` the outline, `DRILLS` the holes, plus any
+of the 17 on-demand [virtual layer keys](../virtual_layers.md): `CUTOUTS`,
+`PIN1_TOP`/`PIN1_BOTTOM`, `DIODES_TOP`/`DIODES_BOTTOM`,
+`CAPACITORS_TOP`/`CAPACITORS_BOTTOM`, `INDUCTORS_TOP`/`INDUCTORS_BOTTOM`,
+`RESISTORS_TOP`/`RESISTORS_BOTTOM`,
+`ASSEMBLY_OUTLINES_TOP`/`ASSEMBLY_OUTLINES_BOTTOM`,
+`ASSEMBLY_DESIGNATORS_TOP`/`ASSEMBLY_DESIGNATORS_BOTTOM`, and
+`PAD_LABELS_TOP`/`PAD_LABELS_BOTTOM`), and
+`layer_colours` their paint; a key not given takes its layer's colour. Shaded
+virtual layers apply per-item `VirtualItemStyle` (`fill`, `stroke`, contrast
+`halo_color`/`halo_width_nm`, and `opacity`) configured via `virtual_options`
+(including stroke/TrueType text and geometric `knockout=True` pad labels on both
+`.PcbDoc` and `.PcbLib` footprint views).
 
-When PCB metadata is enabled, the PCB SVG root carries render-context
-attributes:
-
-- `data-stage`: render stage such as `viz`, `validation`, or `export`
-- `data-group-mode`: grouping mode requested by render options
-- `data-enrichment-schema`: the PCB enrichment schema id
-- `data-view-kind`: view type such as `board`, `layer_set`, or
-  `board_outline_only`
-- `data-mirror-x`: whether the SVG scene is mirrored around X
-- `data-source`: source PcbDoc filename when known
-- `data-board-centroid-*-mils`: board centroid values when known
-
-PCB layer groups use ids such as `layer-TOP`, `layer-BOTTOM`, and
-`layer-DRILLS`. When metadata is enabled, layer groups and layer-owned
-primitives carry:
-
-- `data-layer-id`: legacy source layer id for native layers; renderer-assigned
-  id for derived layers. V7-only native layers omit this attribute rather than
-  inventing a fake legacy id.
-- `data-layer-key`: stable short key such as `L1`, `L32`, `DRILLS`, or
-  `V7_16908321`
-- `data-layer-name`: stable token such as `TOP`, `BOTTOM`, or `DRILLS`
-- `data-layer-display-name`: human-facing label
-- `data-layer-token`: V7-aware stable token when a layer reference is resolved,
-  such as `MECHANICAL33` or `MID126`
-- `data-layer-family`: normalized layer family such as `signal` or
-  `mechanical`
-- `data-layer-role`: normalized role such as `copper`, `silkscreen`,
-  `soldermask`, `paste`, `mechanical`, `drill`, or `other`
-- `data-layer-v7-saved-id`: serialized V7 saved-layer id when the source layer
-  is represented by that identity family
-
-Layer groups are classified by origin:
-
-- **Native layers** are backed by source Altium layer data and use stable layer
-  tokens such as `TOP`, `BOTTOM`, `TOPOVERLAY`, and mechanical-layer tokens.
-- **Derived layers** are renderer-created layer-like outputs derived from
-  source geometry. The current derived PCB layer is `DRILLS`, which aggregates
-  rendered pad/via hole geometry. Derived layers use the same layer metadata
-  attributes so consumers can discover them without hard-coding filenames.
-- **Overlay groups** are reviewer/consumer aids emitted by renderer options.
-  They are not native board layers and should not be interpreted as fabrication
-  data.
-
-The current public SVG layer contract is V7-layer-token oriented while keeping
-legacy `PcbLayer` selectors working. Native groups use stable tokens such as
-`TOP`, `BOTTOM`, `TOPOVERLAY`, `MECHANICAL33`, and `MID126`, plus documented
-renderer-derived groups such as `DRILLS`. `PcbLayer` is still the legacy/TV6
-enum and contains Top, Mid1 through Mid30, Bottom, and Mechanical 1 through
-Mechanical 16 only.
-
-Use `PcbLayerRef` values or semantic tokens for layers outside the legacy enum.
-Serialized V7 saved layer ids such as `0x01020011` for Mechanical 17 or
-`0x01000020` for Mid31 are source diagnostics, not public selectors for
-`visible_layers` or `layer_render_order`.
-
-For migrated primitive families, SVG output preserves V7 side-field identity.
-Tracks, arcs, fills, texts, regions, and component-body projections whose real
-layer is recoverable only from V7 side fields render under their resolved token
-when that layer is supported by the board or library registry. V7-only signal
-rendering depends on stack-backed registry evidence, normally from a
-`.stackupx`-backed PcbDoc. Pads, vias, and unsupported native primitive
-families remain on their documented conservative paths.
-
-When `PcbSvgRenderOptions(include_render_layer_metadata=True)` is set, the
-embedded enrichment JSON also includes `layers.render_layers`. This is the
-canonical layer registry for consumers that need to discover what the renderer
-can emit without scanning SVG group ids. Each entry has this shape:
-
-```json
-{
-  "id": 1,
-  "key": "L1",
-  "name": "TOP",
-  "display_name": "Top Layer",
-  "role": "copper",
-  "kind": "native",
-  "source": "altium"
-}
-```
-
-V7-only native layers omit `id` and use a V7 layer key plus saved-layer
-diagnostics:
-
-```json
-{
-  "key": "V7_16908321",
-  "name": "MECHANICAL33",
-  "token": "MECHANICAL33",
-  "display_name": "Sample Mechanical 33",
-  "custom_name": "Sample Mechanical 33",
-  "family": "mechanical",
-  "role": "mechanical",
-  "kind": "native",
-  "source": "altium",
-  "v7_saved_layer_id": 16908321
-}
-```
-
-Derived layers use the same base fields and add derivation metadata:
-
-```json
-{
-  "id": 9001,
-  "key": "DRILLS",
-  "name": "DRILLS",
-  "display_name": "Drill Holes",
-  "role": "drill",
-  "kind": "derived",
-  "source": "renderer",
-  "derived_from": ["pad-hole", "via-hole"]
-}
-```
-
-The stable consumer rules are:
-
-- `name` and `token` are stable tokens used in SVG group ids, filenames, and
-  `to_layer_svgs(...)` dictionary keys.
-- `display_name` is a human-facing label and may come from the board layer
-  stack or mechanical-layer registry.
-- `role` is a normalized broad category for filtering and UI grouping.
-- `kind="native"` means the entry is backed by source Altium layer data.
-- `kind="derived"` means the entry is synthesized by the renderer from source
-  primitives.
-- `source="renderer"` means consumers should not look for a matching Altium
-  source layer.
-
-Use `PcbSvgRenderOptions.visible_layers` to select rendered layers. Ordered
-sequences preserve the requested order. Use `layer_render_order` when selection
-and draw order must be specified separately. Layers not mentioned in
-`layer_render_order` are appended deterministically. Per-layer SVG output
-returns one SVG per selected native/derived layer; top-level overlay groups may
-be promoted by review tooling for visibility but remain identifiable by their
-overlay metadata.
-
-`visible_layers` and `layer_render_order` accept legacy `PcbLayer` values,
-`PcbLayerRef` values, registry entries, and semantic layer tokens or unique
-display names that resolve through the current registry.
-Derived layers such as `DRILLS` are controlled by renderer options rather than
-by inventing public `PcbLayer` enum values. With the default
-`drill_holes_as_layer_group=True`, drill holes are emitted in the derived
-`DRILLS` layer group instead of being interleaved inside copper layer groups.
-
-Mechanical 17 through Mechanical53 and StackUpX-backed Mid31 through Mid126
-selection use `PcbLayerRef` or semantic tokens. They are not selected by adding
-enum values after `PcbLayer.MECHANICAL_16` or `PcbLayer.MID30`.
-
-PCB primitive metadata uses `data-primitive` values such as `track`, `arc`,
-`pad`, `via`, `region`, `text`, `pad-hole`, and `via-hole`. Relationship
-attributes are emitted when the source primitive carries the linkage:
-
-- `data-net-index`, `data-net`, `data-net-uid`
-- `data-net-class` and `data-net-classes`
-- `data-component-index`, `data-component`, `data-component-uid`
-- `data-pad-designator` and `data-pad-number` for pad geometry
-- `data-text-role` for PCB text (`designator`, `comment`, or `free`)
-
-Where deterministic primitive identity is assigned, the SVG element has both
-`id` and `data-element-key`. The current key form is
-`pcb-<primitive-kind>-<index>` with optional layer and role suffixes. Treat the
-exact string as stable within one emitted SVG and as a lookup key for that
-rendered artifact. Use semantic `data-*` attributes for cross-render matching.
-
-Board-outline geometry uses `data-feature`:
-
-- `data-feature="board-outline"` for the outer profile
-- `data-feature="board-cutout"` plus `data-feature-index` for board-profile
-  voids
-
-Drill geometry uses:
-
-- `data-primitive="pad-hole"` or `data-primitive="via-hole"`
-- `data-hole-owner`
-- `data-hole-kind`
-- `data-hole-plating`
-- `data-hole-render`
+Items are drawn as the Gerber lowering draws them: a disk as a `<circle>`; an
+annulus, a rectangle, a capsule and an outline as filled paths, each arc an
+`A` command of at most a quarter turn, holes as further subpaths under
+`fill-rule="evenodd"`; a round-capped stroke as a stroked path. With the
+`metadata` option each element names its item: `data-kind`, `data-id` (its
+record, such as `track.4`), `data-net` and `data-source`. `mirror` mirrors
+each image left to right about its frame's centre (a bottom view),
+`clip_to_outline` clips each key to the profile less its cutouts, and
+`clip_holes` knocks the holes their drill pairs span out of each copper key.
 
 ### PCB Review Overlays
 
-PCB review overlays are opt-in. Existing default `PcbDoc` and `PcbLib` SVG
-output does not include these groups unless the corresponding render option is
-enabled.
+Footprint images come from the footprint's Fab view, as board images come from
+the board's: `PcbFootprint.to_svg(**options)` and
+`PcbFootprint.to_layer_svgs(**options)` take the Fab SVG options and
+`parameters` and return a `FabOutput` (`board.svg`; `<key>.svg` and
+`DRILLS.svg`), drawn about the footprint origin, a pad's Rule-mode solder mask
+and paste expansion drawn as zero, as the PcbLib editor shows it. A footprint
+has no board outline, so its images are framed by what they draw, every layer
+image in one frame. Whole-board images: `PcbDoc.to_svg(**options)` and
+`PcbDoc.to_layer_svgs(**options)` (see the PcbDoc contract).
 
-The shared PCB renderer options apply to both whole-board and footprint output:
+Review overlays are the Fab SVG option `annotations`, a list of kinds, none by
+default, each drawn once over an image's layers in the order given:
 
-- `PcbDoc.to_svg(...)` and `PcbDoc.to_layer_svgs(...)` render whole-board
-  documents.
-- `PcbFootprint.to_svg(...)` and `PcbFootprint.to_layer_svgs(...)` render
-  PcbLib footprints through a transient board-shaped adapter so they use the
-  same renderer contract.
-
-Overlay metadata attributes are emitted only when `include_metadata=True`.
-Visible overlay geometry still renders when metadata is disabled, but
-nonessential `data-*` overlay attributes are omitted.
-
-Pad-designator overlays are enabled with
-`PcbSvgRenderOptions(show_pad_designators=True)`. The renderer emits SVG text
-labels for pads on rendered copper layers:
+- `{"kind": "pad_labels"}`: each copper land's pad designator (its `pin`) at
+  the centre of the box of its pad's lands on that key, sized to fit inside
+  the box less a tenth each side (at most 0.72 of that height, each glyph 0.62
+  of the size wide). `board.svg` labels each pad once, from the last copper key
+  drawn that has its lands; a layer image labels its own key's pads.
+- `{"kind": "origin_marker"}`: a circle of 0.6 mm and a cross of 0.81 mm arms
+  about the board's user origin (the view's `board().origin`), stroked 0.08 mm;
+  its box joins the image's frame. For a footprint this is the footprint origin,
+  (0, 0).
 
 ```xml
-<g id="pcb-pad-designator-overlays"
-   class="pcb-pad-designator-overlays"
-   data-overlay-container="pad-designator"
-   data-overlay-z-order="top">
-<g class="pcb-pad-designator-overlay"
-   data-overlay-kind="pad-designator"
-   data-overlay-role="review-annotation"
-   data-layer-id="1"
-   data-layer-name="TOP"
-   data-layer-role="copper">
-  <text class="pcb-pad-designator-label"
-        data-primitive="pad-designator-label"
-        data-overlay-kind="pad-designator"
-        data-pad-designator="A1"
-        data-pad-number="A1"
-        data-layer-id="1"
-        data-layer-name="TOP"
-        data-layer-role="copper"
-        fill="#111111"
-        font-family="monospace"
-        font-size="0.42">A1</text>
+<g data-annotation="pad_labels" fill="#111111" stroke="none"
+   font-family="monospace" text-anchor="middle" dominant-baseline="central">
+  <text x="-1.27" y="0" font-size="0.585216">1</text>
 </g>
+<g data-annotation="origin_marker" fill="none" stroke="#00AEEF"
+   stroke-width="0.08" stroke-linecap="round">
+  <circle cx="0" cy="0" r="0.6"/>
+  <path d="M -0.81 0 L 0.81 0 M 0 0.81 L 0 -0.81"/>
 </g>
 ```
 
-The pad-label renderer contract is:
-
-- labels are emitted only for pads that render on the target copper layer;
-- label text is the source pad designator;
-- label SVG uses screen-horizontal text by default, independent of pad
-  rotation;
-- label sizing is derived from the resolved pad body size and
-  `pad_designator_padding_ratio`;
-- `pad_designator_padding_ratio` is unitless and clamped by the renderer to a
-  conservative range;
-- there is no lower font-size floor; reviewers can zoom into small pads;
-- `pad_designator_max_font_size_mm` can cap label size;
-- labels are fill-only in renderer output and do not emit `stroke`,
-  `stroke-width`, or pad-rotation `transform` attributes;
-- `text_as_polygons` does not convert pad-label overlays into polygons;
-- `include_view_box=False` does not change pad-label placement.
-
-Consumers that need outlines, shadows, or other decoration should style
-`.pcb-pad-designator-label`, `.pcb-pad-designator-overlay`, or
-`[data-overlay-kind="pad-designator"]` downstream. The renderer does not expose
-outline width as a public API knob because fixed absolute outlines become
-visually heavy on small pads.
-
-The footprint/board origin overlay is enabled with
-`PcbSvgRenderOptions(show_origin_datum=True)`. It projects document coordinate
-`(0,0)` into the SVG surface:
-
-```xml
-<g id="pcb-origin-datum-overlay"
-   class="pcb-origin-datum-overlay"
-   data-overlay-kind="origin-datum"
-   data-overlay-role="reference-datum"
-   data-overlay-z-order="top"
-   data-origin-x-mils="0"
-   data-origin-y-mils="0"
-   data-origin-svg-x-mm="12.7"
-   data-origin-svg-y-mm="6.35"
-   data-marker-style="circle_cross"
-   data-marker-size-mm="1.2">
-  <circle class="pcb-origin-datum-circle"
-          data-primitive="origin-datum-circle"
-          data-overlay-kind="origin-datum"
-          data-marker-part="circle"/>
-  <line class="pcb-origin-datum-cross pcb-origin-datum-cross-horizontal"
-        data-primitive="origin-datum-cross"
-        data-overlay-kind="origin-datum"
-        data-marker-part="cross-horizontal"/>
-  <line class="pcb-origin-datum-cross pcb-origin-datum-cross-vertical"
-        data-primitive="origin-datum-cross"
-        data-overlay-kind="origin-datum"
-        data-marker-part="cross-vertical"/>
-</g>
-```
-
-Datum styling options are expressed in millimeters:
-`origin_datum_marker_size_mm`, `origin_datum_stroke_width_mm`,
-`origin_datum_color`, and `origin_datum_marker_style`. Supported marker styles
-are `circle`, `cross`, and `circle_cross`; unknown values fall back to
-`circle_cross`.
-
-In `PcbLib` footprint SVGs this is the footprint 0,0 datum. In whole-board
-`PcbDoc` SVGs this is the board/document coordinate origin. It is not a
-per-component footprint-origin overlay for placed components.
-
-Overlay groups are emitted after normal layer geometry when
-`pad_designator_overlay_z_order="top"` so soldermask or paste layers do not
-obscure review labels. With `pad_designator_overlay_z_order="layer"`,
-pad-designator groups stay inside the owning layer output.
-
-Generated review HTML may promote overlay groups into viewer-owned
-overlay layers so reviewers can toggle labels and datum markers independently
-from fabrication layers. That promotion is a review UI behavior; the raw SVG
-contract remains the class and `data-*` metadata documented above.
+With `metadata`, each label names its pad (`data-kind="pad_label"`, `data-id`
+the pad's record). A mirrored image places both at their mirrored places and
+keeps the labels readable. Naming a kind twice raises `ValueError`.
 
 ## PCB Enrichment Metadata
 
-When PCB metadata is enabled, the root SVG and the embedded metadata payload
+Altium Cruncher's `pcb-svg` and `toon` embed this metadata in each document
+when `global.include_metadata` is on: the root SVG and the embedded payload
 use schema id `altium_monkey.pcb.svg.enrichment.a0`.
 
 The PCB enrichment payload records document-level context such as:
@@ -441,8 +187,6 @@ The PCB enrichment payload records document-level context such as:
 - net and net-class summaries
 - component placement summaries
 - board-outline and drill relationships
-- optional render-layer registry entries when
-  `include_render_layer_metadata=True`
 
 The payload is embedded as escaped JSON in:
 
@@ -461,7 +205,7 @@ At the top level, the payload has these fields:
 - `source`: source-document context, including `pcbdoc_file` when known
 - `board`: board centroid information in mils when known
 - `view`: emitted view metadata
-- `layers`: layer maps and optional render-layer registry
+- `layers`: layer maps
 - `lookup`: net/component lookup tables
 - `components`: component placement summaries used by SVG viewers
 
@@ -474,8 +218,8 @@ artifact actually contains:
 - `included_layer_ids`: sorted renderer layer ids for `id="layer-*"` groups
   actually emitted in this SVG. These are legacy source ids for native legacy
   layers and renderer-assigned ids for derived layers such as `DRILLS`. V7-only
-  native layers do not appear in this legacy-id list; use `render_layers` and
-  element `data-layer-token`/`data-layer-v7-saved-id` attributes for those
+  native layers do not appear in this legacy-id list; use the elements'
+  `data-layer-token`/`data-layer-v7-saved-id` attributes for those
   identities. Requested layers filtered out as empty are not listed unless
   `show_empty_layers=True` causes an empty group to be emitted.
 - `includes_board_outline`: true only when board-outline geometry is actually
@@ -490,21 +234,16 @@ context:
   renderer-assigned ids for derived layers, not serialized V7 saved layer ids.
 - `layer_id_to_key`: stable short keys such as `L1`, `L32`, and `DRILLS`
 - `layer_id_to_name`: stable tokens such as `TOP`, `BOTTOM`, and `DRILLS`
-- `render_layers`: optional array described in the render-layer registry above
 
-Human-facing layer names, normalized roles, native/derived classification, and
-derivation details are available through the optional `render_layers` registry,
-not through the legacy layer-id maps.
-Use `layers.render_layers` for V7-aware discovery. Use `layers.all_layer_ids`
-only for legacy-id and derived-id compatibility, and use
-`view.included_layer_ids` for the legacy or derived layer groups present in the
-current SVG.
+Use `layers.all_layer_ids` for legacy-id and derived-id compatibility, and
+`view.included_layer_ids` for the legacy or derived layer groups present in
+the current SVG.
 
 The schema contract pages contain the machine-readable payload shape. The SVG
 contract here documents how that payload relates to the rendered SVG elements.
 
-## Test Gates
+## Validation
 
 The SVG contract is protected by targeted unit tests, public example tests,
 representative SVG comparisons, and release validation. The release checks also
-verify that these contract docs are synchronized into the published docs.
+verify that these contract docs stay synchronized with the published docs.

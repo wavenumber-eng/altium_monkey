@@ -23,6 +23,7 @@ from typing import Sequence
 from .altium_pcb_embedded_model_compose import parse_model_records_from_bytes
 from .altium_pcb_enums import PcbBodyProjection
 from .altium_pcb_model_checksum import compute_altium_model_checksum
+from .altium_pcb_stream_helpers import read_binary_record_stream
 from .altium_record_pcb__component_body import AltiumPcbComponentBody
 from .altium_record_pcb__model import AltiumPcbModel
 from .altium_record_pcb__shapebased_region import PcbExtendedVertex
@@ -68,17 +69,12 @@ def parse_component_body_stream(
     *,
     shapebased: bool,
 ) -> tuple[AltiumPcbComponentBody, ...]:
-    bodies: list[AltiumPcbComponentBody] = []
-    offset = 0
-    while offset < len(data):
+    def new_body() -> AltiumPcbComponentBody:
         body = AltiumPcbComponentBody()
         body._force_extended_vertices = bool(shapebased)
-        consumed = body.parse_from_binary(data, offset)
-        bodies.append(body)
-        offset += consumed
-    if offset != len(data):
-        raise ValueError("Unexpected trailing bytes in component body stream")
-    return tuple(bodies)
+        return body
+
+    return tuple(read_binary_record_stream(data, new_body))
 
 
 def build_component_body_stream(bodies: Sequence[AltiumPcbComponentBody]) -> bytes:
@@ -104,9 +100,17 @@ def collect_existing_embedded_model_specs(
         if payload is None:
             continue
         try:
-            model.embedded_data = zlib.decompress(payload)
+            # Read as open reads it: a stream that ends early, such as one
+            # missing only its adler32, inflates as far as it goes, and its
+            # stored bytes are written back unchanged (RS_PCBDOC-029 probe run
+            # 20260928T215806-reader-probes-pcbdoc-models-fresh).
+            model.embedded_data = zlib.decompressobj().decompress(payload)
         except zlib.error:
-            model.embedded_data = bytes(payload)
+            # Altium does not use a payload that is not zlib data as the
+            # model: its Models section fails and every embedded model is
+            # dropped, while the board opens (issue 134 audit PY_PCBDOC-090,
+            # probes 20260928T215740 and 20260928T215806).
+            return ()
         specs.append(
             PcbDocEmbeddedModelSpec(
                 model=copy.deepcopy(model),

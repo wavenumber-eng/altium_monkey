@@ -11,52 +11,17 @@ import struct
 import uuid
 from typing import Sequence
 
-from .altium_pcb_enums import PadHoleShape, PadShape
-from .altium_pcb_pad_authoring import (
-    OptionalPadShapeInput,
-    ROUND_HOLE_SHAPE,
-    SQUARE_HOLE_SHAPE,
-    SLOT_HOLE_SHAPE,
-    apply_authored_pad_local_stack,
-    apply_authored_pad_shape,
-    normalize_pad_hole_shape,
-    validate_non_negative,
-)
-from .altium_pcb_mask_expansion import (
-    PcbMaskExpansionInput,
-    PcbMaskExpansionMode,
-    PcbMaskExpansionModeInput,
-    apply_pcb_mask_expansion_to_pad,
-    resolve_pcb_mask_expansion_with_manual_alias,
-)
-from .altium_pcb_layer_ref import (
-    PcbLayerLike,
-    _coerce_pcb_pad_authoring_layer_storage,
-    _coerce_pcb_via_span_layer_storage,
-)
+from .altium_pcb_text_codec import encode_pcb_ansi
+from .altium_pcb_stream_helpers import read_binary_record_stream
 from .altium_record_pcb__pad import AltiumPcbPad
 from .altium_record_pcb__via import AltiumPcbVia
-from .altium_record_types import PcbLayer
-
-_PAD_SUBRECORD2_DEFAULT = b"\x00"
-_PAD_SUBRECORD3_DEFAULT = b"\x04|&|0"
-_PAD_SUBRECORD4_DEFAULT = b"\x00"
 
 
 def parse_pad_stream(data: bytes) -> tuple[AltiumPcbPad, ...]:
     """
     Parse `Pads6/Data` into PAD objects.
     """
-    pads: list[AltiumPcbPad] = []
-    offset = 0
-    while offset < len(data):
-        pad = AltiumPcbPad()
-        consumed = pad.parse_from_binary(data, offset)
-        pads.append(pad)
-        offset += consumed
-    if offset != len(data):
-        raise ValueError("Unexpected trailing bytes in Pads6/Data")
-    return tuple(pads)
+    return tuple(read_binary_record_stream(data, AltiumPcbPad))
 
 
 def build_pad_stream(pads: Sequence[AltiumPcbPad]) -> bytes:
@@ -70,16 +35,7 @@ def parse_via_stream(data: bytes) -> tuple[AltiumPcbVia, ...]:
     """
     Parse `Vias6/Data` into VIA objects.
     """
-    vias: list[AltiumPcbVia] = []
-    offset = 0
-    while offset < len(data):
-        via = AltiumPcbVia()
-        consumed = via.parse_from_binary(data, offset)
-        vias.append(via)
-        offset += consumed
-    if offset != len(data):
-        raise ValueError("Unexpected trailing bytes in Vias6/Data")
-    return tuple(vias)
+    return tuple(read_binary_record_stream(data, AltiumPcbVia))
 
 
 def build_via_stream(vias: Sequence[AltiumPcbVia]) -> bytes:
@@ -87,183 +43,6 @@ def build_via_stream(vias: Sequence[AltiumPcbVia]) -> bytes:
     Serialize VIA objects back into `Vias6/Data`.
     """
     return b"".join(via.serialize_to_binary() for via in vias)
-
-
-def build_authored_pad(
-    *,
-    designator: str,
-    position_mils: tuple[float, float],
-    width_mils: float,
-    height_mils: float,
-    layer: PcbLayerLike = PcbLayer.TOP,
-    shape: int | str | PadShape = PadShape.RECTANGLE,
-    rotation_degrees: float = 0.0,
-    hole_size_mils: float = 0.0,
-    plated: bool | None = None,
-    corner_radius_percent: int | float | None = None,
-    top_shape: OptionalPadShapeInput = None,
-    top_width_mils: float | None = None,
-    top_height_mils: float | None = None,
-    mid_shape: OptionalPadShapeInput = None,
-    mid_width_mils: float | None = None,
-    mid_height_mils: float | None = None,
-    bottom_shape: OptionalPadShapeInput = None,
-    bottom_width_mils: float | None = None,
-    bottom_height_mils: float | None = None,
-    pad_mode: int | None = None,
-    slot_length_mils: float = 0.0,
-    slot_rotation_degrees: float = 0.0,
-    hole_shape: int | str | PadHoleShape = PadHoleShape.ROUND,
-    solder_mask_expansion: PcbMaskExpansionInput = None,
-    solder_mask_expansion_mode: PcbMaskExpansionModeInput | None = None,
-    solder_mask_expansion_mils: float | None = None,
-    paste_mask_expansion: PcbMaskExpansionInput = None,
-    paste_mask_expansion_mode: PcbMaskExpansionModeInput | None = None,
-    paste_mask_expansion_mils: float | None = None,
-    hole_positive_tolerance_mils: float | None = None,
-    hole_negative_tolerance_mils: float | None = None,
-) -> AltiumPcbPad:
-    """
-    Create a modern authored PAD record from first principles.
-    """
-    pad = AltiumPcbPad()
-    layer_storage = _coerce_pcb_pad_authoring_layer_storage(layer)
-    layer_id = layer_storage.legacy_layer_id
-    validate_non_negative(width_mils, "width_mils")
-    validate_non_negative(height_mils, "height_mils")
-    validate_non_negative(hole_size_mils, "hole_size_mils")
-    validate_non_negative(slot_length_mils, "slot_length_mils")
-    width_iu = pad._to_internal_units(width_mils)
-    height_iu = pad._to_internal_units(height_mils)
-    hole_iu = pad._to_internal_units(hole_size_mils)
-    slot_iu = pad._to_internal_units(slot_length_mils)
-    if slot_iu > 0 and hole_iu <= 0:
-        raise ValueError("slot_length_mils requires a positive hole_size_mils")
-    if slot_iu > 0 and slot_iu < hole_iu:
-        raise ValueError(
-            "slot_length_mils must be greater than or equal to hole_size_mils"
-        )
-    resolved_hole_shape = normalize_pad_hole_shape(hole_shape)
-    if slot_iu > 0:
-        if resolved_hole_shape not in (PadHoleShape.ROUND, PadHoleShape.SLOT):
-            raise ValueError("slotted pads cannot use square hole_shape")
-        resolved_hole_shape = PadHoleShape.SLOT
-    elif resolved_hole_shape == PadHoleShape.SLOT:
-        raise ValueError("hole_shape='slot' requires a positive slot_length_mils")
-    elif hole_iu <= 0 and resolved_hole_shape != PadHoleShape.ROUND:
-        raise ValueError("non-round hole_shape requires a positive hole_size_mils")
-
-    pad.designator = str(designator)
-    pad.layer = layer_id
-    pad.x = pad._to_internal_units(position_mils[0])
-    pad.y = pad._to_internal_units(position_mils[1])
-    pad.width = width_iu
-    pad.height = height_iu
-    pad.top_width = width_iu
-    pad.top_height = height_iu
-    pad.mid_width = width_iu
-    pad.mid_height = height_iu
-    pad.bot_width = width_iu
-    pad.bot_height = height_iu
-    apply_authored_pad_shape(
-        pad,
-        shape=shape,
-        width_iu=width_iu,
-        height_iu=height_iu,
-        corner_radius_percent=corner_radius_percent,
-    )
-    pad.rotation = float(rotation_degrees)
-    pad.layer_v7_save_id = layer_storage.v7_saved_layer_id
-    pad.hole_size = hole_iu
-    pad.is_plated = bool(hole_iu > 0) if plated is None else bool(plated)
-    pad.net_index = None
-    pad.component_index = None
-    pad.polygon_index = 0xFFFF
-    pad.union_index = 0xFFFFFFFF
-    pad.pad_mode = 0
-    pad.user_routed = True
-    pad._flags = 0x000C
-    apply_authored_pad_local_stack(
-        pad,
-        base_shape=shape,
-        base_width_iu=width_iu,
-        base_height_iu=height_iu,
-        top_shape=top_shape,
-        top_width_iu=None
-        if top_width_mils is None
-        else pad._to_internal_units(top_width_mils),
-        top_height_iu=None
-        if top_height_mils is None
-        else pad._to_internal_units(top_height_mils),
-        mid_shape=mid_shape,
-        mid_width_iu=None
-        if mid_width_mils is None
-        else pad._to_internal_units(mid_width_mils),
-        mid_height_iu=None
-        if mid_height_mils is None
-        else pad._to_internal_units(mid_height_mils),
-        bottom_shape=bottom_shape,
-        bottom_width_iu=None
-        if bottom_width_mils is None
-        else pad._to_internal_units(bottom_width_mils),
-        bottom_height_iu=None
-        if bottom_height_mils is None
-        else pad._to_internal_units(bottom_height_mils),
-        pad_mode=pad_mode,
-        corner_radius_percent=corner_radius_percent,
-    )
-    pad._subrecord2_data = _PAD_SUBRECORD2_DEFAULT
-    pad._subrecord3_data = _PAD_SUBRECORD3_DEFAULT
-    pad._subrecord4_data = _PAD_SUBRECORD4_DEFAULT
-    if slot_iu > 0:
-        pad.hole_shape = SLOT_HOLE_SHAPE
-        pad.slot_size = slot_iu
-        pad.slot_rotation = float(slot_rotation_degrees)
-    elif resolved_hole_shape == PadHoleShape.SQUARE:
-        pad.hole_shape = SQUARE_HOLE_SHAPE
-    else:
-        pad.hole_shape = ROUND_HOLE_SHAPE
-    if any(
-        item is not None
-        for item in (
-            solder_mask_expansion,
-            solder_mask_expansion_mode,
-            solder_mask_expansion_mils,
-            paste_mask_expansion,
-            paste_mask_expansion_mode,
-            paste_mask_expansion_mils,
-        )
-    ):
-        apply_pcb_mask_expansion_to_pad(
-            pad,
-            paste=resolve_pcb_mask_expansion_with_manual_alias(
-                value=paste_mask_expansion,
-                mode=paste_mask_expansion_mode,
-                expansion_mils=paste_mask_expansion_mils,
-                field_name="paste_mask_expansion",
-                default_mode=PcbMaskExpansionMode.NONE,
-            ),
-            solder=resolve_pcb_mask_expansion_with_manual_alias(
-                value=solder_mask_expansion,
-                mode=solder_mask_expansion_mode,
-                expansion_mils=solder_mask_expansion_mils,
-                field_name="solder_mask_expansion",
-                default_mode=PcbMaskExpansionMode.NONE,
-            ),
-        )
-    if (
-        hole_positive_tolerance_mils is not None
-        or hole_negative_tolerance_mils is not None
-    ):
-        pad.set_hole_tolerances_mils(
-            0.0
-            if hole_positive_tolerance_mils is None
-            else hole_positive_tolerance_mils,
-            0.0
-            if hole_negative_tolerance_mils is None
-            else hole_negative_tolerance_mils,
-        )
-    return pad
 
 
 def make_authored_pad_guid(pad: AltiumPcbPad, ordinal: int) -> uuid.UUID:
@@ -294,67 +73,12 @@ def build_pad_unique_id_info_record(primitive_index: int, unique_id: str) -> byt
     """
     Serialize one board-side pad UniqueIDPrimitiveInformation record.
     """
-    body = (
+    body = encode_pcb_ansi(
         f"|PRIMITIVEINDEX={int(primitive_index)}"
         f"|PRIMITIVEOBJECTID=Pad"
         f"|UNIQUEID={str(unique_id)}\x00"
-    ).encode("ascii")
+    )
     return struct.pack("<I", len(body)) + body
-
-
-def build_authored_via(
-    *,
-    position_mils: tuple[float, float],
-    diameter_mils: float,
-    hole_size_mils: float,
-    layer_start: PcbLayerLike = PcbLayer.TOP,
-    layer_end: PcbLayerLike = PcbLayer.BOTTOM,
-    hole_positive_tolerance_mils: float | None = None,
-    hole_negative_tolerance_mils: float | None = None,
-) -> AltiumPcbVia:
-    """
-    Create a modern authored VIA record from first principles.
-    """
-    start_storage = _coerce_pcb_via_span_layer_storage(
-        layer_start,
-        field_name="layer_start",
-    )
-    end_storage = _coerce_pcb_via_span_layer_storage(
-        layer_end,
-        field_name="layer_end",
-    )
-    via = AltiumPcbVia()
-    via.layer = int(PcbLayer.MULTI_LAYER)
-    via.net_index = None
-    via.component_index = None
-    via.polygon_index = 0xFFFF
-    via.x = via._to_internal_units(position_mils[0])
-    via.y = via._to_internal_units(position_mils[1])
-    via.diameter = via._to_internal_units(diameter_mils)
-    via.hole_size = via._to_internal_units(hole_size_mils)
-    via.layer_start = start_storage.legacy_layer_id
-    via.layer_end = end_storage.legacy_layer_id
-    via.via_mode = 0
-    via.union_index = 0
-    via.diameter_by_layer = [0] * 32
-    for layer_id in range(
-        min(via.layer_start, via.layer_end), max(via.layer_start, via.layer_end) + 1
-    ):
-        if 1 <= layer_id <= 32:
-            via.diameter_by_layer[layer_id - 1] = via.diameter
-    if (
-        hole_positive_tolerance_mils is not None
-        or hole_negative_tolerance_mils is not None
-    ):
-        via.set_hole_tolerances_mils(
-            0.0
-            if hole_positive_tolerance_mils is None
-            else hole_positive_tolerance_mils,
-            0.0
-            if hole_negative_tolerance_mils is None
-            else hole_negative_tolerance_mils,
-        )
-    return via
 
 
 def make_authored_via_guid(via: AltiumPcbVia, ordinal: int) -> uuid.UUID:

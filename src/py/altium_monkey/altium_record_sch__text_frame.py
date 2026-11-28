@@ -1,9 +1,10 @@
 """Schematic record model for SchRecordType.TEXT_FRAME."""
 
 import math
-from typing import Any, cast
+from typing import Any
 
 from .altium_record_types import (
+    saved_line_width,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
@@ -22,10 +23,8 @@ from .altium_sch_record_helpers import (
     _RecordFields,
     detect_case_mode_method_from_uppercase_fields,
 )
-from .altium_sch_svg_renderer import (
-    LINE_WIDTH_MILS,
-    SchSvgRenderContext,
-)
+from ._sch_paint_source_context import _PaintSourceContext
+from .altium_text_metrics import _measure_managed_gdi_typographic_bounds
 
 
 def _decode_altium_multiline_text(value: str) -> str:
@@ -109,7 +108,7 @@ class AltiumSchTextFrame(
         # Corner coordinate (opposite of location)
         self.corner = CoordPoint(50, 50)
 
-        # Authored defaults follow SchDataTextFrame.SetDefault. Sparse import
+        # Authored defaults follow Altium's text frame defaults. Sparse import
         # overwrites these independently below without materializing fields.
         self.alignment: int = 1
         self.word_wrap: bool = True
@@ -186,6 +185,16 @@ class AltiumSchTextFrame(
         """Return the margin in the legacy coordinate units used by SVG geometry."""
         return self.text_margin + self.text_margin_frac / 100000.0
 
+    def _text_margin_record_units_for_context(self, ctx: _PaintSourceContext) -> float:
+        """Apply the managed combined-zero default only in Paint IR staging."""
+        if (
+            ctx._paint_ir_staging
+            and not self._has_text_margin_frac
+            and self.text_margin != 0
+        ):
+            return float(self.text_margin)
+        return self._text_margin_record_units
+
     def parse_from_record(
         self,
         record: _RecordFields,
@@ -257,9 +266,10 @@ class AltiumSchTextFrame(
         line_width_val, self._has_line_width = s.read_int(
             record, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
 
-        # Import_Coord_WithDefault supplies five internal units when absent.
+        # Preserve the released split-field interpretation. Paint IR applies
+        # Altium's coord with default import's combined-zero rule at projection time.
         self.text_margin, _, self._has_text_margin = s.read_coord(
             record, Fields.TEXT_MARGIN.canonical
         )
@@ -473,8 +483,8 @@ class AltiumSchTextFrame(
         self._serialize_managed_family_bool(
             record, serializer, Fields.IS_SOLID.canonical, self.is_solid
         )
-        self._serialize_managed_family_int(
-            record, serializer, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, serializer, Fields.LINE_WIDTH.canonical, self.line_width
         )
 
     def _serialize_text_frame_margin_and_color(
@@ -555,11 +565,12 @@ class AltiumSchTextFrame(
         font_size_px: float,
         is_bold: bool = False,
         is_italic: bool = False,
+        ctx: _PaintSourceContext | None = None,
     ) -> list[str]:
         """
         Split text into lines using GDI+-compatible word wrapping.
 
-        Algorithm matches Altium's GetSubstringByWidth:
+        Algorithm matches Altium's substring-by-width split:
         1. If entire text fits within max_width -> return as-is
         2. Character-by-character accumulation until exceeds max_width
         3. Backtrack to last space/tab for word boundary
@@ -572,6 +583,7 @@ class AltiumSchTextFrame(
             font_size_px: Font size in pixels
             is_bold: Whether font is bold
             is_italic: Whether font is italic
+            ctx: Render context; Paint IR staging measures like managed Altium
 
         Returns:
             List of text lines
@@ -593,6 +605,7 @@ class AltiumSchTextFrame(
                     font_size_px,
                     is_bold=is_bold,
                     is_italic=is_italic,
+                    ctx=ctx,
                 )
                 if length == 0:
                     forced = [remaining[0]]
@@ -608,6 +621,7 @@ class AltiumSchTextFrame(
 
     @staticmethod
     def _text_to_utf16_units(text: str) -> list[int]:
+        # codec: UTF-16 code-unit indexing for word wrap
         encoded = text.encode("utf-16-le", errors="surrogatepass")
         return [
             encoded[index] | (encoded[index + 1] << 8)
@@ -620,6 +634,7 @@ class AltiumSchTextFrame(
         for index, unit in enumerate(units):
             encoded[index * 2] = unit & 0xFF
             encoded[index * 2 + 1] = unit >> 8
+        # codec: UTF-16 code-unit indexing for word wrap
         return encoded.decode("utf-16-le", errors="surrogatepass")
 
     def _substring_utf16_length_by_width(
@@ -631,6 +646,7 @@ class AltiumSchTextFrame(
         *,
         is_bold: bool,
         is_italic: bool,
+        ctx: _PaintSourceContext | None = None,
     ) -> int:
         length = self._initial_utf16_fit_length(
             text,
@@ -639,6 +655,7 @@ class AltiumSchTextFrame(
             font_size_px,
             is_bold=is_bold,
             is_italic=is_italic,
+            ctx=ctx,
         )
         if length < len(text) and self._is_layout_unit(text[length]):
             length += 1
@@ -655,6 +672,7 @@ class AltiumSchTextFrame(
         *,
         is_bold: bool,
         is_italic: bool,
+        ctx: _PaintSourceContext | None = None,
     ) -> int:
         if (
             self._measure_tabbed_units_width_px(
@@ -663,6 +681,7 @@ class AltiumSchTextFrame(
                 font_size_px,
                 is_bold=is_bold,
                 is_italic=is_italic,
+                ctx=ctx,
             )
             <= max_width_px
         ):
@@ -675,6 +694,7 @@ class AltiumSchTextFrame(
                 font_size_px,
                 is_bold=is_bold,
                 is_italic=is_italic,
+                ctx=ctx,
             )
             < max_width_px
         ):
@@ -686,6 +706,7 @@ class AltiumSchTextFrame(
                     font_size_px,
                     is_bold=is_bold,
                     is_italic=is_italic,
+                    ctx=ctx,
                 )
                 if width >= max_width_px:
                     if width > max_width_px:
@@ -712,7 +733,17 @@ class AltiumSchTextFrame(
         *,
         is_bold: bool,
         is_italic: bool,
+        ctx: _PaintSourceContext | None = None,
     ) -> float:
+        if ctx is not None and ctx._paint_ir_staging:
+            return self._managed_paint_tabbed_line_width_px(
+                ctx,
+                self._utf16_units_to_text(units),
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
         return self._measure_tabbed_line_width_px(
             self._utf16_units_to_text(units),
             font_name,
@@ -812,6 +843,95 @@ class AltiumSchTextFrame(
         )
         return int(alphabet_width * 8 / 52)
 
+    def _managed_paint_text_width_internal(
+        self,
+        ctx: _PaintSourceContext,
+        text: str,
+        font_name: str,
+        font_size_px: float,
+        *,
+        is_bold: bool,
+        is_italic: bool,
+    ) -> int:
+        font_spec = (
+            None
+            if ctx.font_manager is None
+            else ctx.font_manager.get_font_info(self.font_id)
+        )
+        source_size = (
+            None if font_spec is None else float(font_spec.get("size", 10) or 10)
+        )
+        width, _ = _measure_managed_gdi_typographic_bounds(
+            text,
+            font_size_px,
+            font_name,
+            bold=is_bold,
+            italic=is_italic,
+            source_size=source_size,
+            coordinate_scale=100_000,
+        )
+        return int(width * 100_000)
+
+    def _managed_paint_tab_width_internal(
+        self,
+        ctx: _PaintSourceContext,
+        font_name: str,
+        font_size_px: float,
+        *,
+        is_bold: bool,
+        is_italic: bool,
+    ) -> int:
+        alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        width = self._managed_paint_text_width_internal(
+            ctx,
+            alphabet,
+            font_name,
+            font_size_px,
+            is_bold=is_bold,
+            is_italic=is_italic,
+        )
+        return int(width * 8 / 52)
+
+    def _managed_paint_tabbed_line_width_px(
+        self,
+        ctx: _PaintSourceContext,
+        line: str,
+        font_name: str,
+        font_size_px: float,
+        *,
+        is_bold: bool,
+        is_italic: bool,
+    ) -> float:
+        tab_width = (
+            self._managed_paint_tab_width_internal(
+                ctx,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
+            or 4_000_000
+        )
+        width = 0
+        remaining = line
+        while remaining:
+            word, separator, remaining = remaining.partition("\t")
+            width += self._managed_paint_text_width_internal(
+                ctx,
+                word,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
+            if separator:
+                width = (
+                    width + tab_width
+                    if width % tab_width == 0
+                    else math.ceil(width / tab_width) * tab_width
+                )
+        return width / 100_000
+
     def _managed_tab_runs(
         self,
         text: str,
@@ -821,10 +941,12 @@ class AltiumSchTextFrame(
         *,
         is_bold: bool,
         is_italic: bool,
+        ctx: _PaintSourceContext | None = None,
     ) -> list[tuple[str, float]]:
         if not text:
             return []
-        tab_width = self._managed_tab_width_internal(
+        tab_width = self._tab_width_internal_for_context(
+            ctx,
             font_name,
             font_size_px,
             is_bold=is_bold,
@@ -838,22 +960,74 @@ class AltiumSchTextFrame(
             runs.append((word, start_x + cursor / 100_000))
             if not separator or not remaining:
                 return runs
-            cursor += int(
-                self._measure_aligned_line_width_px(
-                    word.replace("\r", ""),
-                    font_name,
-                    font_size_px,
-                    is_bold=is_bold,
-                    is_italic=is_italic,
-                    include_rsb=True,
-                )
-                * 100_000
+            cursor += self._tab_word_width_internal_for_context(
+                ctx,
+                word,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
             )
             cursor = (
                 cursor + tab_width
                 if tab_width == 0 or cursor % tab_width == 0
                 else math.ceil(cursor / tab_width) * tab_width
             )
+
+    def _tab_width_internal_for_context(
+        self,
+        ctx: _PaintSourceContext | None,
+        font_name: str,
+        font_size_px: float,
+        *,
+        is_bold: bool,
+        is_italic: bool,
+    ) -> int:
+        if ctx is not None and ctx._paint_ir_staging:
+            return self._managed_paint_tab_width_internal(
+                ctx,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
+        return self._managed_tab_width_internal(
+            font_name,
+            font_size_px,
+            is_bold=is_bold,
+            is_italic=is_italic,
+        )
+
+    def _tab_word_width_internal_for_context(
+        self,
+        ctx: _PaintSourceContext | None,
+        word: str,
+        font_name: str,
+        font_size_px: float,
+        *,
+        is_bold: bool,
+        is_italic: bool,
+    ) -> int:
+        if ctx is not None and ctx._paint_ir_staging:
+            return self._managed_paint_text_width_internal(
+                ctx,
+                word,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
+        return int(
+            self._measure_aligned_line_width_px(
+                word.replace("\r", ""),
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+                include_rsb=True,
+            )
+            * 100_000
+        )
 
     def _get_aligned_line_x(
         self,
@@ -877,13 +1051,62 @@ class AltiumSchTextFrame(
 
         return text_area_x + (text_area_width - line_width_px) / 2
 
-    def _get_geometry_pen_width(self, units_per_px: int) -> float:
-        from .altium_sch_geometry_oracle import _geometry_item_length
+    def _get_managed_aligned_line_x(
+        self,
+        text_area_x: float,
+        text_area_width: float,
+        line_width_px: float,
+    ) -> float:
+        """Apply TextFrame alignment in Altium's integer coordinate space."""
+        if self.alignment == 1:
+            return text_area_x
+        rect_x = int(round(text_area_x * 100_000))
+        rect_width = int(round(text_area_width * 100_000))
+        line_width = int(round(line_width_px * 100_000))
+        if self.alignment == 2:
+            start_x = rect_x + rect_width - line_width
+        else:
+            start_x = int((rect_x * 2 + rect_width - line_width) / 2)
+        return start_x / 100_000
 
-        if self.line_width == LineWidth.SMALLEST:
-            return 0
-        stroke_width_mils = LINE_WIDTH_MILS.get(self.line_width, 1.0)
-        return _geometry_item_length(stroke_width_mils, units_per_px=units_per_px)
+    def _text_frame_line_x(
+        self,
+        ctx: _PaintSourceContext,
+        line: str,
+        *,
+        text_area_x: float,
+        text_area_width: float,
+        font_name: str,
+        font_size_px: float,
+        is_bold: bool,
+        is_italic: bool,
+        include_rsb: bool,
+    ) -> float:
+        if self.alignment == 1:
+            line_width_px = 0.0
+        elif ctx._paint_ir_staging:
+            line_width_px = self._managed_paint_tabbed_line_width_px(
+                ctx,
+                line,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+            )
+        else:
+            line_width_px = self._measure_tabbed_line_width_px(
+                line,
+                font_name,
+                font_size_px,
+                is_bold=is_bold,
+                is_italic=is_italic,
+                include_rsb=include_rsb,
+            )
+        if ctx._paint_ir_staging:
+            return self._get_managed_aligned_line_x(
+                text_area_x, text_area_width, line_width_px
+            )
+        return self._get_aligned_line_x(text_area_x, text_area_width, line_width_px)
 
     def _measure_layout_advance_px(
         self,
@@ -1001,7 +1224,7 @@ class AltiumSchTextFrame(
 
     def _wrapped_text_frame_lines(
         self,
-        ctx: SchSvgRenderContext,
+        ctx: _PaintSourceContext,
         *,
         text_area_width: float,
     ) -> tuple[str, float, bool, bool, bool, list[str], bool]:
@@ -1019,6 +1242,7 @@ class AltiumSchTextFrame(
             font_size_px,
             is_bold,
             is_italic,
+            ctx=ctx,
         )
         return (
             font_name,
@@ -1040,35 +1264,6 @@ class AltiumSchTextFrame(
             restored.append(character)
             previous = character
         return "".join(restored)
-
-    def _text_frame_clip_geometry(
-        self,
-        *,
-        clip_x: float,
-        clip_y: float,
-        clip_width: float,
-        clip_height: float,
-        sheet_height_px: float,
-        units_per_px: int,
-    ) -> tuple[float, float, float, float] | None:
-        from .altium_sch_geometry_oracle import svg_coord_to_geometry
-
-        if not self.clip_to_rect:
-            return None
-
-        clip_x1, clip_y1 = svg_coord_to_geometry(
-            clip_x,
-            clip_y,
-            sheet_height_px=sheet_height_px,
-            units_per_px=units_per_px,
-        )
-        clip_x2, clip_y2 = svg_coord_to_geometry(
-            clip_x + clip_width,
-            clip_y + clip_height,
-            sheet_height_px=sheet_height_px,
-            units_per_px=units_per_px,
-        )
-        return clip_x1, clip_y1, clip_x2, clip_y2
 
     def _text_frame_line_state(
         self,
@@ -1145,318 +1340,6 @@ class AltiumSchTextFrame(
         if has_trailing_layout_space and next_line not in {"", None}:
             return line
         return line + "\r"
-
-    def _append_text_frame_string_op(
-        self,
-        operations: list[Any],
-        *,
-        clip_geometry: tuple[float, float, float, float] | None,
-        geometry_x: float,
-        geometry_y: float,
-        payload_text: str,
-        font_payload: Any,
-        text_brush: Any,
-    ) -> None:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _geometry_clip_can_draw,
-        )
-
-        if clip_geometry is not None:
-            clip_x1, clip_y1, clip_x2, clip_y2 = clip_geometry
-            if not _geometry_clip_can_draw(clip_x1, clip_y1, clip_x2, clip_y2):
-                return
-            operations.append(
-                SchGeometryOp.push_clip(
-                    x1=clip_x1,
-                    y1=clip_y1,
-                    x2=clip_x2,
-                    y2=clip_y2,
-                )
-            )
-        operations.append(
-            SchGeometryOp.string(
-                x=geometry_x,
-                y=geometry_y,
-                text=payload_text,
-                font=font_payload,
-                brush=text_brush,
-            )
-        )
-        if clip_geometry is not None:
-            operations.append(SchGeometryOp.pop_clip())
-
-    def _build_text_geometry_ops(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        text_area_x: float,
-        text_area_y: float,
-        text_area_width: float,
-        clip_x: float,
-        clip_y: float,
-        clip_width: float,
-        clip_height: float,
-        units_per_px: int,
-    ) -> list[Any]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            make_font_payload,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-
-        if not self.text:
-            return []
-
-        (
-            font_name,
-            font_size_px,
-            is_bold,
-            is_italic,
-            is_underline,
-            lines,
-            had_trailing_empty_line,
-        ) = self._wrapped_text_frame_lines(
-            ctx,
-            text_area_width=text_area_width,
-        )
-        font_size_for_width = ctx.get_font_size_for_width(self.font_id)
-        line_height = int(ctx.get_font_line_height(self.font_id))
-        baseline_offset = int(font_size_px)
-        current_y = text_area_y + baseline_offset
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-        text_color_raw = int(self.text_color) if self.text_color is not None else 0
-        font_payload = make_font_payload(
-            name=font_name,
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=0.0,
-            underline=is_underline,
-            italic=is_italic,
-            bold=is_bold,
-            strikeout=False,
-        )
-        text_brush = make_solid_brush(text_color_raw)
-        last_non_empty_line_index = max(
-            (
-                index
-                for index, line in enumerate(lines)
-                if line.removesuffix("\r") != ""
-            ),
-            default=-1,
-        )
-        clip_geometry = self._text_frame_clip_geometry(
-            clip_x=clip_x,
-            clip_y=clip_y,
-            clip_width=clip_width,
-            clip_height=clip_height,
-            sheet_height_px=sheet_height_px,
-            units_per_px=units_per_px,
-        )
-
-        operations: list[SchGeometryOp] = []
-        for index, line in enumerate(lines):
-            (*_, include_rsb, payload_text) = self._text_frame_line_state(
-                index=index,
-                line=line,
-                lines=lines,
-                had_trailing_empty_line=had_trailing_empty_line,
-                last_non_empty_line_index=last_non_empty_line_index,
-            )
-            line_width_px = (
-                0.0
-                if self.alignment == 1
-                else self._measure_tabbed_line_width_px(
-                    line,
-                    font_name,
-                    font_size_for_width,
-                    is_bold=is_bold,
-                    is_italic=is_italic,
-                    include_rsb=include_rsb,
-                )
-            )
-            line_x = self._get_aligned_line_x(
-                text_area_x,
-                text_area_width,
-                line_width_px,
-            )
-            _, geometry_y = svg_coord_to_geometry(
-                line_x,
-                current_y - baseline_offset,
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-            for run_text, run_x in self._managed_tab_runs(
-                payload_text,
-                line_x,
-                font_name,
-                font_size_for_width,
-                is_bold=is_bold,
-                is_italic=is_italic,
-            ):
-                run_geometry_x, _ = svg_coord_to_geometry(
-                    run_x,
-                    current_y - baseline_offset,
-                    sheet_height_px=sheet_height_px,
-                    units_per_px=units_per_px,
-                )
-                self._append_text_frame_string_op(
-                    operations,
-                    clip_geometry=clip_geometry,
-                    geometry_x=run_geometry_x,
-                    geometry_y=geometry_y,
-                    payload_text=run_text,
-                    font_payload=font_payload,
-                    text_brush=text_brush,
-                )
-            current_y += line_height
-
-        return operations
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> Any:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_rounded_rectangle_operation,
-            make_pen,
-            make_solid_brush,
-            wrap_record_operations,
-        )
-
-        if self.is_hidden:
-            return None
-
-        x1, y1 = ctx.transform_coord_precise(self.location)
-        x2, y2 = ctx.transform_coord_precise(self.corner)
-        frame_x = min(float(x1), float(x2))
-        frame_y = min(float(y1), float(y2))
-        frame_width = abs(float(x2) - float(x1))
-        frame_height = abs(float(y2) - float(y1))
-        if frame_width == 0 or frame_height == 0:
-            return None
-
-        operations: list[SchGeometryOp] = []
-        if self.is_solid:
-            fill_color_raw = (
-                int(self.area_color) if self.area_color is not None else 0xFFFFFF
-            )
-            operations.append(
-                make_rounded_rectangle_operation(
-                    x1_px=frame_x,
-                    y1_px=frame_y,
-                    x2_px=frame_x + frame_width,
-                    y2_px=frame_y + frame_height,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                    source_rotation=ctx.rotation,
-                    brush=make_solid_brush(fill_color_raw),
-                )
-            )
-            if not self.show_border:
-                # Native TextFrameDrawGraphObject temporarily swaps Color=AreaColor
-                # and routes solid/no-border frames through RectangleDrawGraphObject,
-                # which emits an area-colored outline in addition to the fill.
-                operations.append(
-                    make_rounded_rectangle_operation(
-                        x1_px=frame_x,
-                        y1_px=frame_y,
-                        x2_px=frame_x + frame_width,
-                        y2_px=frame_y + frame_height,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                        source_rotation=ctx.rotation,
-                        pen=make_pen(
-                            fill_color_raw,
-                            width=self._get_geometry_pen_width(units_per_px),
-                            line_join="pljMiter",
-                        ),
-                    )
-                )
-
-        if self.show_border:
-            stroke_color_raw = int(self.color) if self.color is not None else 0
-            operations.append(
-                make_rounded_rectangle_operation(
-                    x1_px=frame_x,
-                    y1_px=frame_y,
-                    x2_px=frame_x + frame_width,
-                    y2_px=frame_y + frame_height,
-                    sheet_height_px=float(ctx.sheet_height or 0.0),
-                    units_per_px=units_per_px,
-                    source_rotation=ctx.rotation,
-                    pen=make_pen(
-                        stroke_color_raw,
-                        width=self._get_geometry_pen_width(units_per_px),
-                        line_join="pljMiter",
-                    ),
-                )
-            )
-
-        border_width = 0.0
-        if self.line_width != LineWidth.SMALLEST:
-            border_width = (
-                LINE_WIDTH_MILS.get(self.line_width, 1.0) * ctx.get_stroke_scale()
-            )
-        margin_svg = self._text_margin_record_units * ctx.scale + border_width
-        text_area_x = frame_x + margin_svg
-        text_area_y = frame_y + margin_svg
-        text_area_width = frame_width - 2 * margin_svg
-        text_area_height = frame_height - 2 * margin_svg
-        if margin_svg > 0:
-            clip_x = text_area_x
-            clip_y = text_area_y
-            clip_width = text_area_width
-            clip_height = text_area_height
-        else:
-            clip_x = frame_x
-            clip_y = frame_y + 0.0001
-            clip_width = frame_width - 0.00011
-            clip_height = frame_height - 0.0001
-
-        operations.extend(
-            self._build_text_geometry_ops(
-                ctx,
-                text_area_x=text_area_x,
-                text_area_y=text_area_y,
-                text_area_width=text_area_width,
-                clip_x=clip_x,
-                clip_y=clip_y,
-                clip_width=clip_width,
-                clip_height=clip_height,
-                units_per_px=units_per_px,
-            )
-        )
-
-        left = min(float(self.location.x), float(self.corner.x))
-        right = max(float(self.location.x), float(self.corner.x))
-        bottom = min(float(self.location.y), float(self.corner.y))
-        top = max(float(self.location.y), float(self.corner.y))
-        unique_id = cast(str, self.unique_id)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=unique_id,
-            kind="textframe",
-            object_id="eTextFrame",
-            bounds=SchGeometryBounds(
-                left=int(round(left)),
-                top=int(round(top)),
-                right=int(round(right)),
-                bottom=int(round(bottom)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
 
 # =============================================================================

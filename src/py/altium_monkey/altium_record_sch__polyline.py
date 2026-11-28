@@ -1,9 +1,11 @@
 """Schematic record model for SchRecordType.POLYLINE."""
 
 import math
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from .altium_record_types import (
+    saved_line_style,
+    saved_line_width,
     CoordPoint,
     LineShape,
     LineStyle,
@@ -11,7 +13,6 @@ from .altium_record_types import (
     SchGraphicalObject,
     SchPointMils,
     SchRecordType,
-    color_to_hex,
 )
 from ._sch_managed_defaults import POLYLINE_COLOR
 from .altium_serializer import AltiumSerializer, Fields
@@ -20,25 +21,18 @@ from .altium_sch_record_helpers import (
     _validate_schematic_vertex_counts,
     _validate_schematic_vertex_total,
     detect_case_mode_method_from_dotted_uppercase_fields,
-    geometry_coord_tuple,
     indexed_coord_has_invalid_wire_value,
     read_indexed_coord,
     validate_indexed_coord,
 )
-from .altium_sch_svg_renderer import (
-    LINE_WIDTH_MILS,
-    SchSvgRenderContext,
-    compute_dash_segments,
-)
 from ._sch_managed_numeric import (
     managed_f32 as _managed_f32,
     managed_gdi_rotate_translate,
-    managed_internal_coord,
     unchecked_i32 as _managed_i32,
 )
 
 if TYPE_CHECKING:
-    from .altium_sch_geometry_oracle import SchGeometryOp
+    pass
 
 
 def _render_line_shape(
@@ -382,179 +376,6 @@ def _managed_rotate_translate(
     return managed_gdi_rotate_translate(point, endpoint, angle_degrees)
 
 
-def _line_shape_geometry_ops(
-    *,
-    ctx: SchSvgRenderContext,
-    endpoint: _InternalPoint,
-    prev_point: _InternalPoint,
-    shape: LineShape,
-    shape_size: LineWidth,
-    line_width: LineWidth,
-    color_raw: int,
-    units_per_px: int,
-) -> list["SchGeometryOp"]:
-    """Build endpoint geometry with the managed integer/GDI staging order."""
-    from .altium_sch_geometry_oracle import (
-        SchGeometryOp,
-        _geometry_item_length,
-        make_pen,
-        make_solid_brush,
-    )
-
-    if shape == LineShape.NONE:
-        return []
-
-    base_size = {
-        LineWidth.SMALLEST: 0,
-        LineWidth.SMALL: 100_000,
-        LineWidth.MEDIUM: 300_000,
-        LineWidth.LARGE: 500_000,
-    }[line_width]
-    if base_size == 0:
-        base_size = 100_000
-    size = _managed_i32(base_size * (shape_size.value + 1))
-    diameter = _managed_i32(2 * size)
-    angle = _managed_line_angle(prev_point, endpoint)
-
-    def transform(x: int, y: int) -> _InternalPoint:
-        return _managed_rotate_translate((x, y), endpoint, angle)
-
-    stroke_width_mils = LINE_WIDTH_MILS.get(line_width, 1.0)
-    pen = make_pen(
-        color_raw,
-        width=0
-        if line_width == LineWidth.SMALLEST
-        else _geometry_item_length(
-            stroke_width_mils * ctx.get_stroke_scale(),
-            units_per_px=units_per_px,
-        ),
-        line_join="pljRound",
-    )
-    brush = make_solid_brush(color_raw)
-
-    def svg_point(point: _InternalPoint) -> tuple[float, float]:
-        return ctx.transform_point(point[0] / 100_000.0, point[1] / 100_000.0)
-
-    def geo_point(point: _InternalPoint) -> tuple[float, float]:
-        point_x, point_y = svg_point(point)
-        return geometry_coord_tuple(
-            point_x,
-            point_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            units_per_px=units_per_px,
-        )
-
-    def geo_line(first: _InternalPoint, second: _InternalPoint) -> Any:
-        return SchGeometryOp.lines([geo_point(first), geo_point(second)], pen=pen)
-
-    def geo_polygon(
-        points: list[_InternalPoint],
-        *,
-        fill: bool = False,
-        stroke: bool = False,
-    ) -> list[SchGeometryOp]:
-        geometry_points = [geo_point(point) for point in points]
-        ops: list[SchGeometryOp] = []
-        if fill:
-            ops.append(SchGeometryOp.polygons([geometry_points], brush=brush))
-        if stroke:
-            ops.append(SchGeometryOp.polygons([geometry_points], pen=pen))
-        return ops
-
-    operations: list[SchGeometryOp] = []
-
-    if shape == LineShape.ARROW:
-        first = transform(
-            _managed_i32(-2 * diameter), _managed_div(_managed_i32(2 * diameter), 3)
-        )
-        third = transform(
-            _managed_i32(-2 * diameter),
-            _managed_div(_managed_i32(-2 * diameter), 3),
-        )
-        operations.append(geo_line(first, endpoint))
-        operations.append(geo_line(endpoint, third))
-
-    elif shape == LineShape.SOLID_ARROW:
-        tip = transform(_managed_div(_managed_i32(3 * size), 2), 0)
-        vertical = _managed_div(_managed_i32(2 * _managed_i32(diameter + size)), 3)
-        top = transform(_managed_i32(-2 * diameter), vertical)
-        bottom = transform(_managed_i32(-2 * diameter), -vertical)
-        operations.extend(geo_polygon([tip, top, bottom, tip], fill=True, stroke=True))
-
-    elif shape == LineShape.TAIL:
-        outer_top = transform(diameter, _managed_div(diameter, 2))
-        outer_bottom = transform(diameter, _managed_div(-diameter, 2))
-        inner = transform(-diameter, 0)
-        inner_top = transform(0, _managed_div(diameter, 2))
-        inner_bottom = transform(0, _managed_div(-diameter, 2))
-        operations.append(geo_line(endpoint, outer_top))
-        operations.append(geo_line(endpoint, outer_bottom))
-        operations.append(geo_line(inner, inner_top))
-        operations.append(geo_line(inner, inner_bottom))
-
-    elif shape == LineShape.SOLID_TAIL:
-        extent = _managed_i32(diameter + size)
-        half_extent = _managed_div(extent, 2)
-        points = [
-            transform(size, 0),
-            transform(extent, half_extent),
-            transform(0, half_extent),
-            transform(-diameter, 0),
-            transform(0, -half_extent),
-            transform(extent, -half_extent),
-            transform(size, 0),
-        ]
-        operations.extend(geo_polygon(points, fill=True, stroke=True))
-
-    elif shape == LineShape.CIRCLE:
-        center_svg = svg_point(endpoint)
-        radius_svg_point = svg_point((_managed_i32(endpoint[0] + size), endpoint[1]))
-        radius = math.hypot(
-            radius_svg_point[0] - center_svg[0],
-            radius_svg_point[1] - center_svg[1],
-        )
-        radius_units = _geometry_item_length(
-            radius,
-            units_per_px=units_per_px,
-        )
-        center = geo_point(endpoint)
-        operations.append(
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=center[0],
-                center_y=center[1],
-                half_width=radius_units,
-                half_height=radius_units,
-                corner_x_radius=radius_units,
-                corner_y_radius=radius_units,
-                brush=brush,
-            )
-        )
-        operations.append(
-            SchGeometryOp.rounded_rectangle_from_item(
-                center_x=center[0],
-                center_y=center[1],
-                half_width=radius_units,
-                half_height=radius_units,
-                corner_x_radius=radius_units,
-                corner_y_radius=radius_units,
-                pen=pen,
-            )
-        )
-
-    elif shape == LineShape.SQUARE:
-        half = _managed_div(_managed_i32(3 * size), 2)
-        points = [
-            transform(half, half),
-            transform(-half, half),
-            transform(-half, -half),
-            transform(half, -half),
-            transform(half, half),
-        ]
-        operations.extend(geo_polygon(points, fill=True, stroke=True))
-
-    return operations
-
-
 class AltiumSchPolyline(_LineStyleDirtyMixin, SchGraphicalObject):
     """
     Polyline record.
@@ -651,7 +472,7 @@ class AltiumSchPolyline(_LineStyleDirtyMixin, SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             r, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         self._apply_imported_color_defaults(area_color=False)
         self._apply_nonpersisted_area_color_default()
 
@@ -662,7 +483,7 @@ class AltiumSchPolyline(_LineStyleDirtyMixin, SchGraphicalObject):
         self.line_style_ext, self._has_line_style_ext = s.read_int(
             r, Fields.LINE_STYLE_EXT, default=0
         )
-        self.line_style = LineStyle(max(line_style_val, self.line_style_ext))
+        self.line_style = saved_line_style(line_style_val, self.line_style_ext)
         self._source_line_style = self.line_style
         self._line_style_dirty = False
 
@@ -777,8 +598,8 @@ class AltiumSchPolyline(_LineStyleDirtyMixin, SchGraphicalObject):
             self._remove_field(record, ["ExtraLocationCount", "EXTRALOCATIONCOUNT"])
 
         # Write line properties
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
 
         if raw is None or self._line_style_dirty:
@@ -920,157 +741,3 @@ class AltiumSchPolyline(_LineStyleDirtyMixin, SchGraphicalObject):
         self._set_line_style(value)
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> Any:
-        """
-        Build an oracle-aligned geometry record for this polyline.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        if len(self.vertices) < 2:
-            return None
-
-        points = [ctx.transform_coord_precise(vertex) for vertex in self.vertices]
-        internal_points = [
-            (
-                managed_internal_coord(vertex.x, vertex.x_frac),
-                managed_internal_coord(vertex.y, vertex.y_frac),
-            )
-            for vertex in self.vertices
-        ]
-        stroke_width_mils = LINE_WIDTH_MILS.get(self.line_width, 1.0)
-        stroke = (
-            color_to_hex(ctx.line_color_override)
-            if ctx.line_color_override is not None
-            else color_to_hex(self.color)
-            if self.color is not None
-            else ctx.default_stroke
-        )
-        stroke = ctx.apply_compile_mask_color(
-            stroke, ctx.component_compile_masked is True
-        )
-        color_text = stroke.strip().lstrip("#")
-        if len(color_text) == 6:
-            color_raw = (
-                int(color_text[0:2], 16)
-                | (int(color_text[2:4], 16) << 8)
-                | (int(color_text[4:6], 16) << 16)
-            )
-        else:
-            color_raw = int(self.color) if self.color is not None else 0
-        pen = make_pen(
-            color_raw,
-            width=0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                stroke_width_mils * ctx.get_stroke_scale(),
-                units_per_px=units_per_px,
-            ),
-            line_join="pljRound",
-        )
-
-        operations: list[SchGeometryOp] = []
-        for start, end in zip(points, points[1:], strict=False):
-            dash_segments = compute_dash_segments(
-                start[0],
-                start[1],
-                end[0],
-                end[1],
-                self.line_style,
-                stroke_width_mils,
-                self.line_width,
-                is_polyline_segment=True,
-            )
-            for sx1, sy1, sx2, sy2 in dash_segments:
-                operations.append(
-                    SchGeometryOp.lines(
-                        [
-                            svg_coord_to_geometry(
-                                sx1,
-                                sy1,
-                                sheet_height_px=float(ctx.sheet_height or 0.0),
-                                units_per_px=units_per_px,
-                            ),
-                            svg_coord_to_geometry(
-                                sx2,
-                                sy2,
-                                sheet_height_px=float(ctx.sheet_height or 0.0),
-                                units_per_px=units_per_px,
-                            ),
-                        ],
-                        pen=pen,
-                    )
-                )
-
-        if self.start_line_shape != LineShape.NONE and len(points) >= 2:
-            operations.extend(
-                _line_shape_geometry_ops(
-                    ctx=ctx,
-                    endpoint=internal_points[0],
-                    prev_point=internal_points[1],
-                    shape=self.start_line_shape,
-                    shape_size=self.line_shape_size,
-                    line_width=self.line_width,
-                    color_raw=color_raw,
-                    units_per_px=units_per_px,
-                )
-            )
-
-        if self.end_line_shape != LineShape.NONE and len(points) >= 2:
-            previous_index = -2
-            endpoint_index = -1
-            if len(self.vertices) >= 3:
-                final = self.vertices[-1]
-                previous = self.vertices[-2]
-                if final.x == previous.x and final.y == previous.y:
-                    previous_index = -3
-                    endpoint_index = -2
-            operations.extend(
-                _line_shape_geometry_ops(
-                    ctx=ctx,
-                    endpoint=internal_points[endpoint_index],
-                    prev_point=internal_points[previous_index],
-                    shape=self.end_line_shape,
-                    shape_size=self.line_shape_size,
-                    line_width=self.line_width,
-                    color_raw=color_raw,
-                    units_per_px=units_per_px,
-                )
-            )
-
-        xs = [float(vertex.x) for vertex in self.vertices]
-        ys = [float(vertex.y) for vertex in self.vertices]
-        inflate = stroke_width_mils + 2.0
-
-        unique_id = cast(str, self.unique_id)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=unique_id,
-            kind="polyline",
-            object_id="ePolyline",
-            bounds=SchGeometryBounds(
-                left=int(round((min(xs) - inflate) * 100000)),
-                top=int(round((max(ys) + inflate) * 100000)),
-                right=int(round((max(xs) + inflate) * 100000)),
-                bottom=int(round((min(ys) - inflate) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )

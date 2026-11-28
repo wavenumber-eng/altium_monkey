@@ -1,0 +1,3051 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.naming_review.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.naming_review.a0"
+    },
+    "compiled_view_file": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unmodified Monkey compiled view JSON, relative to this document. Import checks its semantic relationships without opening CAD."
+    },
+    "selection": {
+      "$ref": "#/$defs/ImportedSourceSelectionC0"
+    },
+    "explanations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ImportedNetExplanationC0"
+      }
+    },
+    "observations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReviewObservation"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "compiled_view_file",
+    "explanations",
+    "observations"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {
+    "ReviewObservation": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ReviewCode"
+        },
+        "target": {
+          "$ref": "#/$defs/NetOccurrence"
+        },
+        "field": {
+          "$ref": "#/$defs/FieldKey"
+        },
+        "source": {
+          "$ref": "#/$defs/SourceOccurrence"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "code",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReviewCode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "naming_origin_unavailable"
+        },
+        {
+          "type": "string",
+          "const": "generated_naming_origin"
+        },
+        {
+          "type": "string",
+          "const": "differing_authored_values"
+        },
+        {
+          "type": "string",
+          "const": "transformed_authored_value"
+        },
+        {
+          "type": "string",
+          "const": "incomplete_naming_coverage"
+        },
+        {
+          "type": "string",
+          "const": "shared_source_impacts"
+        },
+        {
+          "type": "string",
+          "const": "unsupported_execution_selector"
+        },
+        {
+          "type": "string",
+          "const": "no_editable_field"
+        },
+        {
+          "type": "string",
+          "const": "collision_unassessed"
+        },
+        {
+          "type": "string",
+          "const": "source_resolution_issue"
+        }
+      ]
+    },
+    "NetOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identity"
+          }
+        },
+        "net_ref": {
+          "$ref": "#/$defs/Identity"
+        }
+      },
+      "required": [
+        "instance_path",
+        "net_ref"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Query paths traverse composite instances from the loaded root."
+    },
+    "FieldKey": {
+      "type": "object",
+      "properties": {
+        "definition_ref": {
+          "$ref": "#/$defs/Identity"
+        },
+        "source_key": {
+          "$ref": "#/$defs/SchematicSourceKey"
+        },
+        "field": {
+          "$ref": "#/$defs/NameField"
+        }
+      },
+      "required": [
+        "definition_ref",
+        "source_key",
+        "field"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SourceOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Identity"
+          }
+        },
+        "source_key": {
+          "$ref": "#/$defs/CompiledSourceKey"
+        }
+      },
+      "required": [
+        "instance_path",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Identity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "SchematicSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schematic"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/OwnedSourceLocator"
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "locator"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "NameField": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "Name"
+        },
+        {
+          "type": "string",
+          "const": "Text"
+        }
+      ],
+      "description": "Authored naming field families. Record-kind checks remain semantic."
+    },
+    "CompiledSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SchematicSourceKey"
+        },
+        {
+          "$ref": "#/$defs/SystemSourceKey"
+        },
+        {
+          "$ref": "#/$defs/SystemDrawingSourceKey"
+        }
+      ]
+    },
+    "OwnedSourceLocator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PersistedUidLocator"
+        },
+        {
+          "$ref": "#/$defs/SourceOrdinalLocator"
+        }
+      ]
+    },
+    "SystemSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "object_kind": {
+          "$ref": "#/$defs/SystemObjectKind"
+        },
+        "owner_path": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "object_kind",
+        "owner_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SystemDrawingSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system_drawing"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "page_member": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "page_member",
+        "item_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Authored MBS drawing item, distinct from a logical pin or connection."
+    },
+    "PersistedUidLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "persisted_uid"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/RecordKind"
+        },
+        "unique_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "unique_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SourceOrdinalLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "source_ordinal"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/RecordKind"
+        },
+        "source_ordinal": {
+          "$ref": "#/$defs/Nat"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "source_ordinal"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SystemObjectKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "module"
+        },
+        {
+          "type": "string",
+          "const": "entry"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "connection"
+        },
+        {
+          "type": "string",
+          "const": "physical_connection"
+        },
+        {
+          "type": "string",
+          "const": "pin_pair"
+        }
+      ],
+      "description": "Native logical kinds already admitted by the System source inventory."
+    },
+    "NullableSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SourceKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "RecordKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "line"
+        },
+        {
+          "type": "string",
+          "const": "rectangle"
+        },
+        {
+          "type": "string",
+          "const": "round_rectangle"
+        },
+        {
+          "type": "string",
+          "const": "ellipse"
+        },
+        {
+          "type": "string",
+          "const": "arc"
+        },
+        {
+          "type": "string",
+          "const": "elliptical_arc"
+        },
+        {
+          "type": "string",
+          "const": "polygon"
+        },
+        {
+          "type": "string",
+          "const": "polyline"
+        },
+        {
+          "type": "string",
+          "const": "bezier"
+        },
+        {
+          "type": "string",
+          "const": "pie_chart"
+        },
+        {
+          "type": "string",
+          "const": "component"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "ieee_symbol"
+        },
+        {
+          "type": "string",
+          "const": "label"
+        },
+        {
+          "type": "string",
+          "const": "parameter"
+        },
+        {
+          "type": "string",
+          "const": "designator"
+        },
+        {
+          "type": "string",
+          "const": "image"
+        },
+        {
+          "type": "string",
+          "const": "note"
+        },
+        {
+          "type": "string",
+          "const": "text_frame"
+        },
+        {
+          "type": "string",
+          "const": "wire"
+        },
+        {
+          "type": "string",
+          "const": "bus"
+        },
+        {
+          "type": "string",
+          "const": "bus_entry"
+        },
+        {
+          "type": "string",
+          "const": "junction"
+        },
+        {
+          "type": "string",
+          "const": "net_label"
+        },
+        {
+          "type": "string",
+          "const": "power_port"
+        },
+        {
+          "type": "string",
+          "const": "port"
+        },
+        {
+          "type": "string",
+          "const": "no_erc"
+        },
+        {
+          "type": "string",
+          "const": "sheet_symbol"
+        },
+        {
+          "type": "string",
+          "const": "sheet_entry"
+        },
+        {
+          "type": "string",
+          "const": "sheet"
+        },
+        {
+          "type": "string",
+          "const": "sheet_name"
+        },
+        {
+          "type": "string",
+          "const": "file_name"
+        },
+        {
+          "type": "string",
+          "const": "implementation_list"
+        },
+        {
+          "type": "string",
+          "const": "implementation"
+        },
+        {
+          "type": "string",
+          "const": "map_definer"
+        },
+        {
+          "type": "string",
+          "const": "harness_connector"
+        },
+        {
+          "type": "string",
+          "const": "harness_entry"
+        },
+        {
+          "type": "string",
+          "const": "harness_type"
+        },
+        {
+          "type": "string",
+          "const": "signal_harness"
+        },
+        {
+          "type": "string",
+          "const": "harness_splice"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_label"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_connection_point"
+        },
+        {
+          "type": "string",
+          "const": "harness_bundle"
+        },
+        {
+          "type": "string",
+          "const": "harness_covering"
+        },
+        {
+          "type": "string",
+          "const": "template"
+        },
+        {
+          "type": "string",
+          "const": "parameter_set"
+        },
+        {
+          "type": "string",
+          "const": "compile_mask"
+        },
+        {
+          "type": "string",
+          "const": "blanket"
+        },
+        {
+          "type": "string",
+          "const": "hyperlink"
+        },
+        {
+          "type": "string",
+          "const": "file_header"
+        },
+        {
+          "type": "string",
+          "const": "map_definer_list"
+        },
+        {
+          "type": "string",
+          "const": "impl_params"
+        }
+      ]
+    },
+    "Nat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "JSON-safe nonnegative integer."
+    },
+    "SourceKey": {
+      "type": "string",
+      "pattern": "^source:sha256:[0-9a-f]{64}$",
+      "description": "Document-scoped source identity digest."
+    },
+    "ImportedSourceSelectionC0": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "altium_monkey.source_selection.c0"
+        },
+        "selected": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOccurrence"
+        },
+        "page_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableIdentity"
+        },
+        "expansion_complete": {
+          "type": "boolean",
+          "description": "Covers enumeration of requested source members, not electrical resolution."
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_EndpointExplanation"
+          }
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_LinkExplanation"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_FieldExplanation"
+          },
+          "description": "For schematic field selection: raw values and all reverse contexts."
+        },
+        "nets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_NetOccurrence"
+          },
+          "description": "Derived deduplicated targets, for narrowing/selection convenience."
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_QueryIssue"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "selected",
+        "page_ref",
+        "expansion_complete",
+        "pins",
+        "links",
+        "fields",
+        "nets",
+        "issues"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_SourceOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+          }
+        },
+        "source_key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_CompiledSourceKey"
+        }
+      },
+      "required": [
+        "instance_path",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NullableIdentity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_EndpointExplanation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOccurrence"
+        },
+        "module": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "connector": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "pin_number": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "pin_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "snapshot_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "resolved_snapshot_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "child_binding": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_QueryTerminalBinding"
+        },
+        "system_net_binding": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_QueryNetBinding"
+        },
+        "child_net": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableChildNetSummary",
+          "description": "Derived from child terminal membership; unavailable when not admitted."
+        }
+      },
+      "required": [
+        "source",
+        "module",
+        "connector",
+        "pin_number",
+        "pin_name",
+        "snapshot_name",
+        "resolved_snapshot_name",
+        "child_binding",
+        "system_net_binding",
+        "child_net"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_LinkExplanation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOccurrence"
+        },
+        "connection_source": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOccurrence"
+        },
+        "connection_designator": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "defined_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableName"
+        },
+        "derived_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableName"
+        },
+        "effective_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableName"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_ExplainedLinkEndpoint"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "system_net_binding": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_QueryNetBinding"
+        }
+      },
+      "required": [
+        "source",
+        "connection_source",
+        "connection_designator",
+        "defined_name",
+        "derived_name",
+        "effective_name",
+        "endpoints",
+        "system_net_binding"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_FieldExplanation": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_FieldKey"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "raw_value": {
+          "type": "string"
+        },
+        "impacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_FieldImpact"
+          },
+          "description": "Every prepared reverse impact, including occurrences outside selected net."
+        }
+      },
+      "required": [
+        "key",
+        "project_path",
+        "raw_value",
+        "impacts"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NetOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+          }
+        },
+        "net_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+        }
+      },
+      "required": [
+        "instance_path",
+        "net_ref"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Query paths traverse composite instances from the loaded root."
+    },
+    "ImportedSourceSelectionC0_QueryIssue": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOccurrence"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NetOccurrence"
+        },
+        "page_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_Identity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedSourceSelectionC0_CompiledSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SchematicSourceKey"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SystemSourceKey"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SystemDrawingSourceKey"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_NullableText": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_QueryTerminalBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_ExactQueryTerminal"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Unresolved"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Ambiguous"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NotApplicable"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_QueryNetBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_ExactQueryNet"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Unresolved"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Ambiguous"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NotApplicable"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_NullableChildNetSummary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_ChildNetSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_NullableName": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NonemptyName"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_ExplainedLinkEndpoint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_PresentEndpointExplanation"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NoPinEndpoint"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_UnresolvedEndpoint"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_AmbiguousEndpoint"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_FieldKey": {
+      "type": "object",
+      "properties": {
+        "definition_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+        },
+        "source_key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SchematicSourceKey"
+        },
+        "field": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NameField"
+        }
+      },
+      "required": [
+        "definition_ref",
+        "source_key",
+        "field"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_FieldImpact": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NetOccurrence"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "page_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableIdentity"
+        },
+        "physical_document_key": {
+          "type": "string"
+        },
+        "effective_value": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target",
+        "project_path",
+        "name",
+        "page_ref",
+        "physical_document_key",
+        "effective_value",
+        "removed"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_Reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedSourceSelectionC0_SchematicSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schematic"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_OwnedSourceLocator"
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "locator"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_SystemSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "object_kind": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SystemObjectKind"
+        },
+        "owner_path": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "object_kind",
+        "owner_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_SystemDrawingSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system_drawing"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "page_member": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "page_member",
+        "item_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Authored MBS drawing item, distinct from a logical pin or connection."
+    },
+    "ImportedSourceSelectionC0_ExactQueryTerminal": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "exact"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_TerminalOccurrence"
+        }
+      },
+      "required": [
+        "status",
+        "target"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_Unresolved": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unresolved"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_Ambiguous": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "ambiguous"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NotApplicable": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "not_applicable"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_ExactQueryNet": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "exact"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NetOccurrence"
+        }
+      },
+      "required": [
+        "status",
+        "target"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_ChildNetSummary": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NetOccurrence"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "naming": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NetNamingSummary"
+        },
+        "naming_complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target",
+        "project_path",
+        "name",
+        "naming",
+        "naming_complete"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NonemptyName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedSourceSelectionC0_PresentEndpointExplanation": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "present"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_EndpointExplanation"
+        }
+      },
+      "required": [
+        "status",
+        "endpoint"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NoPinEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "no_pin"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_UnresolvedEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unresolved"
+        },
+        "source_pin_id": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableNativePinId"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "source_pin_id",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A missing/null native side is distinct from the persisted NoPin sentinel."
+    },
+    "ImportedSourceSelectionC0_AmbiguousEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "ambiguous"
+        },
+        "source_pin_id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "source_pin_id",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NameField": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "Name"
+        },
+        {
+          "type": "string",
+          "const": "Text"
+        }
+      ],
+      "description": "Authored naming field families. Record-kind checks remain semantic."
+    },
+    "ImportedSourceSelectionC0_OwnedSourceLocator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_PersistedUidLocator"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceOrdinalLocator"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_SystemObjectKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "module"
+        },
+        {
+          "type": "string",
+          "const": "entry"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "connection"
+        },
+        {
+          "type": "string",
+          "const": "physical_connection"
+        },
+        {
+          "type": "string",
+          "const": "pin_pair"
+        }
+      ],
+      "description": "Native logical kinds already admitted by the System source inventory."
+    },
+    "ImportedSourceSelectionC0_TerminalOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+          }
+        },
+        "terminal_ref": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Identity"
+        }
+      },
+      "required": [
+        "instance_path",
+        "terminal_ref"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NetNamingSummary": {
+      "type": "object",
+      "properties": {
+        "auto_named": {
+          "type": "boolean"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "original_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "override_name": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableText"
+        },
+        "origin": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NamingOrigin"
+        }
+      },
+      "required": [
+        "auto_named",
+        "aliases",
+        "original_name",
+        "override_name",
+        "origin"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Report facts omit the redundant definition-local net_ref."
+    },
+    "ImportedSourceSelectionC0_NullableNativePinId": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Raw native nullable pin side; the NoPin sentinel has its own endpoint kind."
+    },
+    "ImportedSourceSelectionC0_PersistedUidLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "persisted_uid"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_RecordKind"
+        },
+        "unique_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "unique_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_SourceOrdinalLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "source_ordinal"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_RecordKind"
+        },
+        "source_ordinal": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Nat"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "source_ordinal"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_NamingOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_KnownNamingOrigin"
+        },
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_UnavailableNamingOrigin"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_NullableSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SourceKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_RecordKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "line"
+        },
+        {
+          "type": "string",
+          "const": "rectangle"
+        },
+        {
+          "type": "string",
+          "const": "round_rectangle"
+        },
+        {
+          "type": "string",
+          "const": "ellipse"
+        },
+        {
+          "type": "string",
+          "const": "arc"
+        },
+        {
+          "type": "string",
+          "const": "elliptical_arc"
+        },
+        {
+          "type": "string",
+          "const": "polygon"
+        },
+        {
+          "type": "string",
+          "const": "polyline"
+        },
+        {
+          "type": "string",
+          "const": "bezier"
+        },
+        {
+          "type": "string",
+          "const": "pie_chart"
+        },
+        {
+          "type": "string",
+          "const": "component"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "ieee_symbol"
+        },
+        {
+          "type": "string",
+          "const": "label"
+        },
+        {
+          "type": "string",
+          "const": "parameter"
+        },
+        {
+          "type": "string",
+          "const": "designator"
+        },
+        {
+          "type": "string",
+          "const": "image"
+        },
+        {
+          "type": "string",
+          "const": "note"
+        },
+        {
+          "type": "string",
+          "const": "text_frame"
+        },
+        {
+          "type": "string",
+          "const": "wire"
+        },
+        {
+          "type": "string",
+          "const": "bus"
+        },
+        {
+          "type": "string",
+          "const": "bus_entry"
+        },
+        {
+          "type": "string",
+          "const": "junction"
+        },
+        {
+          "type": "string",
+          "const": "net_label"
+        },
+        {
+          "type": "string",
+          "const": "power_port"
+        },
+        {
+          "type": "string",
+          "const": "port"
+        },
+        {
+          "type": "string",
+          "const": "no_erc"
+        },
+        {
+          "type": "string",
+          "const": "sheet_symbol"
+        },
+        {
+          "type": "string",
+          "const": "sheet_entry"
+        },
+        {
+          "type": "string",
+          "const": "sheet"
+        },
+        {
+          "type": "string",
+          "const": "sheet_name"
+        },
+        {
+          "type": "string",
+          "const": "file_name"
+        },
+        {
+          "type": "string",
+          "const": "implementation_list"
+        },
+        {
+          "type": "string",
+          "const": "implementation"
+        },
+        {
+          "type": "string",
+          "const": "map_definer"
+        },
+        {
+          "type": "string",
+          "const": "harness_connector"
+        },
+        {
+          "type": "string",
+          "const": "harness_entry"
+        },
+        {
+          "type": "string",
+          "const": "harness_type"
+        },
+        {
+          "type": "string",
+          "const": "signal_harness"
+        },
+        {
+          "type": "string",
+          "const": "harness_splice"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_label"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_connection_point"
+        },
+        {
+          "type": "string",
+          "const": "harness_bundle"
+        },
+        {
+          "type": "string",
+          "const": "harness_covering"
+        },
+        {
+          "type": "string",
+          "const": "template"
+        },
+        {
+          "type": "string",
+          "const": "parameter_set"
+        },
+        {
+          "type": "string",
+          "const": "compile_mask"
+        },
+        {
+          "type": "string",
+          "const": "blanket"
+        },
+        {
+          "type": "string",
+          "const": "hyperlink"
+        },
+        {
+          "type": "string",
+          "const": "file_header"
+        },
+        {
+          "type": "string",
+          "const": "map_definer_list"
+        },
+        {
+          "type": "string",
+          "const": "impl_params"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_Nat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "JSON-safe nonnegative integer."
+    },
+    "ImportedSourceSelectionC0_KnownNamingOrigin": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "known"
+        },
+        "kind": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NamingOriginKind",
+          "description": "Origin of original_name before any retained override, not auto_named."
+        },
+        "winning_field": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_LocalWinningField",
+          "description": "Present only when the actual resolver selected this exact source field."
+        }
+      },
+      "required": [
+        "status",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_UnavailableNamingOrigin": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedSourceSelectionC0_SourceKey": {
+      "type": "string",
+      "pattern": "^source:sha256:[0-9a-f]{64}$",
+      "description": "Document-scoped source identity digest."
+    },
+    "ImportedSourceSelectionC0_NamingOriginKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "authored"
+        },
+        {
+          "type": "string",
+          "const": "generated"
+        },
+        {
+          "type": "string",
+          "const": "derived"
+        }
+      ]
+    },
+    "ImportedSourceSelectionC0_LocalWinningField": {
+      "type": "object",
+      "properties": {
+        "source_key": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_SchematicSourceKey"
+        },
+        "field": {
+          "$ref": "#/$defs/ImportedSourceSelectionC0_NameField"
+        }
+      },
+      "required": [
+        "source_key",
+        "field"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Exact source field selected by a retained naming decision, not value equality."
+    },
+    "ImportedNetExplanationC0": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "altium_monkey.net_explanation.c0"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetOccurrence"
+        },
+        "primary_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText",
+          "description": "Only a primary actually supplied by the owning electrical definition."
+        },
+        "system_links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_LinkExplanation"
+          }
+        },
+        "design_nets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_ChildNetSummary"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_FieldExplanation"
+          }
+        },
+        "issues": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_QueryIssue"
+          }
+        }
+      },
+      "required": [
+        "schema",
+        "target",
+        "primary_name",
+        "system_links",
+        "design_nets",
+        "fields",
+        "issues"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NetOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+          }
+        },
+        "net_ref": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+        }
+      },
+      "required": [
+        "instance_path",
+        "net_ref"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Query paths traverse composite instances from the loaded root."
+    },
+    "ImportedNetExplanationC0_NullableText": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_LinkExplanation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceOccurrence"
+        },
+        "connection_source": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceOccurrence"
+        },
+        "connection_designator": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "defined_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableName"
+        },
+        "derived_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableName"
+        },
+        "effective_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableName"
+        },
+        "endpoints": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_ExplainedLinkEndpoint"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "system_net_binding": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_QueryNetBinding"
+        }
+      },
+      "required": [
+        "source",
+        "connection_source",
+        "connection_designator",
+        "defined_name",
+        "derived_name",
+        "effective_name",
+        "endpoints",
+        "system_net_binding"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_ChildNetSummary": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetOccurrence"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "naming": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetNamingSummary"
+        },
+        "naming_complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target",
+        "project_path",
+        "name",
+        "naming",
+        "naming_complete"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_FieldExplanation": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_FieldKey"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "raw_value": {
+          "type": "string"
+        },
+        "impacts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_FieldImpact"
+          },
+          "description": "Every prepared reverse impact, including occurrences outside selected net."
+        }
+      },
+      "required": [
+        "key",
+        "project_path",
+        "raw_value",
+        "impacts"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_QueryIssue": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceOccurrence"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetOccurrence"
+        },
+        "page_ref": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_Identity": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedNetExplanationC0_SourceOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+          }
+        },
+        "source_key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_CompiledSourceKey"
+        }
+      },
+      "required": [
+        "instance_path",
+        "source_key"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NullableName": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NonemptyName"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_ExplainedLinkEndpoint": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_PresentEndpointExplanation"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NoPinEndpoint"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_UnresolvedEndpoint"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_AmbiguousEndpoint"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_QueryNetBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_ExactQueryNet"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Unresolved"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Ambiguous"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NotApplicable"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_NetNamingSummary": {
+      "type": "object",
+      "properties": {
+        "auto_named": {
+          "type": "boolean"
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "original_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "override_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "origin": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NamingOrigin"
+        }
+      },
+      "required": [
+        "auto_named",
+        "aliases",
+        "original_name",
+        "override_name",
+        "origin"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Report facts omit the redundant definition-local net_ref."
+    },
+    "ImportedNetExplanationC0_FieldKey": {
+      "type": "object",
+      "properties": {
+        "definition_ref": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+        },
+        "source_key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SchematicSourceKey"
+        },
+        "field": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NameField"
+        }
+      },
+      "required": [
+        "definition_ref",
+        "source_key",
+        "field"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_FieldImpact": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetOccurrence"
+        },
+        "project_path": {
+          "type": "string"
+        },
+        "name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "page_ref": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableIdentity"
+        },
+        "physical_document_key": {
+          "type": "string"
+        },
+        "effective_value": {
+          "type": "string"
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "target",
+        "project_path",
+        "name",
+        "page_ref",
+        "physical_document_key",
+        "effective_value",
+        "removed"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_Reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedNetExplanationC0_CompiledSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SchematicSourceKey"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SystemSourceKey"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SystemDrawingSourceKey"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_NonemptyName": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ImportedNetExplanationC0_PresentEndpointExplanation": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "present"
+        },
+        "endpoint": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_EndpointExplanation"
+        }
+      },
+      "required": [
+        "status",
+        "endpoint"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NoPinEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "no_pin"
+        }
+      },
+      "required": [
+        "status"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_UnresolvedEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unresolved"
+        },
+        "source_pin_id": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableNativePinId"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "source_pin_id",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "A missing/null native side is distinct from the persisted NoPin sentinel."
+    },
+    "ImportedNetExplanationC0_AmbiguousEndpoint": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "ambiguous"
+        },
+        "source_pin_id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "source_pin_id",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_ExactQueryNet": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "exact"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NetOccurrence"
+        }
+      },
+      "required": [
+        "status",
+        "target"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_Unresolved": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unresolved"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_Ambiguous": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "ambiguous"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NotApplicable": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "not_applicable"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NamingOrigin": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_KnownNamingOrigin"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_UnavailableNamingOrigin"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_SchematicSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schematic"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "locator": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_OwnedSourceLocator"
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "locator"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NameField": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "Name"
+        },
+        {
+          "type": "string",
+          "const": "Text"
+        }
+      ],
+      "description": "Authored naming field families. Record-kind checks remain semantic."
+    },
+    "ImportedNetExplanationC0_NullableIdentity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_SystemSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "object_kind": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SystemObjectKind"
+        },
+        "owner_path": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "object_kind",
+        "owner_path"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_SystemDrawingSourceKey": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "system_drawing"
+        },
+        "document_path": {
+          "type": "string"
+        },
+        "page_member": {
+          "type": "string"
+        },
+        "item_id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "kind",
+        "document_path",
+        "page_member",
+        "item_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Authored MBS drawing item, distinct from a logical pin or connection."
+    },
+    "ImportedNetExplanationC0_EndpointExplanation": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceOccurrence"
+        },
+        "module": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "connector": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "pin_number": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "pin_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "snapshot_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "resolved_snapshot_name": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableText"
+        },
+        "child_binding": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_QueryTerminalBinding"
+        },
+        "system_net_binding": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_QueryNetBinding"
+        },
+        "child_net": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableChildNetSummary",
+          "description": "Derived from child terminal membership; unavailable when not admitted."
+        }
+      },
+      "required": [
+        "source",
+        "module",
+        "connector",
+        "pin_number",
+        "pin_name",
+        "snapshot_name",
+        "resolved_snapshot_name",
+        "child_binding",
+        "system_net_binding",
+        "child_net"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NullableNativePinId": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Raw native nullable pin side; the NoPin sentinel has its own endpoint kind."
+    },
+    "ImportedNetExplanationC0_KnownNamingOrigin": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "known"
+        },
+        "kind": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NamingOriginKind",
+          "description": "Origin of original_name before any retained override, not auto_named."
+        },
+        "winning_field": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_LocalWinningField",
+          "description": "Present only when the actual resolver selected this exact source field."
+        }
+      },
+      "required": [
+        "status",
+        "kind"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_UnavailableNamingOrigin": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Reason"
+        }
+      },
+      "required": [
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_OwnedSourceLocator": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_PersistedUidLocator"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceOrdinalLocator"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_SystemObjectKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "module"
+        },
+        {
+          "type": "string",
+          "const": "entry"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "connection"
+        },
+        {
+          "type": "string",
+          "const": "physical_connection"
+        },
+        {
+          "type": "string",
+          "const": "pin_pair"
+        }
+      ],
+      "description": "Native logical kinds already admitted by the System source inventory."
+    },
+    "ImportedNetExplanationC0_QueryTerminalBinding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_ExactQueryTerminal"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Unresolved"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Ambiguous"
+        },
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NotApplicable"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_NullableChildNetSummary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_ChildNetSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_NamingOriginKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "authored"
+        },
+        {
+          "type": "string",
+          "const": "generated"
+        },
+        {
+          "type": "string",
+          "const": "derived"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_LocalWinningField": {
+      "type": "object",
+      "properties": {
+        "source_key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SchematicSourceKey"
+        },
+        "field": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NameField"
+        }
+      },
+      "required": [
+        "source_key",
+        "field"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "Exact source field selected by a retained naming decision, not value equality."
+    },
+    "ImportedNetExplanationC0_PersistedUidLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "persisted_uid"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_RecordKind"
+        },
+        "unique_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "unique_id"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_SourceOrdinalLocator": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "source_ordinal"
+        },
+        "owner_source_key": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_NullableSourceKey"
+        },
+        "record_kind": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_RecordKind"
+        },
+        "source_ordinal": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Nat"
+        }
+      },
+      "required": [
+        "kind",
+        "owner_source_key",
+        "record_kind",
+        "source_ordinal"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_ExactQueryTerminal": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "const": "exact"
+        },
+        "target": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_TerminalOccurrence"
+        }
+      },
+      "required": [
+        "status",
+        "target"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_NullableSourceKey": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportedNetExplanationC0_SourceKey"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_RecordKind": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "line"
+        },
+        {
+          "type": "string",
+          "const": "rectangle"
+        },
+        {
+          "type": "string",
+          "const": "round_rectangle"
+        },
+        {
+          "type": "string",
+          "const": "ellipse"
+        },
+        {
+          "type": "string",
+          "const": "arc"
+        },
+        {
+          "type": "string",
+          "const": "elliptical_arc"
+        },
+        {
+          "type": "string",
+          "const": "polygon"
+        },
+        {
+          "type": "string",
+          "const": "polyline"
+        },
+        {
+          "type": "string",
+          "const": "bezier"
+        },
+        {
+          "type": "string",
+          "const": "pie_chart"
+        },
+        {
+          "type": "string",
+          "const": "component"
+        },
+        {
+          "type": "string",
+          "const": "pin"
+        },
+        {
+          "type": "string",
+          "const": "ieee_symbol"
+        },
+        {
+          "type": "string",
+          "const": "label"
+        },
+        {
+          "type": "string",
+          "const": "parameter"
+        },
+        {
+          "type": "string",
+          "const": "designator"
+        },
+        {
+          "type": "string",
+          "const": "image"
+        },
+        {
+          "type": "string",
+          "const": "note"
+        },
+        {
+          "type": "string",
+          "const": "text_frame"
+        },
+        {
+          "type": "string",
+          "const": "wire"
+        },
+        {
+          "type": "string",
+          "const": "bus"
+        },
+        {
+          "type": "string",
+          "const": "bus_entry"
+        },
+        {
+          "type": "string",
+          "const": "junction"
+        },
+        {
+          "type": "string",
+          "const": "net_label"
+        },
+        {
+          "type": "string",
+          "const": "power_port"
+        },
+        {
+          "type": "string",
+          "const": "port"
+        },
+        {
+          "type": "string",
+          "const": "no_erc"
+        },
+        {
+          "type": "string",
+          "const": "sheet_symbol"
+        },
+        {
+          "type": "string",
+          "const": "sheet_entry"
+        },
+        {
+          "type": "string",
+          "const": "sheet"
+        },
+        {
+          "type": "string",
+          "const": "sheet_name"
+        },
+        {
+          "type": "string",
+          "const": "file_name"
+        },
+        {
+          "type": "string",
+          "const": "implementation_list"
+        },
+        {
+          "type": "string",
+          "const": "implementation"
+        },
+        {
+          "type": "string",
+          "const": "map_definer"
+        },
+        {
+          "type": "string",
+          "const": "harness_connector"
+        },
+        {
+          "type": "string",
+          "const": "harness_entry"
+        },
+        {
+          "type": "string",
+          "const": "harness_type"
+        },
+        {
+          "type": "string",
+          "const": "signal_harness"
+        },
+        {
+          "type": "string",
+          "const": "harness_splice"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_label"
+        },
+        {
+          "type": "string",
+          "const": "harness_layout_connection_point"
+        },
+        {
+          "type": "string",
+          "const": "harness_bundle"
+        },
+        {
+          "type": "string",
+          "const": "harness_covering"
+        },
+        {
+          "type": "string",
+          "const": "template"
+        },
+        {
+          "type": "string",
+          "const": "parameter_set"
+        },
+        {
+          "type": "string",
+          "const": "compile_mask"
+        },
+        {
+          "type": "string",
+          "const": "blanket"
+        },
+        {
+          "type": "string",
+          "const": "hyperlink"
+        },
+        {
+          "type": "string",
+          "const": "file_header"
+        },
+        {
+          "type": "string",
+          "const": "map_definer_list"
+        },
+        {
+          "type": "string",
+          "const": "impl_params"
+        }
+      ]
+    },
+    "ImportedNetExplanationC0_Nat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "JSON-safe nonnegative integer."
+    },
+    "ImportedNetExplanationC0_TerminalOccurrence": {
+      "type": "object",
+      "properties": {
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+          }
+        },
+        "terminal_ref": {
+          "$ref": "#/$defs/ImportedNetExplanationC0_Identity"
+        }
+      },
+      "required": [
+        "instance_path",
+        "terminal_ref"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ImportedNetExplanationC0_SourceKey": {
+      "type": "string",
+      "pattern": "^source:sha256:[0-9a-f]{64}$",
+      "description": "Document-scoped source identity digest."
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/naming-review.tsp. Do not edit."
+}

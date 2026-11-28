@@ -18,6 +18,7 @@ SubRecord 6 lane; this stream carries the exact value.
 
 from __future__ import annotations
 
+import re
 import struct
 
 from typing import Sequence
@@ -29,6 +30,10 @@ from .altium_pcb_property_helpers import (
     PcbLengthPrefixedPropertyRecordMixin,
 )
 from .altium_record_pcb__pad import AltiumPcbPad
+
+
+# One stack entry's key: SCR<index>.<name>.
+_SCR_KEY = re.compile(r"SCR(\d+)\.(.+)")
 
 
 class AltiumPcbCornerRadiusChamfer(PcbLengthPrefixedPropertyRecordMixin):
@@ -78,7 +83,13 @@ class AltiumPcbCornerRadiusChamfer(PcbLengthPrefixedPropertyRecordMixin):
         while True:
             layer_key = f"SCR{index}.LAYER"
             percent_key = f"SCR{index}.CRPCTEX"
-            if layer_key not in props and percent_key not in props:
+            # An entry saving its corner as an absolute radius (CRSIZE) and no
+            # percent is an entry too, as Rust's reader enumerates them.
+            if (
+                layer_key not in props
+                and percent_key not in props
+                and f"SCR{index}.CRSIZE" not in props
+            ):
                 break
             entries.append(
                 (
@@ -90,17 +101,41 @@ class AltiumPcbCornerRadiusChamfer(PcbLengthPrefixedPropertyRecordMixin):
         self.stack_entries = entries
 
     def _sync_typed_fields_to_properties(self) -> None:
-        props: dict[str, str] = {}
+        """The record's properties from its typed fields, keeping every key it
+        saved: each entry's LAYER and CRPCTEX from ``stack_entries``, written
+        only where the record saved the key or the typed value is set (no
+        empty CRPCTEX an absolute-radius entry never had); every other key of
+        a kept entry (``SCRn.CRSIZE``) and of the record as saved, in saved
+        order; the entries first, then the record's other keys."""
+
+        saved = dict(self.properties or {})
+        typed: dict[str, str] = {}
         for index, (layer_token, percent_token) in enumerate(self.stack_entries):
-            props[f"SCR{index}.LAYER"] = str(layer_token)
-            props[f"SCR{index}.CRPCTEX"] = str(percent_token)
+            for name, value in (("LAYER", layer_token), ("CRPCTEX", percent_token)):
+                key = f"SCR{index}.{name}"
+                if key in saved or str(value):
+                    typed[key] = str(value)
+        entries: dict[int, dict[str, str]] = {}
+        others: dict[str, str] = {}
+        for key, value in saved.items():
+            match = _SCR_KEY.fullmatch(key)
+            if match is None:
+                if key != "PRIMITIVEINDEX":
+                    others[key] = value
+                continue
+            index = int(match.group(1))
+            if index < len(self.stack_entries):
+                entries.setdefault(index, {})[key] = typed.pop(key, value)
+        for key, value in typed.items():
+            match = _SCR_KEY.fullmatch(key)
+            assert match is not None
+            entries.setdefault(int(match.group(1)), {})[key] = value
+        props: dict[str, str] = {}
+        for index in sorted(entries):
+            props.update(entries[index])
         if self.primitive_index is not None:
             props["PRIMITIVEINDEX"] = str(int(self.primitive_index))
-        # Carry through any unrecognized keys from the parsed payload so
-        # future AD additions (for example chamfer state) are not dropped.
-        for key, value in (self.properties or {}).items():
-            if key not in props and not key.startswith("SCR"):
-                props[key] = value
+        props.update(others)
         self.properties = props
 
     def _typed_signature(self) -> tuple:
@@ -124,7 +159,9 @@ def parse_corner_radius_chamfer_records(
     while pos + 4 <= total:
         record_len = int.from_bytes(raw[pos : pos + 4], byteorder="little")
         pos += 4
-        if record_len <= 0 or pos + record_len > total:
+        # A zero-length record is framed and kept as a record with no
+        # fields; only a length past the stream end stops the walk.
+        if pos + record_len > total:
             break
         payload = raw[pos : pos + record_len]
         pos += record_len
@@ -242,11 +279,14 @@ def corner_radius_chamfer_records_for_pads(
             index is not None
             and 0 <= index < len(primitives)
             and isinstance(primitives[index], AltiumPcbPad)
+            and _record_semantic_entries(record) is not None
         ):
             matched.append(record)
         else:
-            # Unattributable records (unknown index space or non-pad target)
-            # are preserved verbatim rather than dropped.
+            # Unattributable records (unknown index space or non-pad target),
+            # and records no pad's exact percent stands for (an entry saving
+            # its corner as an absolute radius, SCRn.CRSIZE, and no percent),
+            # are preserved rather than dropped or rebuilt away.
             unmatched.append(record)
     matched_semantic = [
         (record.primitive_index, _record_semantic_entries(record)) for record in matched

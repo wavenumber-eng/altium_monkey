@@ -9,17 +9,23 @@ inventory directly, analogous to the dedicated `PcbLibBuilder` path.
 from __future__ import annotations
 
 import base64
+import copy
+import dataclasses
+import hashlib
+import logging
 import math
 import re
 import struct
 import uuid
+import warnings
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Callable, Collection, Mapping, Sequence, cast
 
 from .altium_api_markers import public_api
+from .altium_common_enums import ComponentKind
 from .altium_pcbdoc_board_defaults import DEFAULT_PCBDOC_BOARD_SEGMENT_TEXTS
 from .altium_pcbdoc_board_defaults import DEFAULT_PCBDOC_ROOT_CLSID
 from .altium_pcbdoc_board_defaults import DEFAULT_PCBDOC_BOARD_TRAILING_NUL
@@ -27,8 +33,16 @@ from .altium_pcb_stream_helpers import (
     build_length_prefixed_ascii as _build_length_prefixed_ascii,
 )
 from .altium_pcb_stream_helpers import format_bool_text as _format_bool_text
+from .altium_pcb_stream_helpers import try_mechanical_layer_number
 from .altium_pcb_stream_helpers import format_mil_value as _format_mil_value
+from .altium_pcb_stream_helpers import altium_read_mils_to_internal_units
 from .altium_pcb_stream_helpers import PcbKeyValueTextEntryMixin
+from .altium_pcb_stream_helpers import complete_length_prefixed_frames
+from .altium_pcb_stream_helpers import PcbBinaryRecord, read_binary_record_prefix
+from .altium_record_pcb__arc import AltiumPcbArc
+from .altium_record_pcb__track import AltiumPcbTrack
+from .altium_pcb_stream_helpers import length_prefixed_body as _length_prefixed_body
+from .altium_pcb_property_helpers import parse_pcb_property_payload
 from .altium_ole import AltiumOleFile, AltiumOleWriter
 from .altium_board import (
     AltiumBoard,
@@ -65,6 +79,7 @@ from .altium_pcb_layer_ref import (
     PcbLayerRegistryEntry,
     PcbLayerRef,
     PcbLayerResolutionError,
+    coerce_pcb_layer_ref,
 )
 from .altium_pcb_corner_radius_chamfer import (
     AltiumPcbCornerRadiusChamfer,
@@ -74,14 +89,30 @@ from .altium_pcb_corner_radius_chamfer import (
 )
 from .altium_pcb_extended_primitive_information import (
     AltiumPcbExtendedPrimitiveInformation,
+    build_mask_record,
     parse_extended_primitive_information_stream,
 )
 from .altium_pcb_custom_shapes import (
     AltiumPcbCustomShapeRecord,
+    apply_altium_curved_custom_pad_profile,
+    apply_custom_pad_body_nets,
     attach_custom_pad_shape,
     build_pcblib_custom_pad_region_properties,
+    custom_pad_bodies_last,
     parse_custom_shapes_stream,
     serialize_custom_shapes_stream,
+)
+from .altium_pcb_custom_mask_shapes import (
+    PcbCustomMaskShape,
+    PcbMaskShapeLayer,
+    decode_pcb_custom_mask_shapes,
+)
+from .altium_pcb_mask_shape_authoring import (
+    PcbPadMaskShapeSlot,
+    custom_mask_shape_record_pad,
+    encode_custom_mask_shape_record,
+    mask_shape_layer_of,
+    serialize_custom_mask_shape_records,
 )
 from .altium_pcb_dimension import AltiumPcbDimension, parse_dimensions6_stream
 from .altium_pcb_via_structure import (
@@ -89,7 +120,6 @@ from .altium_pcb_via_structure import (
     AltiumPcbViaStructureFeature,
     AltiumPcbViaStructureLink,
     VIA_STRUCTURE_STREAM_NAMES,
-    authored_via_structure_for_type,
     attach_via_structures_to_vias,
     build_via_structure_model_for_vias,
     via_model_owns_structure_streams,
@@ -100,14 +130,20 @@ from .altium_pcb_via_structure import (
 )
 from .altium_pcb_mask_expansion import (
     PcbMaskExpansionInput,
+    PcbMaskExpansionMode,
     PcbMaskExpansionModeInput,
 )
-from .altium_pcb_via_authoring import apply_authored_via_surface_policy
+from .altium_pcb_pad_authoring import (
+    build_authored_pad,
+    validate_pad_designator_number,
+)
+from .altium_pcb_via_authoring import build_authored_via
 from .altium_record_pcb__board_region import AltiumPcbBoardRegion
 from .altium_record_pcb__component_body import AltiumPcbComponentBody
 from .altium_pcb_component import AltiumPcbComponent
 from .altium_record_pcb__model import AltiumPcbModel
 from .altium_record_pcb__net import AltiumPcbNet
+from .altium_record_pcb__pad import AltiumPcbPad
 from .altium_record_pcb__polygon import AltiumPcbPolygon, PcbPolygonVertex
 from .altium_record_pcb__region import RegionVertex
 from .altium_record_pcb__netclass import AltiumPcbNetClass
@@ -117,24 +153,50 @@ from .altium_record_pcb__differential_pair import (
     parse_differential_pair_stream,
 )
 from .altium_pcb_enums import PadShape
-from .altium_record_types import PcbLayer
-from .altium_text_codec import decode_altium_ansi
+from .altium_pcb_layer_context import PcbDrillPairKind
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
 from .altium_pcbdoc_builder_nets import (
     build_authored_net,
+    make_authored_net_guid,
     build_net_stream,
     parse_net_stream,
+    validate_authored_net_name,
 )
 from .altium_pcbdoc_builder_components import (
     build_authored_component,
     build_component_stream,
+    framed_component_description,
     make_authored_component_guid,
     parse_component_stream,
 )
 from .altium_pcbdoc_builder_component_parameters import (
     build_component_parameter_stream,
-    parse_component_parameter_stream,
+    component_parameter_rows,
+    first_parameter_values,
+    parse_component_parameter_groups,
 )
-from .altium_pcbdoc_builder_placement import place_footprint_into_builder
+from .altium_pcbdoc_builder_placement import (
+    _component_layer_flip_map,
+    _normalize_component_layer,
+    add_missing_component_texts,
+    count_placed_texts,
+    place_footprint_into_builder,
+    written_custom_pad_shapes,
+)
+from .altium_pcbdoc_placement_occurrences import (
+    PcbMemberOccurrence,
+    PcbPadOccurrence,
+    PcbPlacedComponent,
+    apply_occurrences,
+    check_locked_vias,
+    check_member_occurrences,
+    check_pad_occurrences,
+    lock_vias,
+    placed_body_order,
+    placed_pad_bodies,
+    placed_records,
+    placement_start,
+)
 from .altium_pcbdoc_builder_models import (
     PcbDocEmbeddedModelSpec,
     add_embedded_model_spec,
@@ -147,8 +209,6 @@ from .altium_pcbdoc_builder_models import (
     parse_model_records_from_bytes,
 )
 from .altium_pcbdoc_builder_padvia import (
-    build_authored_pad,
-    build_authored_via,
     build_pad_stream,
     build_pad_unique_id_info_record,
     build_via_stream,
@@ -175,9 +235,7 @@ from .altium_pcbdoc_builder_primitives import (
     make_authored_fill_guid,
     make_authored_arc_guid,
     make_authored_track_guid,
-    parse_arc_stream,
     parse_fill_stream,
-    parse_track_stream,
 )
 from .altium_pcbdoc_builder_text import (
     PCB_TEXT_BARCODE_MARGIN_MILS,
@@ -192,17 +250,46 @@ from .altium_pcbdoc_builder_regions import (
     build_region_stream,
     build_shapebased_region_stream,
     make_authored_region_guid,
-    make_authored_shapebased_region_guid,
     parse_region_stream,
     parse_shapebased_region_stream,
 )
 from .altium_record_pcb__shapebased_region import PcbExtendedVertex
+from .altium_pcb_region_outline import (
+    PCB_CUSTOM_PAD_ARC_RESOLUTION_IU,
+    PcbRegionNativeVertex,
+    PcbRegionOutlineVertex,
+    altium_flattened_contour,
+    outline_has_arc,
+    resolve_outline,
+)
 from .altium_pcb_rule import AltiumPcbRule
-from .altium_utilities import (
-    create_stream_from_records,
-    decode_byte_array,
-    encode_altium_record,
-    parse_byte_record,
+from .altium_embedded_files import (
+    build_embedded_font_record as _build_embedded_font_record,
+)
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    decode_pcb_pair,
+    decode_pcb_utf16,
+    encode_pcb_ansi,
+    encode_pcb_text_record,
+    is_pcb_ansi_text,
+    encode_pcb_text_stream,
+    encode_pcb_utf16,
+    split_pcb_record_pairs,
+)
+
+log = logging.getLogger(__name__)
+
+# The paste and solder mask layers, whose custom-pad bodies Altium would take
+# as the pad's one shape.
+_FILM_LAYER_IDS = frozenset(
+    int(layer)
+    for layer in (
+        PcbLayer.TOP_PASTE,
+        PcbLayer.BOTTOM_PASTE,
+        PcbLayer.TOP_SOLDER,
+        PcbLayer.BOTTOM_SOLDER,
+    )
 )
 
 if TYPE_CHECKING:
@@ -241,43 +328,6 @@ _DEFAULT_TEXTS_WARNING_MESSAGES = (
     "Close this file immediately without saving.",
     "Saving this file will result in loss of data.",
 )
-
-
-def _build_embedded_font_record(
-    *,
-    name: str,
-    style: str,
-    compressed_data: bytes,
-) -> bytes:
-    def _utf16_field(value: str) -> bytes:
-        payload = str(value or "").encode("utf-16-le", errors="replace") + b"\x00\x00"
-        return struct.pack("<I", len(payload)) + payload
-
-    compressed = bytes(compressed_data)
-    return b"".join(
-        (
-            _utf16_field(name),
-            _utf16_field(_embedded_font_family_name(name=name, style=style)),
-            _utf16_field(style),
-            b"\x01\x00\x01",
-            struct.pack("<I", len(compressed)),
-            compressed,
-        )
-    )
-
-
-def _embedded_font_family_name(*, name: str, style: str) -> str:
-    name_text = str(name or "").strip()
-    style_text = str(style or "").strip()
-    if not name_text or not style_text:
-        return name_text
-    suffix = f" {style_text}"
-    if name_text.lower().endswith(suffix.lower()):
-        return name_text[: -len(suffix)].strip() or name_text
-    hyphen_suffix = f"-{style_text}"
-    if name_text.lower().endswith(hyphen_suffix.lower()):
-        return name_text[: -len(hyphen_suffix)].strip() or name_text
-    return name_text
 
 
 _DEFAULT_PCBDOC_CLASSES_DATA_B64 = (
@@ -872,33 +922,78 @@ _DEFAULT_PCBDOC_SYNTHESIZED_STREAMS = (
 )
 
 
+def _check_unique_id(unique_id: str | None) -> None:
+    """
+    Refuse a UniqueID that would split its property record. Altium keeps any other ID as
+    saved, any length, case or character; an empty one is derived, as Altium gives it a
+    new one.
+    """
+    if unique_id is not None and ("|" in unique_id or "\x00" in unique_id):
+        raise ValueError(f"UniqueID {unique_id!r} holds a pipe or NUL")
+
+
+def _film_body_message(designator: str, layer_id: int) -> str:
+    """The warning for a custom pad's paste or solder body that is not written."""
+    return (
+        f"custom pad {designator!r}: the {PcbLayer(layer_id).name} body is not "
+        "written; Altium would draw it as the pad's one shape on copper too. Set "
+        "the pad's paste and solder mask expansions instead."
+    )
+
+
+def _mask_follows_rules(mode: int, *, given: tuple[object, ...]) -> bool:
+    """Whether an authored pad's mask follows the rules: no mask setting
+    given, or the Rule mode given."""
+
+    return all(value is None for value in given) or int(mode) == int(
+        PcbMaskExpansionMode.RULE
+    )
+
+
+class _BuilderRuleBoard:
+    """A builder's rules, nets, components, differential pairs and net
+    classes, as a board's rule queries read them."""
+
+    def __init__(self, builder: "PcbDocBuilder") -> None:
+        self.rules = list(builder.rules_data.records)
+        self.nets = builder.nets
+        self.components = builder.components
+        self.differential_pairs = builder.differential_pairs
+        self.net_classes = list(builder.classes_data.records)
+
+
+def _check_pad_unique_id(unique_id: str | None) -> None:
+    """
+    Refuse a pad UniqueID `_check_unique_id` refuses, or one holding a
+    character the PCB code page cannot write: a pad's
+    `UniqueIDPrimitiveInformation` row is written in that page with no
+    `UNICODE__` sideband.
+    """
+    _check_unique_id(unique_id)
+    if unique_id is not None and not is_pcb_ansi_text(unique_id):
+        raise ValueError(
+            f"pad UniqueID {unique_id!r} holds a character the PCB code page "
+            "cannot write"
+        )
+
+
 def _build_length_prefixed_utf16le(body: str) -> bytes:
-    body_bytes = body.encode("utf-16le")
+    body_bytes = encode_pcb_utf16(body)
     return struct.pack("<I", len(body_bytes)) + body_bytes
 
 
 def _extract_length_prefixed_ascii_body(data: bytes) -> str:
-    if len(data) < 4:
-        raise ValueError("Invalid length-prefixed ASCII stream")
-    length = struct.unpack("<I", data[:4])[0]
-    if len(data) < 4 + length:
-        raise ValueError("Invalid length-prefixed ASCII stream")
-    return decode_altium_ansi(data[4 : 4 + length]).rstrip("\x00")
+    return decode_pcb_ansi(_length_prefixed_body(data)).rstrip("\x00")
 
 
 def _extract_length_prefixed_utf16le_body(data: bytes) -> str:
-    if len(data) < 4:
-        raise ValueError("Invalid length-prefixed UTF-16LE stream")
-    length = struct.unpack("<I", data[:4])[0]
-    if len(data) < 4 + length:
-        raise ValueError("Invalid length-prefixed UTF-16LE stream")
-    return data[4 : 4 + length].decode("utf-16le").rstrip("\x00")
+    return decode_pcb_utf16(_length_prefixed_body(data)).rstrip("\x00")
 
 
 def _build_file_header_six(file_id: str, file_guid: uuid.UUID) -> bytes:
-    file_id_bytes = file_id.encode("ascii")
+    file_id_bytes = encode_pcb_ansi(file_id)
     guid_text = f"{{{str(file_guid).upper()}}}"
-    guid_bytes = guid_text.encode("ascii")
+    guid_bytes = encode_pcb_ansi(guid_text)
     buf = bytearray()
     buf.extend(struct.pack("<I", len(file_id_bytes)))
     buf.append(len(file_id_bytes))
@@ -910,26 +1005,104 @@ def _build_file_header_six(file_id: str, file_guid: uuid.UUID) -> bytes:
     return bytes(buf)
 
 
-def _parse_file_header_six(data: bytes) -> tuple[str, uuid.UUID]:
-    if len(data) < 4:
-        raise ValueError("Invalid FileHeaderSix stream")
-    file_id_len = struct.unpack("<I", data[:4])[0]
-    offset = 4
-    if len(data) < offset + 1 + file_id_len + 8 + 4:
-        raise ValueError("Invalid FileHeaderSix stream")
-    pascal_len = data[offset]
-    offset += 1
-    file_id = data[offset : offset + pascal_len].decode("ascii")
-    offset += file_id_len
-    offset += 8  # version double
-    guid_len = struct.unpack("<I", data[offset : offset + 4])[0]
-    offset += 4
-    if len(data) < offset + 1 + guid_len:
-        raise ValueError("Invalid FileHeaderSix stream")
-    guid_pascal_len = data[offset]
-    offset += 1
-    guid_text = data[offset : offset + guid_pascal_len].decode("ascii")
-    return file_id, uuid.UUID(guid_text.strip("{}"))
+_NIL_GUID = uuid.UUID(int=0)
+
+
+def _read_streams_lossy(ole: AltiumOleFile) -> dict[str, bytes]:
+    """
+    Every stream of ``ole``, each read as far as its sector chain goes.
+
+    A stream whose chain loops keeps the bytes before the repeat, as
+    `AltiumPcbDoc` keeps them on open, so the first edit reads and saves the
+    same bytes open did instead of refusing the board (Appz #739).
+    """
+    streams: dict[str, bytes] = {}
+    for entry in ole.listdir():
+        path = "/".join(entry)
+        data, reason = ole.openstream_lossy(entry)
+        if reason is not None:
+            log.warning(
+                "PcbDoc stream %s could not be read to its end (%s); "
+                "the bytes before the damage are kept",
+                path,
+                reason,
+            )
+        streams[path] = data
+    return streams
+
+
+# What decoding a malformed owner stream raises; `_present_owner` wraps only
+# the decode call, so a ValueError there is a decode failure. A runtime, I/O
+# or programming failure propagates.
+_OWNER_DECODE_ERRORS = (
+    ValueError,
+    struct.error,
+    UnicodeDecodeError,
+    IndexError,
+    OverflowError,
+)
+
+
+def _present_owner[OwnerT](
+    raw_streams: Mapping[str, bytes],
+    stream_name: str,
+    parse: Callable[[bytes], OwnerT],
+) -> OwnerT | None:
+    """
+    The owner parsed from ``stream_name``, or None when the stream is absent.
+
+    A stream the owner cannot parse also gives None, with a warning: the
+    builder then uses the owner's default, and a save writes the stored
+    stream back while that owner is unedited. Altium isolates each storage
+    section the same way (the reader tolerance notes), so one section it cannot
+    read never refuses the board (Appz #739).
+    """
+    data = raw_streams.get(stream_name)
+    if data is None:
+        return None
+    try:
+        return parse(data)
+    except _OWNER_DECODE_ERRORS as error:
+        log.warning(
+            "PcbDoc %s could not be read (%s: %s); it is kept as stored, and "
+            "an edit to it starts from the default",
+            stream_name,
+            type(error).__name__,
+            error,
+        )
+        return None
+
+
+def _read_file_header_pascal(data: bytes, offset: int) -> tuple[str, int] | None:
+    """The u32 length and Pascal string at ``offset``, clamped to the data."""
+    if offset + 5 > len(data):
+        return None
+    declared = struct.unpack_from("<I", data, offset)[0]
+    pascal_len = data[offset + 4]
+    text = decode_pcb_ansi(data[offset + 5 : offset + 5 + pascal_len])
+    return text, offset + 5 + declared
+
+
+def _parse_file_header_six(data: bytes) -> tuple[str, uuid.UUID | None]:
+    """
+    Read the file id and GUID a FileHeaderSix stream holds.
+
+    Altium opens boards whose FileHeaderSix stops after the file id (24
+    bytes) or after the version double (32 bytes), so a missing or
+    unparseable GUID reads as None rather than refusing the board (issue 134
+    audit PY_PCBDOC-059).
+    """
+    file_id_field = _read_file_header_pascal(data, 0)
+    if file_id_field is None:
+        return "", None
+    file_id, offset = file_id_field
+    guid_field = _read_file_header_pascal(data, offset + 8)
+    if guid_field is None:
+        return file_id, None
+    try:
+        return file_id, uuid.UUID(guid_field[0].strip("{}"))
+    except ValueError:
+        return file_id, None
 
 
 def _is_outline_entry_key(key: str | None) -> bool:
@@ -947,6 +1120,37 @@ def _format_outline_angle_value(value: float | None) -> str:
     sign = exponent[0]
     digits = exponent[1:].rjust(4, "0")
     return f"{mantissa}E{sign}{digits}"
+
+
+def _mils_on_altium_read_grid(value_mils: float) -> float:
+    return altium_read_mils_to_internal_units(value_mils) / 10000.0
+
+
+def _vertex_on_altium_read_grid(vertex: BoardOutlineVertex) -> BoardOutlineVertex:
+    return dataclasses.replace(
+        vertex,
+        x_mils=_mils_on_altium_read_grid(vertex.x_mils),
+        y_mils=_mils_on_altium_read_grid(vertex.y_mils),
+        center_x_mils=_mils_on_altium_read_grid(vertex.center_x_mils),
+        center_y_mils=_mils_on_altium_read_grid(vertex.center_y_mils),
+        radius_mils=_mils_on_altium_read_grid(vertex.radius_mils),
+    )
+
+
+def _outline_on_altium_read_grid(outline: AltiumBoardOutline) -> AltiumBoardOutline:
+    """
+    The outline as Altium reads its saved Board6 text: every coordinate and
+    radius rounded to the 0.0001 mil internal grid by Altium's text reader
+    (`altium_read_mils_to_internal_units`). A 20 mm side written as
+    787.401574803 mil reads as 787.4016 mil.
+    """
+    return AltiumBoardOutline(
+        vertices=[_vertex_on_altium_read_grid(vertex) for vertex in outline.vertices],
+        cutouts=[
+            [_vertex_on_altium_read_grid(vertex) for vertex in cutout]
+            for cutout in outline.cutouts
+        ],
+    )
 
 
 def _outline_from_points(
@@ -1419,8 +1623,9 @@ def _parse_mil_text(value: str | None) -> float | None:
     return float(normalized)
 
 
-def _parse_text_records(data: bytes) -> list[dict[str, str]]:
-    records: list[dict[str, str]] = []
+def _parse_text_records(data: bytes) -> list[tuple[dict[str, str], bytes]]:
+    """Each nonempty text record's fields (key-less pairs skipped) and payload."""
+    records: list[tuple[dict[str, str], bytes]] = []
     cursor = 0
     while cursor + 4 <= len(data):
         length_bytes = data[cursor : cursor + 4]
@@ -1434,21 +1639,19 @@ def _parse_text_records(data: bytes) -> list[dict[str, str]]:
         if length_bytes[3] != 0:
             continue
         record: dict[str, str] = {}
-        for pair in parse_byte_record(record_bytes.rstrip(b"\x00")):
-            text = decode_byte_array(pair)
-            if "=" not in text:
-                continue
-            key, value = text.split("=", 1)
-            if key:
+        for pair in split_pcb_record_pairs(record_bytes):
+            key, separator, value = decode_pcb_pair(pair).partition("=")
+            if separator and key:
                 record[key] = value
         if record:
-            records.append(record)
+            records.append((record, record_bytes.rstrip(b"\x00")))
     return records
 
 
 def parse_polygon_stream(data: bytes) -> tuple[AltiumPcbPolygon, ...]:
     return tuple(
-        AltiumPcbPolygon.from_record(record) for record in _parse_text_records(data)
+        AltiumPcbPolygon.from_record(record, source)
+        for record, source in _parse_text_records(data)
     )
 
 
@@ -1480,10 +1683,13 @@ class PcbCustomPadLayerShapeSpec:
     """Additional layer-specific PcbDoc custom-pad body geometry."""
 
     layer: int | PcbLayer
-    outline_points_mils: Sequence[tuple[float, float]]
+    outline_points_mils: Sequence[tuple[float, float] | PcbRegionOutlineVertex]
     hole_points_mils: Sequence[Sequence[tuple[float, float]]] = ()
     outline_points_are_local: bool = True
     outline_vertices: Sequence[PcbExtendedVertex] | None = None
+    guid: uuid.UUID | None = None
+    """The body's `PrimitiveGuids` GUID, shared by its Region and
+    ShapeBasedRegion twin; derived when `None` or zero."""
 
 
 @dataclass(frozen=True)
@@ -1519,6 +1725,85 @@ def _points_from_extended_vertices(
     return [
         (float(vertex.x) / 10000.0, float(vertex.y) / 10000.0) for vertex in vertices
     ]
+
+
+@dataclass(frozen=True)
+class _CurvedCustomPadBody:
+    """A curved custom-pad outline in Altium's stored fields, and its contour."""
+
+    vertices: list[PcbRegionNativeVertex]
+    contour_mils: list[tuple[float, float]]
+
+    def shape_vertices(self) -> list[PcbExtendedVertex]:
+        """The ShapeBasedRegion vertices: a line keeps no inactive fields."""
+        out: list[PcbExtendedVertex] = []
+        for native in self.vertices:
+            vertex = PcbExtendedVertex()
+            vertex.is_round = native.is_round
+            vertex.x = native.x
+            vertex.y = native.y
+            vertex.center_x = native.center_x if native.is_round else 0
+            vertex.center_y = native.center_y if native.is_round else 0
+            vertex.radius = native.radius if native.is_round else 0
+            vertex.start_angle = native.start_angle if native.is_round else 0.0
+            vertex.end_angle = native.end_angle if native.is_round else 0.0
+            out.append(vertex)
+        return out
+
+
+def _line_vertex(vertex: PcbExtendedVertex) -> PcbExtendedVertex:
+    """A straight ShapeBasedRegion vertex with no inactive centre, as Altium saves one."""
+    line = PcbExtendedVertex()
+    line.is_round = False
+    line.x = int(vertex.x)
+    line.y = int(vertex.y)
+    line.center_x = 0
+    line.center_y = 0
+    line.radius = 0
+    line.start_angle = 0.0
+    line.end_angle = 0.0
+    return line
+
+
+def _curved_custom_pad_body(
+    outline_points_mils: Sequence[tuple[float, float] | PcbRegionOutlineVertex],
+    *,
+    points_are_local: bool,
+    origin_mils: tuple[float, float],
+) -> _CurvedCustomPadBody | None:
+    """
+    Resolve a custom-pad outline with arcs, or `None` for a straight one.
+
+    Altium flattens a curved custom-pad body at the custom-pad
+    `ARCRESOLUTION` of 0.1 mil; callers never compute the contour.
+    """
+    if not outline_has_arc(outline_points_mils):
+        return None
+    dx, dy = origin_mils if points_are_local else (0.0, 0.0)
+    shifted: list[PcbRegionOutlineVertex] = []
+    for point in outline_points_mils:
+        vertex = (
+            point
+            if isinstance(point, PcbRegionOutlineVertex)
+            else PcbRegionOutlineVertex(float(point[0]), float(point[1]))
+        )
+        arc = vertex.arc
+        if arc is not None and (dx or dy):
+            arc = replace(
+                arc,
+                center_mils=(arc.center_mils[0] + dx, arc.center_mils[1] + dy),
+            )
+        shifted.append(
+            PcbRegionOutlineVertex(vertex.x_mils + dx, vertex.y_mils + dy, arc)
+        )
+    vertices = resolve_outline(shifted)
+    contour = altium_flattened_contour(
+        vertices, arc_resolution=PCB_CUSTOM_PAD_ARC_RESOLUTION_IU
+    )
+    return _CurvedCustomPadBody(
+        vertices=vertices,
+        contour_mils=[(x / 10000.0, y / 10000.0) for x, y in contour],
+    )
 
 
 def _normalize_region_shape(
@@ -1591,6 +1876,41 @@ def _normalize_region_outline_vertices(
         _clone_extended_vertex_with_offset(vertex, dx_iu=dx_iu, dy_iu=dy_iu)
         for vertex in vertices
     ]
+
+
+@dataclass(frozen=True)
+class _PreparedCustomPadBody:
+    """One custom-pad body, normalized and checked before anything is added."""
+
+    layer: int
+    shape: _PcbDocRegionShape
+    curved: _CurvedCustomPadBody | None
+    guid: uuid.UUID | None
+
+
+def _prepare_custom_pad_body(
+    spec: PcbCustomPadLayerShapeSpec,
+    center_mils: tuple[float, float],
+    error_subject: str,
+) -> _PreparedCustomPadBody:
+    curved = _curved_custom_pad_body(
+        spec.outline_points_mils,
+        points_are_local=bool(spec.outline_points_are_local),
+        origin_mils=center_mils,
+    )
+    shape = _normalize_region_shape(
+        outline_points_mils=(
+            cast(Sequence[tuple[float, float]], spec.outline_points_mils)
+            if curved is None
+            else curved.contour_mils
+        ),
+        hole_points_mils=spec.hole_points_mils,
+        outline_vertices=spec.outline_vertices,
+        points_are_local=bool(spec.outline_points_are_local),
+        origin_mils=center_mils,
+        error_subject=error_subject,
+    )
+    return _PreparedCustomPadBody(int(spec.layer), shape, curved, spec.guid)
 
 
 class PcbDocViewState(StrEnum):
@@ -1848,16 +2168,11 @@ class PcbDocBoardData:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocBoardData":
-        if len(data) < 4:
-            raise ValueError("Invalid Board6/Data stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid Board6/Data stream")
-        body_bytes = data[4 : 4 + length]
+        body_bytes = _length_prefixed_body(data)
         trailing_nul = body_bytes.endswith(b"\x00")
         if trailing_nul:
             body_bytes = body_bytes[:-1]
-        text = decode_altium_ansi(body_bytes)
+        text = decode_pcb_ansi(body_bytes)
         return cls(
             segments=tuple(
                 PcbDocBoardDataSegment.from_text(part) for part in text.split("\r")
@@ -2187,6 +2502,27 @@ class PcbDocBoardData:
             updated = updated.with_nested_config_value(
                 "3DCONFIGURATION",
                 "CFG3D.BOTSOLDERMASKCOLOR",
+                str(int(bottom_color)),
+            )
+        return updated
+
+    def with_3d_silkscreen_colors(
+        self,
+        *,
+        top_color: int | None = None,
+        bottom_color: int | None = None,
+    ) -> "PcbDocBoardData":
+        updated = self
+        if top_color is not None:
+            updated = updated.with_nested_config_value(
+                "3DCONFIGURATION",
+                "CFG3D.TOPSILKSCREENCOLOR",
+                str(int(top_color)),
+            )
+        if bottom_color is not None:
+            updated = updated.with_nested_config_value(
+                "3DCONFIGURATION",
+                "CFG3D.BOTSILKSCREENCOLOR",
                 str(int(bottom_color)),
             )
         return updated
@@ -2616,11 +2952,18 @@ class PcbDocBoardData:
     def _indexed_layer_fields_for_update(
         field_values: Mapping[str, str],
         positions: Mapping[str, int],
+        *,
+        update_used_by_prims: bool = False,
     ) -> tuple[tuple[str, str], ...]:
+        always_update = (
+            {"NAME", "MECHENABLED", "USEDBYPRIMS"}
+            if update_used_by_prims
+            else {"NAME", "MECHENABLED"}
+        )
         selected: list[tuple[str, str]] = []
         for field_name, value in field_values.items():
             normalized_field = field_name.upper()
-            if normalized_field in {"NAME", "MECHENABLED"}:
+            if normalized_field in always_update:
                 selected.append((normalized_field, value))
             elif normalized_field not in positions:
                 selected.append((normalized_field, value))
@@ -2664,11 +3007,13 @@ class PcbDocBoardData:
         field_values: Mapping[str, str],
         key_prefix: str,
         separator: str,
+        update_used_by_prims: bool = False,
     ) -> "PcbDocBoardData":
         updated = self
         for field_name, value in self._indexed_layer_fields_for_update(
             field_values,
             positions,
+            update_used_by_prims=update_used_by_prims,
         ):
             updated = updated._with_indexed_layer_field(
                 key_re=key_re,
@@ -2689,6 +3034,7 @@ class PcbDocBoardData:
         field_values: Mapping[str, str],
         key_prefix: str,
         separator: str,
+        update_used_by_prims: bool = False,
     ) -> "PcbDocBoardData":
         existing_group = self._indexed_layer_group(key_re, layer_id)
         if existing_group is not None:
@@ -2700,6 +3046,7 @@ class PcbDocBoardData:
                 field_values=field_values,
                 key_prefix=key_prefix,
                 separator=separator,
+                update_used_by_prims=update_used_by_prims,
             )
 
         segment_index = self._segment_index_for_entry_predicate(
@@ -2710,7 +3057,15 @@ class PcbDocBoardData:
 
         segment = self.segments[segment_index]
         entries = list(segment.entries)
-        group_key = f"{key_prefix}{int(group_index)}{separator}"
+        occupied_indices = {
+            int(match.group(1))
+            for entry in entries
+            if (match := key_re.match(entry.key or "")) is not None
+        }
+        resolved_group_index = int(group_index)
+        if resolved_group_index in occupied_indices:
+            resolved_group_index = max(occupied_indices) + 1
+        group_key = f"{key_prefix}{resolved_group_index}{separator}"
         row_entries = tuple(
             PcbDocBoardDataEntry(raw=f"{group_key}{field_name.upper()}={value}")
             for field_name, value in field_values.items()
@@ -2718,7 +3073,7 @@ class PcbDocBoardData:
 
         insert_at = self._indexed_layer_insert_position(
             key_re=key_re,
-            group_index=int(group_index),
+            group_index=resolved_group_index,
             entries=entries,
         )
         entries[insert_at:insert_at] = row_entries
@@ -2807,14 +3162,21 @@ class PcbDocBoardData:
                 preferred_key=f"LAYERV7_{v7_index}MECHENABLED",
             )
 
-        updated = updated._with_indexed_layer_field(
-            key_re=_LAYER_V8_KEY_RE,
-            layer_id=v7_layer_id,
-            field_name="MECHKIND",
-            value=token,
-            key_prefix="LAYER_V8_",
-            separator="",
-        )
+        # Boards saved before Altium added the LAYER_V8_ or V9_CACHE_LAYER
+        # tables (corpus OLD_* boards, which Altium opens) keep the kind in
+        # the legacy row and LayerKindMapping only; a table the board lacks is
+        # not added (issue 134, first edit of every corpus board).
+        if updated._has_indexed_layer_table(_LAYER_V8_KEY_RE):
+            updated = updated._with_indexed_layer_field(
+                key_re=_LAYER_V8_KEY_RE,
+                layer_id=v7_layer_id,
+                field_name="MECHKIND",
+                value=token,
+                key_prefix="LAYER_V8_",
+                separator="",
+            )
+        if not updated._has_indexed_layer_table(LAYER_STACK_CACHE_RE):
+            return updated
         return updated._with_indexed_layer_field(
             key_re=LAYER_STACK_CACHE_RE,
             layer_id=v7_layer_id,
@@ -2822,6 +3184,13 @@ class PcbDocBoardData:
             value=token,
             key_prefix="V9_CACHE_LAYER",
             separator="_",
+        )
+
+    def _has_indexed_layer_table(self, key_re: re.Pattern[str]) -> bool:
+        return any(
+            key_re.match(entry.key or "") is not None
+            for segment in self.segments
+            for entry in segment.entries
         )
 
     def _enabled_mechanical_layer_numbers(self) -> tuple[int, ...]:
@@ -2914,13 +3283,18 @@ class PcbDocBoardData:
         v7_layer_id: int,
         layer_name: str,
         enabled: bool,
+        used_by_prims: bool | None = None,
     ) -> "PcbDocBoardData":
         enabled_text = _format_bool_text(enabled)
+        used_text = (
+            _format_bool_text(used_by_prims) if used_by_prims is not None else "FALSE"
+        )
+        update_used = used_by_prims is not None
         field_values = {
             "ID": authored_mechanical_layer_row_id(mechanical_number),
             "NAME": layer_name,
             "LAYERID": str(int(v7_layer_id)),
-            "USEDBYPRIMS": "FALSE",
+            "USEDBYPRIMS": used_text,
             "MECHENABLED": enabled_text,
         }
         updated = self._with_indexed_layer_row(
@@ -2930,6 +3304,7 @@ class PcbDocBoardData:
             field_values=field_values,
             key_prefix="V9_CACHE_LAYER",
             separator="_",
+            update_used_by_prims=update_used,
         )
         return updated._with_indexed_layer_row(
             key_re=_LAYER_V8_KEY_RE,
@@ -2938,6 +3313,7 @@ class PcbDocBoardData:
             field_values=field_values,
             key_prefix="LAYER_V8_",
             separator="",
+            update_used_by_prims=update_used,
         )
 
     def with_mechanical_layer(
@@ -2946,6 +3322,7 @@ class PcbDocBoardData:
         *,
         name: str | None = None,
         enabled: bool = True,
+        used_by_prims: bool | None = None,
     ) -> "PcbDocBoardData":
         mechanical_number = _coerce_mechanical_layer_number(layer)
         layer_id = mechanical_layer_number_to_legacy_layer_id(mechanical_number)
@@ -2997,13 +3374,99 @@ class PcbDocBoardData:
                 _format_bool_text(enabled),
                 preferred_segment_key="LAYER1NAME",
             )
+        else:
+            v7_index = updated._v7_layer_index_for_layer_id(v7_layer_id)
+            if v7_index is not None:
+                updated = updated._with_entry_value_after_key(
+                    f"LAYERV7_{v7_index}NAME",
+                    layer_name,
+                    preferred_key=f"LAYERV7_{v7_index}LAYERID",
+                )
+                updated = updated._with_entry_value_after_key(
+                    f"LAYERV7_{v7_index}MECHENABLED",
+                    _format_bool_text(enabled),
+                    preferred_key=f"LAYERV7_{v7_index}NAME",
+                )
         updated = updated._with_v9_cache_mechanical_layer(
             mechanical_number=mechanical_number,
             v7_layer_id=v7_layer_id,
             layer_name=layer_name,
             enabled=enabled,
+            used_by_prims=used_by_prims,
         )
         return updated._with_enabled_mechanical_layers_in_layer_sets()
+
+    def _mechanical_pairs(self) -> list[tuple[int, str, str]]:
+        by_index: dict[int, dict[str, str]] = {}
+        for segment in self.segments:
+            for entry in segment.entries:
+                key = entry.key or ""
+                match = re.fullmatch(r"MECHPAIR(\d+)L([12])", key, re.IGNORECASE)
+                if match and entry.value is not None:
+                    by_index.setdefault(int(match.group(1)), {})[match.group(2)] = (
+                        entry.value
+                    )
+        return [
+            (idx, fields.get("1", ""), fields.get("2", ""))
+            for idx, fields in sorted(by_index.items())
+            if fields.get("1") and fields.get("2")
+        ]
+
+    @staticmethod
+    def _try_mechanical_number(raw: str) -> int | None:
+        return try_mechanical_layer_number(raw, _coerce_mechanical_layer_number)
+
+    def _with_replaced_mechanical_pairs(
+        self,
+        pairs: Sequence[tuple[int, str, str]],
+    ) -> "PcbDocBoardData":
+        pair_key_re = re.compile(r"^MECHPAIR(\d+)L[12]$", re.IGNORECASE)
+        target_seg_idx: int | None = None
+        insert_pos: int | None = None
+        new_segments: list[PcbDocBoardDataSegment] = []
+        for seg_idx, segment in enumerate(self.segments):
+            kept_entries: list[PcbDocBoardDataEntry] = []
+            for entry in segment.entries:
+                if pair_key_re.match(entry.key or ""):
+                    if target_seg_idx is None:
+                        target_seg_idx = seg_idx
+                        insert_pos = len(kept_entries)
+                    continue
+                kept_entries.append(entry)
+            new_segments.append(
+                PcbDocBoardDataSegment(
+                    entries=tuple(kept_entries),
+                    leading_pipe=segment.leading_pipe,
+                )
+            )
+
+        if pairs:
+            if target_seg_idx is None:
+                target_seg_idx = self._segment_index_for_key("LAYERPAIR0LOW")
+                if target_seg_idx is None:
+                    target_seg_idx = 0
+                insert_pos = len(new_segments[target_seg_idx].entries)
+            assert insert_pos is not None
+            seg = new_segments[target_seg_idx]
+            entries = list(seg.entries)
+            new_entries: list[PcbDocBoardDataEntry] = []
+            for idx, l1_val, l2_val in pairs:
+                new_entries.append(
+                    PcbDocBoardDataEntry(raw=f"MECHPAIR{int(idx)}L1={l1_val}")
+                )
+                new_entries.append(
+                    PcbDocBoardDataEntry(raw=f"MECHPAIR{int(idx)}L2={l2_val}")
+                )
+            entries[insert_pos:insert_pos] = new_entries
+            new_segments[target_seg_idx] = PcbDocBoardDataSegment(
+                entries=tuple(entries),
+                leading_pipe=seg.leading_pipe,
+            )
+
+        return PcbDocBoardData(
+            segments=tuple(new_segments),
+            trailing_nul=self.trailing_nul,
+        )
 
     def _next_mechanical_pair_index(self) -> int:
         pair_indices: set[int] = set()
@@ -3018,6 +3481,34 @@ class PcbDocBoardData:
             candidate += 1
         return candidate
 
+    def without_mechanical_layer_pairs_for(
+        self,
+        layers: Collection[int | str | PcbLayer],
+    ) -> "PcbDocBoardData":
+        """Remove all ``MECHPAIR*`` records referencing any layer in ``layers`` and compact indices."""
+        target_numbers = {_coerce_mechanical_layer_number(layer) for layer in layers}
+        if not target_numbers:
+            return self
+        existing = self._mechanical_pairs()
+        if not existing:
+            return self
+        surviving: list[tuple[str, str]] = []
+        removed_any = False
+        for _idx, l1_val, l2_val in existing:
+            n1 = self._try_mechanical_number(l1_val)
+            n2 = self._try_mechanical_number(l2_val)
+            if n1 in target_numbers or n2 in target_numbers:
+                removed_any = True
+            else:
+                surviving.append((l1_val, l2_val))
+        if not removed_any:
+            return self
+        compacted = [
+            (new_idx, l1_val, l2_val)
+            for new_idx, (l1_val, l2_val) in enumerate(surviving)
+        ]
+        return self._with_replaced_mechanical_pairs(compacted)
+
     def with_mechanical_layer_pair(
         self,
         layer_1: int | str | PcbLayer,
@@ -3029,29 +3520,76 @@ class PcbDocBoardData:
         layer_2_number = _coerce_mechanical_layer_number(layer_2)
         if layer_1_number == layer_2_number:
             raise ValueError("Mechanical layer pair endpoints must differ")
-        resolved_pair_index = (
-            self._next_mechanical_pair_index()
-            if pair_index is None
-            else int(pair_index)
-        )
-        if resolved_pair_index < 0:
-            raise ValueError("Mechanical layer pair index must be non-negative")
 
-        updated = self.with_mechanical_layer(
-            f"MECHANICAL{layer_1_number}", enabled=True
-        )
-        updated = updated.with_mechanical_layer(
-            f"MECHANICAL{layer_2_number}", enabled=True
-        )
+        target_endpoints = {layer_1_number, layer_2_number}
+        l1_token = f"MECHANICAL{layer_1_number}"
+        l2_token = f"MECHANICAL{layer_2_number}"
+
+        updated = self.with_mechanical_layer(l1_token, enabled=True)
+        updated = updated.with_mechanical_layer(l2_token, enabled=True)
+
+        existing = updated._mechanical_pairs()
+        matching_indices = [
+            idx
+            for idx, e_l1, e_l2 in existing
+            if {
+                updated._try_mechanical_number(e_l1),
+                updated._try_mechanical_number(e_l2),
+            }
+            == target_endpoints
+        ]
+
+        if pair_index is None:
+            if matching_indices:
+                keep_idx = matching_indices[0]
+                if len(matching_indices) == 1:
+                    # Idempotent in-place update without disturbing any pair indices.
+                    prefix = f"MECHPAIR{keep_idx}"
+                    updated = updated._with_segment_value(
+                        f"{prefix}L1",
+                        l1_token,
+                        preferred_segment_key="LAYERPAIR0LOW",
+                    )
+                    return updated._with_segment_value(
+                        f"{prefix}L2",
+                        l2_token,
+                        preferred_segment_key=f"{prefix}L1",
+                    )
+                # Self-heal duplicate pairs referencing the same unordered endpoints.
+                deduped: list[tuple[str, str]] = []
+                for idx, e_l1, e_l2 in existing:
+                    if idx == keep_idx:
+                        deduped.append((l1_token, l2_token))
+                    elif idx in matching_indices:
+                        continue
+                    else:
+                        deduped.append((e_l1, e_l2))
+                return updated._with_replaced_mechanical_pairs(
+                    [(new_idx, a, b) for new_idx, (a, b) in enumerate(deduped)]
+                )
+            resolved_pair_index = updated._next_mechanical_pair_index()
+        else:
+            resolved_pair_index = int(pair_index)
+            if resolved_pair_index < 0:
+                raise ValueError("Mechanical layer pair index must be non-negative")
+            extra_dups = [idx for idx in matching_indices if idx != resolved_pair_index]
+            if extra_dups:
+                kept = [
+                    (idx, e_l1, e_l2)
+                    for idx, e_l1, e_l2 in existing
+                    if idx not in extra_dups
+                ]
+                updated = updated._with_replaced_mechanical_pairs(kept)
+
         prefix = f"MECHPAIR{resolved_pair_index}"
         updated = updated._with_segment_value(
             f"{prefix}L1",
-            f"MECHANICAL{layer_1_number}",
+            l1_token,
             preferred_segment_key="LAYERPAIR0LOW",
         )
         return updated._with_segment_value(
             f"{prefix}L2",
-            f"MECHANICAL{layer_2_number}",
+            l2_token,
             preferred_segment_key=f"{prefix}L1",
         )
 
@@ -3093,17 +3631,12 @@ class PcbDocAsciiRecordData(_PcbDocAsciiBoardDataStreamMixin):
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocAsciiRecordData":
-        if len(data) < 4:
-            raise ValueError("Invalid ASCII record stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid ASCII record stream")
-        body_bytes = data[4 : 4 + length]
+        body_bytes = _length_prefixed_body(data)
         trailing_nul = body_bytes.endswith(b"\x00")
         if trailing_nul:
             body_bytes = body_bytes[:-1]
         return cls(
-            record=PcbDocBoardDataSegment.from_text(decode_altium_ansi(body_bytes)),
+            record=PcbDocBoardDataSegment.from_text(decode_pcb_ansi(body_bytes)),
             trailing_nul=trailing_nul,
         )
 
@@ -3130,17 +3663,12 @@ class PcbDocPadViaLibraryData(_PcbDocAsciiBoardDataStreamMixin):
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocPadViaLibraryData":
-        if len(data) < 4:
-            raise ValueError("Invalid PadViaLibrary stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid PadViaLibrary stream")
-        body_bytes = data[4 : 4 + length]
+        body_bytes = _length_prefixed_body(data)
         trailing_nul = body_bytes.endswith(b"\x00")
         if trailing_nul:
             body_bytes = body_bytes[:-1]
         return cls(
-            record=PcbDocBoardDataSegment.from_text(decode_altium_ansi(body_bytes)),
+            record=PcbDocBoardDataSegment.from_text(decode_pcb_ansi(body_bytes)),
             trailing_nul=trailing_nul,
         )
 
@@ -3244,17 +3772,12 @@ class PcbDocSignalClassesData(_PcbDocAsciiBoardDataStreamMixin):
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocSignalClassesData":
-        if len(data) < 4:
-            raise ValueError("Invalid SignalClasses stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid SignalClasses stream")
-        body_bytes = data[4 : 4 + length]
+        body_bytes = _length_prefixed_body(data)
         trailing_nul = body_bytes.endswith(b"\x00")
         if trailing_nul:
             body_bytes = body_bytes[:-1]
         return cls(
-            record=PcbDocBoardDataSegment.from_text(decode_altium_ansi(body_bytes)),
+            record=PcbDocBoardDataSegment.from_text(decode_pcb_ansi(body_bytes)),
             trailing_nul=trailing_nul,
         )
 
@@ -3591,15 +4114,8 @@ class PcbDocLengthPrefixedBytesData:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocLengthPrefixedBytesData":
-        if len(data) < 4:
-            raise ValueError("Invalid length-prefixed opaque stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid length-prefixed opaque stream")
-        return cls(
-            payload=bytes(data[4 : 4 + length]),
-            trailing_bytes=bytes(data[4 + length :]),
-        )
+        payload = _length_prefixed_body(data)
+        return cls(payload=payload, trailing_bytes=bytes(data[4 + len(payload) :]))
 
     def build_stream(self) -> bytes:
         return struct.pack("<I", len(self.payload)) + self.payload + self.trailing_bytes
@@ -3642,7 +4158,7 @@ class PcbDocRulesData:
             leader = data[pos : pos + 2]
             length = int.from_bytes(data[pos + 2 : pos + 6], byteorder="little")
             pos += 6
-            if length <= 0 or pos + length > len(data):
+            if pos + length > len(data):
                 break
             raw_payload = data[pos : pos + length]
             pos += length
@@ -3650,19 +4166,11 @@ class PcbDocRulesData:
                 raw_payload[:-1] if raw_payload.endswith(b"\x00") else raw_payload
             )
 
-            fields: dict[str, str] = {}
-            for pair in parse_byte_record(record_bytes):
-                text = decode_byte_array(pair)
-                if "=" not in text:
-                    continue
-                key, value = text.split("=", 1)
-                key_text = str(key or "").strip().upper()
-                if key_text:
-                    fields[key_text] = value
+            fields = parse_pcb_property_payload(record_bytes)
 
-            if "RULEKIND" not in fields:
-                continue
-
+            # A zero-length record, or one without RULEKIND, is still a record
+            # of the table; no Altium evidence drops it, and a rebuilt table
+            # must keep it (issue 134 audit PY_PCBDOC-067).
             rules.append(
                 AltiumPcbRule.from_record(
                     fields,
@@ -3698,7 +4206,9 @@ class PcbDocRulesData:
                 data.extend(len(payload).to_bytes(4, byteorder="little"))
                 data.extend(payload)
                 continue
-            encoded = encode_altium_record(rule.to_record())
+            encoded = encode_pcb_text_record(
+                rule.to_record(), source=getattr(rule, "raw_record_payload", None)
+            )
             data.extend(encoded[:4])
             data.extend(encoded[4:])
         return bytes(data)
@@ -3716,16 +4226,11 @@ class PcbDocFileVersionInfoData(_PcbDocEntryLookupMixin):
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocFileVersionInfoData":
-        if len(data) < 4:
-            raise ValueError("Invalid FileVersionInfo/Data stream")
-        length = struct.unpack("<I", data[:4])[0]
-        if len(data) < 4 + length:
-            raise ValueError("Invalid FileVersionInfo/Data stream")
-        body_bytes = data[4 : 4 + length]
+        body_bytes = _length_prefixed_body(data)
         trailing_nul = body_bytes.endswith(b"\x00")
         if trailing_nul:
             body_bytes = body_bytes[:-1]
-        text = decode_altium_ansi(body_bytes)
+        text = decode_pcb_ansi(body_bytes)
         leading_pipe = text.startswith("|")
         if leading_pipe:
             text = text[1:]
@@ -3752,8 +4257,12 @@ class PcbDocFileVersionInfoData(_PcbDocEntryLookupMixin):
 
     @property
     def version_entry_count(self) -> int:
+        # A missing or unreadable COUNT counts no entries; it never raises.
         count = self.get_value("COUNT")
-        return int(count) if count is not None else 0
+        try:
+            return max(0, int(count)) if count is not None else 0
+        except ValueError:
+            return 0
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -3778,21 +4287,19 @@ class PcbDocClassesData:
         while offset + 4 <= len(data):
             record_len = struct.unpack("<I", data[offset : offset + 4])[0]
             offset += 4
-            if record_len <= 0 or offset + record_len > len(data):
+            if offset + record_len > len(data):
                 break
             payload = data[offset : offset + record_len]
             offset += record_len
             record_bytes = payload[:-1] if payload.endswith(b"\x00") else payload
             fields: dict[str, str] = {}
-            for pair in parse_byte_record(record_bytes):
-                text = decode_byte_array(pair)
-                if "=" not in text:
-                    continue
-                key, value = text.split("=", 1)
-                fields[key] = value
-            if not fields:
-                continue
-            records.append(AltiumPcbNetClass.from_record(fields))
+            for pair in split_pcb_record_pairs(record_bytes):
+                key, separator, value = decode_pcb_pair(pair).partition("=")
+                if separator:
+                    fields[key] = value
+            # An empty record is still a record of the table; no Altium
+            # evidence drops it (issue 134 audit PY_PCBDOC-068).
+            records.append(AltiumPcbNetClass.from_record(fields, record_bytes))
         return cls(records=tuple(records))
 
     @classmethod
@@ -3841,8 +4348,9 @@ class PcbDocClassesData:
         return raw
 
     def build_stream(self) -> bytes:
-        return create_stream_from_records(
-            [self._record_for_write(record) for record in self.records]
+        return encode_pcb_text_stream(
+            [self._record_for_write(record) for record in self.records],
+            [record._source_payload for record in self.records],
         )
 
 
@@ -3863,7 +4371,15 @@ class PcbDocBoardRegionsData:
                 offset += 1
                 continue
             record = AltiumPcbBoardRegion()
-            consumed = record.parse_from_binary(data, offset)
+            # A record Altium loads (a 14-byte one keeps the board shape,
+            # probe 20260928T190000) never refuses the edit; a record whose
+            # framing cannot be read ends the table with the records before it.
+            try:
+                consumed = record.parse_from_binary(data, offset)
+            except (ValueError, IndexError, OverflowError, struct.error):
+                break
+            if consumed <= 0:
+                break
             records.append(record)
             offset += consumed
         return cls(records=tuple(records))
@@ -3927,19 +4443,22 @@ class PcbDocPrimitiveGuidsData:
     """
 
     records: tuple[PcbDocPrimitiveGuidRecord, ...]
+    trailing_bytes: bytes = b""
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocPrimitiveGuidsData":
-        if len(data) % 24 != 0:
-            raise ValueError(f"Unexpected PrimitiveGuids/Data size: {len(data)}")
+        # A partial trailing record is kept as raw bytes rather than refusing
+        # the table; no Altium evidence refuses it (issue 134 audit
+        # PY_PCBDOC-070).
+        whole = len(data) - len(data) % 24
         records: list[PcbDocPrimitiveGuidRecord] = []
-        for offset in range(0, len(data), 24):
+        for offset in range(0, whole, 24):
             type_id, index = struct.unpack("<II", data[offset : offset + 8])
             guid = uuid.UUID(bytes_le=data[offset + 8 : offset + 24])
             records.append(
                 PcbDocPrimitiveGuidRecord(type_id=type_id, index=index, guid=guid)
             )
-        return cls(records=tuple(records))
+        return cls(records=tuple(records), trailing_bytes=bytes(data[whole:]))
 
     @classmethod
     def default(cls) -> "PcbDocPrimitiveGuidsData":
@@ -3963,6 +4482,7 @@ class PcbDocPrimitiveGuidsData:
         for record in self.records:
             data.extend(struct.pack("<II", record.type_id, record.index))
             data.extend(record.guid.bytes_le)
+        data.extend(self.trailing_bytes)
         return bytes(data)
 
 
@@ -3998,11 +4518,11 @@ class PcbDocLegacyTextRecord:
             raise ValueError("Unexpected legacy Texts/Data record length")
         return cls(
             opaque_prefix=opaque_prefix,
-            message=data[262:].decode("ascii"),
+            message=decode_pcb_ansi(data[262:]),
         )
 
     def build_stream(self) -> bytes:
-        message_bytes = self.message.encode("ascii")
+        message_bytes = encode_pcb_ansi(self.message)
         if len(message_bytes) > 0xFF:
             raise ValueError("Legacy Texts/Data message too long")
         return (
@@ -4012,6 +4532,28 @@ class PcbDocLegacyTextRecord:
             + bytes((len(message_bytes),))
             + message_bytes
         )
+
+
+def _legacy_text_records(
+    header_data: bytes, data: bytes
+) -> list[PcbDocLegacyTextRecord] | None:
+    """The `Texts/*` records in the current layout, or None for another one."""
+    if len(header_data) != 4:
+        return None
+    records: list[PcbDocLegacyTextRecord] = []
+    offset = 0
+    for _ in range(struct.unpack("<I", header_data)[0]):
+        if len(data) < offset + 262:
+            return None
+        record_size = 262 + data[offset + 261]
+        try:
+            records.append(
+                PcbDocLegacyTextRecord.from_bytes(data[offset : offset + record_size])
+            )
+        except ValueError:
+            return None
+        offset += record_size
+    return records if offset == len(data) else None
 
 
 @dataclass(frozen=True)
@@ -4026,33 +4568,30 @@ class PcbDocTextsData:
     as an obsolete predecessor to `Texts6/*`.
 
     The 256-byte record prefix remains opaque data, but the record framing is
-    understood well enough to own the stream structurally.
+    understood well enough to own the stream structurally. Streams laid out
+    otherwise (older boards) are kept as stored in `raw_header` and
+    `raw_data`.
     """
 
     records: tuple[PcbDocLegacyTextRecord, ...]
+    raw_header: bytes | None = None
+    raw_data: bytes | None = None
 
     @classmethod
     def from_streams(cls, header_data: bytes, data: bytes) -> "PcbDocTextsData":
-        if len(header_data) != 4:
-            raise ValueError("Invalid Texts/Header stream")
-        record_count = struct.unpack("<I", header_data)[0]
-        records: list[PcbDocLegacyTextRecord] = []
-        offset = 0
-        for _ in range(record_count):
-            if len(data) < offset + 262:
-                raise ValueError("Invalid Texts/Data stream")
-            char_count = data[offset + 261]
-            record_size = 262 + char_count
-            records.append(
-                PcbDocLegacyTextRecord.from_bytes(data[offset : offset + record_size])
-            )
-            offset += record_size
-        if offset != len(data):
-            raise ValueError("Unexpected trailing bytes in Texts/Data stream")
+        records = _legacy_text_records(header_data, data)
+        if records is None:
+            # Older boards Altium opens lay Texts/Data out differently (39
+            # corpus boards, e.g. a 256-byte prefix followed directly by text),
+            # so the streams are kept as stored (issue 134 audit PY_PCBDOC-071
+            # and PY_PCBDOC-072).
+            return cls(records=(), raw_header=bytes(header_data), raw_data=bytes(data))
         return cls(records=tuple(records))
 
     @property
     def record_count(self) -> int:
+        if self.raw_header is not None and len(self.raw_header) >= 4:
+            return struct.unpack_from("<I", self.raw_header)[0]
         return len(self.records)
 
     @property
@@ -4060,9 +4599,13 @@ class PcbDocTextsData:
         return tuple(record.message for record in self.records)
 
     def build_header(self) -> bytes:
+        if self.raw_header is not None:
+            return self.raw_header
         return struct.pack("<I", self.record_count)
 
     def build_stream(self) -> bytes:
+        if self.raw_data is not None:
+            return self.raw_data
         return b"".join(record.build_stream() for record in self.records)
 
     @classmethod
@@ -4148,55 +4691,16 @@ class PcbDocBuildProfile:
         if len(root_clsid) != 16:
             raise ValueError(f"Unexpected root CLSID length: {len(root_clsid)}")
 
-        file_header_data = PcbDocLengthPrefixedBytesData.from_bytes(
-            raw_streams["FileHeader"]
-        )
+        # Boards Altium opens may lack any of these streams (older boards have
+        # no PrimitiveGuids, ConstraintManager, or PadViaLibrary streams), so
+        # each owner is read only when its stream exists; the builder then
+        # uses its default and keeps the stream absent unless it is edited
+        # (issue 134 audit PY_PCBDOC-058).
         file_header_six_id, file_header_six_guid = _parse_file_header_six(
-            raw_streams["FileHeaderSix"]
-        )
-        pad_via_library_data = PcbDocPadViaLibraryData.from_bytes(
-            raw_streams["PadViaLibrary/Data"]
-        )
-        pad_via_library_cache_data = PcbDocPadViaLibraryData.from_bytes(
-            raw_streams["PadViaLibraryCache/Data"]
-        )
-        constraint_manager_data = PcbDocConstraintManagerData.from_bytes(
-            raw_streams["ConstraintManager/Data"]
-        )
-        signal_classes_data = PcbDocSignalClassesData.from_bytes(
-            raw_streams["SignalClasses/Data"]
-        )
-        board_data = PcbDocBoardData.from_bytes(raw_streams["Board6/Data"])
-        rules_data = PcbDocRulesData.from_bytes(raw_streams["Rules6/Data"])
-        file_version_info_data = PcbDocFileVersionInfoData.from_bytes(
-            raw_streams["FileVersionInfo/Data"]
-        )
-        board_regions_data = PcbDocBoardRegionsData.from_bytes(
-            raw_streams["BoardRegions/Data"]
-        )
-        primitive_guids_data = PcbDocPrimitiveGuidsData.from_bytes(
-            raw_streams["PrimitiveGuids/Data"]
-        )
-        layer_kind_mapping_data = PcbLayerKindMapping.from_bytes(
-            raw_streams.get("LayerKindMapping/Data", _DEFAULT_LAYER_KIND_MAPPING_DATA)
-        )
-        texts_data = PcbDocTextsData.from_streams(
-            raw_streams["Texts/Header"],
-            raw_streams["Texts/Data"],
+            raw_streams.get("FileHeaderSix", b"")
         )
         widestrings_data = PcbDocWideStringsData.from_bytes(
             raw_streams.get("WideStrings6/Data", b"")
-        )
-        design_rule_checker_options_data = (
-            PcbDocDesignRuleCheckerOptionsData.from_bytes(
-                raw_streams["Design Rule Checker Options6/Data"]
-            )
-        )
-        pin_swap_options_data = PcbDocPinSwapOptionsData.from_bytes(
-            raw_streams["Pin Swap Options6/Data"]
-        )
-        advanced_placer_options_data = PcbDocAdvancedPlacerOptionsData.from_bytes(
-            raw_streams["Advanced Placer Options6/Data"]
         )
         simbeor_cache_header_bytes = raw_streams.get("SimbeorCacheSection/Header")
         simbeor_cache_bytes = raw_streams.get("SimbeorCacheSection/Data")
@@ -4210,32 +4714,82 @@ class PcbDocBuildProfile:
         else:
             simbeor_cache_header_data = None
             simbeor_cache_data = None
+        texts_header = raw_streams.get("Texts/Header")
+        texts_body = raw_streams.get("Texts/Data")
         return cls(
             raw_streams=raw_streams,
-            file_header_data=file_header_data,
+            file_header_data=_present_owner(
+                raw_streams, "FileHeader", PcbDocLengthPrefixedBytesData.from_bytes
+            ),
             file_header_six_id=file_header_six_id,
-            file_header_six_guid=file_header_six_guid,
-            pad_via_library_data=pad_via_library_data,
-            pad_via_library_cache_data=pad_via_library_cache_data,
-            constraint_manager_data=constraint_manager_data,
-            signal_classes_data=signal_classes_data,
-            board_data=board_data,
-            rules_data=rules_data,
-            file_version_info_data=file_version_info_data,
-            classes_data=PcbDocClassesData.from_bytes(raw_streams["Classes6/Data"]),
-            board_regions_data=board_regions_data,
-            primitive_guids_data=primitive_guids_data,
-            layer_kind_mapping_data=layer_kind_mapping_data,
-            nets_data=parse_net_stream(raw_streams["Nets6/Data"]),
-            texts_data=texts_data,
+            file_header_six_guid=file_header_six_guid or _NIL_GUID,
+            pad_via_library_data=_present_owner(
+                raw_streams, "PadViaLibrary/Data", PcbDocPadViaLibraryData.from_bytes
+            ),
+            pad_via_library_cache_data=_present_owner(
+                raw_streams,
+                "PadViaLibraryCache/Data",
+                PcbDocPadViaLibraryData.from_bytes,
+            ),
+            constraint_manager_data=_present_owner(
+                raw_streams,
+                "ConstraintManager/Data",
+                PcbDocConstraintManagerData.from_bytes,
+            ),
+            signal_classes_data=_present_owner(
+                raw_streams, "SignalClasses/Data", PcbDocSignalClassesData.from_bytes
+            ),
+            board_data=_present_owner(
+                raw_streams, "Board6/Data", PcbDocBoardData.from_bytes
+            ),
+            rules_data=_present_owner(
+                raw_streams, "Rules6/Data", PcbDocRulesData.from_bytes
+            ),
+            file_version_info_data=_present_owner(
+                raw_streams,
+                "FileVersionInfo/Data",
+                PcbDocFileVersionInfoData.from_bytes,
+            ),
+            classes_data=_present_owner(
+                raw_streams, "Classes6/Data", PcbDocClassesData.from_bytes
+            ),
+            board_regions_data=_present_owner(
+                raw_streams, "BoardRegions/Data", PcbDocBoardRegionsData.from_bytes
+            ),
+            primitive_guids_data=PcbDocPrimitiveGuidsData.from_bytes(
+                raw_streams.get("PrimitiveGuids/Data", b"")
+            ),
+            layer_kind_mapping_data=PcbLayerKindMapping.from_bytes(
+                raw_streams.get(
+                    "LayerKindMapping/Data", _DEFAULT_LAYER_KIND_MAPPING_DATA
+                )
+            ),
+            nets_data=tuple(parse_net_stream(raw_streams.get("Nets6/Data", b""))),
+            texts_data=(
+                PcbDocTextsData.from_streams(texts_header, texts_body)
+                if texts_header is not None and texts_body is not None
+                else None
+            ),
             texts6_data=PcbDocTexts6Data.from_bytes(
                 raw_streams.get("Texts6/Data", b""),
                 widestrings_data.to_mapping(),
             ),
             widestrings_data=widestrings_data,
-            design_rule_checker_options_data=design_rule_checker_options_data,
-            pin_swap_options_data=pin_swap_options_data,
-            advanced_placer_options_data=advanced_placer_options_data,
+            design_rule_checker_options_data=_present_owner(
+                raw_streams,
+                "Design Rule Checker Options6/Data",
+                PcbDocDesignRuleCheckerOptionsData.from_bytes,
+            ),
+            pin_swap_options_data=_present_owner(
+                raw_streams,
+                "Pin Swap Options6/Data",
+                PcbDocPinSwapOptionsData.from_bytes,
+            ),
+            advanced_placer_options_data=_present_owner(
+                raw_streams,
+                "Advanced Placer Options6/Data",
+                PcbDocAdvancedPlacerOptionsData.from_bytes,
+            ),
             simbeor_cache_header_data=simbeor_cache_header_data,
             simbeor_cache_data=simbeor_cache_data,
             root_clsid=root_clsid,
@@ -4245,9 +4799,7 @@ class PcbDocBuildProfile:
     def from_pcbdoc(cls, path: Path) -> "PcbDocBuildProfile":
         ole = AltiumOleFile(str(path))
         try:
-            raw_streams = {
-                "/".join(entry): ole.openstream(entry) for entry in ole.listdir()
-            }
+            raw_streams = _read_streams_lossy(ole)
             root = ole.root
             root_clsid = getattr(root, "clsid", b"\x00" * 16) or (b"\x00" * 16)
             if not isinstance(root_clsid, bytes):
@@ -4260,9 +4812,7 @@ class PcbDocBuildProfile:
     def from_bytes(cls, data: bytes) -> "PcbDocBuildProfile":
         ole = AltiumOleFile(bytes(data))
         try:
-            raw_streams = {
-                "/".join(entry): ole.openstream(entry) for entry in ole.listdir()
-            }
+            raw_streams = _read_streams_lossy(ole)
             root = ole.root
             root_clsid = getattr(root, "clsid", b"\x00" * 16) or (b"\x00" * 16)
             if not isinstance(root_clsid, bytes):
@@ -4313,6 +4863,202 @@ class PcbDocBuildProfile:
         )
 
 
+def _closed_polygon_outline(
+    vertices: list[PcbPolygonVertex],
+) -> list[PcbPolygonVertex]:
+    """
+    The outline as Altium stores it, closed by the first vertex again.
+
+    Every corpus polygon Altium wrote ends with a slot repeating its first
+    vertex; an open outline gets a copy of the first vertex appended.
+    """
+    outline = list(vertices)
+    first, last = outline[0], outline[-1]
+    if (first.x_mils, first.y_mils) != (last.x_mils, last.y_mils):
+        outline.append(dataclasses.replace(first))
+    return outline
+
+
+# Builder attributes that own whole sections, with the streams each writes. A
+# source-backed builder writes an unedited section's source streams as they
+# were (or keeps them absent), so the first edit changes only what it edits.
+_SOURCE_OWNED_SECTIONS: tuple[tuple[str, str | None, str], ...] = (
+    ("file_header_data", None, "FileHeader"),
+    ("pad_via_library_data", "PadViaLibrary/Header", "PadViaLibrary/Data"),
+    (
+        "pad_via_library_cache_data",
+        "PadViaLibraryCache/Header",
+        "PadViaLibraryCache/Data",
+    ),
+    ("constraint_manager_data", "ConstraintManager/Header", "ConstraintManager/Data"),
+    ("signal_classes_data", "SignalClasses/Header", "SignalClasses/Data"),
+    ("board_data", "Board6/Header", "Board6/Data"),
+    ("rules_data", "Rules6/Header", "Rules6/Data"),
+    ("file_version_info_data", "FileVersionInfo/Header", "FileVersionInfo/Data"),
+    ("classes_data", "Classes6/Header", "Classes6/Data"),
+    ("board_regions_data", "BoardRegions/Header", "BoardRegions/Data"),
+    ("layer_kind_mapping_data", "LayerKindMapping/Header", "LayerKindMapping/Data"),
+    ("texts_data", "Texts/Header", "Texts/Data"),
+    (
+        "design_rule_checker_options_data",
+        "Design Rule Checker Options6/Header",
+        "Design Rule Checker Options6/Data",
+    ),
+    ("pin_swap_options_data", "Pin Swap Options6/Header", "Pin Swap Options6/Data"),
+    (
+        "advanced_placer_options_data",
+        "Advanced Placer Options6/Header",
+        "Advanced Placer Options6/Data",
+    ),
+)
+
+
+def _sync_parameter_rows(component: AltiumPcbComponent) -> None:
+    """An edited component's rows: the one row per name its new group holds."""
+    component.parameter_rows = tuple(
+        (str(name), str(value)) for name, value in (component.parameters or {}).items()
+    )
+
+
+# Primitive sections `build_streams` rebuilds on every save, by builder list.
+_REBUILT_SECTION_ATTRIBUTES = {"Arcs6": "arcs", "Tracks6": "tracks"}
+
+
+@dataclass(frozen=True)
+class _SharedRecordSection:
+    """
+    Records an `AltiumPcbDoc` shares with its authoring builder: the builder
+    lists, the flag that makes `build_streams` write them from the records
+    (None: it always does), and their bytes as `build_streams` writes them.
+    """
+
+    attributes: tuple[str, ...]
+    edited_flag: str | None
+    encode: Callable[["PcbDocBuilder"], bytes]
+
+
+def _encode_texts(builder: "PcbDocBuilder") -> bytes:
+    contents = "\0".join(text.text_content or "" for text in builder.texts)
+    return PcbDocTexts6Data.from_texts(builder.texts).build_stream() + contents.encode(
+        "utf-16-le"
+    )
+
+
+def _encode_polygons(builder: "PcbDocBuilder") -> bytes:
+    return encode_pcb_text_stream(
+        [polygon.to_record() for polygon in builder.polygons],
+        [polygon._source_payload for polygon in builder.polygons],
+    )
+
+
+_SHARED_RECORD_SECTIONS: tuple[_SharedRecordSection, ...] = (
+    _SharedRecordSection(
+        ("nets",), "_nets_dirty", lambda builder: build_net_stream(builder.nets)
+    ),
+    _SharedRecordSection(
+        ("components",),
+        "_components_dirty",
+        lambda builder: build_component_stream(builder.components),
+    ),
+    _SharedRecordSection(
+        ("components",),
+        "_component_parameters_dirty",
+        lambda builder: b"".join(
+            build_component_parameter_stream(
+                builder.components, builder._source_parameter_groups
+            )
+        ),
+    ),
+    _SharedRecordSection(
+        ("differential_pairs",),
+        "_differential_pairs_dirty",
+        lambda builder: build_differential_pair_stream(builder.differential_pairs),
+    ),
+    _SharedRecordSection(
+        ("arcs",), None, lambda builder: build_arc_stream(builder.arcs)
+    ),
+    _SharedRecordSection(
+        ("tracks",), None, lambda builder: build_track_stream(builder.tracks)
+    ),
+    _SharedRecordSection(
+        ("fills",), "_fills_dirty", lambda builder: build_fill_stream(builder.fills)
+    ),
+    _SharedRecordSection(("texts",), "_texts_dirty", _encode_texts),
+    _SharedRecordSection(
+        ("pads",), "_pads_dirty", lambda builder: build_pad_stream(builder.pads)
+    ),
+    _SharedRecordSection(
+        ("vias",), "_vias_dirty", lambda builder: build_via_stream(builder.vias)
+    ),
+    _SharedRecordSection(
+        ("regions", "shapebased_regions"),
+        "_regions_dirty",
+        lambda builder: (
+            build_region_stream(builder.regions)
+            + build_shapebased_region_stream(builder.shapebased_regions)
+        ),
+    ),
+    _SharedRecordSection(("polygons",), "_polygons_dirty", _encode_polygons),
+    _SharedRecordSection(
+        ("component_bodies", "shapebased_component_bodies"),
+        "_component_bodies_dirty",
+        lambda builder: (
+            build_component_body_stream(builder.component_bodies)
+            + build_component_body_stream(builder.shapebased_component_bodies)
+        ),
+    ),
+    _SharedRecordSection(
+        ("dimensions",),
+        "_dimensions_dirty",
+        lambda builder: builder._serialize_dimensions(),
+    ),
+    _SharedRecordSection(
+        ("custom_shapes",),
+        "_custom_shapes_dirty",
+        lambda builder: serialize_custom_shapes_stream(builder.custom_shapes),
+    ),
+    _SharedRecordSection(
+        ("extended_primitive_information",),
+        "_extended_primitive_information_dirty",
+        lambda builder: b"".join(
+            item.serialize_record() for item in builder.extended_primitive_information
+        ),
+    ),
+)
+
+
+def _section_digest(data: bytes) -> bytes:
+    return hashlib.blake2b(data, digest_size=16).digest()
+
+
+def _written_positions(order: Sequence[int]) -> dict[int, int]:
+    """Each record's written position, by its index in the builder."""
+    return {index: position for position, index in enumerate(order)}
+
+
+def _default_file_header_data() -> PcbDocLengthPrefixedBytesData:
+    return PcbDocLengthPrefixedBytesData(
+        payload=_DEFAULT_FILE_HEADER_PAYLOAD,
+        trailing_bytes=_DEFAULT_FILE_HEADER_TRAILING_BYTES,
+    )
+
+
+def _default_pad_via_library_data() -> PcbDocPadViaLibraryData:
+    return PcbDocPadViaLibraryData.default(library_id=_DEFAULT_PAD_VIA_LIBRARY_ID)
+
+
+def _default_pad_via_library_cache_data() -> PcbDocPadViaLibraryData:
+    return PcbDocPadViaLibraryData.default(library_id=_DEFAULT_PAD_VIA_LIBRARY_CACHE_ID)
+
+
+def _source_texts_data(raw_streams: Mapping[str, bytes]) -> PcbDocTextsData:
+    header = raw_streams.get("Texts/Header")
+    data = raw_streams.get("Texts/Data")
+    if header is None or data is None:
+        return PcbDocTextsData.default()
+    return PcbDocTextsData.from_streams(header, data)
+
+
 @public_api
 class PcbDocBuilder:
     """
@@ -4331,77 +5077,15 @@ class PcbDocBuilder:
         self.profile = profile or PcbDocBuildProfile.default()
         self._filepath = Path(filepath) if filepath else Path("empty.PcbDoc")
         self._streams: dict[str, bytes] = dict(self.profile.raw_streams)
-        self.file_header_data = (
-            self.profile.file_header_data
-            or PcbDocLengthPrefixedBytesData.from_bytes(
-                self.profile.raw_streams["FileHeader"]
-            )
-        )
-        self.pad_via_library_data = (
-            self.profile.pad_via_library_data
-            or PcbDocPadViaLibraryData.from_bytes(
-                self.profile.raw_streams["PadViaLibrary/Data"]
-            )
-        )
-        self.pad_via_library_cache_data = (
-            self.profile.pad_via_library_cache_data
-            or PcbDocPadViaLibraryData.from_bytes(
-                self.profile.raw_streams["PadViaLibraryCache/Data"]
-            )
-        )
-        self.constraint_manager_data = (
-            self.profile.constraint_manager_data
-            or PcbDocConstraintManagerData.from_bytes(
-                self.profile.raw_streams["ConstraintManager/Data"]
-            )
-        )
-        self.signal_classes_data = (
-            self.profile.signal_classes_data
-            or PcbDocSignalClassesData.from_bytes(
-                self.profile.raw_streams["SignalClasses/Data"]
-            )
-        )
-        self.board_data: PcbDocBoardData = (
-            self.profile.board_data
-            or PcbDocBoardData.from_bytes(self.profile.raw_streams["Board6/Data"])
-        )
-        self.rules_data = self.profile.rules_data or PcbDocRulesData.from_bytes(
-            self.profile.raw_streams["Rules6/Data"]
-        )
-        self.file_version_info_data = (
-            self.profile.file_version_info_data
-            or PcbDocFileVersionInfoData.from_bytes(
-                self.profile.raw_streams["FileVersionInfo/Data"]
-            )
-        )
-        self.classes_data = self.profile.classes_data or PcbDocClassesData.from_bytes(
-            self.profile.raw_streams["Classes6/Data"]
-        )
-        self.board_regions_data: PcbDocBoardRegionsData = (
-            self.profile.board_regions_data
-            or PcbDocBoardRegionsData.from_bytes(
-                self.profile.raw_streams["BoardRegions/Data"]
-            )
-        )
-        self.primitive_guids_data = (
-            self.profile.primitive_guids_data
-            or PcbDocPrimitiveGuidsData.from_bytes(
-                self.profile.raw_streams["PrimitiveGuids/Data"]
-            )
-        )
-        self.layer_kind_mapping_data = (
-            self.profile.layer_kind_mapping_data
-            or PcbLayerKindMapping.from_bytes(
-                self.profile.raw_streams.get(
-                    "LayerKindMapping/Data",
-                    _DEFAULT_LAYER_KIND_MAPPING_DATA,
-                )
-            )
-        )
+        self._partly_read_sections: dict[str, tuple[object, ...]] = {}
+        # Each shared record section's digest as this builder parsed it, once
+        # a document's records are adopted (`_adopt_document_records`).
+        self._parsed_record_digests: tuple[bytes, ...] | None = None
+        self._init_document_owners()
         self.nets: list[AltiumPcbNet] = list(
             self.profile.nets_data
             if self.profile.nets_data is not None
-            else parse_net_stream(self.profile.raw_streams["Nets6/Data"])
+            else parse_net_stream(self.profile.raw_streams.get("Nets6/Data", b""))
         )
         self.differential_pairs = list(
             parse_differential_pair_stream(
@@ -4413,15 +5097,18 @@ class PcbDocBuilder:
                 self.profile.raw_streams.get("Components6/Data", b"")
             )
         )
-        parameter_map = parse_component_parameter_stream(
+        # The components carry every parameter row and the first value of
+        # each name, as the open path reads them; an unedited component's
+        # rows are written back as stored.
+        self._source_parameter_groups = parse_component_parameter_groups(
             self.profile.raw_streams.get("PrimitiveParameters/Data", b"")
         )
-        for component in self.components:
-            component.parameters = dict(parameter_map.get(component.unique_id, {}))
-        self.texts_data = self.profile.texts_data or PcbDocTextsData.from_streams(
-            self.profile.raw_streams["Texts/Header"],
-            self.profile.raw_streams["Texts/Data"],
-        )
+        for index, component in enumerate(self.components):
+            rows = component_parameter_rows(
+                self._source_parameter_groups, component.unique_id, index
+            )
+            component.parameter_rows = rows
+            component.parameters = first_parameter_values(rows)
         self.widestrings_data = (
             self.profile.widestrings_data
             or PcbDocWideStringsData.from_bytes(
@@ -4432,32 +5119,10 @@ class PcbDocBuilder:
             self.profile.raw_streams.get("Texts6/Data", b""),
             self.widestrings_data.to_mapping(),
         )
-        self.design_rule_checker_options_data = (
-            self.profile.design_rule_checker_options_data
-            or PcbDocDesignRuleCheckerOptionsData.from_bytes(
-                self.profile.raw_streams["Design Rule Checker Options6/Data"]
-            )
-        )
-        self.pin_swap_options_data = (
-            self.profile.pin_swap_options_data
-            or PcbDocPinSwapOptionsData.from_bytes(
-                self.profile.raw_streams["Pin Swap Options6/Data"]
-            )
-        )
-        self.advanced_placer_options_data = (
-            self.profile.advanced_placer_options_data
-            or PcbDocAdvancedPlacerOptionsData.from_bytes(
-                self.profile.raw_streams["Advanced Placer Options6/Data"]
-            )
-        )
         self.simbeor_cache_header_data = self.profile.simbeor_cache_header_data
         self.simbeor_cache_data = self.profile.simbeor_cache_data
-        self.arcs = list(
-            parse_arc_stream(self.profile.raw_streams.get("Arcs6/Data", b""))
-        )
-        self.tracks = list(
-            parse_track_stream(self.profile.raw_streams.get("Tracks6/Data", b""))
-        )
+        self.arcs = self._read_rebuilt_section("Arcs6", AltiumPcbArc)
+        self.tracks = self._read_rebuilt_section("Tracks6", AltiumPcbTrack)
         self.fills = list(
             parse_fill_stream(self.profile.raw_streams.get("Fills6/Data", b""))
         )
@@ -4501,18 +5166,22 @@ class PcbDocBuilder:
             "ViaStructureManager/Data" in self.profile.raw_streams
             and "ViaStructures/Data" in self.profile.raw_streams
         ):
-            try:
-                structures = parse_via_structure_manager_stream(
+            # Altium keeps the records read before one cut short and drops
+            # the rest (ViaStructures cut inside record 20 keeps 20 links,
+            # probe 20260928T190001; issue 134 audit PY_PCBDOC-089).
+            structures = parse_via_structure_manager_stream(
+                complete_length_prefixed_frames(
                     self.profile.raw_streams["ViaStructureManager/Data"]
                 )
-                links = parse_via_structure_links_stream(
+            )
+            links = parse_via_structure_links_stream(
+                complete_length_prefixed_frames(
                     self.profile.raw_streams["ViaStructures/Data"]
                 )
-                self.via_structures = list(structures)
-                self.via_structure_links = list(links)
-                attach_via_structures_to_vias(self.vias, structures, links)
-            except Exception:
-                self._via_structure_parse_failed = True
+            )
+            self.via_structures = list(structures)
+            self.via_structure_links = list(links)
+            attach_via_structures_to_vias(self.vias, structures, links)
         self.models = list(
             parse_model_records_from_bytes(
                 self.profile.raw_streams.get("ModelsNoEmbed/Data")
@@ -4554,12 +5223,159 @@ class PcbDocBuilder:
         self._vias_dirty = False
         self._extended_primitive_information_dirty = False
         self._custom_shapes_dirty = False
+        # Each pad's authored mask-layer slots (CustomMaskShapes), by its
+        # index in `pads`.
+        self._pad_mask_shapes: dict[
+            int, dict[PcbMaskShapeLayer, PcbPadMaskShapeSlot]
+        ] = {}
         self._embedded_font_records: list[bytes] = []
         self._embedded_fonts_dirty = False
         self._authored_primitive_guids: list[tuple[PcbGuidType, uuid.UUID]] = []
+        self._authored_guid_counts: dict[PcbGuidType, int] = {}
+        self._registered_extended_mechanical_layers: set[int] = set()
         self._authored_pad_unique_ids: list[str] = []
+        # Pads ``add_pad`` authored whose solder or paste mask follows the
+        # rules: (pad, solder follows, paste follows). Each build saves their
+        # caches from the board's rules (``_save_rule_mask_caches``).
+        self._rule_mask_pads: list[tuple[AltiumPcbPad, bool, bool]] = []
         self._layer_ref_registry: PcbLayerRegistry | None = (
             _layer_ref_registry_from_build_profile(self.profile)
+        )
+
+    def _owner[OwnerT](
+        self,
+        current: OwnerT | None,
+        stream_name: str,
+        parse: Callable[[bytes], OwnerT],
+        default: Callable[[], OwnerT],
+    ) -> OwnerT:
+        """The profile's owner, else the source stream's, else the default."""
+        if current is not None:
+            return current
+        parsed = _present_owner(self.profile.raw_streams, stream_name, parse)
+        return default() if parsed is None else parsed
+
+    def _read_rebuilt_section[RecordT: PcbBinaryRecord](
+        self, section: str, new_record: Callable[[], RecordT]
+    ) -> list[RecordT]:
+        """
+        Read a primitive section that `build_streams` always rebuilds.
+
+        A section read only up to a record the record reader cannot frame is
+        remembered, so that while its records are unedited it is written back
+        as stored rather than rebuilt without the records after that one.
+        """
+        data = self.profile.raw_streams.get(f"{section}/Data", b"")
+        records, end = read_binary_record_prefix(data, new_record)
+        if end < len(data):
+            self._partly_read_sections[section] = tuple(records)
+        return records
+
+    def _init_document_owners(self) -> None:
+        profile = self.profile
+        self.file_header_data = self._owner(
+            profile.file_header_data,
+            "FileHeader",
+            PcbDocLengthPrefixedBytesData.from_bytes,
+            _default_file_header_data,
+        )
+        self.pad_via_library_data = self._owner(
+            profile.pad_via_library_data,
+            "PadViaLibrary/Data",
+            PcbDocPadViaLibraryData.from_bytes,
+            _default_pad_via_library_data,
+        )
+        self.pad_via_library_cache_data = self._owner(
+            profile.pad_via_library_cache_data,
+            "PadViaLibraryCache/Data",
+            PcbDocPadViaLibraryData.from_bytes,
+            _default_pad_via_library_cache_data,
+        )
+        self.constraint_manager_data = self._owner(
+            profile.constraint_manager_data,
+            "ConstraintManager/Data",
+            PcbDocConstraintManagerData.from_bytes,
+            PcbDocConstraintManagerData.default,
+        )
+        self.signal_classes_data = self._owner(
+            profile.signal_classes_data,
+            "SignalClasses/Data",
+            PcbDocSignalClassesData.from_bytes,
+            PcbDocSignalClassesData.default,
+        )
+        self.board_data: PcbDocBoardData = self._owner(
+            profile.board_data,
+            "Board6/Data",
+            PcbDocBoardData.from_bytes,
+            PcbDocBoardData.default,
+        )
+        self.rules_data = self._owner(
+            profile.rules_data,
+            "Rules6/Data",
+            PcbDocRulesData.from_bytes,
+            PcbDocRulesData.default,
+        )
+        self.file_version_info_data = self._owner(
+            profile.file_version_info_data,
+            "FileVersionInfo/Data",
+            PcbDocFileVersionInfoData.from_bytes,
+            PcbDocFileVersionInfoData.default,
+        )
+        self.classes_data = self._owner(
+            profile.classes_data,
+            "Classes6/Data",
+            PcbDocClassesData.from_bytes,
+            PcbDocClassesData.default,
+        )
+        self.board_regions_data: PcbDocBoardRegionsData = self._owner(
+            profile.board_regions_data,
+            "BoardRegions/Data",
+            PcbDocBoardRegionsData.from_bytes,
+            PcbDocBoardRegionsData.default,
+        )
+        self._init_side_table_owners()
+        self._initial_owners: dict[str, object] = {
+            attribute: getattr(self, attribute)
+            for attribute, _header, _data in _SOURCE_OWNED_SECTIONS
+        }
+
+    def _init_side_table_owners(self) -> None:
+        profile = self.profile
+        # A board without a PrimitiveGuids table has no GUID records to extend
+        # (issue 134 audit PY_PCBDOC-058).
+        self.primitive_guids_data = (
+            profile.primitive_guids_data
+            or PcbDocPrimitiveGuidsData.from_bytes(
+                profile.raw_streams.get("PrimitiveGuids/Data", b"")
+            )
+        )
+        self.layer_kind_mapping_data = (
+            profile.layer_kind_mapping_data
+            or PcbLayerKindMapping.from_bytes(
+                profile.raw_streams.get(
+                    "LayerKindMapping/Data",
+                    _DEFAULT_LAYER_KIND_MAPPING_DATA,
+                )
+            )
+        )
+        self.texts_data = profile.texts_data or _source_texts_data(profile.raw_streams)
+        self.design_rule_checker_options_data = self._owner(
+            profile.design_rule_checker_options_data,
+            "Design Rule Checker Options6/Data",
+            PcbDocDesignRuleCheckerOptionsData.from_bytes,
+            PcbDocDesignRuleCheckerOptionsData.default,
+        )
+        self.pin_swap_options_data = self._owner(
+            profile.pin_swap_options_data,
+            "Pin Swap Options6/Data",
+            PcbDocPinSwapOptionsData.from_bytes,
+            PcbDocPinSwapOptionsData.default,
+        )
+        self.advanced_placer_options_data = self._owner(
+            profile.advanced_placer_options_data,
+            "Advanced Placer Options6/Data",
+            PcbDocAdvancedPlacerOptionsData.from_bytes,
+            PcbDocAdvancedPlacerOptionsData.default,
         )
 
     @classmethod
@@ -4619,6 +5435,47 @@ class PcbDocBuilder:
         self.extended_primitive_information.append(item)
         self._extended_primitive_information_dirty = True
         return self
+
+    def add_mask_record(
+        self,
+        primitive_object_id: str,
+        index: int,
+        *,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
+        paste_mask_expansion: PcbMaskExpansionInput = None,
+    ) -> "PcbDocBuilder":
+        """
+        Save one board primitive's own solder- and paste-mask modes.
+
+        The primitive is a Track, Arc, Fill, Region or Polygon addressed by its
+        zero-based index in its section; Altium saves its modes as an
+        ExtendedPrimitiveInformation `Type=Mask` record, in any mode: `None`
+        (a side left out), `Rule` or `Manual` with its expansion. Rust's
+        `PcbDocBuilder::add_mask_record` writes the same record.
+        """
+        sections = {
+            "Track": self.tracks,
+            "Arc": self.arcs,
+            "Fill": self.fills,
+            "Region": self.regions,
+            "Polygon": self.polygons,
+        }
+        if primitive_object_id not in sections:
+            raise ValueError(
+                "primitive_object_id must be Track, Arc, Fill, Region or Polygon"
+            )
+        if not 0 <= int(index) < len(sections[primitive_object_id]):
+            raise ValueError(
+                f"Mask record addresses {primitive_object_id} {index}, which is not authored"
+            )
+        return self.add_extended_primitive_information(
+            build_mask_record(
+                primitive_index=int(index),
+                primitive_object_id=primitive_object_id,
+                solder_mask_expansion=solder_mask_expansion,
+                paste_mask_expansion=paste_mask_expansion,
+            )
+        )
 
     def add_dimension_record(
         self,
@@ -4745,7 +5602,11 @@ class PcbDocBuilder:
     def set_board_outline(self, outline: AltiumBoardOutline) -> "PcbDocBuilder":
         """
         Replace the board outline with explicit line/arc outline geometry.
+
+        Vertex, arc-center and radius values are kept on Altium's 0.0001 mil
+        grid, as Altium reads the saved outline text.
         """
+        outline = _outline_on_altium_read_grid(outline)
         self.board_data = self.board_data.with_outline(outline)
         self.board_regions_data = self.board_regions_data.with_outline_vertices(
             _outline_points_for_board_region(outline)
@@ -4857,6 +5718,19 @@ class PcbDocBuilder:
         )
         return self
 
+    def set_3d_silkscreen_colors(
+        self,
+        *,
+        top_color: int | None = None,
+        bottom_color: int | None = None,
+    ) -> "PcbDocBuilder":
+        """Set the saved 3D view's silkscreen colors (COLORREF, red low byte)."""
+        self.board_data = self.board_data.with_3d_silkscreen_colors(
+            top_color=top_color,
+            bottom_color=bottom_color,
+        )
+        return self
+
     def set_sheet_frame_mils(
         self,
         x_mils: float,
@@ -4878,6 +5752,7 @@ class PcbDocBuilder:
     ) -> "PcbDocBuilder":
         template = PcbDocLayerStackBuilder.resolve_template(template)
         self.board_data = self.board_data.with_layer_stack_template(template)
+        self._registered_extended_mechanical_layers.clear()
         return self
 
     def set_layer_stack_document(
@@ -4898,6 +5773,7 @@ class PcbDocBuilder:
             base_board_regions_data=self.board_regions_data,
         )
         self._layer_ref_registry = _layer_ref_registry_from_stack_document(document)
+        self._registered_extended_mechanical_layers.clear()
         return self
 
     def set_mechanical_layer(
@@ -4906,6 +5782,7 @@ class PcbDocBuilder:
         *,
         name: str | None = None,
         enabled: bool = True,
+        used_by_prims: bool | None = None,
     ) -> "PcbDocBuilder":
         """
         Set a mechanical layer display name and enabled state.
@@ -4918,12 +5795,21 @@ class PcbDocBuilder:
             name: Optional display name. If omitted, Altium's default
                 `Mechanical N` label is used.
             enabled: Whether the layer is enabled in the Board6 registry.
+            used_by_prims: Optional explicit ``USEDBYPRIMS`` override for
+                ``V9_CACHE_LAYER`` and ``LAYER_V8_`` rows.
         """
         self.board_data = self.board_data.with_mechanical_layer(
             layer,
             name=name,
             enabled=enabled,
+            used_by_prims=used_by_prims,
         )
+        mechanical_number = _coerce_mechanical_layer_number(layer)
+        if 16 < mechanical_number <= PCB_USER_MECHANICAL_LAYER_AUTHORING_MAX:
+            if enabled:
+                self._registered_extended_mechanical_layers.add(mechanical_number)
+            else:
+                self._registered_extended_mechanical_layers.discard(mechanical_number)
         return self
 
     def _register_extended_mechanical_primitive_layer(
@@ -4937,6 +5823,7 @@ class PcbDocBuilder:
             # MECHANICAL64530..64535) are not user mechanical layers and must
             # not be added to the Board6 mechanical registry.
             and 16 < layer_ref.number <= PCB_USER_MECHANICAL_LAYER_AUTHORING_MAX
+            and layer_ref.number not in self._registered_extended_mechanical_layers
         ):
             self.set_mechanical_layer(layer_ref.token)
 
@@ -4953,14 +5840,23 @@ class PcbDocBuilder:
         Args:
             layer_1: First mechanical layer endpoint.
             layer_2: Second mechanical layer endpoint.
-            pair_index: Optional native `MECHPAIR{N}` index. If omitted, the
-                first unused index is selected.
+            pair_index: Optional native `MECHPAIR{N}` index. If omitted, an
+                existing pair for the same two layers is reused (and duplicates
+                pruned), or the first unused index is selected.
         """
         self.board_data = self.board_data.with_mechanical_layer_pair(
             layer_1,
             layer_2,
             pair_index=pair_index,
         )
+        return self
+
+    def remove_mechanical_layer_pairs_for(
+        self,
+        layers: Collection[int | str | PcbLayer],
+    ) -> "PcbDocBuilder":
+        """Remove all ``MECHPAIR*`` records referencing any layer in ``layers`` and compact indices."""
+        self.board_data = self.board_data.without_mechanical_layer_pairs_for(layers)
         return self
 
     @property
@@ -5023,17 +5919,71 @@ class PcbDocBuilder:
         name: str,
         *,
         preferred_width_mils: float = 10.0,
+        guid: uuid.UUID | None = None,
+        unique_id: str | None = None,
     ) -> "PcbDocBuilder":
-        if not name.strip():
-            raise ValueError("Net name must not be empty")
-        if self._find_net_index(name) is None:
-            self.nets.append(
-                build_authored_net(
-                    name.strip(), preferred_width_mils=preferred_width_mils
-                )
+        """
+        Add a net unless one of that name (trimmed, any case) exists, which
+        keeps its spelling, width and identity.
+
+        A new net saves `unique_id` as its Nets6 `UNIQUEID` and `guid` as its
+        `PrimitiveGuids` row of type 0x0208, one per net as Altium saves
+        them; each is derived when `None` (a zero GUID or an empty ID too).
+        A net already held keeps its own; a different `guid` or `unique_id`
+        given for it is named in a `UserWarning`.
+        """
+        validate_authored_net_name(name)
+        _check_unique_id(unique_id)
+        held = self._find_net_index(name)
+        if held is not None and self._net_identity_differs(held, guid, unique_id):
+            warnings.warn(
+                f"net {self.nets[held].name!r} was added again with another "
+                "identity; it keeps the identity it was first added with",
+                UserWarning,
+                stacklevel=2,
             )
+        if held is None:
+            # Altium's loader trims leading and trailing white space from net
+            # and differential-pair names and keeps inner tabs (capture run
+            # 20260928T212846-I), so the trimmed name is what Altium shows.
+            net = build_authored_net(
+                name.strip(), preferred_width_mils=preferred_width_mils
+            )
+            if unique_id:
+                net.unique_id = unique_id
+            self._register_record_guid(
+                PcbGuidType.NET,
+                make_authored_net_guid(name.strip(), len(self.nets)),
+                guid,
+            )
+            self.nets.append(net)
             self._nets_dirty = True
         return self
+
+    def _net_identity_differs(
+        self, index: int, guid: uuid.UUID | None, unique_id: str | None
+    ) -> bool:
+        """Whether a given GUID or UniqueID differs from the held net's."""
+        if unique_id and unique_id != self.nets[index].unique_id:
+            return True
+        if guid is None or guid.int == 0:
+            return False
+        return guid not in self._net_guids(index)
+
+    def _net_guids(self, index: int) -> set[uuid.UUID]:
+        """The GUIDs the net at `index` saves: its saved row or its authored one."""
+        saved = {
+            record.guid
+            for record in self.primitive_guids_data.records
+            if record.type_id == PcbGuidType.NET and int(record.index) == index
+        }
+        authored = [
+            held_guid
+            for held_type, held_guid in self._authored_primitive_guids
+            if held_type == PcbGuidType.NET
+        ]
+        at = index - (len(self.nets) - len(authored))
+        return saved | ({authored[at]} if 0 <= at < len(authored) else set())
 
     def _find_differential_pair_index(self, name: str) -> int | None:
         normalized = name.strip().upper()
@@ -5050,16 +6000,28 @@ class PcbDocBuilder:
         negative_net_name: str,
         gather_control: bool = False,
         create_missing_nets: bool = True,
+        unique_id: str | None = None,
     ) -> "PcbDocBuilder":
         """
         Add or update one `DifferentialPairs6/Data` pair object.
+
+        A new pair saves `unique_id` as its `UNIQUEID`, kept as given: Altium
+        keeps any pair ID a saved board holds, whatever its length, case or
+        characters, one another pair or a net holds included. It is derived
+        when `None` or empty, as Altium gives a pair with an empty ID a new
+        one. A pair already held keeps its own; a different `unique_id` given
+        for it is named in a `UserWarning`.
         """
+        _check_unique_id(unique_id)
         pair = AltiumPcbDifferentialPair.create(
             name=name,
             positive_net_name=positive_net_name,
             negative_net_name=negative_net_name,
             gather_control=gather_control,
+            unique_id=unique_id,
         )
+        validate_authored_net_name(pair.positive_net_name)
+        validate_authored_net_name(pair.negative_net_name)
         if create_missing_nets:
             self.add_net(pair.positive_net_name)
             self.add_net(pair.negative_net_name)
@@ -5082,6 +6044,13 @@ class PcbDocBuilder:
             pair.keepout = existing.keepout
             pair.union_index = existing.union_index
             if existing.unique_id:
+                if unique_id and unique_id != existing.unique_id:
+                    warnings.warn(
+                        f"differential pair {existing.name!r} was added again with "
+                        "another UniqueID; it keeps the UniqueID it already holds",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 pair.unique_id = existing.unique_id
             self.differential_pairs[existing_index] = pair
         self._differential_pairs_dirty = True
@@ -5116,6 +6085,9 @@ class PcbDocBuilder:
         enable_pin_swapping: bool | None = None,
         enable_part_swapping: bool | None = None,
         jumpers_visible: bool | None = True,
+        component_kind: ComponentKind = ComponentKind.STANDARD,
+        guid: uuid.UUID | None = None,
+        locked: bool = False,
     ) -> int:
         component = build_authored_component(
             designator=designator,
@@ -5143,6 +6115,8 @@ class PcbDocBuilder:
             enable_pin_swapping=enable_pin_swapping,
             enable_part_swapping=enable_part_swapping,
             jumpers_visible=jumpers_visible,
+            component_kind=component_kind,
+            locked=locked,
         )
         if parameters:
             component.parameters = {
@@ -5153,16 +6127,13 @@ class PcbDocBuilder:
         self._components_dirty = True
         if component.parameters:
             self._component_parameters_dirty = True
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.COMPONENT,
             make_authored_component_guid(
                 component,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.COMPONENT
-                ),
+                self._authored_guid_count(PcbGuidType.COMPONENT),
             ),
+            guid,
         )
         return component_index
 
@@ -5173,10 +6144,12 @@ class PcbDocBuilder:
         if normalized_index is None:
             raise IndexError("Component index is required")
         component = self.components[normalized_index]
-        component.description = str(description)
+        # Altium keeps the trimmed value when it loads the board, line breaks
+        # and pipes as written.
+        component.description = framed_component_description(str(description))
         if component.raw_record is None:
             component.raw_record = {}
-        component.raw_record["SOURCEDESCRIPTION"] = str(description)
+        component.raw_record["SOURCEDESCRIPTION"] = component.description
         self._components_dirty = True
         return self
 
@@ -5193,6 +6166,7 @@ class PcbDocBuilder:
         if component.parameters is None:
             component.parameters = {}
         component.parameters[str(name)] = str(value)
+        _sync_parameter_rows(component)
         self._component_parameters_dirty = True
         return self
 
@@ -5207,8 +6181,34 @@ class PcbDocBuilder:
             component.parameters = {}
         if name in component.parameters:
             del component.parameters[name]
+            _sync_parameter_rows(component)
             self._component_parameters_dirty = True
         return self
+
+    def add_component_texts(self, component_index: int | None = None) -> list[int]:
+        """
+        Give a component, or every component, the Designator and Comment Texts
+        it does not have yet, as Altium saves a placed part's.
+
+        Altium reads a part saved without them as `Designator1` and `Comment`,
+        drawn at the board origin; a placed footprint already has them
+        (`place_footprint`). The Designator Text holds the component's
+        designator above the extent of its own pads and tracks, its Comment
+        Text `Comment` below it: 60 mil stroke Texts on the side's overlay,
+        mirrored on the bottom, the comment shown as the component's
+        `comment_on` says. Texts it already has are kept.
+
+        Returns the indexes of the Texts added.
+        """
+        indexes = (
+            range(len(self.components))
+            if component_index is None
+            else (component_index,)
+        )
+        for index in indexes:
+            if not 0 <= index < len(self.components):
+                raise IndexError(f"component index out of range: {index}")
+        return add_missing_component_texts(self, list(indexes))
 
     def place_footprint(
         self,
@@ -5240,6 +6240,88 @@ class PcbDocBuilder:
             source_pcblib=source_pcblib,
         )
 
+    def place_component(
+        self,
+        footprint: "AltiumPcbFootprint",
+        *,
+        designator: str,
+        position_mils: tuple[float, float],
+        layer: str | PcbLayer | int = "TOP",
+        rotation_degrees: float = 0.0,
+        source_footprint_library: str = "",
+        comment_text: str | None = None,
+        comment_visible: bool = False,
+        component_parameters: dict[str, str] | None = None,
+        source_pcblib: "AltiumPcbLib | None" = None,
+        guid: uuid.UUID | None = None,
+        unique_id: str | None = None,
+        pads: Sequence[PcbPadOccurrence | None] = (),
+        members: Sequence[PcbMemberOccurrence] = (),
+        pad_nets: Mapping[str, AltiumPcbNet | str] | None = None,
+        locked_vias: Sequence[int] = (),
+    ) -> PcbPlacedComponent:
+        """
+        Place a footprint as `place_footprint` does, each member with its own
+        net and identity, and return its live records at the footprint's
+        indexes (`AltiumPcbDoc.place_component`). Every net and occurrence is
+        checked before anything is added.
+        """
+        _check_unique_id(unique_id)
+        for occurrence in pads:
+            if occurrence is not None:
+                self._check_occurrence_net(occurrence.net)
+                _check_pad_unique_id(occurrence.unique_id)
+        for member in members:
+            self._check_occurrence_net(member.net)
+        names = {
+            number: str(self._net_name(net)) for number, net in (pad_nets or {}).items()
+        }
+        check_pad_occurrences(footprint, pads)
+        check_member_occurrences(footprint, members, count_placed_texts(footprint))
+        check_locked_vias(footprint, locked_vias)
+        start = placement_start(self)
+        # What the placement notes without refusing it goes in the placed
+        # component's notes, as the Rust placement returns them; its warnings
+        # still flow as they do for any other placement.
+        notes: list[str] = []
+        component_index = place_footprint_into_builder(
+            self,
+            footprint,
+            designator=designator,
+            position_mils=position_mils,
+            layer=layer,
+            rotation_degrees=rotation_degrees,
+            source_footprint_library=source_footprint_library,
+            comment_text="Comment" if comment_text is None else comment_text,
+            comment_visible=comment_visible,
+            component_parameters=component_parameters,
+            pad_nets=names or None,
+            source_pcblib=source_pcblib,
+            component_guid=guid,
+            component_unique_id=unique_id,
+            notes=notes,
+        )
+        placed = placed_records(
+            self, footprint, start, self.components[component_index]
+        )
+        placed.notes = notes
+        flipped = _normalize_component_layer(layer) == "BOTTOM"
+        flip_map = _component_layer_flip_map(self)
+        body_orders = [
+            placed_body_order(
+                footprint,
+                pad,
+                written_custom_pad_shapes(
+                    pad, flipped=flipped, layer_flip_map=flip_map
+                ),
+            )
+            for pad in footprint.pads
+        ]
+        apply_occurrences(self, placed, start, pads, members, body_orders)
+        lock_vias(placed, locked_vias)
+        placed.pad_bodies = placed_pad_bodies(self, footprint, placed, body_orders)
+        return placed
+
     def add_track(
         self,
         start_mils: tuple[float, float],
@@ -5247,11 +6329,15 @@ class PcbDocBuilder:
         *,
         width_mils: float,
         layer: PcbLayerLike = "Top Layer",
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         component_index: int | None = None,
         solder_mask_expansion_mils: float | None = None,
         paste_mask_expansion_mils: float | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
+        net = self._net_name(net)
+        if net:
+            validate_authored_net_name(net)
         track = build_authored_track(
             start_mils=start_mils,
             end_mils=end_mils,
@@ -5267,16 +6353,13 @@ class PcbDocBuilder:
             self.add_net(net, preferred_width_mils=width_mils)
             track.net_index = self._find_net_index(net)
         self.tracks.append(track)
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.TRACK,
             make_authored_track_guid(
                 track,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.TRACK
-                ),
+                self._authored_guid_count(PcbGuidType.TRACK),
             ),
+            guid,
         )
         return self
 
@@ -5289,11 +6372,15 @@ class PcbDocBuilder:
         end_angle: float,
         width_mils: float,
         layer: PcbLayerLike = "Top Layer",
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         component_index: int | None = None,
         solder_mask_expansion_mils: float | None = None,
         paste_mask_expansion_mils: float | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
+        net = self._net_name(net)
+        if net:
+            validate_authored_net_name(net)
         arc = build_authored_arc(
             center_mils=center_mils,
             radius_mils=radius_mils,
@@ -5311,16 +6398,13 @@ class PcbDocBuilder:
             self.add_net(net, preferred_width_mils=width_mils)
             arc.net_index = self._find_net_index(net)
         self.arcs.append(arc)
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.ARC,
             make_authored_arc_guid(
                 arc,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.ARC
-                ),
+                self._authored_guid_count(PcbGuidType.ARC),
             ),
+            guid,
         )
         return self
 
@@ -5331,11 +6415,15 @@ class PcbDocBuilder:
         *,
         rotation_degrees: float = 0.0,
         layer: PcbLayerLike = "Top Layer",
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         component_index: int | None = None,
         solder_mask_expansion_mils: float | None = None,
         paste_mask_expansion_mils: float | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
+        net = self._net_name(net)
+        if net:
+            validate_authored_net_name(net)
         fill = build_authored_fill(
             pos1_mils=pos1_mils,
             pos2_mils=pos2_mils,
@@ -5352,16 +6440,13 @@ class PcbDocBuilder:
             fill.net_index = self._find_net_index(net)
         self.fills.append(fill)
         self._fills_dirty = True
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.FILL,
             make_authored_fill_guid(
                 fill,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.FILL
-                ),
+                self._authored_guid_count(PcbGuidType.FILL),
             ),
+            guid,
         )
         return self
 
@@ -5400,6 +6485,7 @@ class PcbDocBuilder:
         barcode_show_text: bool = True,
         barcode_inverted: bool = True,
         component_index: int | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
         """
         Add a PCB text primitive at the given position.
@@ -5442,16 +6528,13 @@ class PcbDocBuilder:
         self.texts.append(text_record)
         self.texts6_data = PcbDocTexts6Data.from_texts(self.texts)
         self._texts_dirty = True
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.TEXT,
             make_authored_text_guid(
                 text_record,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.TEXT
-                ),
+                self._authored_guid_count(PcbGuidType.TEXT),
             ),
+            guid,
         )
         return self
 
@@ -5467,7 +6550,7 @@ class PcbDocBuilder:
         rotation_degrees: float = 0.0,
         hole_size_mils: float = 0.0,
         plated: bool | None = None,
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         corner_radius_percent: int | float | None = None,
         top_shape: int | str | PadShape | None = None,
         top_width_mils: float | None = None,
@@ -5495,7 +6578,13 @@ class PcbDocBuilder:
         is_assy_testpoint_top: bool = False,
         is_assy_testpoint_bottom: bool = False,
         component_index: int | None = None,
+        solder_mask_expansion_bottom_mils: float | None = None,
+        guid: uuid.UUID | None = None,
+        unique_id: str | None = None,
     ) -> "PcbDocBuilder":
+        net = self._net_name(net)
+        _check_pad_unique_id(unique_id)
+        validate_pad_designator_number(designator)
         pad = build_authored_pad(
             designator=designator,
             position_mils=position_mils,
@@ -5528,30 +6617,128 @@ class PcbDocBuilder:
             paste_mask_expansion_mils=paste_mask_expansion_mils,
             hole_positive_tolerance_mils=hole_positive_tolerance_mils,
             hole_negative_tolerance_mils=hole_negative_tolerance_mils,
+            is_test_fab_top=is_test_fab_top,
+            is_test_fab_bottom=is_test_fab_bottom,
+            is_assy_testpoint_top=is_assy_testpoint_top,
+            is_assy_testpoint_bottom=is_assy_testpoint_bottom,
+            solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
         )
-        pad.is_test_fab_top = bool(is_test_fab_top)
-        pad.is_test_fab_bottom = bool(is_test_fab_bottom)
-        pad.is_assy_test_point_top = bool(is_assy_testpoint_top)
-        pad.is_assy_test_point_bottom = bool(is_assy_testpoint_bottom)
+        solder_follows = _mask_follows_rules(
+            pad.soldermask_expansion_mode,
+            given=(
+                solder_mask_expansion,
+                solder_mask_expansion_mode,
+                solder_mask_expansion_mils,
+            ),
+        ) and (solder_mask_expansion_bottom_mils is None)
+        paste_follows = _mask_follows_rules(
+            pad.pastemask_expansion_mode,
+            given=(
+                paste_mask_expansion,
+                paste_mask_expansion_mode,
+                paste_mask_expansion_mils,
+            ),
+        )
+        self._follow_mask_rules(pad, solder=solder_follows, paste=paste_follows)
+        return self._append_authored_pad(
+            pad,
+            net=net,
+            net_width_mils=max(width_mils, height_mils, 0.0),
+            component_index=component_index,
+            guid=guid,
+            unique_id=unique_id,
+        )
+
+    def _follow_mask_rules(
+        self, pad: AltiumPcbPad, *, solder: bool, paste: bool
+    ) -> None:
+        """Save `pad`'s solder and paste mask caches from the board's rules
+        when the board is saved (``_save_rule_mask_caches``), each side only
+        while its mode is still Rule then."""
+
+        if solder or paste:
+            self._rule_mask_pads.append((pad, solder, paste))
+
+    def _save_rule_mask_caches(self) -> None:
+        """Save the mask caches of the authored and placed pads whose masks
+        follow the rules as Altium saves a Rule-mode pad: cache valid,
+        holding the board's winning SolderMaskExpansion rule's top and
+        bottom expansions and its winning PasteMaskExpansion rule's
+        expansion for the pad's net and component
+        (``pad_rule_mask_caches_on_board``). A pad left without a cache was
+        read back as Rule with a zero cache, which contradicts any rule but
+        a 0 mil one, and a placed pad kept its library's cache. A side whose
+        mode is Manual when the board is saved (a placed custom pad's anchor
+        takes its library pad's modes after it is added) is saved as it is;
+        a mode 0, which Altium reads as Rule, follows the rules. The pad's
+        tent bits stay as authored: Altium's save clears a Rule-mode pad's
+        (the Pads6 record notes, tenting)."""
+
+        if not self._rule_mask_pads:
+            return
+        from .fab.view.pcb_fab_view import pad_rule_mask_caches_on_board
+
+        board = _BuilderRuleBoard(self)
+        held = {id(pad) for pad in self.pads}
+        # Altium reads a saved mode 0 as Rule (the Pads6 record notes, mask modes).
+        rule = (int(PcbMaskExpansionMode.NONE), int(PcbMaskExpansionMode.RULE))
+        for pad, solder_rule, paste_rule in self._rule_mask_pads:
+            if id(pad) not in held:
+                continue
+            solder_follows = solder_rule and int(pad.soldermask_expansion_mode) in rule
+            paste_follows = paste_rule and int(pad.pastemask_expansion_mode) in rule
+            if not (solder_follows or paste_follows):
+                continue
+            caches = pad_rule_mask_caches_on_board(pad, board)
+            if solder_follows:
+                pad.soldermask_expansion_mode = int(PcbMaskExpansionMode.RULE)
+                pad.soldermask_expansion_manual = caches.solder_top
+                if (
+                    caches.solder_bottom != caches.solder_top
+                    or pad.soldermask_expansion_separate_bottom
+                ):
+                    pad.soldermask_expansion_separate_bottom = True
+                    pad.soldermask_expansion_bottom_saved = caches.solder_bottom
+            if paste_follows:
+                pad.pastemask_expansion_mode = int(PcbMaskExpansionMode.RULE)
+                pad.pastemask_expansion_manual = caches.paste
+            pad._has_mask_expansion = True
+        self._pads_dirty = True
+
+    def _append_authored_pad(
+        self,
+        pad: AltiumPcbPad,
+        *,
+        net: str | None,
+        net_width_mils: float,
+        component_index: int | None,
+        guid: uuid.UUID | None = None,
+        unique_id: str | None = None,
+    ) -> "PcbDocBuilder":
+        """
+        Append one complete Pad record with its net, owner and identities.
+
+        `add_pad` builds a source-free record; footprint placement appends a
+        transformed copy of the library record. A new net takes
+        `net_width_mils` as its preferred width.
+        """
         pad.component_index = self._normalize_component_index(component_index)
         if net:
-            self.add_net(net, preferred_width_mils=max(width_mils, height_mils))
+            self.add_net(net, preferred_width_mils=net_width_mils)
             pad.net_index = self._find_net_index(net)
         self.pads.append(pad)
         self._pads_dirty = True
         self._authored_pad_unique_ids.append(
-            make_authored_pad_unique_id(pad, len(self._authored_pad_unique_ids))
+            unique_id
+            or make_authored_pad_unique_id(pad, len(self._authored_pad_unique_ids))
         )
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.PAD,
             make_authored_pad_guid(
                 pad,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.PAD
-                ),
+                self._authored_guid_count(PcbGuidType.PAD),
             ),
+            guid,
         )
         return self
 
@@ -5566,7 +6753,20 @@ class PcbDocBuilder:
         outline_vertices: Sequence[PcbExtendedVertex] | None = None,
         component_index: int | None = None,
         record: AltiumPcbCustomShapeRecord | None = None,
+        curved: _CurvedCustomPadBody | None = None,
+        guid: uuid.UUID | None = None,
     ) -> None:
+        # A curved body is saved in Altium's curved custom-pad profile, also
+        # when the caller supplies its own cache beside the vertices.
+        if curved is not None:
+            outline_points_mils = curved.contour_mils
+            outline_vertices = curved.shape_vertices()
+        has_arc = any(vertex.is_round for vertex in outline_vertices or ())
+        if has_arc and outline_vertices is not None:
+            outline_vertices = [
+                vertex if vertex.is_round else _line_vertex(vertex)
+                for vertex in outline_vertices
+            ]
         self.add_region(
             outline_points_mils=outline_points_mils,
             layer=int(layer),
@@ -5574,6 +6774,7 @@ class PcbDocBuilder:
             outline_vertices=outline_vertices,
             is_shapebased=True,
             component_index=component_index,
+            guid=guid,
         )
         region = self.regions[-1]
         shapebased_region = self.shapebased_regions[-1]
@@ -5596,13 +6797,19 @@ class PcbDocBuilder:
             layer=int(layer),
             require_supported_layer=False,
         )
+        if has_arc:
+            apply_altium_curved_custom_pad_profile(
+                region=region,
+                shape_region=shapebased_region,
+                pad_index=region_pad_index,
+            )
 
     def add_custom_pad(
         self,
         *,
         designator: str,
         position_mils: tuple[float, float],
-        outline_points_mils: list[tuple[float, float]],
+        outline_points_mils: Sequence[tuple[float, float] | PcbRegionOutlineVertex],
         layer: int | PcbLayer = PcbLayer.TOP,
         offset_mils: tuple[float, float] = (0.0, 0.0),
         anchor_diameter_mils: float = 1.0,
@@ -5615,7 +6822,7 @@ class PcbDocBuilder:
         outline_vertices: Sequence[PcbExtendedVertex] | None = None,
         outline_points_are_local: bool = True,
         layer_shapes: Sequence[PcbCustomPadLayerShapeSpec] | None = None,
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         hole_size_mils: float = 0.0,
         plated: bool | None = None,
         slot_length_mils: float = 0.0,
@@ -5630,14 +6837,47 @@ class PcbDocBuilder:
         paste_mask_expansion_mode: PcbMaskExpansionModeInput | None = None,
         paste_mask_expansion_mils: float | None = None,
         component_index: int | None = None,
+        anchor_mid_shape: int | str | PadShape | None = None,
+        anchor_mid_width_mils: float | None = None,
+        anchor_mid_height_mils: float | None = None,
+        anchor_bottom_shape: int | str | PadShape | None = None,
+        anchor_bottom_width_mils: float | None = None,
+        anchor_bottom_height_mils: float | None = None,
+        anchor_layer: int | PcbLayer | None = None,
+        guid: uuid.UUID | None = None,
+        unique_id: str | None = None,
+        body_guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
         """
         Add a custom pad using the native PcbDoc anchor-pad plus region shape.
 
-        `outline_points_mils` describes the primary custom body on `layer`.
-        Pass `outline_vertices` for arc-capable shape-based-region outlines.
-        Use `layer_shapes` for additional layer-specific bodies and holes that
-        share the same anchor pad. Drill fields apply to the anchor pad.
+        `outline_points_mils` describes the primary custom body on `layer`:
+        `(x, y)` points, or `PcbRegionOutlineVertex` items whose `arc` runs to
+        the next vertex. A body with arcs is saved in Altium's curved
+        custom-pad profile, the flattened contour computed here at 0.1 mil. Pass
+        `outline_vertices` for a straight cache beside supplied shape-based
+        vertices.
+        Use `layer_shapes` for the bodies of the pad's other copper layers
+        (a multi-layer pad saves one per copper layer). Drill fields apply to
+        the anchor pad.
+
+        A board custom pad has one shape: Altium links every body to the pad and the
+        last one becomes the shape on copper, paste and solder mask, whose openings it
+        takes from the pad's expansions. A `layer_shapes` body on a paste or solder mask
+        layer would replace the copper shape in Altium, so it is not written and a
+        `UserWarning` names it; set the openings with the pad's paste and solder mask
+        expansions.
+
+        The anchor sits on `layer` unless `anchor_layer` names another: a
+        drilled anchor on the Multi-Layer whose bodies lie on its Top and
+        Bottom copper, as Rust's `PcbDocBuilder` takes it. `guid` and
+        `unique_id` are the pad's, `body_guid` the primary body's (each
+        `layer_shapes` body carries its own); the bodies save the pad's net
+        on both twins. The
+        `anchor_mid_*`
+        and `anchor_bottom_*` fields give the anchor a top/middle/bottom local
+        stack, as `add_pad` takes them; Altium saves drilled custom pads so
+        (Top and Bottom 33 mil, middle 150 mil round).
         """
         anchor_width = (
             float(anchor_diameter_mils)
@@ -5653,12 +6893,46 @@ class PcbDocBuilder:
             raise ValueError("Custom pad anchor dimensions must be positive")
 
         layer_id = int(layer)
+        anchor_layer_id = layer_id if anchor_layer is None else int(anchor_layer)
+        if anchor_layer_id != layer_id and not (
+            anchor_layer_id == int(PcbLayer.MULTI_LAYER)
+            and float(hole_size_mils) > 0.0
+            and layer_id in (int(PcbLayer.TOP), int(PcbLayer.BOTTOM))
+        ):
+            raise ValueError(
+                "Custom pad anchor and body must use the same layer, or a drilled "
+                "Multi-Layer anchor's Top or Bottom copper"
+            )
+        native_pad_index = len(self.pads) + 1
+        if pad_index is not None and int(pad_index) != native_pad_index:
+            raise ValueError(
+                "PcbDoc custom pad pad_index must match the authored pad index"
+            )
+        # Every body is checked before the pad is added, so a refused custom
+        # pad leaves the board as it was.
+        _check_pad_unique_id(unique_id)
+        bodies = self._prepare_custom_pad_bodies(
+            designator=designator,
+            primary=PcbCustomPadLayerShapeSpec(
+                layer=layer_id,
+                outline_points_mils=outline_points_mils,
+                hole_points_mils=hole_points_mils or (),
+                outline_points_are_local=outline_points_are_local,
+                outline_vertices=outline_vertices,
+                guid=body_guid,
+            ),
+            layer_shapes=layer_shapes or (),
+            center_mils=(
+                float(position_mils[0]) + float(offset_mils[0]),
+                float(position_mils[1]) + float(offset_mils[1]),
+            ),
+        )
         self.add_pad(
             designator=designator,
             position_mils=position_mils,
             width_mils=anchor_width,
             height_mils=anchor_height,
-            layer=layer_id,
+            layer=anchor_layer_id,
             shape=anchor_shape,
             rotation_degrees=anchor_rotation_degrees,
             hole_size_mils=hole_size_mils,
@@ -5676,76 +6950,81 @@ class PcbDocBuilder:
             hole_positive_tolerance_mils=hole_positive_tolerance_mils,
             hole_negative_tolerance_mils=hole_negative_tolerance_mils,
             component_index=component_index,
+            mid_shape=anchor_mid_shape,
+            mid_width_mils=anchor_mid_width_mils,
+            mid_height_mils=anchor_mid_height_mils,
+            bottom_shape=anchor_bottom_shape,
+            bottom_width_mils=anchor_bottom_width_mils,
+            bottom_height_mils=anchor_bottom_height_mils,
+            guid=guid,
+            unique_id=unique_id,
         )
         pad = self.pads[-1]
-        native_pad_index = len(self.pads)
-        if pad_index is not None and int(pad_index) != native_pad_index:
-            raise ValueError(
-                "PcbDoc custom pad pad_index must match the authored pad index"
-            )
-
-        offset_x_mils, offset_y_mils = offset_mils
-        offset_x_iu = pad._to_internal_units(offset_x_mils)
-        offset_y_iu = pad._to_internal_units(offset_y_mils)
+        offset_x_iu = pad._to_internal_units(offset_mils[0])
+        offset_y_iu = pad._to_internal_units(offset_mils[1])
         if offset_x_iu or offset_y_iu:
             pad.hole_offset_x = [offset_x_iu] * 32
             pad.hole_offset_y = [offset_y_iu] * 32
-
-        center_x_mils = float(position_mils[0]) + float(offset_x_mils)
-        center_y_mils = float(position_mils[1]) + float(offset_y_mils)
-        primary_shape = _normalize_region_shape(
-            outline_points_mils=outline_points_mils,
-            hole_points_mils=hole_points_mils,
-            outline_vertices=outline_vertices,
-            points_are_local=outline_points_are_local,
-            origin_mils=(center_x_mils, center_y_mils),
-            error_subject="Custom pad outline",
-        )
 
         custom_record = AltiumPcbCustomShapeRecord()
         custom_record.primitive_index = native_pad_index - 1
         custom_record.properties = {"PRIMITIVEINDEX": str(native_pad_index - 1)}
         self.custom_shapes.append(custom_record)
         self._custom_shapes_dirty = True
+        for body in bodies:
+            self._add_custom_pad_layer_shape(
+                pad=pad,
+                zero_based_pad_index=native_pad_index - 1,
+                outline_points_mils=body.shape.outline_points_mils,
+                layer=body.layer,
+                hole_points_mils=body.shape.hole_points_mils,
+                outline_vertices=body.shape.outline_vertices,
+                component_index=component_index,
+                record=custom_record,
+                curved=body.curved,
+                guid=body.guid,
+            )
+        return self
 
-        self._add_custom_pad_layer_shape(
-            pad=pad,
-            zero_based_pad_index=native_pad_index - 1,
-            outline_points_mils=primary_shape.outline_points_mils,
-            layer=layer_id,
-            hole_points_mils=primary_shape.hole_points_mils,
-            outline_vertices=primary_shape.outline_vertices,
-            component_index=component_index,
-            record=custom_record,
-        )
-        seen_layers = {layer_id}
-        for layer_shape in layer_shapes or ():
+    def _prepare_custom_pad_bodies(
+        self,
+        *,
+        designator: str,
+        primary: PcbCustomPadLayerShapeSpec,
+        layer_shapes: Sequence[PcbCustomPadLayerShapeSpec],
+        center_mils: tuple[float, float],
+    ) -> list[_PreparedCustomPadBody]:
+        """
+        A custom pad's bodies, primary first, each normalized and checked. A
+        paste or solder mask body in `layer_shapes` is left out with a
+        `UserWarning` (`add_custom_pad`); a repeated layer is refused.
+        """
+        bodies = [_prepare_custom_pad_body(primary, center_mils, "Custom pad outline")]
+        if bodies[0].curved is not None and primary.outline_vertices is not None:
+            raise ValueError(
+                "Custom pad arcs go in outline_points_mils or outline_vertices, not both"
+            )
+        seen_layers = {bodies[0].layer}
+        for layer_shape in layer_shapes:
             extra_layer_id = int(layer_shape.layer)
+            if extra_layer_id in _FILM_LAYER_IDS:
+                warnings.warn(
+                    _film_body_message(designator, extra_layer_id),
+                    UserWarning,
+                    stacklevel=3,
+                )
+                continue
             if extra_layer_id in seen_layers:
                 raise ValueError(
                     "Custom pad layer_shapes must not repeat the primary layer"
                 )
             seen_layers.add(extra_layer_id)
-            extra_shape = _normalize_region_shape(
-                outline_points_mils=layer_shape.outline_points_mils,
-                hole_points_mils=layer_shape.hole_points_mils,
-                outline_vertices=layer_shape.outline_vertices,
-                points_are_local=bool(layer_shape.outline_points_are_local),
-                origin_mils=(center_x_mils, center_y_mils),
-                error_subject="Custom pad layer_shapes outline",
+            bodies.append(
+                _prepare_custom_pad_body(
+                    layer_shape, center_mils, "Custom pad layer_shapes outline"
+                )
             )
-
-            self._add_custom_pad_layer_shape(
-                pad=pad,
-                zero_based_pad_index=native_pad_index - 1,
-                outline_points_mils=extra_shape.outline_points_mils,
-                layer=extra_layer_id,
-                hole_points_mils=extra_shape.hole_points_mils,
-                outline_vertices=extra_shape.outline_vertices,
-                component_index=component_index,
-                record=custom_record,
-            )
-        return self
+        return bodies
 
     def add_via(
         self,
@@ -5755,7 +7034,7 @@ class PcbDocBuilder:
         hole_size_mils: float,
         layer_start: PcbLayerLike = PcbLayer.TOP,
         layer_end: PcbLayerLike = PcbLayer.BOTTOM,
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         ipc4761_via_type: int | PcbIpc4761ViaType = PcbIpc4761ViaType.NONE,
         ipc4761_features: Sequence[AltiumPcbViaStructureFeature] | None = None,
         propagation_delay_ps: float | None = None,
@@ -5765,55 +7044,53 @@ class PcbDocBuilder:
         is_tent_bottom: bool = False,
         solder_mask_expansion_top_mils: float | None = None,
         solder_mask_expansion_bottom_mils: float | None = None,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
         is_test_fab_top: bool = False,
         is_test_fab_bottom: bool = False,
         is_assy_testpoint_top: bool = False,
         is_assy_testpoint_bottom: bool = False,
         component_index: int | None = None,
+        guid: uuid.UUID | None = None,
+        drill_layer_pair_type: int | PcbDrillPairKind = PcbDrillPairKind.REGULAR,
+        tents_by_rule: bool = True,
     ) -> "PcbDocBuilder":
+        net = self._net_name(net)
         via = build_authored_via(
             position_mils=position_mils,
             diameter_mils=diameter_mils,
             hole_size_mils=hole_size_mils,
             layer_start=layer_start,
             layer_end=layer_end,
+            ipc4761_via_type=ipc4761_via_type,
+            ipc4761_features=ipc4761_features,
+            propagation_delay_ps=propagation_delay_ps,
             hole_positive_tolerance_mils=hole_positive_tolerance_mils,
             hole_negative_tolerance_mils=hole_negative_tolerance_mils,
-        )
-        via.ipc4761_via_type = PcbIpc4761ViaType(int(ipc4761_via_type))
-        via.via_structure = authored_via_structure_for_type(
-            via.ipc4761_via_type,
-            ipc4761_features,
-        )
-        if propagation_delay_ps is not None:
-            via.propagation_delay_ps = float(propagation_delay_ps)
-        apply_authored_via_surface_policy(
-            via,
             is_tent_top=is_tent_top,
             is_tent_bottom=is_tent_bottom,
-            solder_mask_expansion_top_mil=solder_mask_expansion_top_mils,
-            solder_mask_expansion_bottom_mil=solder_mask_expansion_bottom_mils,
+            solder_mask_expansion_top_mils=solder_mask_expansion_top_mils,
+            solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
+            solder_mask_expansion=solder_mask_expansion,
+            is_test_fab_top=is_test_fab_top,
+            is_test_fab_bottom=is_test_fab_bottom,
+            is_assy_testpoint_top=is_assy_testpoint_top,
+            is_assy_testpoint_bottom=is_assy_testpoint_bottom,
+            drill_layer_pair_type=drill_layer_pair_type,
+            tents_by_rule=tents_by_rule,
         )
-        via.is_test_fab_top = bool(is_test_fab_top)
-        via.is_test_fab_bottom = bool(is_test_fab_bottom)
-        via.is_assy_testpoint_top = bool(is_assy_testpoint_top)
-        via.is_assy_testpoint_bottom = bool(is_assy_testpoint_bottom)
         via.component_index = self._normalize_component_index(component_index)
         if net:
             self.add_net(net, preferred_width_mils=diameter_mils)
             via.net_index = self._find_net_index(net)
         self.vias.append(via)
         self._vias_dirty = True
-        self._register_authored_primitive_guid(
+        self._register_record_guid(
             PcbGuidType.VIA,
             make_authored_via_guid(
                 via,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.VIA
-                ),
+                self._authored_guid_count(PcbGuidType.VIA),
             ),
+            guid,
         )
         return self
 
@@ -5826,7 +7103,7 @@ class PcbDocBuilder:
         outline_vertices: Sequence[PcbExtendedVertex] | None = None,
         is_keepout: bool = False,
         keepout_restrictions: int = 0,
-        net: str | None = None,
+        net: str | AltiumPcbNet | None = None,
         component_index: int | None = None,
         polygon_index: int | None = None,
         subpoly_index: int = -1,
@@ -5836,11 +7113,9 @@ class PcbDocBuilder:
         is_shapebased: bool = False,
         cavity_height_mils: float = 0.0,
         v7_layer: str | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
-        net_index: int | None = None
-        if net:
-            self.add_net(net)
-            net_index = self._find_net_index(net)
+        net = self._net_name(net)
         shape = _normalize_region_shape(
             outline_points_mils=outline_points_mils,
             hole_points_mils=hole_points_mils,
@@ -5851,8 +7126,10 @@ class PcbDocBuilder:
             layer=layer,
             hole_points_mils=shape.hole_points_mils,
             outline_vertices=shape.outline_vertices,
-            net_index=net_index,
-            polygon_index=0xFFFF if polygon_index is None else int(polygon_index),
+            net_index=None,
+            polygon_index=PCB_UNLINKED_INDEX
+            if polygon_index is None
+            else int(polygon_index),
             subpoly_index=int(subpoly_index),
             union_index=int(union_index),
             region_kind=region_kind,
@@ -5865,10 +7142,13 @@ class PcbDocBuilder:
             registry=self._layer_ref_registry,
         )
         normalized_component_index = self._normalize_component_index(component_index)
+        if net:
+            self.add_net(net)
+            net_index = self._find_net_index(net)
+            region.net_index = net_index
+            shapebased_region.net_index = net_index
         region.component_index = normalized_component_index
-        shapebased_region.component_index = (
-            0xFFFF if normalized_component_index is None else normalized_component_index
-        )
+        shapebased_region.component_index = normalized_component_index
         try:
             self._register_extended_mechanical_primitive_layer(region.layer_ref())
         except PcbLayerResolutionError:
@@ -5876,29 +7156,139 @@ class PcbDocBuilder:
         self.regions.append(region)
         self.shapebased_regions.append(shapebased_region)
         self._regions_dirty = True
-        self._register_authored_primitive_guid(
-            PcbGuidType.REGION,
-            make_authored_region_guid(
-                region,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.REGION
-                ),
-            ),
+        # Altium saves a Region and its ShapeBasedRegion twin under one
+        # primitive GUID (Rack
+        # L6_710e), as the Rust builder writes them.
+        derived = make_authored_region_guid(
+            region,
+            self._authored_guid_count(PcbGuidType.REGION),
         )
-        self._register_authored_primitive_guid(
-            PcbGuidType.SHAPEBASED_REGION,
-            make_authored_shapebased_region_guid(
-                shapebased_region,
-                sum(
-                    1
-                    for type_id, _ in self._authored_primitive_guids
-                    if type_id == PcbGuidType.SHAPEBASED_REGION
-                ),
-            ),
-        )
+        self._register_record_guid(PcbGuidType.REGION, derived, guid)
+        self._register_record_guid(PcbGuidType.SHAPEBASED_REGION, derived, guid)
         return self
+
+    def add_component_pad_mask_shape(
+        self,
+        component_index: int,
+        designator: str,
+        *,
+        outline_points_mils: list[tuple[float, float]],
+        layer: PcbLayerLike,
+        occurrence: int = 0,
+        hole_points_mils: list[list[tuple[float, float]]] | None = None,
+        outline_vertices: Sequence[PcbExtendedVertex] | None = None,
+        slot: PcbPadMaskShapeSlot | None = None,
+    ) -> "PcbDocBuilder":
+        """
+        Give a placed component's pad its own shape on a paste or solder mask
+        layer, as Altium saves one.
+
+        The outline, on ``layer`` (Top or Bottom Paste or Solder), is written
+        as a Region of the component, and the pad's ``CustomMaskShapes``
+        record saves ``slot`` for the layer (``PcbPadMaskShapeSlot.editor()``,
+        ``ROUND`` at 0 by 0, when omitted). Altium's films draw the Region
+        only on that layer, not the pad's own opening, whatever the slot. The outline is
+        in the board frame and lies under the pad; ``occurrence`` counts the component's
+        pads with this designator, in placement order, from zero. A second call for the
+        same pad and layer adds its Region beside the first (a paste window pane) and
+        must name the same slot. Rust's
+        ``PcbDocBuilder::add_component_pad_mask_shape_with_slot`` writes the
+        same records.
+        """
+        owner = self._normalize_component_index(component_index)
+        if owner is None:
+            raise IndexError("Component index is required")
+        matches = [
+            index
+            for index, pad in enumerate(self.pads)
+            if pad.component_index == owner and pad.designator == designator
+        ]
+        if not 0 <= int(occurrence) < len(matches):
+            raise ValueError(
+                f"component {component_index} has no pad {designator!r} number {occurrence}"
+            )
+        pad_index = matches[int(occurrence)]
+        mask_layer = mask_shape_layer_of(
+            coerce_pcb_layer_ref(
+                layer, registry=self._layer_ref_registry
+            ).legacy_layer_id
+        )
+        if mask_layer is None:
+            raise ValueError(
+                "a pad mask shape region is on Top or Bottom Paste or Solder"
+            )
+        slot = PcbPadMaskShapeSlot.editor() if slot is None else slot
+        saved = self._pad_mask_shapes.get(pad_index, {}).get(mask_layer)
+        if saved is not None and saved != slot:
+            raise ValueError(
+                f"component {component_index} pad {designator!r} already saves "
+                "another slot on that layer"
+            )
+        if pad_index in {
+            custom_mask_shape_record_pad(payload)
+            for payload in self._source_custom_mask_shape_payloads()
+        }:
+            raise ValueError(
+                f"component {component_index} pad {designator!r} already has a "
+                "CustomMaskShapes record from its source"
+            )
+        self.add_region(
+            outline_points_mils=outline_points_mils,
+            layer=layer,
+            hole_points_mils=hole_points_mils,
+            outline_vertices=outline_vertices,
+            component_index=owner,
+        )
+        self._pad_mask_shapes.setdefault(pad_index, {})[mask_layer] = slot
+        return self
+
+    @property
+    def custom_mask_shapes(self) -> tuple[PcbCustomMaskShape, ...]:
+        """The board's ``CustomMaskShapes`` records as the builder writes them."""
+        try:
+            _header, data = serialize_custom_mask_shape_records(
+                self._custom_mask_shape_payloads()
+            )
+            return decode_pcb_custom_mask_shapes(data)
+        except ValueError:
+            return ()
+
+    def _source_custom_mask_shape_payloads(self) -> list[bytes]:
+        """The record payloads of the source's ``CustomMaskShapes/Data``."""
+        data = next(
+            (
+                stream
+                for name, stream in self._streams.items()
+                if name.upper() == "CUSTOMMASKSHAPES/DATA"
+            ),
+            b"",
+        )
+        payloads = []
+        offset = 0
+        while offset < len(data):
+            if offset + 4 > len(data):
+                raise ValueError("CustomMaskShapes/Data ends inside a record length")
+            (length,) = struct.unpack_from("<I", data, offset)
+            end = offset + 4 + length
+            if end > len(data):
+                raise ValueError("CustomMaskShapes/Data ends inside a record")
+            payloads.append(data[offset + 4 : end])
+            offset = end
+        return payloads
+
+    def _custom_mask_shape_payloads(self) -> list[bytes]:
+        """Every record the board saves, the source's and the authored ones,
+        in ``Pads6`` order, as Altium writes them."""
+        records = [
+            (custom_mask_shape_record_pad(payload), payload)
+            for payload in self._source_custom_mask_shape_payloads()
+        ]
+        records += [
+            (pad_index, encode_custom_mask_shape_record(pad_index, slots))
+            for pad_index, slots in self._pad_mask_shapes.items()
+        ]
+        records.sort(key=lambda record: (record[0] is None, record[0] or 0))
+        return [payload for _pad, payload in records]
 
     def add_polygon(
         self,
@@ -5933,7 +7323,7 @@ class PcbDocBuilder:
             if raw_record
             else AltiumPcbPolygon()
         )
-        polygon.outline = list(outline_vertices)
+        polygon.outline = _closed_polygon_outline(outline_vertices)
         polygon.cutouts = [list(cutout) for cutout in (cutout_vertices or [])]
         polygon.layer = self._normalize_polygon_layer(layer)
         polygon.name = str(name or "")
@@ -5950,7 +7340,7 @@ class PcbDocBuilder:
         polygon.union_index = int(union_index)
         if net:
             self.add_net(net, preferred_width_mils=track_width_mils)
-            polygon.net = self._find_net_index(net) or 0
+            polygon.net = self._find_net_index(net)
         self.polygons.append(polygon)
         self._polygons_dirty = True
         return self
@@ -6047,6 +7437,9 @@ class PcbDocBuilder:
         font_data: bytes,
         style: str = "",
         data_is_compressed: bool = False,
+        face_name: str | None = None,
+        bold: bool | None = None,
+        italic: bool | None = None,
     ) -> "PcbDocBuilder":
         compressed_data = (
             bytes(font_data) if data_is_compressed else zlib.compress(bytes(font_data))
@@ -6056,6 +7449,9 @@ class PcbDocBuilder:
                 name=str(name or "EmbeddedFont"),
                 style=str(style or ""),
                 compressed_data=compressed_data,
+                face_name=face_name,
+                bold=bold,
+                italic=italic,
             )
         )
         self._embedded_fonts_dirty = True
@@ -6075,6 +7471,7 @@ class PcbDocBuilder:
         body: AltiumPcbComponentBody,
         *,
         component_index: int | None = None,
+        guid: uuid.UUID | None = None,
     ) -> "PcbDocBuilder":
         body.component_index = self._normalize_component_index(component_index)
         try:
@@ -6084,24 +7481,133 @@ class PcbDocBuilder:
         self.component_bodies.append(body)
         self.shapebased_component_bodies.append(clone_body_for_shapebased_stream(body))
         self._component_bodies_dirty = True
-        guid = make_authored_component_body_guid(
+        derived = make_authored_component_body_guid(
             body,
-            sum(
-                1
-                for type_id, _guid in self._authored_primitive_guids
-                if type_id == PcbGuidType.COMPONENT_BODY
-            ),
+            self._authored_guid_count(PcbGuidType.COMPONENT_BODY),
         )
-        self._register_authored_primitive_guid(PcbGuidType.COMPONENT_BODY, guid)
-        self._register_authored_primitive_guid(
-            PcbGuidType.SHAPEBASED_COMPONENT_BODY, guid
-        )
+        self._register_record_guid(PcbGuidType.COMPONENT_BODY, derived, guid)
+        self._register_record_guid(PcbGuidType.SHAPEBASED_COMPONENT_BODY, derived, guid)
         return self
+
+    def _region_readdressed_information(
+        self,
+    ) -> list[AltiumPcbExtendedPrimitiveInformation]:
+        """
+        The ExtendedPrimitiveInformation records as written: a record that
+        addresses a Region follows it to its written position
+        (`_region_write_orders`); every other record is written as it is.
+        """
+        orders = self._region_write_orders()
+        if orders is None:
+            return list(self.extended_primitive_information)
+        moved = _written_positions(orders[0])
+        written: list[AltiumPcbExtendedPrimitiveInformation] = []
+        for item in self.extended_primitive_information:
+            index = item.primitive_index
+            if (
+                item.primitive_object_id.upper() == "REGION"
+                and index is not None
+                and moved.get(index, index) != index
+            ):
+                item = copy.copy(item)
+                item.properties = dict(item.properties)
+                item.primitive_index = moved[index]
+            written.append(item)
+        return written
+
+    def _authored_guid_count(self, type_id: PcbGuidType) -> int:
+        return self._authored_guid_counts.get(type_id, 0)
 
     def _register_authored_primitive_guid(
         self, type_id: PcbGuidType | int, guid: uuid.UUID
     ) -> None:
-        self._authored_primitive_guids.append((PcbGuidType(type_id), guid))
+        resolved_type = PcbGuidType(type_id)
+        self._authored_primitive_guids.append((resolved_type, guid))
+        self._authored_guid_counts[resolved_type] = (
+            self._authored_guid_counts.get(resolved_type, 0) + 1
+        )
+
+    def _register_record_guid(
+        self, type_id: PcbGuidType, derived: uuid.UUID, given: uuid.UUID | None
+    ) -> None:
+        """
+        Register a record's `PrimitiveGuids` row: the caller's GUID, or the
+        derived one when none or zero is given (the reader takes a zero GUID
+        as none). A GUID another record of the type holds is kept, as
+        Altium keeps it, with a `UserWarning`.
+        """
+        if given is None or given.int == 0:
+            self._register_authored_primitive_guid(type_id, derived)
+            return
+        self._warn_if_guid_held(type_id, given)
+        self._register_authored_primitive_guid(type_id, given)
+
+    def _warn_if_guid_held(self, type_id: PcbGuidType, guid: uuid.UUID) -> None:
+        """Warn when another record of the type holds `guid`; it is kept."""
+        held = any(
+            held_type == type_id and held_guid == guid
+            for held_type, held_guid in self._authored_primitive_guids
+        ) or any(
+            record.type_id == type_id and record.guid == guid
+            for record in self.primitive_guids_data.records
+        )
+        if held:
+            warnings.warn(
+                f"PrimitiveGuids type 0x{int(type_id):04x} saves GUID {guid} "
+                "for another record too; kept, as Altium keeps it",
+                UserWarning,
+                stacklevel=4,
+            )
+
+    def _check_occurrence_net(self, net: str | AltiumPcbNet | None) -> None:
+        """
+        Refuse an occurrence's net the placement could not add: another
+        board's net, or a name `add_net` refuses. An empty name nets nothing.
+        """
+        name = self._net_name(net)
+        if name:
+            validate_authored_net_name(name)
+
+    def _drop_record_guid_rows(
+        self, type_ids: Sequence[PcbGuidType], index: int, family_length: int
+    ) -> None:
+        """
+        Drop the `PrimitiveGuids` rows of the record at `index` of a family of
+        `family_length` records, before the record is removed: an authored
+        record's own row, or a saved record's, the later saved rows moving
+        down one with their records.
+        """
+        for type_id in type_ids:
+            authored = [
+                at
+                for at, (held_type, _) in enumerate(self._authored_primitive_guids)
+                if held_type == type_id
+            ]
+            start = family_length - len(authored)
+            if index >= start:
+                del self._authored_primitive_guids[authored[index - start]]
+                self._authored_guid_counts[type_id] = max(
+                    0, self._authored_guid_counts.get(type_id, 0) - 1
+                )
+                continue
+            kept = [
+                record
+                if record.type_id != type_id or int(record.index) < index
+                else replace(record, index=int(record.index) - 1)
+                for record in self.primitive_guids_data.records
+                if not (record.type_id == type_id and int(record.index) == index)
+            ]
+            self.primitive_guids_data = replace(
+                self.primitive_guids_data, records=tuple(kept)
+            )
+
+    def _net_name(self, net: str | AltiumPcbNet | None) -> str | None:
+        """The name of a net given by name or as one of this board's nets."""
+        if not isinstance(net, AltiumPcbNet):
+            return net
+        if not any(held is net for held in self.nets):
+            raise ValueError(f"net {net.name!r} is not one of this board's nets")
+        return net.name
 
     def _build_uniqueid_primitive_information_stream(self) -> tuple[bytes, bytes]:
         if not self._pads_dirty:
@@ -6144,7 +7650,9 @@ class PcbDocBuilder:
         )
         authored: list[AltiumPcbCornerRadiusChamfer] = []
         existing_pad_count = len(parse_pad_stream(self._streams.get("Pads6/Data", b"")))
-        for offset, pad in enumerate(self.pads):
+        # The template pads' exact corners, which a document read from the
+        # source carries, are the template records already.
+        for offset, pad in enumerate(self.pads[existing_pad_count:]):
             exact = pad.exact_corner_radius_percent_by_layer
             if not exact:
                 continue
@@ -6161,16 +7669,72 @@ class PcbDocBuilder:
             records
         )
 
+    def _region_write_orders(self) -> tuple[list[int], list[int]] | None:
+        """
+        The order the Regions6 and ShapeBasedRegions6 records are written in,
+        custom-pad bodies last (`custom_pad_bodies_last`); `None` when the
+        Regions are written as read or already in that order.
+        """
+        if not self._regions_dirty:
+            return None
+        orders = (
+            custom_pad_bodies_last(self.regions),
+            custom_pad_bodies_last(self.shapebased_regions),
+        )
+        if all(order == sorted(order) for order in orders):
+            return None
+        return orders
+
+    def _authored_guid_row_bases(
+        self, records: Sequence[PcbDocPrimitiveGuidRecord]
+    ) -> dict[int, int]:
+        """
+        Each type's index before its first authored row. An authored record
+        follows the records the board already held, so its row's index is
+        its position in its family: the family's length less the type's
+        authored rows. A type with no family here follows its saved rows.
+        A saved board whose rows skip records (Altium adds rows where none
+        were saved) gives no other index.
+        """
+        bases: dict[int, int] = {}
+        for record in records:
+            bases[record.type_id] = max(
+                bases.get(record.type_id, -1), int(record.index)
+            )
+        families = self._guid_family_lengths()
+        counts: dict[int, int] = {}
+        for type_id, _ in self._authored_primitive_guids:
+            counts[type_id] = counts.get(type_id, 0) + 1
+        for type_id, count in counts.items():
+            if type_id in families:
+                bases[type_id] = families[type_id] - count - 1
+        return bases
+
+    def _guid_family_lengths(self) -> dict[int, int]:
+        """Each `PrimitiveGuids` type's family length, the record count its rows index."""
+        return {
+            int(PcbGuidType.NET): len(self.nets),
+            int(PcbGuidType.COMPONENT): len(self.components),
+            int(PcbGuidType.ARC): len(self.arcs),
+            int(PcbGuidType.PAD): len(self.pads),
+            int(PcbGuidType.VIA): len(self.vias),
+            int(PcbGuidType.TRACK): len(self.tracks),
+            int(PcbGuidType.TEXT): len(self.texts),
+            int(PcbGuidType.FILL): len(self.fills),
+            int(PcbGuidType.REGION): len(self.regions),
+            int(PcbGuidType.SHAPEBASED_REGION): len(self.shapebased_regions),
+            int(PcbGuidType.COMPONENT_BODY): len(self.component_bodies),
+            int(PcbGuidType.SHAPEBASED_COMPONENT_BODY): len(
+                self.shapebased_component_bodies
+            ),
+        }
+
     def _build_primitive_guids_data(self) -> PcbDocPrimitiveGuidsData:
         records = list(self.primitive_guids_data.records)
-        if not self._authored_primitive_guids:
+        orders = self._region_write_orders()
+        if not self._authored_primitive_guids and orders is None:
             return self.primitive_guids_data
-        next_index_by_type: dict[int, int] = {}
-        for record in records:
-            next_index_by_type[record.type_id] = max(
-                next_index_by_type.get(record.type_id, -1),
-                int(record.index),
-            )
+        next_index_by_type = self._authored_guid_row_bases(records)
         for type_id, guid in self._authored_primitive_guids:
             next_index = next_index_by_type.get(type_id, -1) + 1
             next_index_by_type[type_id] = next_index
@@ -6181,7 +7745,24 @@ class PcbDocBuilder:
                     guid=guid,
                 )
             )
-        return PcbDocPrimitiveGuidsData(records=tuple(records))
+        if orders is not None:
+            # Each Region row follows its record to where it is written.
+            moved = {
+                int(PcbGuidType.REGION): _written_positions(orders[0]),
+                int(PcbGuidType.SHAPEBASED_REGION): _written_positions(orders[1]),
+            }
+            records = [
+                replace(
+                    record, index=moved[record.type_id].get(record.index, record.index)
+                )
+                if record.type_id in moved
+                else record
+                for record in records
+            ]
+        return PcbDocPrimitiveGuidsData(
+            records=tuple(records),
+            trailing_bytes=self.primitive_guids_data.trailing_bytes,
+        )
 
     def _apply_via_structure_streams(self, streams: dict[str, bytes]) -> None:
         if not via_model_owns_structure_streams(
@@ -6276,11 +7857,206 @@ class PcbDocBuilder:
             data.extend(payload)
         return bytes(data)
 
-    def build_streams(self) -> dict[str, bytes]:
-        streams = dict(self._streams)
+    def _adopt_document_records(self, document: object) -> None:
+        """
+        Take `document`'s record lists in place of this builder's own parse
+        of the same source, so the edits made to them, before this builder
+        existed or after, are saved.
 
+        `document` is the `AltiumPcbDoc` this builder authors for, read from
+        the builder's source or new. The builder keeps each section's digest
+        as it parsed it; a section whose records no longer encode to it is
+        written from its records (`_mark_edited_record_sections`), any other
+        as the source has it.
+        """
+        self._parsed_record_digests = tuple(
+            _section_digest(section.encode(self)) for section in _SHARED_RECORD_SECTIONS
+        )
+        for section in _SHARED_RECORD_SECTIONS:
+            for attribute in section.attributes:
+                setattr(self, attribute, getattr(document, attribute))
+        for name, attribute in _REBUILT_SECTION_ATTRIBUTES.items():
+            if name in self._partly_read_sections:
+                self._partly_read_sections[name] = tuple(getattr(self, attribute))
+        widestrings = getattr(document, "widestrings_table", None)
+        if widestrings is not None:
+            self.widestrings_data = PcbDocWideStringsData.from_mapping(widestrings)
+        self._mark_edited_record_sections()
+
+    def _mark_edited_record_sections(self) -> None:
+        """
+        Mark each adopted section whose records changed since this builder
+        parsed them edited, so `build_streams` writes it from its records.
+        """
+        digests = self._parsed_record_digests
+        if digests is None:
+            return
+        for section, digest in zip(_SHARED_RECORD_SECTIONS, digests, strict=True):
+            flag = section.edited_flag
+            if flag is not None and getattr(self, flag):
+                continue
+            rebuilt = [
+                name
+                for name, attribute in _REBUILT_SECTION_ATTRIBUTES.items()
+                if attribute in section.attributes
+                and name in self._partly_read_sections
+            ]
+            if flag is None and not rebuilt:
+                # Written from its records on every save already.
+                continue
+            if _section_digest(section.encode(self)) == digest:
+                continue
+            if flag is not None:
+                setattr(self, flag, True)
+            for name in rebuilt:
+                del self._partly_read_sections[name]
+
+    def _apply_optional_metadata_streams(self, streams: dict[str, bytes]) -> None:
+        corner_streams = self._build_corner_radius_chamfer_stream()
+        if corner_streams is not None:
+            streams["CornerRadiusChamfer/Header"], streams["CornerRadiusChamfer/Data"] = (
+                corner_streams
+            )
+        elif (
+            "CornerRadiusChamfer/Header" in self._streams
+            or "CornerRadiusChamfer/Data" in self._streams
+        ):
+            streams["CornerRadiusChamfer/Header"] = self._streams.get(
+                "CornerRadiusChamfer/Header", _ZERO_HEADER
+            )
+            streams["CornerRadiusChamfer/Data"] = self._streams.get(
+                "CornerRadiusChamfer/Data", b""
+            )
+        if (
+            self._extended_primitive_information_dirty
+            or self.extended_primitive_information
+        ):
+            streams["ExtendedPrimitiveInformation/Header"] = struct.pack(
+                "<I", len(self.extended_primitive_information)
+            )
+            streams["ExtendedPrimitiveInformation/Data"] = b"".join(
+                item.serialize_record()
+                for item in self._region_readdressed_information()
+            )
+        else:
+            streams["ExtendedPrimitiveInformation/Header"] = self._streams.get(
+                "ExtendedPrimitiveInformation/Header", _ZERO_HEADER
+            )
+            streams["ExtendedPrimitiveInformation/Data"] = self._streams.get(
+                "ExtendedPrimitiveInformation/Data", b""
+            )
+        if self._custom_shapes_dirty or self.custom_shapes:
+            streams["CustomShapes/Header"] = struct.pack("<I", len(self.custom_shapes))
+            streams["CustomShapes/Data"] = serialize_custom_shapes_stream(
+                self.custom_shapes
+            )
+        elif (
+            "CustomShapes/Header" in self._streams
+            or "CustomShapes/Data" in self._streams
+        ):
+            streams["CustomShapes/Header"] = self._streams.get(
+                "CustomShapes/Header", _ZERO_HEADER
+            )
+            streams["CustomShapes/Data"] = self._streams.get("CustomShapes/Data", b"")
+        if self._pad_mask_shapes:
+            for name in [
+                name for name in streams if name.upper().startswith("CUSTOMMASKSHAPES/")
+            ]:
+                del streams[name]
+            (
+                streams["CustomMaskShapes/Header"],
+                streams["CustomMaskShapes/Data"],
+            ) = serialize_custom_mask_shape_records(self._custom_mask_shape_payloads())
+
+    def _apply_section_stream(
+        self,
+        streams: dict[str, bytes],
+        section: str,
+        dirty: bool,
+        count: int,
+        build_data: Callable[[], bytes],
+        *,
+        fallback_build: bool = False,
+    ) -> None:
+        header_key = f"{section}/Header"
+        data_key = f"{section}/Data"
+        default_header = struct.pack("<I", count)
+        if dirty:
+            streams[header_key] = default_header
+            streams[data_key] = build_data()
+            return
+        streams[header_key] = self._streams.get(header_key, default_header)
+        if data_key in self._streams:
+            streams[data_key] = self._streams[data_key]
+        else:
+            streams[data_key] = build_data() if fallback_build else b""
+
+    def _apply_texts_and_regions_streams(self, streams: dict[str, bytes]) -> None:
+        if self._texts_dirty:
+            table = self.widestrings_data.to_mapping()
+            allocate_missing_widestring_indices(self.texts, table)
+            for text in self.texts:
+                if text.widestring_index is None:
+                    continue
+                table[int(text.widestring_index)] = text.text_content or ""
+            self.widestrings_data = PcbDocWideStringsData.from_mapping(table)
+            self.texts6_data = PcbDocTexts6Data.from_texts(self.texts)
+            streams["WideStrings6/Header"] = self.widestrings_data.build_header()
+            streams["WideStrings6/Data"] = self.widestrings_data.build_stream()
+            streams["Texts6/Header"] = self.texts6_data.build_header()
+            streams["Texts6/Data"] = self.texts6_data.build_stream()
+        else:
+            streams["WideStrings6/Header"] = self._streams.get(
+                "WideStrings6/Header", self.widestrings_data.build_header()
+            )
+            streams["WideStrings6/Data"] = self._streams.get("WideStrings6/Data", b"")
+            streams["Texts6/Header"] = self._streams.get(
+                "Texts6/Header", self.texts6_data.build_header()
+            )
+            streams["Texts6/Data"] = self._streams.get(
+                "Texts6/Data", self.texts6_data.build_stream()
+            )
+        if self._regions_dirty:
+            apply_custom_pad_body_nets(self.regions, self.pads)
+            apply_custom_pad_body_nets(self.shapebased_regions, self.pads)
+            orders = self._region_write_orders()
+            regions = (
+                [self.regions[index] for index in orders[0]]
+                if orders is not None
+                else self.regions
+            )
+            shapebased_regions = (
+                [self.shapebased_regions[index] for index in orders[1]]
+                if orders is not None
+                else self.shapebased_regions
+            )
+            streams["Regions6/Header"] = struct.pack("<I", len(regions))
+            streams["Regions6/Data"] = build_region_stream(regions)
+            streams["ShapeBasedRegions6/Header"] = struct.pack(
+                "<I", len(shapebased_regions)
+            )
+            streams["ShapeBasedRegions6/Data"] = build_shapebased_region_stream(
+                shapebased_regions
+            )
+        else:
+            streams["Regions6/Header"] = self._streams.get(
+                "Regions6/Header", struct.pack("<I", len(self.regions))
+            )
+            streams["Regions6/Data"] = self._streams.get("Regions6/Data", b"")
+            streams["ShapeBasedRegions6/Header"] = self._streams.get(
+                "ShapeBasedRegions6/Header",
+                struct.pack("<I", len(self.shapebased_regions)),
+            )
+            streams["ShapeBasedRegions6/Data"] = self._streams.get(
+                "ShapeBasedRegions6/Data", b""
+            )
+
+    def build_streams(self) -> dict[str, bytes]:
+        self._save_rule_mask_caches()
+        self._mark_edited_record_sections()
+        streams = dict(self._streams)
         for stream_name in _EMPTY_DATA_STREAMS:
-            streams[stream_name] = b""
+            streams.setdefault(stream_name, b"")
 
         for stream_name in (
             "Arcs6/Header",
@@ -6317,14 +8093,17 @@ class PcbDocBuilder:
             "WaivedViolations/Header",
             "WideStrings6/Header",
         ):
-            streams[stream_name] = _ZERO_HEADER
+            streams.setdefault(stream_name, _ZERO_HEADER)
 
         streams["LayerKindMapping/Header"] = b"\x01\x00\x00\x00"
         streams["LayerKindMapping/Data"] = self.layer_kind_mapping_data.to_bytes()
         streams["FileHeader"] = self.file_header_data.build_stream()
-        streams["FileHeaderSix"] = _build_file_header_six(
-            self.profile.file_header_six_id,
-            self.profile.file_header_six_guid,
+        streams.setdefault(
+            "FileHeaderSix",
+            _build_file_header_six(
+                self.profile.file_header_six_id,
+                self.profile.file_header_six_guid,
+            ),
         )
         streams["PadViaLibrary/Data"] = self.pad_via_library_data.build_stream()
         streams["PadViaLibraryCache/Data"] = (
@@ -6334,8 +8113,8 @@ class PcbDocBuilder:
         streams["ConstraintManager/Data"] = self.constraint_manager_data.build_stream()
         streams["SignalClasses/Header"] = b"\x01\x00\x00\x00"
         streams["SignalClasses/Data"] = self.signal_classes_data.build_stream()
-        streams["UnionNames/Header"] = b"\x01\x00\x00\x00"
-        streams["UnionNames/Data"] = b"\x00\x00\x00\x00"
+        streams.setdefault("UnionNames/Header", b"\x01\x00\x00\x00")
+        streams.setdefault("UnionNames/Data", b"\x00\x00\x00\x00")
         streams["Board6/Header"] = self.board_data.build_header()
         streams["Board6/Data"] = self.board_data.build_stream()
         streams["Rules6/Header"] = self.rules_data.build_header()
@@ -6349,68 +8128,11 @@ class PcbDocBuilder:
         primitive_guids_data = self._build_primitive_guids_data()
         streams["PrimitiveGuids/Header"] = primitive_guids_data.build_header()
         streams["PrimitiveGuids/Data"] = primitive_guids_data.build_stream()
-        uniqueid_header, uniqueid_data = (
-            self._build_uniqueid_primitive_information_stream()
-        )
-        streams["UniqueIDPrimitiveInformation/Header"] = uniqueid_header
-        streams["UniqueIDPrimitiveInformation/Data"] = uniqueid_data
-        corner_streams = self._build_corner_radius_chamfer_stream()
-        if corner_streams is not None:
-            corner_header, corner_data = corner_streams
-            streams["CornerRadiusChamfer/Header"] = corner_header
-            streams["CornerRadiusChamfer/Data"] = corner_data
-        elif (
-            "CornerRadiusChamfer/Header" in self._streams
-            or "CornerRadiusChamfer/Data" in self._streams
-        ):
-            streams["CornerRadiusChamfer/Header"] = self._streams.get(
-                "CornerRadiusChamfer/Header",
-                _ZERO_HEADER,
-            )
-            streams["CornerRadiusChamfer/Data"] = self._streams.get(
-                "CornerRadiusChamfer/Data",
-                b"",
-            )
-        if (
-            self._extended_primitive_information_dirty
-            or self.extended_primitive_information
-        ):
-            streams["ExtendedPrimitiveInformation/Header"] = struct.pack(
-                "<I",
-                len(self.extended_primitive_information),
-            )
-            streams["ExtendedPrimitiveInformation/Data"] = b"".join(
-                item.serialize_record() for item in self.extended_primitive_information
-            )
-        else:
-            streams["ExtendedPrimitiveInformation/Header"] = self._streams.get(
-                "ExtendedPrimitiveInformation/Header",
-                _ZERO_HEADER,
-            )
-            streams["ExtendedPrimitiveInformation/Data"] = self._streams.get(
-                "ExtendedPrimitiveInformation/Data",
-                b"",
-            )
-        if self._custom_shapes_dirty or self.custom_shapes:
-            streams["CustomShapes/Header"] = struct.pack(
-                "<I",
-                len(self.custom_shapes),
-            )
-            streams["CustomShapes/Data"] = serialize_custom_shapes_stream(
-                self.custom_shapes
-            )
-        elif (
-            "CustomShapes/Header" in self._streams
-            or "CustomShapes/Data" in self._streams
-        ):
-            streams["CustomShapes/Header"] = self._streams.get(
-                "CustomShapes/Header",
-                _ZERO_HEADER,
-            )
-            streams["CustomShapes/Data"] = self._streams.get(
-                "CustomShapes/Data",
-                b"",
-            )
+        (
+            streams["UniqueIDPrimitiveInformation/Header"],
+            streams["UniqueIDPrimitiveInformation/Data"],
+        ) = self._build_uniqueid_primitive_information_stream()
+        self._apply_optional_metadata_streams(streams)
         streams["Texts/Header"] = self.texts_data.build_header()
         streams["Texts/Data"] = self.texts_data.build_stream()
         streams["Design Rule Checker Options6/Header"] = b"\x01\x00\x00\x00"
@@ -6424,56 +8146,37 @@ class PcbDocBuilder:
             self.advanced_placer_options_data.build_stream()
         )
         self._apply_simbeor_cache_streams(streams)
-        if self._nets_dirty:
-            streams["Nets6/Header"] = struct.pack("<I", len(self.nets))
-            streams["Nets6/Data"] = build_net_stream(self.nets)
-        else:
-            streams["Nets6/Header"] = self._streams.get(
-                "Nets6/Header", struct.pack("<I", len(self.nets))
-            )
-            streams["Nets6/Data"] = self._streams.get("Nets6/Data", b"")
-        if self._components_dirty:
-            streams["Components6/Header"] = struct.pack("<I", len(self.components))
-            streams["Components6/Data"] = build_component_stream(self.components)
-        else:
-            streams["Components6/Header"] = self._streams.get(
-                "Components6/Header", struct.pack("<I", len(self.components))
-            )
-            streams["Components6/Data"] = self._streams.get("Components6/Data", b"")
-        if self._differential_pairs_dirty:
-            streams["DifferentialPairs6/Header"] = struct.pack(
-                "<I", len(self.differential_pairs)
-            )
-            streams["DifferentialPairs6/Data"] = build_differential_pair_stream(
-                self.differential_pairs
-            )
-        else:
-            streams["DifferentialPairs6/Header"] = self._streams.get(
-                "DifferentialPairs6/Header",
-                struct.pack("<I", len(self.differential_pairs)),
-            )
-            streams["DifferentialPairs6/Data"] = self._streams.get(
-                "DifferentialPairs6/Data",
-                build_differential_pair_stream(self.differential_pairs),
-            )
-        if self._dimensions_dirty:
-            streams["Dimensions6/Header"] = struct.pack("<I", len(self.dimensions))
-            streams["Dimensions6/Data"] = self._serialize_dimensions()
-        else:
-            streams["Dimensions6/Header"] = self._streams.get(
-                "Dimensions6/Header",
-                struct.pack("<I", len(self.dimensions)),
-            )
-            streams["Dimensions6/Data"] = self._streams.get(
-                "Dimensions6/Data",
-                self._serialize_dimensions(),
-            )
+        self._apply_section_stream(
+            streams, "Nets6", self._nets_dirty, len(self.nets),
+            lambda: build_net_stream(self.nets),
+        )
+        self._apply_section_stream(
+            streams, "Components6", self._components_dirty, len(self.components),
+            lambda: build_component_stream(self.components),
+        )
+        self._apply_section_stream(
+            streams,
+            "DifferentialPairs6",
+            self._differential_pairs_dirty,
+            len(self.differential_pairs),
+            lambda: build_differential_pair_stream(self.differential_pairs),
+            fallback_build=True,
+        )
+        self._apply_section_stream(
+            streams,
+            "Dimensions6",
+            self._dimensions_dirty,
+            len(self.dimensions),
+            self._serialize_dimensions,
+            fallback_build=True,
+        )
         if self._component_parameters_dirty:
-            params_header, params_data = build_component_parameter_stream(
-                self.components
+            (
+                streams["PrimitiveParameters/Header"],
+                streams["PrimitiveParameters/Data"],
+            ) = build_component_parameter_stream(
+                self.components, self._source_parameter_groups
             )
-            streams["PrimitiveParameters/Header"] = params_header
-            streams["PrimitiveParameters/Data"] = params_data
         else:
             streams["PrimitiveParameters/Header"] = self._streams.get(
                 "PrimitiveParameters/Header", _ZERO_HEADER
@@ -6481,124 +8184,112 @@ class PcbDocBuilder:
             streams["PrimitiveParameters/Data"] = self._streams.get(
                 "PrimitiveParameters/Data", b""
             )
-        if self._fills_dirty:
-            streams["Fills6/Header"] = struct.pack("<I", len(self.fills))
-            streams["Fills6/Data"] = build_fill_stream(self.fills)
-        else:
-            streams["Fills6/Header"] = self._streams.get(
-                "Fills6/Header", struct.pack("<I", len(self.fills))
-            )
-            streams["Fills6/Data"] = self._streams.get("Fills6/Data", b"")
+        self._apply_section_stream(
+            streams, "Fills6", self._fills_dirty, len(self.fills),
+            lambda: build_fill_stream(self.fills),
+        )
         self._apply_model_streams(streams)
-        if self._texts_dirty:
-            table = self.widestrings_data.to_mapping()
-            allocate_missing_widestring_indices(self.texts, table)
-            for text in self.texts:
-                if text.widestring_index is None:
-                    continue
-                table[int(text.widestring_index)] = text.text_content or ""
-            self.widestrings_data = PcbDocWideStringsData.from_mapping(table)
-            self.texts6_data = PcbDocTexts6Data.from_texts(self.texts)
-            streams["WideStrings6/Header"] = self.widestrings_data.build_header()
-            streams["WideStrings6/Data"] = self.widestrings_data.build_stream()
-            streams["Texts6/Header"] = self.texts6_data.build_header()
-            streams["Texts6/Data"] = self.texts6_data.build_stream()
-        else:
-            streams["WideStrings6/Header"] = self._streams.get(
-                "WideStrings6/Header", self.widestrings_data.build_header()
-            )
-            streams["WideStrings6/Data"] = self._streams.get("WideStrings6/Data", b"")
-            streams["Texts6/Header"] = self._streams.get(
-                "Texts6/Header", self.texts6_data.build_header()
-            )
-            streams["Texts6/Data"] = self._streams.get(
-                "Texts6/Data", self.texts6_data.build_stream()
-            )
-        if self._pads_dirty:
-            streams["Pads6/Header"] = struct.pack("<I", len(self.pads))
-            streams["Pads6/Data"] = build_pad_stream(self.pads)
-        else:
-            streams["Pads6/Header"] = self._streams.get(
-                "Pads6/Header", struct.pack("<I", len(self.pads))
-            )
-            streams["Pads6/Data"] = self._streams.get("Pads6/Data", b"")
-        if self._vias_dirty:
-            streams["Vias6/Header"] = struct.pack("<I", len(self.vias))
-            streams["Vias6/Data"] = build_via_stream(self.vias)
-        else:
-            streams["Vias6/Header"] = self._streams.get(
-                "Vias6/Header", struct.pack("<I", len(self.vias))
-            )
-            streams["Vias6/Data"] = self._streams.get("Vias6/Data", b"")
-        if self._regions_dirty:
-            streams["Regions6/Header"] = struct.pack("<I", len(self.regions))
-            streams["Regions6/Data"] = build_region_stream(self.regions)
-            streams["ShapeBasedRegions6/Header"] = struct.pack(
-                "<I", len(self.shapebased_regions)
-            )
-            streams["ShapeBasedRegions6/Data"] = build_shapebased_region_stream(
-                self.shapebased_regions
-            )
-        else:
-            streams["Regions6/Header"] = self._streams.get(
-                "Regions6/Header", struct.pack("<I", len(self.regions))
-            )
-            streams["Regions6/Data"] = self._streams.get("Regions6/Data", b"")
-            streams["ShapeBasedRegions6/Header"] = self._streams.get(
-                "ShapeBasedRegions6/Header",
-                struct.pack("<I", len(self.shapebased_regions)),
-            )
-            streams["ShapeBasedRegions6/Data"] = self._streams.get(
-                "ShapeBasedRegions6/Data", b""
-            )
-        if self._polygons_dirty:
-            streams["Polygons6/Header"] = struct.pack("<I", len(self.polygons))
-            streams["Polygons6/Data"] = create_stream_from_records(
-                [polygon.to_record() for polygon in self.polygons]
-            )
-        else:
-            streams["Polygons6/Header"] = self._streams.get(
-                "Polygons6/Header", struct.pack("<I", len(self.polygons))
-            )
-            streams["Polygons6/Data"] = self._streams.get("Polygons6/Data", b"")
-        if self._component_bodies_dirty:
-            streams["ComponentBodies6/Header"] = struct.pack(
-                "<I", len(self.component_bodies)
-            )
-            streams["ComponentBodies6/Data"] = build_component_body_stream(
-                self.component_bodies
-            )
-            streams["ShapeBasedComponentBodies6/Header"] = struct.pack(
-                "<I", len(self.shapebased_component_bodies)
-            )
-            streams["ShapeBasedComponentBodies6/Data"] = build_component_body_stream(
-                self.shapebased_component_bodies
-            )
-        else:
-            streams["ComponentBodies6/Header"] = self._streams.get(
-                "ComponentBodies6/Header", struct.pack("<I", len(self.component_bodies))
-            )
-            streams["ComponentBodies6/Data"] = self._streams.get(
-                "ComponentBodies6/Data", b""
-            )
-            streams["ShapeBasedComponentBodies6/Header"] = self._streams.get(
-                "ShapeBasedComponentBodies6/Header",
-                struct.pack("<I", len(self.shapebased_component_bodies)),
-            )
-            streams["ShapeBasedComponentBodies6/Data"] = self._streams.get(
-                "ShapeBasedComponentBodies6/Data", b""
-            )
+        self._apply_texts_and_regions_streams(streams)
+        self._apply_section_stream(
+            streams, "Pads6", self._pads_dirty, len(self.pads),
+            lambda: build_pad_stream(self.pads),
+        )
+        self._apply_section_stream(
+            streams, "Vias6", self._vias_dirty, len(self.vias),
+            lambda: build_via_stream(self.vias),
+        )
+        self._apply_section_stream(
+            streams,
+            "Polygons6",
+            self._polygons_dirty,
+            len(self.polygons),
+            lambda: encode_pcb_text_stream(
+                [polygon.to_record() for polygon in self.polygons],
+                [polygon._source_payload for polygon in self.polygons],
+            ),
+        )
+        self._apply_section_stream(
+            streams,
+            "ComponentBodies6",
+            self._component_bodies_dirty,
+            len(self.component_bodies),
+            lambda: build_component_body_stream(self.component_bodies),
+        )
+        self._apply_section_stream(
+            streams,
+            "ShapeBasedComponentBodies6",
+            self._component_bodies_dirty,
+            len(self.shapebased_component_bodies),
+            lambda: build_component_body_stream(self.shapebased_component_bodies),
+        )
         streams["Arcs6/Header"] = struct.pack("<I", len(self.arcs))
         streams["Arcs6/Data"] = build_arc_stream(self.arcs)
         streams["Tracks6/Header"] = struct.pack("<I", len(self.tracks))
         streams["Tracks6/Data"] = build_track_stream(self.tracks)
-        if self._embedded_fonts_dirty:
-            streams["EmbeddedFonts6/Header"] = struct.pack(
-                "<I", len(self._embedded_font_records)
-            )
-            streams["EmbeddedFonts6/Data"] = b"".join(self._embedded_font_records)
+        self._apply_embedded_font_streams(streams)
         self._apply_via_structure_streams(streams)
+        self._restore_unedited_source_sections(streams)
         return streams
+
+    def _apply_embedded_font_streams(self, streams: dict[str, bytes]) -> None:
+        if not self._embedded_fonts_dirty:
+            return
+        # Added fonts follow the fonts the source board already embeds.
+        source_header = self._streams.get("EmbeddedFonts6/Header", _ZERO_HEADER)
+        source_count = (
+            struct.unpack_from("<I", source_header)[0] if len(source_header) >= 4 else 0
+        )
+        streams["EmbeddedFonts6/Header"] = struct.pack(
+            "<I", source_count + len(self._embedded_font_records)
+        )
+        streams["EmbeddedFonts6/Data"] = self._streams.get(
+            "EmbeddedFonts6/Data", b""
+        ) + b"".join(self._embedded_font_records)
+
+    def _restore_unedited_source_sections(self, streams: dict[str, bytes]) -> None:
+        """
+        Write each section this builder owns but did not edit as the source had it.
+
+        A source section that is absent stays absent. A source-free builder
+        has nothing to restore.
+        """
+        if not self.profile.raw_streams:
+            return
+        self._restore_partly_read_sections(streams)
+        for attribute, header_name, data_name in _SOURCE_OWNED_SECTIONS:
+            if getattr(self, attribute) is self._initial_owners[attribute]:
+                self._restore_source_streams(streams, (header_name, data_name))
+        # The PrimitiveGuids table is extended only when the source has one:
+        # its records index the board's existing primitives, which a new table
+        # would not cover.
+        if (
+            not self._authored_primitive_guids and self._region_write_orders() is None
+        ) or "PrimitiveGuids/Data" not in self._streams:
+            self._restore_source_streams(
+                streams, ("PrimitiveGuids/Header", "PrimitiveGuids/Data")
+            )
+
+    def _restore_partly_read_sections(self, streams: dict[str, bytes]) -> None:
+        for section, records in self._partly_read_sections.items():
+            current = getattr(self, _REBUILT_SECTION_ATTRIBUTES[section])
+            unedited = len(current) == len(records) and all(
+                now is then for now, then in zip(current, records, strict=True)
+            )
+            if unedited:
+                self._restore_source_streams(
+                    streams, (f"{section}/Header", f"{section}/Data")
+                )
+
+    def _restore_source_streams(
+        self, streams: dict[str, bytes], stream_names: Sequence[str | None]
+    ) -> None:
+        for stream_name in stream_names:
+            if stream_name is None:
+                continue
+            if stream_name in self._streams:
+                streams[stream_name] = self._streams[stream_name]
+            else:
+                streams.pop(stream_name, None)
 
     def save(self, filepath: Path) -> Path:
         """

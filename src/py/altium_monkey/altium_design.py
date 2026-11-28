@@ -4,6 +4,7 @@ Composed Altium design model.
 
 from __future__ import annotations
 
+import math
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -14,11 +15,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ._logical_source_identity import (
-    _combine_project_document_identity,
     _logical_source_basename,
     _logical_source_identity_key,
-    _normalize_logical_source_identity,
 )
+from ._prjpcb_documents import combine_project_reference, project_reference_identity
 from .altium_api_markers import public_api
 from .altium_text_semantics import altium_name_key
 from .altium_netlist_common import (
@@ -32,6 +32,7 @@ from .altium_pnp_position import (
 )
 
 if TYPE_CHECKING:
+    from .sch_paint_ir._diagnostics import SchPaintDiagnostic
     from ._compiler_source import _CompilerDocumentSource
     from ._altium_sch_component_project_state import _ComponentProjectRenderState
     from .altium_compiled_design_model import (
@@ -50,15 +51,18 @@ if TYPE_CHECKING:
         NetlistComponent,
         PnpEntry,
     )
-    from .altium_pcb_component import AltiumPcbComponent
     from .altium_pcbdoc import AltiumPcbDoc
     from .altium_prjpcb import AltiumPrjPcb
     from .altium_record_sch__component import AltiumSchComponent
-    from .altium_sch_geometry_oracle import SchGeometryDocument
-    from .altium_sch_svg_renderer import SchSvgRenderOptions
     from .altium_schdoc import AltiumSchDoc
+    from .sch_paint_ir._artwork import SheetWatermark
     from .altium_schdoc_info import SchComponentInfo
     from .altium_schematic_bom import SchematicBomPayload
+    from .sch_paint_ir import (
+        SchPaintIR,
+        SchPaintSvgOptions,
+        SchPaintView,
+    )
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +85,29 @@ class AltiumProjectCapabilityError(RuntimeError):
     """The selected project load mode does not provide a requested capability."""
 
 
+@dataclass(frozen=True, slots=True)
+class _LogicalPaintRequest:
+    """Prepared logical display values bound to one project request."""
+
+    sheet_parameter_overrides: dict[str, str]
+    sheet_watermarks: tuple[SheetWatermark, ...]
+    designator_physical_texts: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True, slots=True)
+class _PhysicalPaintRequest:
+    """Actual compiled source and display values for one physical page."""
+
+    compiled: AltiumCompiledDesign
+    physical: AltiumCompiledPhysicalDocument
+    page_occurrence_ref: str
+    schdoc: AltiumSchDoc
+    project_parameters: dict[str, str]
+    designator_text_overrides: dict[str, str]
+    component_project_states: dict[int, _ComponentProjectRenderState]
+    sheet_parameter_overrides: dict[str, str] | None
+
+
 @dataclass(frozen=True)
 class _DesignLoadDiagnostic:
     severity: str
@@ -88,25 +115,52 @@ class _DesignLoadDiagnostic:
     source_identity: str
 
 
+def _load_member_schdoc(
+    cache: dict[Path, AltiumSchDoc | None],
+    reader: type[AltiumSchDoc],
+    path: Path,
+) -> AltiumSchDoc | None:
+    """
+    Load one project sheet, or None when it cannot be read.
+
+    Altium compiles a project whose member sheet is truncated: there is no
+    dialog, the broken sheet contributes nothing, and the other sheets compile
+    (reader probe run 20260928T185010-reader-probes-projects-b2), so a sheet
+    that fails to load is left out instead of refusing the project.
+    """
+    resolved = path.resolve()
+    if resolved not in cache:
+        try:
+            cache[resolved] = reader(path)
+        except Exception as error:  # any unreadable sheet is left out
+            log.warning("Leaving unreadable project sheet out: %s (%s)", path, error)
+            cache[resolved] = None
+    return cache[resolved]
+
+
 def _design_loader_resolution_diagnostics(
     project_identity: str,
     project_document_identities: Sequence[str],
     supplied_identities: Sequence[str],
 ) -> tuple[_DesignLoadDiagnostic, ...]:
-    """Freeze deterministic missing/extra source diagnostics for native loaders."""
+    """
+    Freeze deterministic missing/extra source diagnostics for native loaders.
+
+    Every reference form resolves, as Altium's full document path
+    resolves it: above the project folder, rooted, drive, UNC, or empty. A
+    reference with no supplied source is an unresolved diagnostic, never a
+    refusal; a supplied identity given twice is one source.
+    """
     supplied_by_key: dict[str, str] = {}
     for identity in supplied_identities:
         normalized = _normalize_design_source_identity(identity)
-        key = _design_source_identity_key(normalized)
-        if key in supplied_by_key:
-            raise ValueError(f"duplicate normalized source identity {normalized!r}")
-        supplied_by_key[key] = normalized
+        supplied_by_key.setdefault(_design_source_identity_key(normalized), normalized)
 
     diagnostics: list[_DesignLoadDiagnostic] = []
     referenced: set[str] = set()
     normalized_project = _normalize_design_source_identity(project_identity)
     for reference in project_document_identities:
-        normalized = _combine_project_document_identity(normalized_project, reference)
+        normalized = combine_project_reference(normalized_project, reference)
         key = _design_source_identity_key(normalized)
         if key in referenced:
             continue
@@ -119,9 +173,8 @@ def _design_loader_resolution_diagnostics(
                     source_identity=normalized,
                 )
             )
-    for identity in supplied_identities:
-        normalized = _normalize_design_source_identity(identity)
-        if _design_source_identity_key(normalized) not in referenced:
+    for key, normalized in supplied_by_key.items():
+        if key not in referenced:
             diagnostics.append(
                 _DesignLoadDiagnostic(
                     severity="warning",
@@ -133,7 +186,7 @@ def _design_loader_resolution_diagnostics(
 
 
 def _normalize_design_source_identity(identity: str) -> str:
-    return _normalize_logical_source_identity(identity)
+    return project_reference_identity(identity)
 
 
 def _design_source_identity_key(identity: str) -> str:
@@ -237,22 +290,6 @@ def _variant_dnp_designators(variant_data: dict[str, object]) -> set[str]:
         if designator:
             dnp_designators.add(designator)
     return dnp_designators
-
-
-def _variant_rows_by_designator(
-    variant_data: dict[str, object] | None,
-) -> dict[str, Mapping[str, object]]:
-    """Index the latest physical variant row by resolved designator."""
-    rows: dict[str, Mapping[str, object]] = {}
-    raw_variations = (variant_data or {}).get("variations", [])
-    variations = raw_variations if isinstance(raw_variations, list) else []
-    for variation in variations:
-        if not isinstance(variation, dict):
-            continue
-        designator = str(_variant_field(variation, "Designator") or "").strip()
-        if designator:
-            rows[altium_name_key(designator)] = variation
-    return rows
 
 
 def _variant_field(values: Mapping[str, object], name: str) -> object | None:
@@ -416,110 +453,6 @@ def _lookup_case_insensitive(values: dict[str, str], name: str) -> str | None:
     return None
 
 
-def _pnp_comment_from_pcb_parameters(parameters: Mapping[str, object]) -> str:
-    """Return the PCB-cached value/comment used for placement output."""
-    for name in ("value", "Value", "comment", "Comment"):
-        value = parameters.get(name)
-        if value not in (None, ""):
-            return str(value)
-    return ""
-
-
-def _pnp_comment_texts(pcbdoc: AltiumPcbDoc) -> dict[int, str]:
-    """Index the last component-owned PCB comment text by component row."""
-    comments: dict[int, str] = {}
-    for text in pcbdoc.texts:
-        component_index = text.component_index
-        if component_index is not None and text.is_comment:
-            comments[component_index] = str(text.text_content)
-    return comments
-
-
-def _pnp_dnp_designators(project: AltiumPrjPcb | None, variant: str | None) -> set[str]:
-    """Return physical designators omitted by the requested project variant."""
-    if not variant or project is None:
-        return set()
-    variant_data = project.variants.get(variant, {})
-    return {
-        designator
-        for variation in variant_data.get("variations", [])
-        if variation.get("Kind") == "1"
-        if (designator := variation.get("Designator", ""))
-    }
-
-
-def _pnp_unit_scale(units: str) -> float:
-    """Return the mil-to-output-unit scale for PnP coordinates."""
-    if units == "mm":
-        return 0.0254
-    if units == "mils":
-        return 1.0
-    raise ValueError(f"Unknown units: {units}. Use 'mm' or 'mils'.")
-
-
-def _pnp_component_is_included(
-    pcb_component: AltiumPcbComponent,
-    schematic_component: NetlistComponent | None,
-    *,
-    exclude_no_bom: bool,
-    use_schematic_metadata: bool,
-) -> bool:
-    """Apply the component-kind policy from the selected metadata authority."""
-    from .altium_component_kind import component_kind_includes_in_bom
-    from .altium_common_enums import ComponentKind
-
-    if not exclude_no_bom:
-        return True
-    if schematic_component is not None:
-        return component_kind_includes_in_bom(
-            ComponentKind(schematic_component.component_kind)
-        )
-    if use_schematic_metadata:
-        return True
-    return component_kind_includes_in_bom(pcb_component.component_kind)
-
-
-def _pnp_component_metadata(
-    pcb_component: AltiumPcbComponent,
-    schematic_component: NetlistComponent | None,
-    *,
-    pcb_comment: str | None,
-    use_schematic_metadata: bool,
-) -> tuple[str, str, dict[str, str]]:
-    """Project comment, description, and parameters from one authority."""
-    if schematic_component is not None:
-        return (
-            schematic_component.value,
-            schematic_component.description,
-            {
-                str(name): str(value)
-                for name, value in schematic_component.parameters.items()
-            },
-        )
-    parameters = {
-        str(name): str(value)
-        for name, value in (pcb_component.parameters or {}).items()
-    }
-    if use_schematic_metadata:
-        return "", pcb_component.description, parameters
-    parameters = {
-        name: value
-        for name, value in parameters.items()
-        if altium_name_key(name) != altium_name_key("Comment")
-    }
-    comment = (
-        _pnp_comment_from_pcb_parameters(pcb_component.parameters or {})
-        if pcb_comment is None
-        else pcb_comment
-    )
-    parameters["Comment"] = comment
-    return (
-        comment,
-        pcb_component.description,
-        parameters,
-    )
-
-
 def _set_case_insensitive_value(values: dict[str, str], name: str, value: str) -> None:
     lookup_key = altium_name_key(name)
     for existing_name in values:
@@ -571,6 +504,17 @@ _MANAGED_SYSTEM_PARAMETER_NAMES = frozenset(
         "VersionControl_ProjFolderRevNumberShort",
         "SystemDesign_ComponentTerminationType",
     )
+)
+# Managed-item special strings a project resolves through its server item.
+_EDM_SPECIAL_STRING_NAMES = (
+    "Item",
+    "ItemRevision",
+    "ItemAndRevision",
+    "ItemRevisionBase",
+    "ItemRevisionLevel1",
+    "ItemRevisionLevel2",
+    "ItemRevisionLevel1AndBase",
+    "ItemRevisionLevel2AndLevel1",
 )
 _MANAGED_VARIED_SYSTEM_PARAMETERS = frozenset(
     altium_name_key(name) for name in ("Comment", "Description", "Footprint")
@@ -762,17 +706,6 @@ def _bom_component_values(
     )
 
 
-def _bom_string_parameters(
-    parameters: Mapping[str, object] | None,
-) -> dict[str, str]:
-    """Return the public BOM parameter shape from one source mapping."""
-    return {
-        str(name): str(value)
-        for name, value in (parameters or {}).items()
-        if value is not None
-    }
-
-
 def _compiled_bom_designator(component: AltiumCompiledComponent) -> str:
     """Return an admitted compiled BOM designator or an empty string."""
     if (
@@ -794,37 +727,6 @@ def _compiled_bom_sheet(
     return physical_sheets.get(component.physical_document_id) or logical_sheets.get(
         component.logical_document_id, ""
     )
-
-
-def _pcb_component_in_bom(component: AltiumPcbComponent) -> bool:
-    """Return whether one placed PCB component participates in a BOM."""
-    from .altium_component_kind import component_kind_includes_in_bom
-
-    return bool(component.designator) and component_kind_includes_in_bom(
-        component.component_kind
-    )
-
-
-def _pcb_bom_variation(
-    component: AltiumPcbComponent,
-    *,
-    variant_data: dict[str, object] | None,
-    variant_index: _PhysicalVariantIndex,
-    variant_by_designator: Mapping[str, Mapping[str, object]],
-) -> Mapping[str, object] | None:
-    """Select variant data using PCB source identity with designator fallback."""
-    source_segments = component.source_unique_id_segments
-    logical_unique_id = source_segments[-1] if source_segments else ""
-    variation = None
-    if variant_data is not None and logical_unique_id:
-        variation = variant_index.select(
-            logical_unique_id=logical_unique_id,
-            unique_id_path=component.source_unique_id,
-            physical_designator=component.designator,
-        )
-    if variation is not None:
-        return variation
-    return variant_by_designator.get(altium_name_key(component.designator))
 
 
 @public_api
@@ -917,18 +819,17 @@ class AltiumDesign:
         from ._compiler_source import _compiler_document_source
         from .altium_schdoc import AltiumSchDoc
 
-        schdoc_by_path: dict[Path, AltiumSchDoc] = {}
+        schdoc_by_path: dict[Path, AltiumSchDoc | None] = {}
 
-        def load_schdoc(schdoc_path: Path) -> AltiumSchDoc:
-            resolved_path = schdoc_path.resolve()
-            schdoc = schdoc_by_path.get(resolved_path)
-            if schdoc is None:
-                schdoc = AltiumSchDoc(schdoc_path)
-                schdoc_by_path[resolved_path] = schdoc
-            return schdoc
+        def load_schdocs(paths: Sequence[Path]) -> list[AltiumSchDoc]:
+            loaded = (
+                _load_member_schdoc(schdoc_by_path, AltiumSchDoc, path)
+                for path in paths
+            )
+            return [schdoc for schdoc in loaded if schdoc is not None]
 
         schdoc_paths = project.get_reachable_schdoc_paths()
-        schdocs = [load_schdoc(schdoc_path) for schdoc_path in schdoc_paths]
+        schdocs = load_schdocs(schdoc_paths)
         sources = [_compiler_document_source(schdoc) for schdoc in schdocs]
         source_by_document_id = {
             id(schdoc): source for schdoc, source in zip(schdocs, sources, strict=True)
@@ -950,13 +851,7 @@ class AltiumDesign:
                     if resolved_path not in loaded_paths:
                         loaded_paths.add(resolved_path)
                         schdoc_paths.append(schdoc_path)
-                schdocs = [load_schdoc(schdoc_path) for schdoc_path in schdoc_paths]
-        else:
-            all_schdoc_paths = project.get_schdoc_paths()
-            if [path.resolve() for path in all_schdoc_paths] != [
-                path.resolve() for path in schdoc_paths
-            ]:
-                schdocs = [load_schdoc(schdoc_path) for schdoc_path in all_schdoc_paths]
+                schdocs = load_schdocs(schdoc_paths)
 
         # Sheet parameters are merged so later sheets can override earlier ones.
         sheet_params = {}
@@ -1158,51 +1053,33 @@ class AltiumDesign:
             include_pnp=include_pnp,
         )
 
-    def to_physical_ir(
-        self,
-        page_occurrence_ref: str,
-        project_parameters: dict[str, str] | None = None,
-        *,
-        profile: str = "onscreen",
-        render_options: "SchSvgRenderOptions | None" = None,
-    ) -> "SchGeometryDocument":
-        """
-        Render one compiled physical schematic page to geometry IR.
+    def get_physical_document_id_for_page(self, page_occurrence_ref: str) -> str:
+        """Return the compiled physical document ID used to render this page.
 
-        The logical SchDoc geometry is reused, but component designator text is
-        resolved through the compiled physical page before measurement and IR
-        emission. This is the project-level rendering path for repeated sheets
-        and instantiated channels.
+        This is the render-enrichment identity used by Design consumers that
+        join physical SVG pages to ``physical_sheet_id``. Selection and errors
+        are identical to the physical page renderer; the graph reference is
+        resolved by the existing compiled-page selector, never parsed as an ID.
         """
         compiled = self.compile()
         physical = self._resolve_physical_document(compiled, page_occurrence_ref)
-        requested_page_id = str(page_occurrence_ref or "").strip()
-        graph = getattr(compiled, "compiled_schematic_graph", None)
-        canonical_page_id = ""
-        if graph is not None and any(
-            str(page.get("id", "")) == requested_page_id
-            for page in getattr(graph, "page_occurrences", ())
-        ):
-            canonical_page_id = requested_page_id
-        if not canonical_page_id and graph is not None:
-            canonical_page_id = next(
-                (
-                    str(page.get("id", ""))
-                    for document, page in zip(
-                        compiled.physical_documents,
-                        getattr(graph, "page_occurrences", ()),
-                        strict=False,
-                    )
-                    if document is physical
-                ),
-                "",
-            )
-        if not canonical_page_id:
-            canonical_page_id = physical.id
-        schdoc = self._schdoc_for_physical_document(compiled, physical)
-        from .altium_sch_svg_renderer import SchSvgRenderOptions
+        return physical.id
 
-        naming_options = render_options or SchSvgRenderOptions.onscreen_compiled()
+    def _prepare_physical_paint_request(
+        self,
+        page_occurrence_ref: str,
+        project_parameters: dict[str, str] | None = None,
+    ) -> _PhysicalPaintRequest:
+        """Prepare actual compiled page display facts without drawing."""
+        compiled = self.compile()
+        physical = self._resolve_physical_document(compiled, page_occurrence_ref)
+        canonical_page_id = self._canonical_physical_page_ref(
+            compiled, physical, page_occurrence_ref
+        )
+        schdoc = self._schdoc_for_physical_document(compiled, physical)
+        from ._sch_paint_source_context import _PaintSourceSettings
+
+        naming_options = _PaintSourceSettings()
         designator_overrides = self._physical_designator_text_overrides(
             compiled,
             physical,
@@ -1226,50 +1103,292 @@ class AltiumDesign:
             variant_data=variant_data,
         )
 
-        document = schdoc._render_physical_ir(
-            project_parameters=effective_project_parameters,
-            profile=profile,
-            render_options=render_options,
-            designator_text_overrides=designator_overrides,
-            component_project_states=project_states,
+        return _PhysicalPaintRequest(
+            compiled,
+            physical,
+            canonical_page_id,
+            schdoc,
+            effective_project_parameters,
+            designator_overrides,
+            project_states,
+            self._project_sheet_overrides(
+                compiled, physical, effective_project_parameters
+            ),
         )
-        runtime_image_hrefs = getattr(document, "_runtime_image_hrefs", None)
-        render_hints = dict(document.render_hints or {})
-        render_hints["page_occurrence_ref"] = canonical_page_id
-        render_hints["artifact_key"] = "sch.dwg_scene"
-        render_hints["physical_source_sheet"] = physical.file_name
-        render_hints["physical_designator_text_override_count"] = len(
-            designator_overrides
-        )
-        extras = dict(document.extras or {})
-        extras["physical_page"] = self._physical_page_render_metadata(physical)
-        extras["physical_page"]["page_occurrence_ref"] = canonical_page_id
-        if graph is not None:
-            extras["compiled_schematic_graphical_links"] = [
-                dict(link)
-                for link in getattr(graph, "graphical_artifact_links", ())
-                if str(link.get("page_occurrence_ref", "")) == canonical_page_id
-                and str(link.get("artifact_key", "")) == "sch.dwg_scene"
-            ]
-        if designator_overrides:
-            extras["physical_designator_text_overrides"] = dict(
-                sorted(designator_overrides.items())
-            )
 
-        physical_document = replace(
-            document,
-            document_id=canonical_page_id,
-            source_path=physical.source_path or document.source_path,
-            render_hints=render_hints,
-            extras=extras,
-        )
-        if isinstance(runtime_image_hrefs, dict):
-            object.__setattr__(
-                physical_document,
-                "_runtime_image_hrefs",
-                runtime_image_hrefs,
+    def _prepare_proved_base_paint_request(
+        self,
+        compiled: AltiumCompiledDesign,
+        physical: AltiumCompiledPhysicalDocument,
+        realized_page_ref: str,
+        schdoc: AltiumSchDoc,
+        parameters: Mapping[str, str] | None,
+        designator_text_overrides: dict[str, str],
+        sheet_total: str | None,
+    ) -> _PhysicalPaintRequest:
+        """Use proved caller-owned rows without legacy selectors or active variants."""
+        effective = (
+            {}
+            if parameters is None
+            else self._physical_project_parameters(
+                dict(parameters), active_variant=None, variant_data=None
             )
-        return physical_document
+        )
+        overrides = self._project_sheet_overrides(compiled, None, effective)
+        if compiled.options.auto_sheet_numbering:
+            # The compiler retains the base separately from physical suffixes.
+            if physical._managed_room_sheet_number:
+                overrides["SheetNumber"] = physical._managed_room_sheet_number
+            if sheet_total is not None:
+                overrides["SheetTotal"] = sheet_total
+        return _PhysicalPaintRequest(
+            compiled,
+            physical,
+            realized_page_ref,
+            schdoc,
+            effective,
+            designator_text_overrides,
+            {},
+            overrides,
+        )
+
+    @staticmethod
+    def _canonical_physical_page_ref(
+        compiled: AltiumCompiledDesign,
+        physical: AltiumCompiledPhysicalDocument,
+        page_occurrence_ref: str,
+    ) -> str:
+        """Keep the graph occurrence reference for the actual selected page."""
+        requested_page_id = str(page_occurrence_ref or "").strip()
+        graph = getattr(compiled, "compiled_schematic_graph", None)
+        canonical_page_id = ""
+        if graph is not None and any(
+            str(page.get("id", "")) == requested_page_id
+            for page in getattr(graph, "page_occurrences", ())
+        ):
+            canonical_page_id = requested_page_id
+        if not canonical_page_id and graph is not None:
+            canonical_page_id = next(
+                (
+                    str(page.get("id", ""))
+                    for document, page in zip(
+                        compiled.physical_documents,
+                        getattr(graph, "page_occurrences", ()),
+                        strict=False,
+                    )
+                    if document is physical
+                ),
+                "",
+            )
+        if not canonical_page_id:
+            canonical_page_id = physical.id
+        return canonical_page_id
+
+    def _project_sheet_overrides(
+        self,
+        compiled: AltiumCompiledDesign,
+        physical: AltiumCompiledPhysicalDocument | None,
+        project_parameters: Mapping[str, str] | None,
+    ) -> dict[str, str]:
+        """Return project-context values that outrank sheet parameters.
+
+        Altium's project special strings rank above document parameters.
+        Managed-item (EDM) strings the project cannot resolve render as
+        ``"<name> not interpreted"``.
+        """
+        known = {
+            key.lower(): value
+            for key, value in (
+                project_parameters
+                if project_parameters is not None
+                else self.project.parameters
+                if self.project is not None
+                else {}
+            ).items()
+        }
+        overrides = {
+            name: known.get(name.lower(), f"{name} not interpreted")
+            for name in _EDM_SPECIAL_STRING_NAMES
+        }
+        if physical is not None:
+            overrides.update(self._physical_sheet_numbering(compiled, physical))
+        # A sheet's ProjectName row shows the project file's name (Altium
+        # capture).
+        if self.project is not None and self.project.filepath is not None:
+            overrides["ProjectName"] = Path(self.project.filepath).name
+        return overrides
+
+    @staticmethod
+    def _physical_sheet_numbering(
+        compiled: AltiumCompiledDesign, physical: AltiumCompiledPhysicalDocument
+    ) -> dict[str, str]:
+        """Return project auto-numbered SheetNumber and SheetTotal values.
+
+        With AutoSheetNumbering, Altium renumbers project sheets in document
+        order and SheetTotal counts project schematics. Otherwise the sheet
+        shows its stored values. Physical instance suffixes are expanded only
+        by an editor preference that this rendering does not model.
+        """
+        if not compiled.options.auto_sheet_numbering:
+            return {}
+        numbering = {"SheetTotal": str(len(compiled.logical_documents))}
+        number = (physical.sheet_number or "").split(".", 1)[0]
+        if number:
+            numbering["SheetNumber"] = number
+        return numbering
+
+    def _prepare_logical_paint_request(
+        self,
+        schdoc: AltiumSchDoc,
+        project_parameters: dict[str, str] | None,
+    ) -> _LogicalPaintRequest:
+        """Prepare logical project display without applying a variant."""
+        compiled = self.compile()
+        physical = next(
+            (
+                document
+                for document in compiled.physical_documents
+                if self._schdoc_for_physical_document(compiled, document) is schdoc
+            ),
+            None,
+        )
+        return _LogicalPaintRequest(
+            self._project_sheet_overrides(compiled, physical, project_parameters),
+            self._project_sheet_watermarks(compiled, schdoc),
+            self._logical_designator_physical_texts(compiled, schdoc),
+        )
+
+    def to_logical_paint_ir(
+        self,
+        schdoc: AltiumSchDoc,
+        project_parameters: dict[str, str] | None = None,
+        *,
+        view: "SchPaintView | None" = None,
+    ) -> "SchPaintIR":
+        """Build Paint IR for one project sheet as its logical view shows it.
+
+        Unlike ``AltiumSchDoc.to_paint_ir``, project sheet numbering
+        (AutoSheetNumbering) applies. Variants apply only to physical pages.
+        """
+        from .sch_paint_ir import SchPaintView
+
+        if view is not None and not isinstance(view, SchPaintView):
+            raise TypeError("view must be a SchPaintView")
+        if not any(candidate is schdoc for candidate in self.schdocs):
+            raise ValueError("schdoc is not a sheet of this design")
+        request = self._prepare_logical_paint_request(schdoc, project_parameters)
+        return schdoc._build_paint_ir(
+            include_border=True,
+            project_parameters=project_parameters,
+            view=view,
+            _project_request=request,
+        )
+
+    def _logical_designator_physical_texts(
+        self, compiled: AltiumCompiledDesign, schdoc: AltiumSchDoc
+    ) -> dict[str, tuple[str, ...]]:
+        """Return each designator's physical names across this sheet's pages."""
+        texts: dict[str, list[str]] = {}
+        for physical in compiled.physical_documents:
+            if self._schdoc_for_physical_document(compiled, physical) is not schdoc:
+                continue
+            overrides = self._physical_designator_text_overrides(
+                compiled, physical, schdoc
+            )
+            for key, text in overrides.items():
+                texts.setdefault(key, []).append(text)
+        return {key: tuple(values) for key, values in texts.items()}
+
+    def to_physical_paint_ir(
+        self,
+        page_occurrence_ref: str,
+        project_parameters: dict[str, str] | None = None,
+        *,
+        view: "SchPaintView | None" = None,
+        current_date: str | None = None,
+        current_time: str | None = None,
+        modified_date: str | None = None,
+        document_path: str | None = None,
+    ) -> "SchPaintIR":
+        """Build Paint IR for one compiled physical schematic page.
+
+        ``view`` selects the editor-adornment policy (and its junction
+        colours); the default is the adornment-free static scene.
+        ``current_date``, ``current_time`` and ``modified_date`` pin the
+        displayed values; None keeps Altium's rules (the system clock, and the
+        source file's write date). ``document_path`` sets the displayed
+        document path (``=DocumentFullPathAndName`` and the title-block File
+        field); None uses the page's source path.
+        """
+        from .sch_paint_ir import SchPaintView
+
+        if view is not None and not isinstance(view, SchPaintView):
+            raise TypeError("view must be a SchPaintView")
+        pinned = dict(project_parameters or {})
+        if current_date is not None:
+            pinned["CurrentDate"] = current_date
+        if current_time is not None:
+            pinned["CurrentTime"] = current_time
+        return self._build_physical_paint_ir(
+            page_occurrence_ref,
+            include_border=True,
+            project_parameters=pinned
+            if pinned or project_parameters is not None
+            else None,
+            view=view,
+            modified_date=modified_date,
+            document_path=document_path,
+        )
+
+    def _build_physical_paint_ir(
+        self,
+        page_occurrence_ref: str,
+        *,
+        include_border: bool,
+        project_parameters: dict[str, str] | None,
+        view: "SchPaintView | None" = None,
+        _svg_diagnostics: "list[SchPaintDiagnostic] | None" = None,
+        modified_date: str | None = None,
+        document_path: str | None = None,
+    ) -> "SchPaintIR":
+        request = self._prepare_physical_paint_request(
+            page_occurrence_ref,
+            project_parameters=project_parameters,
+        )
+        return request.schdoc._build_paint_ir(
+            modified_date=modified_date,
+            include_border=include_border,
+            project_parameters=request.project_parameters,
+            view=view,
+            sheet_watermarks=self._project_sheet_watermarks(
+                request.compiled, request.schdoc
+            ),
+            _project_request=request,
+            _svg_diagnostics=_svg_diagnostics,
+            document_path=document_path,
+        )
+
+    def _project_sheet_watermarks(
+        self, compiled: AltiumCompiledDesign, schdoc: AltiumSchDoc
+    ) -> "tuple[SheetWatermark, ...]":
+        """Return a project sheet's watermarks; device sheets are read-only
+        unless device-sheet editing is allowed."""
+        device_sheet = self._project_sheet_is_device(schdoc)
+        return schdoc._paint_sheet_watermarks(
+            device_sheet=device_sheet,
+            editable=not device_sheet or compiled.options.allow_device_sheet_editing,
+        )
+
+    def _project_sheet_is_device(self, schdoc: AltiumSchDoc) -> bool:
+        from .altium_design_compiler import _project_device_sheet_paths
+
+        return (
+            self.project is not None
+            and self.project.filepath is not None
+            and schdoc.filepath is not None
+            and Path(schdoc.filepath).resolve()
+            in _project_device_sheet_paths(self.project)
+        )
 
     def to_physical_svg(
         self,
@@ -1277,96 +1396,44 @@ class AltiumDesign:
         *,
         include_border: bool = True,
         scale: float = 1.0,
-        options: "SchSvgRenderOptions | None" = None,
         project_parameters: dict[str, str] | None = None,
         wrap_components: bool = False,
+        options: "SchPaintSvgOptions | None" = None,
     ) -> str:
-        """
-        Render one compiled physical schematic page to SVG.
+        """Render one compiled physical page through Paint IR."""
+        from .sch_paint_ir import SchPaintSvgOptions, SchPaintSvgRenderer
 
-        `AltiumSchDoc.to_svg()` remains the logical-sheet renderer. This method
-        is the project-level physical renderer for design review consumers that
-        need resolved channel/repeated-sheet designators.
-        """
-        from .altium_sch_geometry_renderer import (
-            SchGeometrySvgRenderOptions,
-            SchGeometrySvgRenderer,
-        )
-        from .altium_sch_svg_renderer import SchSvgRenderOptions
+        if (
+            not isinstance(scale, (int, float))
+            or isinstance(scale, bool)
+            or not math.isfinite(scale)
+            or abs(scale - 1.0) > 1e-9
+        ):
+            raise ValueError(
+                "Schematic Paint IR rendering currently requires scale=1.0"
+            )
+        if options is not None and not isinstance(options, SchPaintSvgOptions):
+            raise TypeError("options must be a SchPaintSvgOptions")
+        resolved = options or SchPaintSvgOptions()
+        if wrap_components and options is not None and not resolved.wrap_components:
+            raise ValueError("wrap_components conflicts with options")
+        if wrap_components and not resolved.wrap_components:
+            resolved = replace(resolved, wrap_components=True)
+        from .sch_paint_ir._svg import _mark_svg_incomplete
 
-        del wrap_components
-        if abs(scale - 1.0) > 1e-9:
-            raise ValueError("Schematic IR SVG rendering currently requires scale=1.0")
-
-        render_options = options if options is not None else SchSvgRenderOptions()
-        ir_profile = (
-            "oracle" if render_options.truncate_font_size_for_baseline else "onscreen"
-        )
-        document = self.to_physical_ir(
+        diagnostics: list[SchPaintDiagnostic] = []
+        paint_ir = self._build_physical_paint_ir(
             page_occurrence_ref,
+            include_border=include_border,
             project_parameters=project_parameters,
-            profile=ir_profile,
-            render_options=render_options,
+            _svg_diagnostics=diagnostics,
         )
-        runtime_image_hrefs = getattr(document, "_runtime_image_hrefs", None)
-
-        if not include_border:
-            document = replace(
-                document,
-                records=[
-                    record
-                    for record in document.records
-                    if str(getattr(record, "kind", "") or "") != "sheet"
-                ],
-                workspace_background_color=None,
-            )
-            if isinstance(runtime_image_hrefs, dict):
-                object.__setattr__(
-                    document,
-                    "_runtime_image_hrefs",
-                    runtime_image_hrefs,
-                )
-
-        return SchGeometrySvgRenderer(
-            SchGeometrySvgRenderOptions(
-                include_workspace_background=include_border,
-                text_mode=(
-                    "native_svg_export"
-                    if render_options.truncate_font_size_for_baseline
-                    else "onscreen"
-                ),
-                compile_mask_render_mode=render_options.compile_mask_render_mode,
-                text_as_polygons=render_options.text_as_polygons,
-                polygon_text_tolerance=render_options.polygon_text_tolerance,
-                include_view_box=render_options.include_view_box,
-                embed_bundled_fallback_fonts=(
-                    render_options.embed_bundled_fallback_fonts
-                ),
-            )
-        ).render(document)
-
-    @staticmethod
-    def _physical_page_render_metadata(
-        physical_document: AltiumCompiledPhysicalDocument,
-    ) -> dict:
-        return {
-            "id": physical_document.id,
-            "logical_document_id": physical_document.logical_document_id,
-            "source_sheet": physical_document.file_name,
-            "source_path": physical_document.source_path,
-            "physical_instance_path": physical_document.physical_instance_path,
-            "physical_instance_unique_id": (
-                physical_document.physical_instance_unique_id
+        return _mark_svg_incomplete(
+            SchPaintSvgRenderer(resolved)._render(
+                paint_ir, _svg_diagnostics=diagnostics
             ),
-            "channel_index": physical_document.channel_index,
-            "channel_prefix": physical_document.channel_prefix or "",
-            "channel_alpha": physical_document.channel_alpha or "",
-            "room_name": physical_document.room_name,
-            "parent_id": physical_document.parent_id,
-            "parent_sheet_symbol_id": physical_document.parent_sheet_symbol_id,
-            "sheet_number": physical_document.sheet_number,
-            "document_number": physical_document.document_number,
-        }
+            sum(1 for item in diagnostics if item.severity == "error"),
+        )
 
     @staticmethod
     def _path_identity(path_value: object) -> str:
@@ -2761,7 +2828,16 @@ class AltiumDesign:
         current_variant = self._active_variant_name()
         variants_list = []
         for variant_name, variant_data in self.project.variants.items():
-            dnp_designators = sorted(_variant_dnp_designators(variant_data))
+            # Altium keeps only well-formed variation rows with a UniqueId
+            # (Altium's project reader (collect variations and parameters)). A variants
+            # mapping not read by AltiumPrjPcb has no admitted rows of its
+            # own; its rows are used as given.
+            admitted = {
+                "variations": variant_data.get(
+                    "admitted_variations", variant_data.get("variations", [])
+                )
+            }
+            dnp_designators = sorted(_variant_dnp_designators(admitted))
 
             variant_entry = {
                 "name": variant_name,
@@ -2769,7 +2845,9 @@ class AltiumDesign:
                 "dnp": dnp_designators,
             }
             for key in ("variations", "parameters", "param_variations"):
-                values = variant_data.get(key, [])
+                values = (admitted if key == "variations" else variant_data).get(
+                    key, []
+                )
                 if values:
                     if key == "variations":
                         values = [
@@ -3174,15 +3252,18 @@ class AltiumDesign:
                 The default projects logical component data directly from the
                 compiled schematic without building a netlist. Set
                 ``use_pcb_data=True`` for a no-compile manufacturing view of
-                components placed on the PcbDoc. PCB mode uses resolved Texts6
-                designators, PrimitiveParameters metadata, and PCB ComponentKind
-                filtering; graphical and no-BOM kinds are excluded. It assumes
-                the board is synchronized, can omit unplaced schematic parts,
-                and returns an empty ``sheet`` because it does not compile page
+                components placed on the PcbDoc, read from its Fab view as
+                Altium's PcbDoc BOM reads it: the board's own parts in record
+                order (a panel's copies left out), each with its comment as its
+                value; graphical and no-BOM kinds are excluded. It assumes the
+                board is synchronized, can omit unplaced schematic parts, and
+                returns an empty ``sheet`` because it does not compile page
                 occurrences.
 
                 Args:
-                    variant: If specified, apply variant DNP and parameter data.
+                    variant: If specified, apply variant DNP and parameter data
+                        (with ``use_pcb_data``, each matched by the part's
+                        UniqueId, as Altium's PcbDoc BOM matches it).
                     use_pcb_data: If True, use only PCB-cached component facts and
                         do not compile or join the schematic. Defaults to False.
 
@@ -3271,50 +3352,16 @@ class AltiumDesign:
         return result
 
     def _to_pcb_bom(self, variant: str | None) -> list[dict]:
-        """Project a manufacturing BOM from placed PCB component facts."""
-        pcbdoc = self._get_or_load_pcbdoc()
-        variant_data, parameter_overrides = self._bom_variant_selection(variant)
-        variant_index = _PhysicalVariantIndex(variant_data)
-        variant_by_designator = _variant_rows_by_designator(variant_data)
-        project_parameters = self.project.parameters if self.project else None
+        """Project a manufacturing BOM from the PcbDoc's Fab view: its
+        components placed from their records, the variant applied by
+        UniqueId, as Altium's PcbDoc BOM applies it."""
+        from ._altium_design_assembly import view_pcb_bom
 
-        result: list[dict] = []
-        for component in pcbdoc.components:
-            if not _pcb_component_in_bom(component):
-                continue
-
-            designator = component.designator
-            variation = _pcb_bom_variation(
-                component,
-                variant_data=variant_data,
-                variant_index=variant_index,
-                variant_by_designator=variant_by_designator,
-            )
-
-            parameters = _bom_string_parameters(component.parameters)
-            values = _bom_component_values(
-                base_parameters=parameters,
-                base_value=_pnp_comment_from_pcb_parameters(component.parameters or {}),
-                base_description=component.description,
-                base_footprint=component.footprint,
-                variation=variation,
-                parameter_overrides=parameter_overrides,
-                project_parameters=project_parameters,
-            )
-            result.append(
-                {
-                    "designator": designator,
-                    "value": values.value,
-                    "footprint": values.footprint,
-                    "library_ref": component.source_lib_reference,
-                    "description": values.description,
-                    "sheet": "",
-                    "parameters": values.parameters,
-                    "dnp": values.dnp,
-                }
-            )
-
-        return result
+        return view_pcb_bom(
+            self._get_or_load_pcbdoc(),
+            project=self.project.filepath if self.project else None,
+            variant=variant,
+        )
 
     def get_variants(self) -> list[str]:
         """
@@ -3516,27 +3563,36 @@ class AltiumDesign:
         """
         Generate Pick-and-Place data from PCB.
 
-                Placement and metadata come from the PcbDoc by default, so this
-                operation does not compile the schematic. The physical designator
-                and comment are the component-owned Texts6 values, while other
-                parameters come from the PCB PrimitiveParameters stream. Set
-                ``use_schematic_metadata=True`` to retain the earlier behavior of
-                joining compiled schematic value, description, parameters, and
-                component kind by physical designator.
+                Placement and metadata come from the PcbDoc's Fab view by
+                default, so this operation does not compile the schematic: every
+                part it places as Altium's Pick and Place lists it, a panel's
+                embedded board copies' parts included, each copy's under its
+                child board's designators. The designator and comment are the
+                component-owned Texts6 values, other parameters come from the
+                PCB PrimitiveParameters stream. Set ``use_schematic_metadata=True``
+                to join the compiled schematic's value, description, parameters
+                and component kind by designator instead.
 
                 PcbDoc data is loaded on demand. The default
                 ``altium-pick-place`` position mode matches Altium's Pick Place
                 export: it uses the center of the bounding box of component-owned
-                pad anchor points and falls back to the component origin when no
+                pad anchor points and falls back to the board origin when no
                 pads exist. ``component-origin`` returns the footprint placement
-                origin directly.
+                origin directly. Positions come from the view in whole nanometres
+                and rotations in thousandths of a degree.
 
                 Args:
-                    variant: If specified, filter components by variant (DNP handling).
-                            If None, returns all components.
+                    variant: If specified, the parts the variant leaves out (its
+                            Not Fitted variations, matched by UniqueId) are left
+                            out, and its parameter variations apply by
+                            designator, as Altium's Pick and Place applies them.
+                            If None, every part is listed as the board holds it.
                     units: Position units - "mm" (default) or "mils"
-                    exclude_no_bom: If True, exclude STANDARD_NO_BOM/GRAPHICAL components.
-                                   Default False because PnP may need mechanical placements.
+                    exclude_no_bom: If True, exclude the kinds a BOM leaves out
+                                   (GRAPHICAL, NET_TIE_NO_BOM, STANDARD_NO_BOM), as
+                                   Altium's Pick Place does without Include Standard
+                                   No BOM. Default False because PnP may need
+                                   mechanical placements.
                     position_mode: "altium-pick-place" (default) or
                                    "component-origin".
                     use_schematic_metadata: If True, compile the schematic and
@@ -3549,79 +3605,22 @@ class AltiumDesign:
                 Raises:
                     ValueError: If no PcbDoc found in project.
         """
-        from .altium_netlist_model import PnpEntry
+        from ._altium_design_assembly import view_pnp_entries
 
+        schematic: dict[str, NetlistComponent] | None = None
         if use_schematic_metadata:
             self._require_schematic_capability("schematic-backed pick-and-place")
-
-        # Lazy-load PcbDoc on first call
-        pcbdoc = self._get_or_load_pcbdoc()
-
-        bom_lookup: dict[str, NetlistComponent] = {}
-        if use_schematic_metadata:
             netlist = self.to_netlist()
-            bom_lookup = {comp.designator: comp for comp in netlist.components}
-
-        dnp_set = _pnp_dnp_designators(self.project, variant)
-        pcb_comments = _pnp_comment_texts(pcbdoc)
-        scale = _pnp_unit_scale(units)
-
-        normalized_position_mode = normalize_pnp_position_mode(position_mode)
-        result: list[PnpEntry] = []
-        for component_index, pcb_comp in enumerate(pcbdoc.components):
-            designator = pcb_comp.designator
-
-            # Skip DNP components if variant specified
-            if designator in dnp_set:
-                continue
-
-            sch_comp = bom_lookup.get(designator)
-
-            if not _pnp_component_is_included(
-                pcb_comp,
-                sch_comp,
-                exclude_no_bom=exclude_no_bom,
-                use_schematic_metadata=use_schematic_metadata,
-            ):
-                continue
-
-            # Calculate the selected Pick Place position relative to the board origin.
-            x_mils, y_mils = pcbdoc.get_component_pnp_position_mils(
-                component_index,
-                position_mode=normalized_position_mode,
-            )
-
-            # Convert to requested units
-            center_x = round(x_mils * scale, 4)
-            center_y = round(y_mils * scale, 4)
-
-            # Use AltiumPcbComponent's layer normalization method
-            layer = pcb_comp.get_layer_normalized()
-
-            # Use AltiumPcbComponent's rotation method
-            rotation = pcb_comp.get_rotation_degrees()
-
-            comment, description, parameters = _pnp_component_metadata(
-                pcb_comp,
-                sch_comp,
-                pcb_comment=pcb_comments.get(component_index),
-                use_schematic_metadata=use_schematic_metadata,
-            )
-
-            pnp_entry = PnpEntry(
-                designator=designator,
-                comment=comment,
-                layer=layer,
-                footprint=pcb_comp.footprint,
-                center_x=center_x,
-                center_y=center_y,
-                rotation=rotation,
-                description=description,
-                parameters=parameters,
-            )
-            result.append(pnp_entry)
-
-        return result
+            schematic = {comp.designator: comp for comp in netlist.components}
+        return view_pnp_entries(
+            self._get_or_load_pcbdoc(),
+            project=self.project.filepath if self.project else None,
+            variant=variant,
+            units=units,
+            exclude_no_bom=exclude_no_bom,
+            position_mode=normalize_pnp_position_mode(position_mode),
+            schematic=schematic,
+        )
 
     def _get_or_load_pcbdoc(self) -> AltiumPcbDoc:
         """

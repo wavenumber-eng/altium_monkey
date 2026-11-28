@@ -1,0 +1,3202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/mate_config.a0.schema.json",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/CurrentMate"
+    },
+    {
+      "$ref": "#/$defs/LegacyMate"
+    }
+  ],
+  "description": "Current and supported legacy authored Mate inputs. Template values are not inserted by decoding.",
+  "$defs": {
+    "CurrentMate": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/Output"
+        },
+        "libraries": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Libraries"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known_parts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnownParts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pcb_designators": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Designators"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifacts": {
+          "$ref": "#/$defs/Artifacts"
+        },
+        "schema": {
+          "type": "string",
+          "const": "altium_cruncher.mate.config.a0"
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "board": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "pcbdoc": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "project_context": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "auto"
+                },
+                {
+                  "type": "string",
+                  "const": "none"
+                },
+                {
+                  "type": "string",
+                  "const": "schematic"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "validation": {
+          "$ref": "#/$defs/Validation"
+        },
+        "projections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Projection"
+          }
+        },
+        "board_projection": {
+          "$ref": "#/$defs/BoardProjection"
+        }
+      },
+      "required": [
+        "schema"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LegacyMate": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "$ref": "#/$defs/Output"
+        },
+        "libraries": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Libraries"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "known_parts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KnownParts"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pcb_designators": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Designators"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifacts": {
+          "$ref": "#/$defs/Artifacts"
+        },
+        "schema": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "altium_cruncher.mate.legacy.a0"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "dut": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "marker": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "position_mils": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "height_mils": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "layer": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "placement": {
+          "type": "object",
+          "properties": {
+            "source_mount_side": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "offset_mils": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mirror_x": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mirror_y": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "mirror_origin_mils": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Pair"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "pcb_labels": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Labels"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "selection": {
+          "type": "object",
+          "properties": {
+            "boards": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/SelectedBoard"
+              }
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "board_projection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardProjection"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Output": {
+      "type": "object",
+      "properties": {
+        "backend": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "altium"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schematic_filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schematic_sheet_style": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "project_filename": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overwrite": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer_stack_template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_outline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OutputOutline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_outline_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_origin_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Libraries": {
+      "type": "object",
+      "properties": {
+        "roots": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/StringArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "recursive": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "KnownParts": {
+      "type": "object",
+      "properties": {
+        "manifest": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cache_dir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Designators": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "above_component"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width_factor": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/TextStyle"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Artifacts": {
+      "type": "object",
+      "properties": {
+        "pcb_layer_step": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LayerStepArtifact"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Validation": {
+      "type": "object",
+      "properties": {
+        "source_side": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "infer_single_side"
+            },
+            {
+              "type": "string",
+              "const": "any"
+            },
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "top"
+            },
+            {
+              "type": "string",
+              "const": "bottom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "allow_side_agnostic_through_hole": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Retained template field; the current parser does not consult it."
+        },
+        "side_agnostic_kinds": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StringArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Projection": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SourceSelector"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "select": {
+          "type": "object",
+          "properties": {
+            "components": {
+              "$ref": "#/$defs/SourceSelector"
+            },
+            "free_pads": {
+              "$ref": "#/$defs/SourceSelector"
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProjectionAction"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BoardProjection": {
+      "type": "object",
+      "properties": {
+        "outline": {
+          "type": "object",
+          "properties": {
+            "graphics": {
+              "$ref": "#/$defs/Graphics"
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        },
+        "cutouts": {
+          "type": "object",
+          "properties": {
+            "graphics": {
+              "$ref": "#/$defs/Graphics"
+            },
+            "scope": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "all"
+                },
+                {
+                  "type": "string",
+                  "const": "interior"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "actual_cutouts": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "layer": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "unevaluatedProperties": {
+            "not": {}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "RecordUnknown": {
+      "type": "object",
+      "properties": {},
+      "unevaluatedProperties": {}
+    },
+    "Pair": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "Labels": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "left"
+            },
+            {
+              "type": "string",
+              "const": "right"
+            },
+            {
+              "type": "string",
+              "const": "board_left"
+            },
+            {
+              "type": "string",
+              "const": "board_right"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "box_size_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "center_box_on_target": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_spacing_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "column_spacing_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "auto_width_padding_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/TextStyle"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SelectedBoard": {
+      "type": "object",
+      "properties": {
+        "board_key": {
+          "type": "string"
+        },
+        "pcb_path": {
+          "type": "string"
+        },
+        "components": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectedComponent"
+          }
+        },
+        "free_pads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectedPad"
+          }
+        },
+        "board_outline_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "board_outline": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputOutline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "OutputOutline": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "source_bounds"
+            },
+            {
+              "type": "string",
+              "const": "match_source_bounds"
+            },
+            {
+              "type": "string",
+              "const": "match_bounds"
+            },
+            {
+              "type": "string",
+              "const": "source_bounds_with_margin"
+            },
+            {
+              "type": "string",
+              "const": "source_bounds_plus_margin"
+            },
+            {
+              "type": "string",
+              "const": "padded_rectangle"
+            },
+            {
+              "type": "string",
+              "const": "padded_source_bounds"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "margin_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Nonnegative"
+            },
+            {
+              "$ref": "#/$defs/Margins"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Bounds": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": "number"
+        },
+        "bottom": {
+          "type": "number"
+        },
+        "right": {
+          "type": "number"
+        },
+        "top": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "left",
+        "bottom",
+        "right",
+        "top"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Point": {
+      "type": "object",
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "StringArray": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "TextStyle": {
+      "type": "object",
+      "properties": {
+        "height_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "font_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Text-kind aliases are normalized by the shared MCO text adapter, including True Type and BARCODE."
+        },
+        "font_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bold": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "italic": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stroke_width_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text_justification": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_inverted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "inverted_margin_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "use_inverted_rectangle": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_frame": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "header_height_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "header_stroke_width_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation_degrees": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stroke_font_type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_comment": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_designator": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_mirrored": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_render_mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_full_size_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_margin_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_min_width_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_show_text": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "barcode_inverted": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LayerStepArtifact": {
+      "type": "object",
+      "properties": {
+        "thickness_mm": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "z_mm": {
+          "type": "number"
+        },
+        "copper_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "outline_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "outline_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "board_cutout_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "include_board_cutouts": {
+          "type": "boolean"
+        },
+        "include_copper": {
+          "type": "boolean"
+        },
+        "include_board_outline": {
+          "type": "boolean"
+        },
+        "include_poured_polygons": {
+          "type": "boolean"
+        },
+        "cut_holes": {
+          "type": "boolean"
+        },
+        "drill_hole_mode": {
+          "$ref": "#/$defs/DrillMode"
+        },
+        "max_boolean_drill_cuts": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "drill_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_plated_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_non_plated_hole_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "drill_overlay_thickness_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_minimum_diameter_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_hole_shape": {
+          "$ref": "#/$defs/DrillShape"
+        },
+        "drill_ring_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "drill_plated_ring_shape": {
+          "$ref": "#/$defs/PlatedRingShape"
+        },
+        "drill_selected_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_other_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_free_pad_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "drill_via_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "fuse_copper": {
+          "type": "boolean"
+        },
+        "fuse_board_outline": {
+          "type": "boolean"
+        },
+        "arc_segments": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "include_tracks": {
+          "type": "boolean"
+        },
+        "include_arcs": {
+          "type": "boolean"
+        },
+        "include_fills": {
+          "type": "boolean"
+        },
+        "include_regions": {
+          "type": "boolean"
+        },
+        "include_vias": {
+          "type": "boolean"
+        },
+        "include_component_pads": {
+          "type": "boolean"
+        },
+        "include_free_pads": {
+          "type": "boolean"
+        },
+        "include_designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "board_outline": {
+          "$ref": "#/$defs/BoardOutline"
+        },
+        "features": {
+          "$ref": "#/$defs/Features"
+        },
+        "drills": {
+          "$ref": "#/$defs/Drills"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Omitted or false disables the artifact, independently of generated template defaults."
+        },
+        "source_layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "insert_in_output": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/InsertArtifact"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "true enables insertion; an empty object retains disabled-by-default semantics."
+        },
+        "highlights": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Highlight"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SourceSelector": {
+      "type": "object",
+      "properties": {
+        "object": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Case/hyphen-normalized component(s), free_pad(s), pad(s), or drill(s)."
+        },
+        "type": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/StringArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kinds": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/StringArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designators": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/StringArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hole_size_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MilRange"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plated": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ProjectionAction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ComponentAction"
+        },
+        {
+          "$ref": "#/$defs/ReferenceAction"
+        },
+        {
+          "$ref": "#/$defs/LabelAction"
+        }
+      ]
+    },
+    "Graphics": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stroke_width_mils": {
+          "type": "number"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SelectedComponent": {
+      "type": "object",
+      "properties": {
+        "mate_projection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_part_role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_component": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MateComponentSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_pcb_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Labels"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_reference_graphics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReferenceGraphics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_power_port": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputPowerPort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_pad_geometries": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InputPadGeometry"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designator": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "layer": {
+          "type": "string"
+        },
+        "footprint": {
+          "type": "string"
+        },
+        "x_mils": {
+          "type": "number"
+        },
+        "y_mils": {
+          "type": "number"
+        },
+        "net_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "SelectedPad": {
+      "type": "object",
+      "properties": {
+        "mate_projection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_part_role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_component": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MateComponentSettings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_pcb_label": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Labels"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mate_reference_graphics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReferenceGraphics"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_power_port": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputPowerPort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_pad_geometries": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/InputPadGeometry"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designator": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "x_mils": {
+          "type": "number"
+        },
+        "y_mils": {
+          "type": "number"
+        },
+        "net_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "width_mils": {
+          "type": "number"
+        },
+        "height_mils": {
+          "type": "number"
+        },
+        "hole_size_mils": {
+          "type": "number"
+        },
+        "shape": {
+          "type": "integer"
+        },
+        "layer": {
+          "type": "integer"
+        },
+        "rotation_degrees": {
+          "type": "number"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InputOutline": {
+      "type": "object",
+      "properties": {
+        "vertices": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/InputVertex"
+          }
+        },
+        "closed": {
+          "type": "boolean"
+        },
+        "cutouts": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/InputOutline"
+                  },
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/InputVertex"
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "vertices"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Nonnegative": {
+      "type": "number",
+      "minimum": 0
+    },
+    "Margins": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": "number",
+          "minimum": 0
+        },
+        "bottom": {
+          "type": "number",
+          "minimum": 0
+        },
+        "right": {
+          "type": "number",
+          "minimum": 0
+        },
+        "top": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Color": {
+      "type": "string",
+      "minLength": 1
+    },
+    "DrillMode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "type": "string",
+          "const": "overlay"
+        },
+        {
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "DrillShape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "solid"
+        },
+        {
+          "type": "string",
+          "const": "ring"
+        }
+      ]
+    },
+    "PlatedRingShape": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "annulus"
+        }
+      ]
+    },
+    "DrillScopedMode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "inherit"
+        },
+        {
+          "type": "string",
+          "const": "cut"
+        },
+        {
+          "type": "string",
+          "const": "overlay"
+        },
+        {
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
+    "StringList": {
+      "oneOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      ]
+    },
+    "BoardOutline": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "cutout_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "cutouts_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "cutouts": {
+          "type": "boolean"
+        },
+        "width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fuse": {
+          "type": "boolean"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Features": {
+      "type": "object",
+      "properties": {
+        "defaults": {
+          "$ref": "#/$defs/FeatureDefaults"
+        },
+        "tracks": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "traces": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "arcs": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "fills": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "polygons": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "poured_polygons": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "regions": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "shapebased_regions": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "vias": {
+          "$ref": "#/$defs/FeatureSwitch"
+        },
+        "component_pads": {
+          "$ref": "#/$defs/FeaturesComponentPads"
+        },
+        "free_pads": {
+          "$ref": "#/$defs/FeatureSwitch"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Drills": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/DrillMode"
+        },
+        "minimum_diameter_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "shape": {
+          "$ref": "#/$defs/DrillShape"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "plated_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "non_plated_color": {
+          "$ref": "#/$defs/Color"
+        },
+        "ring_width_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "plated_ring_shape": {
+          "$ref": "#/$defs/PlatedRingShape"
+        },
+        "selected_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "other_component_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "free_pad_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "via_mode": {
+          "$ref": "#/$defs/DrillScopedMode"
+        },
+        "overlay_thickness_mm": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InsertArtifact": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "side": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "location_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "z_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rotation_z_degrees": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "opacity": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "bounds_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Bounds"
+            },
+            {
+              "$ref": "#/$defs/BoundsArray"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "Highlight": {
+      "type": "object",
+      "properties": {
+        "projection": {
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "color": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "z_offset_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thickness_mm": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "projection"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MilRange": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ComponentAction": {
+      "type": "object",
+      "properties": {
+        "part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "symbol_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "footprint_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designator_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal_pad_designator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "mate_component"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReferenceAction": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "reference_graphics"
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "source_pad_outline"
+            },
+            {
+              "type": "string",
+              "const": "destination_pad_outline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/ReferenceStyle"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LabelAction": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "label"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TextStyle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Retained input; current label generation uses source nets."
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "placement": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LabelPlacement"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "MateComponentSettings": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "mate_component"
+        },
+        "part": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "symbol_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "footprint_name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "designator_prefix": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signal_pad_designator": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReferenceGraphics": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "layer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "shape": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "source_pad_outline"
+            },
+            {
+              "type": "string",
+              "const": "destination_pad_outline"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "$ref": "#/$defs/ReferenceStyle"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InputPowerPort": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "style": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "show_net_name": {
+          "type": "boolean"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InputPadGeometry": {
+      "type": "object",
+      "properties": {
+        "x_mils": {
+          "type": "number"
+        },
+        "y_mils": {
+          "type": "number"
+        },
+        "width_mils": {
+          "type": "number"
+        },
+        "height_mils": {
+          "type": "number"
+        },
+        "shape": {
+          "type": "integer"
+        },
+        "layer": {
+          "type": "integer"
+        },
+        "rotation_degrees": {
+          "type": "number"
+        },
+        "corner_radius_mils": {
+          "type": "number"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "InputVertex": {
+      "type": "object",
+      "properties": {
+        "x_mils": {
+          "type": "number"
+        },
+        "y_mils": {
+          "type": "number"
+        },
+        "segment": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "line"
+            },
+            {
+              "type": "string",
+              "const": "arc"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "center_mils": {
+          "$ref": "#/$defs/Pair"
+        },
+        "radius_mils": {
+          "type": "number"
+        },
+        "start_angle_degrees": {
+          "type": "number"
+        },
+        "end_angle_degrees": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "x_mils",
+        "y_mils"
+      ],
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FeatureDefaults": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/Color"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FeatureSwitch": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/FeatureSwitchOption2"
+        }
+      ]
+    },
+    "FeaturesComponentPads": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "#/$defs/ComponentPads"
+        }
+      ]
+    },
+    "BoundsArray": {
+      "type": "array",
+      "items": {
+        "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "ReferenceStyle": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outline_count": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "minimum": 1
+        },
+        "clearance_mils": {
+          "type": "number"
+        },
+        "outline_spacing_mils": {
+          "type": "number"
+        },
+        "stroke_width_mils": {
+          "type": "number"
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "LabelPlacement": {
+      "type": "object",
+      "properties": {
+        "side": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "left"
+            },
+            {
+              "type": "string",
+              "const": "right"
+            },
+            {
+              "type": "string",
+              "const": "board_left"
+            },
+            {
+              "type": "string",
+              "const": "board_right"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "offset_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "box_size_mils": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pair"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "center_box_on_target": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "row_spacing_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "column_spacing_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "auto_width_padding_mils": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "$ref": "#/$defs/RecordUnknown"
+        }
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FeatureSwitchOption2": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thickness_bias_mm": {
+          "type": "number",
+          "minimum": 0
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ComponentPads": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "none"
+            },
+            {
+              "type": "string",
+              "const": "all"
+            },
+            {
+              "type": "string",
+              "const": "matching_designators"
+            }
+          ]
+        },
+        "include_designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "thickness_bias_mm": {
+          "type": "number",
+          "minimum": 0
+        },
+        "highlight_rules": {
+          "$ref": "#/$defs/HighlightRules"
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "HighlightRules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/HighlightRulesValueItem"
+      }
+    },
+    "HighlightRulesValueItem": {
+      "type": "object",
+      "properties": {
+        "designators": {
+          "$ref": "#/$defs/StringList"
+        },
+        "color": {
+          "$ref": "#/$defs/Color"
+        },
+        "step_body_name": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "designators",
+        "color"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/mate-config.tsp. Do not edit."
+}

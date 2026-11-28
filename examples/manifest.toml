@@ -392,40 +392,40 @@ requires_extra = []
 tags = ["pcbdoc", "layer-stack", "generation", "stackup", "stackupx"]
 
 [[examples]]
-id = "pcbdoc_v7_128_signal_track_row"
-title = "Create a 128-signal-layer PcbDoc track row"
-summary = "Generate a public-local AD 26.8 style 128-signal StackUpX file, re-import it, author one track on every signal layer through PcbLayerRef, and verify exact V7 saved-layer readback plus SVG metadata."
+id = "pcbdoc_128_signal_layers"
+title = "Build a 128-signal-layer PcbDoc from StackUpX"
+summary = "Generate a 128-signal-layer StackUpX file, import it into PcbDocBuilder, place one track on every copper layer through PcbLayerRef, and verify save/reparse layer IDs and SVG metadata."
 areas = ["pcbdoc"]
 status = "ready"
-entrypoint = "pcbdoc_v7_128_signal_track_row/pcbdoc_v7_128_signal_track_row.py"
-doc = "pcbdoc_v7_128_signal_track_row/README.md"
+entrypoint = "pcbdoc_128_signal_layers/pcbdoc_128_signal_layers.py"
+doc = "pcbdoc_128_signal_layers/README.md"
 inputs = []
 assets = []
 outputs = [
-  "pcbdoc_v7_128_signal_track_row/output/pcbdoc_v7_128_signal_track_row.PcbDoc",
-  "pcbdoc_v7_128_signal_track_row/output/ad26_128_signal.stackupx",
-  "pcbdoc_v7_128_signal_track_row/output/pcbdoc_v7_128_signal_track_row.svg",
-  "pcbdoc_v7_128_signal_track_row/output/pcbdoc_v7_128_signal_track_row.json",
+  "pcbdoc_128_signal_layers/output/pcbdoc_128_signal_layers.PcbDoc",
+  "pcbdoc_128_signal_layers/output/ad26_128_signal.stackupx",
+  "pcbdoc_128_signal_layers/output/pcbdoc_128_signal_layers.svg",
+  "pcbdoc_128_signal_layers/output/pcbdoc_128_signal_layers.json",
 ]
 requires_extra = []
 tags = ["pcbdoc", "layer-stack", "generation", "stackupx", "v7-layers", "128-signal"]
 
 [[examples]]
-id = "pcb_v7_mechanical_layer_track_rows"
-title = "Create V7 mechanical layer track rows"
-summary = "Generate a PcbDoc and PcbLib footprint with one track on every ordinary numbered Mechanical1 through Mechanical53 layer through PcbLayerRef, custom display names, save/reparse checks, and SVG metadata."
+id = "pcbdoc_extended_mechanical_layers"
+title = "Author tracks on extended mechanical layers (1-53)"
+summary = "Create a PcbDoc and PcbLib footprint with tracks across Mechanical1 through Mechanical53 using PcbLayerRef and custom display names, verifying save/reparse layer IDs and SVG output."
 areas = ["pcbdoc", "pcblib"]
 status = "ready"
-entrypoint = "pcb_v7_mechanical_layer_track_rows/pcb_v7_mechanical_layer_track_rows.py"
-doc = "pcb_v7_mechanical_layer_track_rows/README.md"
+entrypoint = "pcbdoc_extended_mechanical_layers/pcbdoc_extended_mechanical_layers.py"
+doc = "pcbdoc_extended_mechanical_layers/README.md"
 inputs = []
 assets = []
 outputs = [
-  "pcb_v7_mechanical_layer_track_rows/output/pcb_v7_mechanical_layer_track_rows.PcbDoc",
-  "pcb_v7_mechanical_layer_track_rows/output/pcb_v7_mechanical_layer_track_rows.PcbLib",
-  "pcb_v7_mechanical_layer_track_rows/output/pcbdoc_mechanical_layer_track_rows.svg",
-  "pcb_v7_mechanical_layer_track_rows/output/pcblib_mechanical_layer_track_rows.svg",
-  "pcb_v7_mechanical_layer_track_rows/output/pcb_v7_mechanical_layer_track_rows.json",
+  "pcbdoc_extended_mechanical_layers/output/pcbdoc_extended_mechanical_layers.PcbDoc",
+  "pcbdoc_extended_mechanical_layers/output/pcbdoc_extended_mechanical_layers.PcbLib",
+  "pcbdoc_extended_mechanical_layers/output/pcbdoc_mechanical_layer_track_rows.svg",
+  "pcbdoc_extended_mechanical_layers/output/pcblib_mechanical_layer_track_rows.svg",
+  "pcbdoc_extended_mechanical_layers/output/pcbdoc_extended_mechanical_layers.json",
 ]
 requires_extra = []
 tags = ["pcbdoc", "pcblib", "generation", "v7-layers", "mechanical-layers", "svg"]
@@ -1286,7 +1286,7 @@ areas = ["pcblib", "svg"]
 status = "ready"
 entrypoint = "pcblib_footprint_svg/pcblib_footprint_svg.py"
 doc = "pcblib_footprint_svg/README.md"
-inputs = ["assets/pcblib/R0603_0.55MM_MD.PcbLib"]
+inputs = ["assets/pcblib/RT_SUPER_C1.PcbLib"]
 assets = []
 outputs = [
   "pcblib_footprint_svg/output/footprints/",
@@ -1943,8 +1943,8 @@ tags = ["schdoc", "mutation", "clean", "normalize", "project"]
 
 [[examples]]
 id = "schdoc_svg"
-title = "Render project schematics to SVG"
-summary = "Open the Hydroscope PrjPcb, pass project parameters into the schematic SVG renderer, and write one SVG per schematic page."
+title = "Render project schematics to SVG (standalone or PrjPcb variant)"
+summary = "Open Hydroscope.PrjPcb and render every schematic sheet to SVG with project parameters, or pass --variant A to compile through AltiumDesign and render variant-aware physical pages."
 areas = ["schdoc", "svg", "prjpcb"]
 status = "ready"
 entrypoint = "schdoc_svg/schdoc_svg.py"
@@ -1968,6 +1968,50 @@ requires_extra = []
 tags = ["schdoc", "svg", "rendering", "project", "parameters"]
 
 [[examples]]
+id = "pcbdoc_embedded_board_panel"
+title = "Author a 1x4 HydroScope tab-rout panel with NPTH mouse bites"
+summary = "Build a 1x4 HydroScope Mainboard panel using add_embedded_board_array with distinct board outlines and rout channels, copper-free NPTH tooling holes and 4-side mouse bites, IPC-7351 circular fiducials, panel PnP, and top/bottom SVGs."
+areas = ["pcbdoc", "fab", "svg"]
+status = "ready"
+entrypoint = "pcbdoc_embedded_board_panel/pcbdoc_embedded_board_panel.py"
+doc = "pcbdoc_embedded_board_panel/README.md"
+inputs = []
+assets = [
+  "assets/projects/hydroscope/TZ-SB-0001-PCB-[A] (HydroScope Mainboard).PcbDoc",
+]
+outputs = [
+  "pcbdoc_embedded_board_panel/output/hydroscope_tab_rout_panel_1x4.PcbDoc",
+  "pcbdoc_embedded_board_panel/output/panel_1x4_top.svg",
+  "pcbdoc_embedded_board_panel/output/panel_1x4_bottom.svg",
+  "pcbdoc_embedded_board_panel/output/panel_pnp.csv",
+  "pcbdoc_embedded_board_panel/output/panel_manifest.json",
+]
+requires_extra = []
+tags = ["pcbdoc", "panel", "embedded-board-array", "mouse-bites", "fiducials", "fab", "svg", "pnp"]
+
+[[examples]]
+id = "pcbdoc_vgroove_panel"
+title = "Author a 1x4 HydroScope V-groove (V-score) panel"
+summary = "Build a 0-gap 1x4 HydroScope Mainboard V-groove panel with top and bottom breakaway rails, full-width V-score lines, copper-free NPTH corner tooling holes, IPC-7351 circular fiducials, panel PnP, and top/bottom SVGs."
+areas = ["pcbdoc", "fab", "svg"]
+status = "ready"
+entrypoint = "pcbdoc_vgroove_panel/pcbdoc_vgroove_panel.py"
+doc = "pcbdoc_vgroove_panel/README.md"
+inputs = []
+assets = [
+  "assets/projects/hydroscope/TZ-SB-0001-PCB-[A] (HydroScope Mainboard).PcbDoc",
+]
+outputs = [
+  "pcbdoc_vgroove_panel/output/hydroscope_vgroove_panel_1x4.PcbDoc",
+  "pcbdoc_vgroove_panel/output/vgroove_1x4_top.svg",
+  "pcbdoc_vgroove_panel/output/vgroove_1x4_bottom.svg",
+  "pcbdoc_vgroove_panel/output/vgroove_pnp.csv",
+  "pcbdoc_vgroove_panel/output/vgroove_manifest.json",
+]
+requires_extra = []
+tags = ["pcbdoc", "panel", "v-groove", "v-score", "embedded-board-array", "fiducials", "fab", "svg", "pnp"]
+
+[[examples]]
 id = "schlib_svg"
 title = "Extract and render SchLib symbols to SVG"
 summary = "Extract a combined SchLib from the RT Super C1 schematic, iterate every symbol and symbol part, render each part to SVG, and write a manifest of generated symbol artwork."
@@ -1986,3 +2030,206 @@ outputs = [
 ]
 requires_extra = []
 tags = ["schdoc", "schlib", "svg", "rendering", "symbol-extraction", "multipart"]
+
+[[examples]]
+id = "fab_release_package"
+title = "Generate a complete variant-aware PCB fab release package"
+summary = "Open Hydroscope.PrjPcb, build variant-scoped Fab sessions, emit Gerber X2/X1, NC Drill, IPC-2581, PnP, and BOM for Variant A (J6 DNP), and compare bare-board SVGs plus No Variant, Variant A (dnp_mode='omit' and 'crossout'), and Variant B virtual overlays."
+areas = ["fab", "pcbdoc", "svg"]
+status = "ready"
+entrypoint = "fab_release_package/fab_release_package.py"
+doc = "fab_release_package/README.md"
+inputs = []
+assets = [
+  "assets/projects/hydroscope/Hydroscope.PrjPcb",
+  "assets/projects/hydroscope/TZ-SB-0001-PCB-[A] (HydroScope Mainboard).PcbDoc",
+]
+outputs = [
+  "fab_release_package/output/board_top.svg",
+  "fab_release_package/output/board_bottom.svg",
+  "fab_release_package/output/board_top_virtual_no_variant.svg",
+  "fab_release_package/output/board_top_virtual_variant_a_omit.svg",
+  "fab_release_package/output/board_top_virtual_variant_a_crossout.svg",
+  "fab_release_package/output/board_top_virtual_variant_b.svg",
+  "fab_release_package/output/gerbers_x2/",
+  "fab_release_package/output/gerbers_x1/",
+  "fab_release_package/output/nc_drill/",
+  "fab_release_package/output/ipc2581/",
+  "fab_release_package/output/assembly/",
+  "fab_release_package/output/fab_release_manifest.json",
+]
+requires_extra = []
+tags = ["fab", "gerber", "virtual-layers", "dnp", "nc-drill", "ipc2581", "pnp", "bom", "variant", "svg"]
+
+[[examples]]
+id = "sch_paint_ir_views_and_png"
+title = "Render Schematic Paint IR, editor views, outlined text, Skia PNG, and PrjPcb variants"
+summary = "Extract sch-paint-ir:a0 commands from Hydroscope schematics, render static/editor/outlined-text SVGs and 150 DPI Skia PNGs, and compare Variant A (J6 Not Fitted) vs. Variant B through AltiumDesign."
+areas = ["schdoc", "design", "svg"]
+status = "ready"
+entrypoint = "sch_paint_ir_views_and_png/sch_paint_ir_views_and_png.py"
+doc = "sch_paint_ir_views_and_png/README.md"
+inputs = []
+assets = [
+  "assets/projects/hydroscope/Hydroscope.PrjPcb",
+  "assets/projects/hydroscope/POWER_SUPPLY.SchDoc",
+  "assets/projects/hydroscope/TOP_LEVEL.SchDoc",
+]
+outputs = [
+  "sch_paint_ir_views_and_png/output/power_supply_static.svg",
+  "sch_paint_ir_views_and_png/output/power_supply_editor.svg",
+  "sch_paint_ir_views_and_png/output/power_supply_text_paths.svg",
+  "sch_paint_ir_views_and_png/output/power_supply_150dpi.png",
+  "sch_paint_ir_views_and_png/output/power_supply_paint_ir.json",
+  "sch_paint_ir_views_and_png/output/top_level_variant_a.svg",
+  "sch_paint_ir_views_and_png/output/top_level_variant_a_150dpi.png",
+  "sch_paint_ir_views_and_png/output/top_level_variant_b.svg",
+  "sch_paint_ir_views_and_png/output/sch_paint_ir_manifest.json",
+]
+requires_extra = []
+tags = ["schdoc", "paint-ir", "svg", "png", "skia", "harfbuzz", "variants", "rendering"]
+
+[[examples]]
+id = "compiled_design_c0_and_paint_bindings"
+title = "Query C0 compiled design, net explanations, and paint bindings"
+summary = "Compile Hydroscope.PrjPcb with AltiumCompilation, inspect AltiumCompiledView net explanations, source tracing, and field impacts, and render a schematic page paired with paint_bindings.c0."
+areas = ["design", "schdoc", "svg"]
+status = "ready"
+entrypoint = "compiled_design_c0_and_paint_bindings/compiled_design_c0_and_paint_bindings.py"
+doc = "compiled_design_c0_and_paint_bindings/README.md"
+inputs = []
+assets = [
+  "assets/projects/hydroscope/Hydroscope.PrjPcb",
+]
+outputs = [
+  "compiled_design_c0_and_paint_bindings/output/page_preview.svg",
+  "compiled_design_c0_and_paint_bindings/output/paint_bindings_c0.json",
+  "compiled_design_c0_and_paint_bindings/output/compiled_design_c0_manifest.json",
+]
+requires_extra = []
+tags = ["design", "compilation-c0", "compiled-view", "paint-bindings", "svg"]
+
+[[examples]]
+id = "fab_view_query_and_fonts"
+title = "Query FabView collections, virtual layers, font policies, and annotated SVGs"
+summary = "Compare altium vs. embedded_first font policies on RT_SUPER_C1.PCBdoc, query FabView layers, holes, placements, nets, and virtual_layer(...) results, round-trip FabView JSON, and render annotated and virtual-layer SVGs."
+areas = ["fab", "pcbdoc", "svg"]
+status = "ready"
+entrypoint = "fab_view_query_and_fonts/fab_view_query_and_fonts.py"
+doc = "fab_view_query_and_fonts/README.md"
+inputs = []
+assets = [
+  "assets/projects/rt_super_c1/RT_SUPER_C1.PrjPcb",
+  "assets/projects/rt_super_c1/RT_SUPER_C1.PCBdoc",
+]
+outputs = [
+  "fab_view_query_and_fonts/output/board_annotated.svg",
+  "fab_view_query_and_fonts/output/board_virtual_layers.svg",
+  "fab_view_query_and_fonts/output/fab_view.json",
+  "fab_view_query_and_fonts/output/fab_view_query_manifest.json",
+]
+requires_extra = []
+tags = ["fab", "fabview", "virtual-layers", "fonts", "annotations", "json", "svg"]
+
+[[examples]]
+id = "fab_virtual_layers_to_mechanical"
+title = "Bake FabView virtual layers onto Altium mechanical layers"
+summary = "Bake all 9 top FabView virtual layers (CUTOUTS, PIN1_TOP, DIODES_TOP, CAPACITORS_TOP, INDUCTORS_TOP, RESISTORS_TOP, ASSEMBLY_OUTLINES_TOP, ASSEMBLY_DESIGNATORS_TOP, PAD_LABELS_TOP) onto Mechanical 11–19 on virtual_fab_layers.PcbDoc via bake_virtual_layers_to_pcbdoc(), verify save/reload persistence, and render an unclipped colour-coded SVG preview."
+areas = ["fab", "pcbdoc", "svg"]
+status = "ready"
+entrypoint = "fab_virtual_layers_to_mechanical/fab_virtual_layers_to_mechanical.py"
+doc = "fab_virtual_layers_to_mechanical/README.md"
+inputs = []
+assets = [
+  "assets/projects/virtual_fab_layers/virtual_fab_layers.PcbDoc",
+]
+outputs = [
+  "fab_virtual_layers_to_mechanical/output/virtual_fab_layers_baked_mechanicals.PcbDoc",
+  "fab_virtual_layers_to_mechanical/output/virtual_mechanical_layers_preview.svg",
+  "fab_virtual_layers_to_mechanical/output/virtual_mechanical_layers_preview_dark.svg",
+  "fab_virtual_layers_to_mechanical/output/virtual_layers_to_mechanical_manifest.json",
+]
+requires_extra = []
+tags = ["fab", "virtual-layers", "mechanical-layers", "pcbdoc", "mutation", "svg"]
+
+[[examples]]
+id = "pcbdoc_barcodes_1d_and_2d"
+title = "Author and render 1D and 2D PCB barcodes"
+summary = "Place CODE_39, CODE_128, QR_CODE, and DATA_MATRIX barcodes on a generated PcbDoc, verify binary save/reload round-trip, and flatten to Gerber X2 and SVG through Fab."
+areas = ["pcbdoc", "fab", "svg"]
+status = "ready"
+entrypoint = "pcbdoc_barcodes_1d_and_2d/pcbdoc_barcodes_1d_and_2d.py"
+doc = "pcbdoc_barcodes_1d_and_2d/README.md"
+inputs = []
+assets = []
+outputs = [
+  "pcbdoc_barcodes_1d_and_2d/output/pcbdoc_barcodes_1d_and_2d.PcbDoc",
+  "pcbdoc_barcodes_1d_and_2d/output/pcbdoc_barcodes_1d_and_2d.svg",
+  "pcbdoc_barcodes_1d_and_2d/output/gerbers/",
+  "pcbdoc_barcodes_1d_and_2d/output/barcodes_manifest.json",
+]
+requires_extra = []
+tags = ["pcbdoc", "barcode", "qr-code", "data-matrix", "code-128", "code-39", "fab", "svg"]
+
+[[examples]]
+id = "multiboard_system_netlist_and_c0"
+title = "Inspect a multi-board system netlist and C0 system compilation"
+summary = "Synthesize a two-board, three-module system with a repeated sensor board, inspect AltiumPrjMbd and AltiumMbsDoc, build a V1 cross-board system netlist, render Paper and Dark system topology SVGs, and trace repeated-instance impacts and graphics via AltiumSystem."
+areas = ["multiboard", "design", "svg"]
+status = "ready"
+entrypoint = "multiboard_system_netlist_and_c0/multiboard_system_netlist_and_c0.py"
+doc = "multiboard_system_netlist_and_c0/README.md"
+inputs = []
+assets = []
+outputs = [
+  "multiboard_system_netlist_and_c0/output/system_topology.svg",
+  "multiboard_system_netlist_and_c0/output/system_topology_dark.svg",
+  "multiboard_system_netlist_and_c0/output/controller_board.svg",
+  "multiboard_system_netlist_and_c0/output/sensor_instance_1.svg",
+  "multiboard_system_netlist_and_c0/output/system_netlist_v1.json",
+  "multiboard_system_netlist_and_c0/output/multiboard_manifest.json",
+  "multiboard_system_netlist_and_c0/output/workspace/",
+]
+requires_extra = []
+tags = ["multiboard", "prjmbd", "mbsdoc", "system-netlist", "altium-system", "c0", "svg"]
+
+[[examples]]
+id = "pcbdoc_inspect_layer_heights"
+title = "Query PCB layer Z-heights, drill pairs, and rigid-flex regions"
+summary = "Query pcbdoc.layers() for substack thicknesses, outer surface layers, board regions, and drill pairs alongside board_stack_declaration_evidence() on rigid-flex and rigid boards."
+areas = ["pcbdoc"]
+status = "ready"
+entrypoint = "pcbdoc_inspect_layer_heights/pcbdoc_inspect_layer_heights.py"
+doc = "pcbdoc_inspect_layer_heights/README.md"
+inputs = []
+assets = [
+  "assets/pcbdoc/rigid_flex_topology_fixture.PcbDoc",
+  "assets/projects/rt_super_c1/RT_SUPER_C1.PCBdoc",
+]
+outputs = [
+  "pcbdoc_inspect_layer_heights/output/rigid_flex_overview.svg",
+  "pcbdoc_inspect_layer_heights/output/layer_context_manifest.json",
+]
+requires_extra = []
+tags = ["pcbdoc", "layer-context", "layer-stack", "rigid-flex", "z-height"]
+
+[[examples]]
+id = "prjpcb_variants_and_class_generation"
+title = "Inspect PrjPcb variants, class generation options, and variant BOMs"
+summary = "Read admitted assembly variants and DNP lists from RT_SUPER_C1.PrjPcb, mutate and round-trip AltiumPrjPcbClassGenerationOptions, compare variant-scoped Fab BOMs, and render a variant preview SVG."
+areas = ["prjpcb", "fab"]
+status = "ready"
+entrypoint = "prjpcb_variants_and_class_generation/prjpcb_variants_and_class_generation.py"
+doc = "prjpcb_variants_and_class_generation/README.md"
+inputs = []
+assets = [
+  "assets/projects/rt_super_c1/RT_SUPER_C1.PrjPcb",
+  "assets/projects/rt_super_c1/RT_SUPER_C1.PCBdoc",
+]
+outputs = [
+  "prjpcb_variants_and_class_generation/output/RT_SUPER_C1_updated.PrjPcb",
+  "prjpcb_variants_and_class_generation/output/variant_1v8_soic8.svg",
+  "prjpcb_variants_and_class_generation/output/prjpcb_variants_manifest.json",
+]
+requires_extra = []
+tags = ["prjpcb", "variants", "dnp", "class-generation", "bom", "fab"]

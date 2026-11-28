@@ -10,7 +10,7 @@ from __future__ import annotations
 import struct
 import uuid
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Iterable, Mapping, Sequence, cast
+from typing import TYPE_CHECKING, Mapping, Sequence
 
 from .altium_pcb_enums import (
     PcbBarcodeKind,
@@ -23,13 +23,18 @@ from .altium_pcb_layer_ref import (
     PcbLayerLike,
     _coerce_pcb_authoring_layer_storage,
 )
+from .altium_pcb_stream_helpers import read_binary_record_stream
 from .altium_record_pcb__text import AltiumPcbText
-from .altium_record_types import PcbLayer
-from .altium_utilities import parse_widestrings6
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
+from .altium_pcb_text_codec import decode_pcb_utf16, encode_pcb_utf16
 
 if TYPE_CHECKING:
     from .altium_ole import AltiumOleFile
-    from .altium_text_to_polygon import TrueTypeTextRenderer
+    from .altium_text_to_polygon import (
+        StrokeTextResult,
+        TextPolygonResult,
+        TrueTypeTextRenderer,
+    )
 
 # The 93-byte barcode block is reused for ordinary text records too. These
 # defaults are the stable builder values for simple authored PCB text records.
@@ -37,6 +42,8 @@ PCB_TEXT_BARCODE_FULL_WIDTH_MILS = 1050.0
 PCB_TEXT_BARCODE_FULL_HEIGHT_MILS = 210.0
 PCB_TEXT_BARCODE_MARGIN_MILS = 20.0
 PCB_TEXT_BARCODE_MIN_WIDTH_MILS = 0.0
+# Internal units (1/10000 mil) per millimetre.
+_UNITS_PER_MM = 10000.0 / 0.0254
 
 _TT_RENDERER: "TrueTypeTextRenderer | None" = None
 
@@ -169,24 +176,33 @@ class PcbDocTexts6Data:
 def parse_widestrings6_stream(data: bytes) -> dict[int, str]:
     """
     Parse raw `WideStrings6/Data` bytes into an index->text mapping.
+
+    Each entry is a u32 index and a u32 byte count; a count above 2 is
+    followed by that many bytes of UTF-16LE text ending in a two-byte NUL,
+    and a count of 2 or less has no text bytes. A truncated entry ends the
+    table.
     """
+    strings: dict[int, str] = {}
+    offset = 0
+    while offset + 8 <= len(data):
+        index, length = struct.unpack_from("<II", data, offset)
+        offset += 8
+        if length <= 2:
+            strings[index] = ""
+            continue
+        if offset + length > len(data):
+            break
+        text_bytes = data[offset : offset + length - 2]
+        strings[index] = decode_pcb_utf16(text_bytes[: len(text_bytes) & ~1])
+        offset += length
+    return strings
 
-    # Reuse the production parser by feeding it through a tiny temporary OLE-free
-    # shim object that exposes the same `exists/openstream` surface.
-    class _WideStringsStreamAdapter:
-        def __init__(self, payload: bytes) -> None:
-            self.payload = bytes(payload)
 
-        def exists(self, entry: Iterable[str]) -> bool:
-            return list(entry) == ["WideStrings6", "Data"]
-
-        def openstream(self, entry: Iterable[str]) -> bytes:
-            if not self.exists(entry):
-                raise KeyError(entry)
-            return self.payload
-
-    adapter = cast("AltiumOleFile", _WideStringsStreamAdapter(data))
-    return dict(parse_widestrings6(adapter))
+def parse_widestrings6(ole: "AltiumOleFile") -> dict[int, str]:
+    """Parse `WideStrings6/Data` from an open PcbDoc (empty when absent)."""
+    if not ole.exists(["WideStrings6", "Data"]):
+        return {}
+    return parse_widestrings6_stream(ole.openstream(["WideStrings6", "Data"]))
 
 
 def build_widestrings6_stream(table: Mapping[int, str]) -> bytes:
@@ -200,7 +216,7 @@ def build_widestrings6_stream(table: Mapping[int, str]) -> bytes:
         if value == "":
             out.extend(struct.pack("<I", 2))
             continue
-        payload = value.encode("utf-16le", errors="replace") + b"\x00\x00"
+        payload = encode_pcb_utf16(value) + b"\x00\x00"
         out.extend(struct.pack("<I", len(payload)))
         out.extend(payload)
     return bytes(out)
@@ -214,17 +230,10 @@ def parse_text_stream(
     Parse `Texts6/Data` into TEXT objects, resolving WideStrings content.
     """
     table = dict(widestrings_table or {})
-    texts: list[AltiumPcbText] = []
-    offset = 0
-    while offset < len(data):
-        text = AltiumPcbText()
-        consumed = text.parse_from_binary(data, offset)
+    texts = read_binary_record_stream(data, AltiumPcbText)
+    for text in texts:
         text.resolve_text_content(table)
         text._raw_binary_signature = text._state_signature()
-        texts.append(text)
-        offset += consumed
-    if offset != len(data):
-        raise ValueError("Unexpected trailing bytes in Texts6/Data")
     return tuple(texts)
 
 
@@ -242,7 +251,8 @@ def allocate_missing_widestring_indices(
     """
     Assign deterministic WideStrings indices for any authored text records.
     """
-    next_index = max(table.keys(), default=0) + 1
+    # Altium numbers a new board's strings from 0 in Texts6 order.
+    next_index = max(table) + 1 if table else 0
     for text in texts:
         if text.widestring_index is not None:
             continue
@@ -304,7 +314,7 @@ def build_authored_text(
     text_record.layer = layer_id
     text_record.net_index = None
     text_record.component_index = None
-    text_record.polygon_index = 0xFFFF
+    text_record.polygon_index = PCB_UNLINKED_INDEX
     text_record.union_index = 0xFFFFFFFF
     text_record.text_union_index = 0
     text_record.user_routed = True
@@ -320,7 +330,6 @@ def build_authored_text(
     text_record.is_comment = bool(is_comment)
     text_record.is_designator = bool(is_designator)
     text_record.text_content = text
-    text_record._subrecord2_pascal = True
     text_record.font_name = font_name
     text_record.barcode_font_name = font_name
     barcode_full_width_mils, barcode_full_height_mils = (
@@ -352,6 +361,8 @@ def build_authored_text(
     text_record.barcode_render_mode = int(barcode_render_mode)
     text_record.barcode_inverted = bool(barcode_inverted)
     text_record.barcode_show_text = bool(barcode_show_text)
+    if text_kind == PcbTextKind.BARCODE:
+        _apply_matrix_barcode_sizes(text_record)
     text_record.textbox_rect_justification = 3
     text_record.is_justification_valid = False
     text_record.advance_snapping = False
@@ -426,7 +437,63 @@ def build_authored_text(
             text_record.textbox_rect_justification = 5
         text_record.is_bold = False
         text_record.is_italic = False
+    if text_record.is_justification_valid:
+        _anchor_justified_text(text_record)
     return text_record
+
+
+def _anchor_justified_text(text_record: AltiumPcbText) -> None:
+    """
+    Tie a justified Text's X/Y and snap point together as Altium saves them.
+
+        While the justification-valid flag is set, Altium keeps the
+        justification's point on the Text's box in the snap point and derives
+        X/Y from it. A single-line Text's
+        authored position is that point, and X/Y is the snap point less the
+        point's offset on the measured text box. A frame's position is its
+        lower-left corner, and its snap point is the point on the frame, as
+        Altium's own frames store it (and the Rust `PcbTextSpec`).
+    """
+    from .altium_pcb_text_geometry import (
+        pcb_text_justification_offset_units,
+        pcb_text_position_from_snap_point,
+    )
+
+    if text_record.is_frame:
+        frame = (
+            0.0,
+            0.0,
+            float(text_record.textbox_rect_width),
+            float(text_record.textbox_rect_height),
+        )
+        dx, dy = pcb_text_justification_offset_units(frame, text_record)
+        text_record.snap_point_x = text_record.x + dx
+        text_record.snap_point_y = text_record.y + dy
+        return
+    position = pcb_text_position_from_snap_point(text_record, _render_installed)
+    if position is not None:
+        text_record.x, text_record.y = position
+
+
+def _render_installed(
+    local: AltiumPcbText,
+) -> StrokeTextResult | TextPolygonResult | None:
+    """A Text drawn in the installed fonts, TrueType on Altium's GDI layout,
+    as the builder measures it."""
+    from .altium_text_to_polygon import render_pcb_text
+
+    renderer = _get_truetype_renderer()
+    placement = None
+    if local.font_type == 1:
+        placement = renderer.gdi_font_placement(
+            local.font_name or "Arial",
+            local.height,
+            is_bold=local.is_bold,
+            is_italic=local.is_italic,
+        )
+    return render_pcb_text(
+        local, truetype_renderer=renderer, truetype_gdi_placement=placement
+    )
 
 
 def _resolve_barcode_widths_mils(
@@ -445,20 +512,73 @@ def _resolve_barcode_widths_mils(
         if barcode_min_width_mils > 0.0:
             barcode_full_width_mils = barcode_min_width_mils * module_count
     elif barcode_min_width_mils <= 0.0:
+        # Altium rounds the module width to internal units, half to even
+        # (the Texts6 record notes, "1D Barcode Encoding And Geometry").
         barcode_min_width_mils = (
-            round(barcode_full_width_mils * 10000.0 / module_count) / 10000.0
+            round(round(barcode_full_width_mils * 10000.0) / module_count) / 10000.0
         )
     return barcode_full_width_mils, barcode_min_width_mils
 
 
+def _apply_matrix_barcode_sizes(text_record: AltiumPcbText) -> None:
+    """
+    Give a QR code or Data Matrix text the sizes Altium saves for it.
+
+        Its full height is its full width before a caption widens it
+        (as Altium sizes it); a text Altium cannot encode keeps the given
+        sizes.
+    """
+    from .altium_barcode_matrix import (
+        caption_width_units,
+        matrix_barcode_saved_sizes,
+    )
+    from .altium_text_to_polygon import BarcodeRenderer, _units_to_mm
+
+    if text_record.barcode_kind not in (
+        int(PcbBarcodeKind.QR_CODE),
+        int(PcbBarcodeKind.DATA_MATRIX),
+    ):
+        return
+    label = BarcodeRenderer._prepare_label(
+        text_record.text_content,
+        barcode_show_text=text_record.barcode_show_text,
+        barcode_font_name=text_record.barcode_font_name or "Arial",
+        height_mm=_units_to_mm(text_record.height),
+        font_resolver=None,
+    )
+    sizes = matrix_barcode_saved_sizes(
+        text=text_record.text_content,
+        barcode_kind=text_record.barcode_kind,
+        render_mode=text_record.barcode_render_mode,
+        full_width=text_record.barcode_full_width,
+        min_width=text_record.barcode_min_width,
+        caption_width=caption_width_units(label, text_record.height),
+    )
+    if sizes is None:
+        return
+    text_record.barcode_full_width = sizes.full_width
+    text_record.barcode_full_height = sizes.full_height
+    text_record.barcode_min_width = sizes.module
+
+
 def _barcode_module_count(*, text: str, barcode_kind: int) -> int:
+    """
+    Return the modules Altium's encoder produces across a barcode, 0 if none.
+    """
+    from .altium_barcode_encoders import _altium_code39_bits, encode_code128
+
     if barcode_kind == int(PcbBarcodeKind.CODE_39):
-        return max(1, 13 * (len(text) + 2) - 1)
+        return len(_altium_code39_bits(text))
     if barcode_kind == int(PcbBarcodeKind.CODE_128):
-        data_codewords = (
-            len(text) // 2 if text.isdigit() and len(text) % 2 == 0 else len(text)
-        )
-        return max(1, (data_codewords + 2) * 11 + 13)
+        try:
+            return len(encode_code128(text).bits)
+        except ValueError:
+            return 0
+    if barcode_kind in (int(PcbBarcodeKind.QR_CODE), int(PcbBarcodeKind.DATA_MATRIX)):
+        from .altium_barcode_matrix import matrix_barcode_modules
+
+        modules = matrix_barcode_modules(text, barcode_kind)
+        return len(modules[0]) if modules else 0
     return max(1, len(text))
 
 

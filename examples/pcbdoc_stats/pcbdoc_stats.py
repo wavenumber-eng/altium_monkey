@@ -9,10 +9,12 @@ from altium_monkey import (
     AltiumDesign,
     PcbLayer,
 )
-from altium_monkey.altium_resolved_layer_stack import (
-    ResolvedLayer,
-    ResolvedLayerStack,
-    resolved_layer_stack_from_pcbdoc,
+from altium_monkey.altium_pcb_layer_context import (
+    PcbContextPhysicalRow,
+    PcbLayerContext,
+    PcbLayerFace,
+    PcbPhysicalRowFamily,
+    nm_to_internal_units,
 )
 
 
@@ -240,21 +242,15 @@ def _collect_width_stats(pcbdoc: object) -> WidthStats:
     )
 
 
-def _is_copper_layer(layer: ResolvedLayer) -> bool:
-    legacy_id = layer.legacy_id
-    return (
-        legacy_id is not None
-        and PcbLayer.TOP.value <= legacy_id <= PcbLayer.BOTTOM.value
-    )
-
-
-def _layer_kind(layer: ResolvedLayer) -> str:
-    if _is_copper_layer(layer):
+def _row_kind(row: PcbContextPhysicalRow) -> str:
+    if row.family in {PcbPhysicalRowFamily.COPPER, PcbPhysicalRowFamily.PLANE}:
         return "copper"
-    material = (layer.material or "").lower()
+    if row.family is PcbPhysicalRowFamily.SOLDER_MASK:
+        return "mask"
+    material = (row.material or "").lower()
     if "solder" in material:
         return "mask"
-    if layer.thickness_mils > 0.0:
+    if (row.thickness_nm or 0) > 0:
         return "dielectric"
     return "surface"
 
@@ -265,57 +261,37 @@ def _copper_weight_oz(thickness_mils: float) -> float | None:
     return round(thickness_mils / ONE_OUNCE_COPPER_MILS, 3)
 
 
-def _physical_stack_layers(stack: ResolvedLayerStack) -> list[ResolvedLayer]:
-    return sorted(
-        [layer for layer in stack.layers if layer.stack_index is not None],
-        key=lambda layer: -1 if layer.stack_index is None else layer.stack_index,
-    )
-
-
-def _v9_layers_by_stack_index(pcbdoc: object) -> dict[int, object]:
-    board = getattr(pcbdoc, "board", None)
-    return {
-        int(getattr(layer, "stack_index")): layer
-        for layer in list(getattr(board, "v9_stack", []) or [])
-        if getattr(layer, "stack_index", None) is not None
-    }
-
-
 def _build_physical_stack_summary(
-    pcbdoc: object,
-    stack: ResolvedLayerStack,
+    layers_ctx: PcbLayerContext,
 ) -> list[dict[str, object]]:
-    v9_by_index = _v9_layers_by_stack_index(pcbdoc)
     summary: list[dict[str, object]] = []
-    for layer in _physical_stack_layers(stack):
-        stack_index = int(layer.stack_index) if layer.stack_index is not None else -1
-        v9_layer = v9_by_index.get(stack_index)
-        kind = _layer_kind(layer)
-        dk = (
-            float(getattr(v9_layer, "diel_constant", 0.0) or 0.0)
-            if v9_layer is not None
+    for row in layers_ctx.physical_rows:
+        kind = _row_kind(row)
+        thickness_mils = (
+            nm_to_internal_units(row.thickness_nm) / 10_000.0
+            if row.thickness_nm is not None
             else 0.0
         )
-        df = (
-            float(getattr(v9_layer, "diel_loss_tangent", 0.0) or 0.0)
-            if v9_layer is not None
-            else 0.0
-        )
-        copper_weight = (
-            _copper_weight_oz(layer.thickness_mils) if kind == "copper" else None
+        dk = float(row.dielectric_constant or 0.0)
+        df = float(row.loss_tangent or 0.0)
+        copper_weight = _copper_weight_oz(thickness_mils) if kind == "copper" else None
+        legacy_id = (
+            layers_ctx.layer(row.layer).ref.legacy_layer_id
+            if row.layer is not None
+            else None
         )
         summary.append(
             {
-                "stack_index": stack_index,
-                "name": layer.display_name,
+                "stack_index": row.id,
+                "name": row.name,
                 "kind": kind,
-                "thickness_mils": layer.thickness_mils,
-                "thickness_mm": _mils_to_mm(layer.thickness_mils),
+                "thickness_mils": thickness_mils,
+                "thickness_mm": _mils_to_mm(thickness_mils),
                 "dk": dk if dk > 0.0 else None,
                 "df": df if df > 0.0 else None,
                 "copper_weight_oz": copper_weight,
-                "material": layer.material,
-                "legacy_id": layer.legacy_id,
+                "material": row.material,
+                "legacy_id": legacy_id,
             }
         )
     return summary
@@ -451,14 +427,27 @@ def _build_summary(
     *,
     design: AltiumDesign,
     pcbdoc: object,
-    stack: ResolvedLayerStack,
+    layers_ctx: PcbLayerContext,
 ) -> dict[str, object]:
     outline = _outline_summary(pcbdoc)
     hole_stats = _collect_hole_stats(pcbdoc)
     drill_table = _collect_drill_table(pcbdoc)
     width_stats = _collect_width_stats(pcbdoc)
-    physical_stack = _build_physical_stack_summary(pcbdoc, stack)
+    physical_stack = _build_physical_stack_summary(layers_ctx)
     total_thickness_mils = _total_stack_thickness_mils(physical_stack)
+    top_layer_name = "Top Layer"
+    bottom_layer_name = "Bottom Layer"
+    if layers_ctx.primary is not None:
+        top_copper = layers_ctx.surface_layers(
+            layers_ctx.primary, PcbLayerFace.TOP
+        ).copper
+        bot_copper = layers_ctx.surface_layers(
+            layers_ctx.primary, PcbLayerFace.BOTTOM
+        ).copper
+        if top_copper is not None:
+            top_layer_name = layers_ctx.layer(top_copper).name
+        if bot_copper is not None:
+            bottom_layer_name = layers_ctx.layer(bot_copper).name
 
     return {
         "project": PROJECT_FILE.name,
@@ -501,15 +490,15 @@ def _build_summary(
             "arcs": len(getattr(pcbdoc, "arcs", []) or []),
         },
         "layers": {
-            "resolved_layer_count": len(stack.layers),
+            "resolved_layer_count": len(layers_ctx.layers),
             "physical_stack_layer_count": len(physical_stack),
             "copper_layer_count": sum(
                 1 for layer in physical_stack if layer["kind"] == "copper"
             ),
             "total_thickness_mils": total_thickness_mils,
             "total_thickness_mm": _mils_to_mm(total_thickness_mils),
-            "top_layer": stack.top_layer_name,
-            "bottom_layer": stack.bottom_layer_name,
+            "top_layer": top_layer_name,
+            "bottom_layer": bottom_layer_name,
         },
         "physical_stack": physical_stack,
     }
@@ -632,9 +621,9 @@ def main() -> None:
 
     design = AltiumDesign.from_prjpcb(PROJECT_FILE)
     pcbdoc = design.load_pcbdoc()
-    stack = resolved_layer_stack_from_pcbdoc(pcbdoc)
+    layers_ctx = pcbdoc.layers()
 
-    summary = _build_summary(design=design, pcbdoc=pcbdoc, stack=stack)
+    summary = _build_summary(design=design, pcbdoc=pcbdoc, layers_ctx=layers_ctx)
     _print_summary(summary)
 
     OUTPUT_JSON.write_text(

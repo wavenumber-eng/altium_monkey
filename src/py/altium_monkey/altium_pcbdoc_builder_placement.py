@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import copy
 import math
+import uuid
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Mapping, Sequence, TypedDict, cast
 
@@ -34,16 +36,61 @@ from .altium_pcb_embedded_model_compose import (
     resolve_footprint_body_model_entries,
 )
 from .altium_pcbdoc_builder_components import _normalize_component_layer
-from .altium_pcbdoc_layers import _build_component_layer_flip_map, _flip_layer
+from .altium_pcbdoc_builder_nets import validate_authored_net_name
+from .altium_pcb_pad_authoring import (
+    mil_to_internal_units,
+    validate_pad_designator_number,
+)
+from .altium_pcbdoc_layers import (
+    _build_component_layer_flip_map,
+    _build_component_v7_layer_flip_map,
+    _clear_raw_cache,
+    _flip_layer,
+)
 from .altium_pcb_enums import PcbBodyProjection
-from .altium_record_types import PcbLayer
+from .altium_record_pcb__arc import AltiumPcbArc
+from .altium_record_pcb__fill import AltiumPcbFill, moved_fill_corners
+from .altium_record_pcb__text import AltiumPcbText
+from .altium_record_pcb__track import AltiumPcbTrack
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
+from .altium_resolved_layer_stack import legacy_layer_to_v7_save_id
 
 if TYPE_CHECKING:
+    from .altium_pcb_custom_shapes import AltiumPcbCustomPadLayerShape
     from .altium_pcblib import AltiumPcbFootprint, AltiumPcbLib
     from .altium_pcbdoc_builder import PcbDocBuilder
     from .altium_record_pcb__component_body import AltiumPcbComponentBody
     from .altium_record_pcb__model import AltiumPcbModel
     from .altium_record_pcb__pad import AltiumPcbPad
+    from .altium_record_pcb__via import AltiumPcbVia
+
+
+# The primitive header's union index when the primitive is in no union.
+_NO_UNION_INDEX = 0xFFFFFFFF
+# Sorts a non-copper custom-pad body after every copper one.
+_AFTER_COPPER = 1 << 16
+# The placed primitives that save a keepout flag, and those that also save a
+# keepout restriction set.
+_KeepoutPrimitive = AltiumPcbTrack | AltiumPcbArc | AltiumPcbFill | AltiumPcbText
+_RESTRICTED_KEEPOUTS = (AltiumPcbTrack, AltiumPcbArc, AltiumPcbFill)
+
+
+def _keep_keepout(placed: _KeepoutPrimitive, source: _KeepoutPrimitive) -> None:
+    """
+    Carry a library primitive's keepout state onto its placed copy.
+
+    Altium places a footprint's primitives as the library saves them, so a
+    keepout Track, Arc, Fill or Text stays a keepout of the component,
+    with its restriction set where the record has one. The builder authors
+    plain primitives.
+    """
+    if not source.is_keepout:
+        return
+    placed.is_keepout = True
+    if isinstance(placed, _RESTRICTED_KEEPOUTS) and isinstance(
+        source, _RESTRICTED_KEEPOUTS
+    ):
+        placed.keepout_restrictions = int(source.keepout_restrictions)
 
 
 class _ComponentTextSpec(TypedDict):
@@ -120,6 +167,12 @@ def _forward_transform_model_z_rotation(
 
 def _component_layer_flip_map(builder: "PcbDocBuilder") -> dict[int, int]:
     return _build_component_layer_flip_map(
+        builder.board_data.top_level_segment.to_mapping()
+    )
+
+
+def _component_v7_layer_flip_map(builder: "PcbDocBuilder") -> dict[int, int]:
+    return _build_component_v7_layer_flip_map(
         builder.board_data.top_level_segment.to_mapping()
     )
 
@@ -202,7 +255,28 @@ def _default_component_text_specs(
     layer_token: str,
     rotation_degrees: float,
 ) -> list[_ComponentTextSpec]:
-    min_x, min_y, max_x, max_y = _footprint_local_bounds(footprint)
+    return _default_text_specs_in_bounds(
+        _footprint_local_bounds(footprint),
+        designator=designator,
+        comment_text=comment_text,
+        layer_token=layer_token,
+        rotation_degrees=rotation_degrees,
+    )
+
+
+def _default_text_specs_in_bounds(
+    bounds: tuple[float, float, float, float],
+    *,
+    designator: str,
+    comment_text: str | None,
+    layer_token: str,
+    rotation_degrees: float,
+) -> list[_ComponentTextSpec]:
+    """A part's default Designator Text above its local bounds and Comment
+    Text below them: 60 mil stroke Texts on its side's overlay, mirrored on
+    the bottom, as Altium saves a placed part's."""
+
+    min_x, min_y, max_x, max_y = bounds
     center_x = (min_x + max_x) / 2.0
     margin = max(40.0, (max_y - min_y) * 0.5 if max_y > min_y else 40.0)
     overlay_layer = (
@@ -315,11 +389,18 @@ def _transform_component_body_into_board(
     )
     placed.model_2d_x = int(round(mx * 10000.0))
     placed.model_2d_y = int(round(my * 10000.0))
-    placed.model_3d_rotz = _forward_transform_model_z_rotation(
-        float(getattr(placed, "model_3d_rotz", 0.0)),
-        rotation_degrees,
-        flipped,
-    )
+    # Altium turns a placed model's MODEL.3D.ROTZ with its component, but not
+    # an extruded body's, which places no model: every owned extruded body on
+    # a rotated component saves ROTZ 0. This mirrors the footprint
+    # extraction rule, which leaves such a body's ROTZ as saved.
+    from .altium_pcbdoc import _component_body_uses_model_placement
+
+    if _component_body_uses_model_placement(placed):
+        placed.model_3d_rotz = _forward_transform_model_z_rotation(
+            float(getattr(placed, "model_3d_rotz", 0.0)),
+            rotation_degrees,
+            flipped,
+        )
     return placed
 
 
@@ -381,6 +462,7 @@ def _add_placed_tracks(
             ),
             component_index=component_index,
         )
+        _keep_keepout(builder.tracks[-1], track)
 
 
 def _add_placed_arcs(
@@ -422,6 +504,35 @@ def _add_placed_arcs(
             ),
             component_index=component_index,
         )
+        _keep_keepout(builder.arcs[-1], arc)
+
+
+def _forward_transform_raw(
+    x: float,
+    y: float,
+    origin: tuple[int, int],
+    rotation_deg: float,
+    flipped: bool,
+) -> tuple[float, float]:
+    """
+    A footprint point in internal units on the board, unrounded: exact for a
+    quarter turn, as the Rust placement transforms it (`point_f64`).
+    """
+    y = -y if flipped else y
+    angle = float(rotation_deg) % 360.0
+    if angle == 0.0:
+        dx, dy = x, y
+    elif angle == 90.0:
+        dx, dy = -y, x
+    elif angle == 180.0:
+        dx, dy = -x, -y
+    elif angle == 270.0:
+        dx, dy = y, -x
+    else:
+        rad = math.radians(angle)
+        dx = x * math.cos(rad) - y * math.sin(rad)
+        dy = x * math.sin(rad) + y * math.cos(rad)
+    return origin[0] + dx, origin[1] + dy
 
 
 def _add_placed_fills(
@@ -437,25 +548,23 @@ def _add_placed_fills(
     placement_copper_layer_id: int | None,
 ) -> None:
     for fill in footprint.fills:
-        pos1 = _forward_transform_point(
-            fill.pos1_x_mils,
-            fill.pos1_y_mils,
-            cx_mils,
-            cy_mils,
-            rotation_degrees,
-            flipped,
-        )
-        pos2 = _forward_transform_point(
-            fill.pos2_x_mils,
-            fill.pos2_y_mils,
-            cx_mils,
-            cy_mils,
-            rotation_degrees,
-            flipped,
+        # Altium saves a Fill as its corners about its centre, unrotated, with
+        # its rotation about that centre: both corners move by the centre's
+        # offset to the nearest internal unit, keeping the extents exact, and
+        # the rotation turns once.
+        # In internal units throughout, as Rust places it, so a centre that
+        # falls on a half unit rounds the same in both languages.
+        origin = (mil_to_internal_units(cx_mils), mil_to_internal_units(cy_mils))
+        first, opposite = moved_fill_corners(
+            (fill.pos1_x, fill.pos1_y),
+            (fill.pos2_x, fill.pos2_y),
+            lambda x, y: _forward_transform_raw(
+                x, y, origin, rotation_degrees, flipped
+            ),
         )
         builder.add_fill(
-            pos1,
-            pos2,
+            (first[0] / 10000.0, first[1] / 10000.0),
+            (opposite[0] / 10000.0, opposite[1] / 10000.0),
             rotation_degrees=_forward_transform_angle(
                 fill.rotation, rotation_degrees, flipped
             ),
@@ -467,6 +576,7 @@ def _add_placed_fills(
             ),
             component_index=component_index,
         )
+        _keep_keepout(builder.fills[-1], fill)
 
 
 def _resolve_placed_text_value(
@@ -529,6 +639,7 @@ def _add_placed_texts(
             is_mirrored=bool(text.is_mirrored),
             component_index=component_index,
         )
+        _keep_keepout(builder.texts[-1], text)
 
     return footprint_has_designator_text, footprint_has_comment_text
 
@@ -582,6 +693,87 @@ def _add_default_component_texts_if_needed(
         )
 
 
+def add_missing_component_texts(
+    builder: "PcbDocBuilder", component_indexes: Sequence[int]
+) -> list[int]:
+    """Give each listed component the Designator and Comment Texts it does not
+    have, as Altium saves a placed part's (the defaults `place_footprint`
+    writes): the designator above the extent of the part's own pads and
+    routes, its comment Text, `Comment`, below it. Returns the new Texts'
+    indexes. Altium reads a part saved without them as `Designator1` and
+    `Comment`, drawn at the board origin."""
+    from .altium_pcbdoc import _reverse_transform_point
+
+    added: list[int] = []
+    for index in component_indexes:
+        component = builder.components[index]
+        has_designator = any(
+            text.component_index == index and text.is_designator
+            for text in builder.texts
+        )
+        has_comment = any(
+            text.component_index == index and text.is_comment for text in builder.texts
+        )
+        if has_designator and has_comment:
+            continue
+        cx = component.get_x_mils()
+        cy = component.get_y_mils()
+        rotation = component.get_rotation_degrees()
+        layer_token = _normalize_component_layer(component.get_layer_normalized())
+        flipped = layer_token == "BOTTOM"
+        points = [
+            (float(pad.x) / 10_000.0, float(pad.y) / 10_000.0)
+            for pad in builder.pads
+            if pad.component_index == index
+        ]
+        for track in builder.tracks:
+            if track.component_index == index:
+                points.append((track.start_x / 10_000.0, track.start_y / 10_000.0))
+                points.append((track.end_x / 10_000.0, track.end_y / 10_000.0))
+        local = [
+            _reverse_transform_point(x, y, cx, cy, rotation, flipped) for x, y in points
+        ]
+        bounds = (
+            (
+                min(x for x, _ in local),
+                min(y for _, y in local),
+                max(x for x, _ in local),
+                max(y for _, y in local),
+            )
+            if local
+            else (-50.0, -50.0, 50.0, 50.0)
+        )
+        for spec in _default_text_specs_in_bounds(
+            bounds,
+            designator=component.designator,
+            comment_text=None if has_comment else "Comment",
+            layer_token=layer_token,
+            rotation_degrees=rotation,
+        ):
+            if spec["is_designator"] and has_designator:
+                continue
+            builder.add_text(
+                text=str(spec["text"]),
+                position_mils=_forward_transform_point(
+                    spec["position_mils"][0],
+                    spec["position_mils"][1],
+                    cx,
+                    cy,
+                    rotation,
+                    flipped,
+                ),
+                height_mils=float(spec["height_mils"]),
+                layer=spec["layer"],
+                rotation_degrees=float(spec["rotation_degrees"]),
+                is_comment=bool(spec["is_comment"]),
+                is_designator=bool(spec["is_designator"]),
+                is_mirrored=bool(spec["is_mirrored"]),
+                component_index=index,
+            )
+            added.append(len(builder.texts) - 1)
+    return added
+
+
 def _add_placed_pads(
     builder: "PcbDocBuilder",
     footprint: "AltiumPcbFootprint",
@@ -594,8 +786,11 @@ def _add_placed_pads(
     layer_flip_map: dict[int, int],
     pad_nets: Mapping[str, str] | None,
     placement_copper_layer_id: int | None,
+    notes: list[str] | None = None,
 ) -> None:
+    v7_layer_flip_map = _component_v7_layer_flip_map(builder)
     for pad in footprint.pads:
+        net = _pad_net_by_number(pad, pad_nets)
         custom_shape = getattr(pad, "custom_shape", None)
         if custom_shape is not None:
             _add_placed_custom_pad(
@@ -609,36 +804,139 @@ def _add_placed_pads(
                 layer_flip_map=layer_flip_map,
                 pad_nets=pad_nets,
                 placement_copper_layer_id=placement_copper_layer_id,
+                notes=notes,
             )
             continue
-        position = _forward_transform_point(
-            pad.x_mils,
-            pad.y_mils,
-            cx_mils,
-            cy_mils,
-            rotation_degrees,
-            flipped,
+        placed = _placed_pad_record(
+            pad,
+            cx_mils=cx_mils,
+            cy_mils=cy_mils,
+            rotation_degrees=rotation_degrees,
+            flipped=flipped,
+            layer_flip_map=layer_flip_map,
+            v7_layer_flip_map=v7_layer_flip_map,
+            placement_copper_layer_id=placement_copper_layer_id,
         )
-        builder.add_pad(
-            designator=pad.designator,
-            position_mils=position,
-            width_mils=pad._from_internal_units(pad.top_width),
-            height_mils=pad._from_internal_units(pad.top_height),
-            layer=_transform_placed_primitive_layer(
-                pad.layer,
-                flipped=flipped,
-                layer_flip_map=layer_flip_map,
-                placement_copper_layer_id=placement_copper_layer_id,
+        # Altium saves a placed Rule-mode pad's mask caches from the board's
+        # rules, not the library's: each side whose mode is Rule (or 0, read
+        # as Rule) follows them, as an authored pad's does
+        # (``PcbDocBuilder._save_rule_mask_caches``).
+        builder._follow_mask_rules(placed, solder=True, paste=True)
+        builder._append_authored_pad(
+            placed,
+            net=net,
+            net_width_mils=placed._from_internal_units(
+                max(int(placed.top_width), int(placed.top_height))
             ),
-            shape=int(pad.effective_top_shape),
-            rotation_degrees=_forward_transform_angle(
-                pad.rotation, rotation_degrees, flipped
-            ),
-            hole_size_mils=pad.hole_size_mils,
-            plated=pad.is_plated,
-            net=None if pad_nets is None else pad_nets.get(str(pad.designator)),
             component_index=component_index,
         )
+
+
+def _placed_pad_record(
+    pad: "AltiumPcbPad",
+    *,
+    cx_mils: float,
+    cy_mils: float,
+    rotation_degrees: float,
+    flipped: bool,
+    layer_flip_map: dict[int, int],
+    v7_layer_flip_map: dict[int, int],
+    placement_copper_layer_id: int | None,
+) -> "AltiumPcbPad":
+    """
+    The library Pad as placed: a copy of its whole record in board space.
+
+    Altium places a footprint by replicating its primitives
+    (a component replicated with its children, each pad replicated), so a
+    placed Pad keeps everything its library record stores: stack mode and
+    per-layer bodies, alternate shapes and corner radii, drill, slot and
+    tolerances, mask and paste expansions and modes, testpoint and tenting
+    flags, copper offsets, removed lands and thermal relief profiles. Only
+    position, rotation, layer and owner change; a bottom placement also
+    mirrors the Pad's sided state (`AltiumPcbPad._mirror_to_opposite_side`).
+    """
+    placed = copy.deepcopy(pad)
+    placed.custom_shape = None
+    x_mils, y_mils = _forward_transform_point(
+        pad.x_mils, pad.y_mils, cx_mils, cy_mils, rotation_degrees, flipped
+    )
+    placed.x = mil_to_internal_units(x_mils)
+    placed.y = mil_to_internal_units(y_mils)
+    placed.rotation = _forward_transform_angle(pad.rotation, rotation_degrees, flipped)
+    if flipped:
+        placed._mirror_to_opposite_side(layer_flip_map, v7_layer_flip_map)
+    placed.layer = _transform_placed_primitive_layer(
+        pad.layer,
+        flipped=flipped,
+        layer_flip_map=layer_flip_map,
+        placement_copper_layer_id=placement_copper_layer_id,
+    )
+    placed.layer_v7_save_id = _placed_v7_saved_layer(
+        pad, placed.layer, flipped=flipped, v7_layer_flip_map=v7_layer_flip_map
+    )
+    # A library Pad has no board net, polygon or union.
+    placed.net_index = None
+    placed.polygon_index = PCB_UNLINKED_INDEX
+    placed.union_index = _NO_UNION_INDEX
+    placed.pad_user_union_index = 0
+    _clear_raw_cache(placed)
+    return placed
+
+
+def _placed_v7_saved_layer(
+    pad: "AltiumPcbPad",
+    layer: int,
+    *,
+    flipped: bool,
+    v7_layer_flip_map: dict[int, int],
+) -> int | None:
+    """The placed Pad's saved V7 layer, kept absent when the library had none."""
+    saved = pad.layer_v7_save_id
+    if saved in (None, 0) or int(layer) == int(pad.layer):
+        return saved
+    if flipped and (mapped := v7_layer_flip_map.get(int(saved))) is not None:
+        return mapped
+    return legacy_layer_to_v7_save_id(int(layer))
+
+
+def _copy_custom_anchor_state(
+    anchor: "AltiumPcbPad", source: "AltiumPcbPad", *, flipped: bool
+) -> None:
+    """
+    Give a placed custom Pad's anchor the library anchor's drill, tolerance,
+    mask and sided flag state; its bodies are placed as Regions. A drilled
+    custom pad keeps its Multi-Layer anchor.
+    """
+    if source.layer == PcbLayer.MULTI_LAYER.value and source.hole_size > 0:
+        anchor.layer = PcbLayer.MULTI_LAYER.value
+        anchor.layer_v7_save_id = legacy_layer_to_v7_save_id(anchor.layer)
+    anchor.hole_size = int(source.hole_size)
+    anchor.is_plated = bool(source.is_plated)
+    anchor.hole_shape = int(source.hole_shape)
+    anchor.slot_size = int(source.slot_size)
+    slot_rotation = float(source.slot_rotation)
+    anchor.slot_rotation = (
+        -slot_rotation if flipped and slot_rotation else slot_rotation
+    )
+    if source._has_hole_tolerances:
+        anchor.hole_positive_tolerance = source.hole_positive_tolerance
+        anchor.hole_negative_tolerance = source.hole_negative_tolerance
+    anchor.soldermask_expansion_mode = int(source.soldermask_expansion_mode)
+    anchor.soldermask_expansion_manual = int(source.soldermask_expansion_manual)
+    anchor.pastemask_expansion_mode = int(source.pastemask_expansion_mode)
+    anchor.pastemask_expansion_manual = int(source.pastemask_expansion_manual)
+    sided = (
+        ("is_tenting_top", "is_tenting_bottom"),
+        ("is_test_fab_top", "is_test_fab_bottom"),
+        ("is_assy_test_point_top", "is_assy_test_point_bottom"),
+    )
+    for top, bottom in sided:
+        top_value = bool(getattr(source, top))
+        bottom_value = bool(getattr(source, bottom))
+        if flipped:
+            top_value, bottom_value = bottom_value, top_value
+        setattr(anchor, top, top_value)
+        setattr(anchor, bottom, bottom_value)
 
 
 def _vertices_to_points_mils(
@@ -731,6 +1029,81 @@ def _ordered_custom_pad_layer_shapes(pad: "AltiumPcbPad") -> list[object]:
     return shapes
 
 
+def _stack_ordered_placed_shapes(
+    layer_shapes: list[object], layer_flip_map: dict[int, int]
+) -> list[object]:
+    """
+    A flipped custom pad's bodies in stack order of their placed layers, Top
+    first, as Altium saves them on either side.
+    """
+
+    def placed_order(shape: object) -> int:
+        layer = _flip_layer(int(getattr(shape, "layer", 0)), layer_flip_map)
+        try:
+            return layer if PcbLayer(layer).is_copper() else _AFTER_COPPER
+        except ValueError:
+            return _AFTER_COPPER
+
+    return sorted(layer_shapes, key=placed_order)
+
+
+def written_custom_pad_shapes(
+    pad: "AltiumPcbPad", *, flipped: bool, layer_flip_map: dict[int, int]
+) -> list["AltiumPcbCustomPadLayerShape"]:
+    """
+    The bodies `_add_placed_custom_pad` writes for `pad`, in written order:
+    its primary first, a flipped pad's in stack order of their placed
+    layers, no body whose outline has fewer than 3 points, and no later body
+    on a paste or solder mask layer, which Altium would take as the pad's
+    one shape.
+    """
+    layer_shapes = cast(
+        list["AltiumPcbCustomPadLayerShape"], _ordered_custom_pad_layer_shapes(pad)
+    )
+    if flipped:
+        layer_shapes = cast(
+            list["AltiumPcbCustomPadLayerShape"],
+            _stack_ordered_placed_shapes(list(layer_shapes), layer_flip_map),
+        )
+    return layer_shapes[:1] + [
+        shape
+        for shape in layer_shapes[1:]
+        if len(_custom_pad_layer_shape_geometry(shape)[0]) >= 3
+        and not _is_film_layer(int(shape.layer or 0))
+    ]
+
+
+def _is_film_layer(layer_id: int) -> bool:
+    """A paste or solder mask layer, as a footprint's layer id."""
+    return layer_id in {
+        int(PcbLayer.TOP_PASTE),
+        int(PcbLayer.BOTTOM_PASTE),
+        int(PcbLayer.TOP_SOLDER),
+        int(PcbLayer.BOTTOM_SOLDER),
+    }
+
+
+def _warn_skipped_film_bodies(pad: "AltiumPcbPad", notes: list[str] | None) -> None:
+    """
+    A `UserWarning` for each paste or solder body of `pad` placement leaves
+    out, also kept in `notes` when given.
+    """
+    shapes = cast(
+        list["AltiumPcbCustomPadLayerShape"], _ordered_custom_pad_layer_shapes(pad)
+    )
+    for shape in shapes[1:]:
+        layer_id = int(shape.layer or 0)
+        if _is_film_layer(layer_id):
+            message = (
+                f"custom pad {str(pad.designator)!r} placed without its "
+                f"{PcbLayer(layer_id).name} body: Altium would take it as the "
+                "pad's one shape"
+            )
+            if notes is not None:
+                notes.append(message)
+            warnings.warn(message, UserWarning, stacklevel=4)
+
+
 def _add_placed_custom_pad(
     builder: "PcbDocBuilder",
     pad: "AltiumPcbPad",
@@ -743,10 +1116,14 @@ def _add_placed_custom_pad(
     layer_flip_map: dict[int, int],
     pad_nets: Mapping[str, str] | None,
     placement_copper_layer_id: int | None,
+    notes: list[str] | None = None,
 ) -> None:
-    layer_shapes = _ordered_custom_pad_layer_shapes(pad)
+    layer_shapes: list[object] = list(
+        written_custom_pad_shapes(pad, flipped=flipped, layer_flip_map=layer_flip_map)
+    )
     if not layer_shapes:
         raise NotImplementedError("Custom pad has no source layer shape")
+    _warn_skipped_film_bodies(pad, notes)
 
     primary_shape = layer_shapes[0]
     outline, holes = _custom_pad_layer_shape_geometry(primary_shape)
@@ -796,13 +1173,12 @@ def _add_placed_custom_pad(
             for hole in holes
         ],
         outline_points_are_local=False,
-        net=None
-        if pad_nets is None
-        else pad_nets.get(str(getattr(pad, "designator", ""))),
+        net=_pad_net_by_number(pad, pad_nets),
         component_index=component_index,
     )
 
     authored_pad = builder.pads[-1]
+    _copy_custom_anchor_state(authored_pad, pad, flipped=flipped)
     zero_based_pad_index = len(builder.pads) - 1
     for layer_shape in layer_shapes[1:]:
         extra_outline, extra_holes = _custom_pad_layer_shape_geometry(layer_shape)
@@ -848,6 +1224,7 @@ def _add_placed_vias(
     cy_mils: float,
     rotation_degrees: float,
     flipped: bool,
+    notes: list[str] | None = None,
 ) -> None:
     for via in footprint.vias:
         position = _forward_transform_point(
@@ -858,6 +1235,11 @@ def _add_placed_vias(
             rotation_degrees,
             flipped,
         )
+        # The placed via keeps its solder-mask mode as Altium's placement
+        # saves it: a Manual (2) via keeps its expansions, a Rule
+        # (1) via saves Rule with 0 and 0, and a via of mode 0 saves none.
+        mode = int(via.solder_mask_expansion_mode)
+        manual = mode == 2
         builder.add_via(
             position_mils=position,
             diameter_mils=via.diameter_mils,
@@ -875,20 +1257,60 @@ def _add_placed_vias(
             is_tent_bottom=via.is_tent_bottom,
             solder_mask_expansion_top_mils=(
                 via.soldermask_expansion_front / 10000.0
-                if getattr(via, "_has_soldermask_expansion_front", False)
+                if manual and getattr(via, "_has_soldermask_expansion_front", False)
+                else 0.0
+                if mode == 1
                 else None
             ),
             solder_mask_expansion_bottom_mils=(
                 via.soldermask_expansion_back / 10000.0
-                if getattr(via, "_has_soldermask_expansion_back", False)
+                if manual and getattr(via, "_has_soldermask_expansion_back", False)
+                else 0.0
+                if mode == 1
                 else None
             ),
+            solder_mask_expansion="rule" if mode == 1 else None,
             is_test_fab_top=via.is_test_fab_top,
             is_test_fab_bottom=via.is_test_fab_bottom,
             is_assy_testpoint_top=via.is_assy_testpoint_top,
             is_assy_testpoint_bottom=via.is_assy_testpoint_bottom,
             component_index=component_index,
         )
+        # Altium's placement keeps the footprint via's lock and its removed lands.
+        placed = builder.vias[-1]
+        placed.is_locked = bool(via.is_locked)
+        _keep_removed_lands(placed, via, flipped, notes)
+
+
+def _keep_removed_lands(
+    placed: "AltiumPcbVia",
+    via: "AltiumPcbVia",
+    flipped: bool,
+    notes: list[str] | None,
+) -> None:
+    """
+    Give the placed via the footprint via's removed lands. On the Bottom they
+    are kept as the footprint saves them, not mirrored, with a `UserWarning`
+    (also kept in `notes` when given): Altium's rule for a Bottom via is
+    unconfirmed (Appz #750).
+    """
+    removed = [
+        PcbLayer(int(PcbLayer.TOP) + index)
+        for index, gone in enumerate(via.is_pad_removed)
+        if gone
+    ]
+    if not removed:
+        return
+    placed.remove_copper_lands(removed)
+    if flipped:
+        message = (
+            "footprint via placed on the Bottom with its removed lands as the "
+            "footprint saves them, not mirrored; Altium's rule is unconfirmed "
+            "(Appz #750)"
+        )
+        if notes is not None:
+            notes.append(message)
+        warnings.warn(message, UserWarning, stacklevel=5)
 
 
 def _add_placed_regions(
@@ -1018,6 +1440,49 @@ def _add_placed_component_bodies(
         builder.add_component_body(placed_body, component_index=component_index)
 
 
+def _is_copper_pad_layer(layer: int) -> bool:
+    """A pad on copper: a signal or plane layer, or the Multi-Layer."""
+    try:
+        known = PcbLayer(int(layer))
+    except ValueError:
+        return False
+    return (
+        known.is_copper() or known.is_internal_plane() or known == PcbLayer.MULTI_LAYER
+    )
+
+
+def _pad_net_by_number(pad: object, pad_nets: Mapping[str, str] | None) -> str | None:
+    """A pad's net by its number, for a copper pad only."""
+    if pad_nets is None or not _is_copper_pad_layer(int(getattr(pad, "layer", 0))):
+        return None
+    return pad_nets.get(str(getattr(pad, "designator", "")))
+
+
+def _validate_placed_pads(
+    footprint: "AltiumPcbFootprint", pad_nets: Mapping[str, str] | None
+) -> None:
+    """
+    Refuse a pad name or a pad net before the component or any primitive is
+    added. An empty net name nets no pad, as the Rust placement takes it.
+    """
+    for pad in footprint.pads:
+        validate_pad_designator_number(str(pad.designator))
+        net_name = _pad_net_by_number(pad, pad_nets)
+        if net_name:
+            validate_authored_net_name(net_name)
+
+
+def count_placed_texts(footprint: "AltiumPcbFootprint") -> int:
+    """
+    The Texts a placement that always adds a missing comment Text places:
+    the footprint's, then a designator and a comment Text where it has none.
+    """
+    texts = list(footprint.texts)
+    designator = any(bool(getattr(text, "is_designator", False)) for text in texts)
+    comment = any(bool(getattr(text, "is_comment", False)) for text in texts)
+    return len(texts) + (not designator) + (not comment)
+
+
 def place_footprint_into_builder(
     builder: "PcbDocBuilder",
     footprint: "AltiumPcbFootprint",
@@ -1032,13 +1497,21 @@ def place_footprint_into_builder(
     component_parameters: Mapping[str, str] | None = None,
     pad_nets: Mapping[str, str] | None = None,
     source_pcblib: "AltiumPcbLib | None" = None,
+    component_guid: uuid.UUID | None = None,
+    component_unique_id: str | None = None,
+    notes: list[str] | None = None,
 ) -> int:
     """
     Place one `AltiumPcbFootprint` onto the board through the builder path.
 
+    `pad_nets` nets pads by number, every copper pad of the number: Altium
+    saves one component's copper pads of one number on one net, and netless
+    paste and solder pads beside them.
+
     Embedded 3D model placement requires `source_pcblib` so model payloads can
     be resolved from the source library.
     """
+    _validate_placed_pads(footprint, pad_nets)
     layer_token = _normalize_component_layer(layer)
     flipped = layer_token == "BOTTOM"
     placement_copper_layer_id = _component_copper_layer_id(layer_token)
@@ -1065,6 +1538,8 @@ def place_footprint_into_builder(
         comment_on=effective_comment_on,
         description=str(footprint.parameters.get("DESCRIPTION", "") or ""),
         parameters=dict(component_parameters or {}),
+        unique_id=component_unique_id,
+        guid=component_guid,
     )
 
     _add_placed_tracks(
@@ -1138,6 +1613,7 @@ def place_footprint_into_builder(
         layer_flip_map=layer_flip_map,
         pad_nets=pad_nets,
         placement_copper_layer_id=placement_copper_layer_id,
+        notes=notes,
     )
     _add_placed_vias(
         builder,
@@ -1147,6 +1623,7 @@ def place_footprint_into_builder(
         cy_mils=cy_mils,
         rotation_degrees=rotation_degrees,
         flipped=flipped,
+        notes=notes,
     )
     _add_placed_regions(
         builder,

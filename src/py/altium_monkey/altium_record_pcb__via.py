@@ -2,36 +2,41 @@
 Parse PCB via primitive records.
 """
 
-import html
 import logging
 import math
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
 
+from .altium_pcb_subrecord import read_pcb_subrecord, zero_filled
 from .altium_pcb_enums import (
     PcbIpc4761ViaType,
     PcbViaMode,
     PcbViaStructureFeatureSide,
     PcbViaStructureFeatureType,
 )
-from .altium_pcb_drill_rendering import should_render_via_drill_hole
-from .altium_pcb_mask_paste_rules import get_via_mask_expansion_iu
 from .altium_pcb_hole_tolerance import (
     PCB_HOLE_TOLERANCE_UNSET,
     hole_tolerance_internal_from_mils,
     hole_tolerance_mils_from_internal,
 )
 from .altium_pcb_layer_ref import (
-    PcbLayerFamily,
+    VIA_SPAN_ENDPOINT_FAMILIES,
+    PcbLayerLike,
     PcbLayerRef,
     PcbLayerResolutionError,
+    coerce_pcb_layer_ref,
 )
-from .altium_record_types import PcbGraphicalObject, PcbLayer, PcbRecordType
+from .altium_record_pcb__pad import PcbPadThermalProfile, decode_pcb_thermal_profile
+from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
+    PcbGraphicalObject,
+    PcbLayer,
+    PcbRecordType,
+)
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import PcbLayerRegistry
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
     from .altium_pcb_via_structure import (
         AltiumPcbViaStructure,
         AltiumPcbViaStructureFeature,
@@ -40,10 +45,49 @@ if TYPE_CHECKING:
 
 _MIL_TO_MM = 0.0254
 _VIA_SUBRECORD_DEFAULT_LENGTH = 321
+# SubRecord 1 bytes through the via mode (offset 74).
+_VIA_CORE_BLOCK_END = 75
+# Altium reads the dynamic suffix (stack table and later blocks) only from a
+# via whose SubRecord 1 is longer than this (the Vias6 record notes,
+# "Admitted Native Layout And Framing").
+_VIA_DYNAMIC_SUFFIX_AFTER = 254
+# The zero-filled fixed prefix every via is read over.
+_VIA_PREFIX_LENGTH = 246
+# One stack-table row: a u32 saved V7 layer, an i32 size and a state byte; the
+# base alias row Altium saves for a via with a removed land.
+_VIA_STACK_ROW_LENGTH = 9
+_VIA_STACK_ROW_BASE_ALIAS = 0x01800004
+
+
+def _removed_land_copper_indexes(layers: Sequence[PcbLayerLike]) -> list[int]:
+    """
+    Each layer's legacy copper index (Top 0, Mid-Layer 1 to 30, Bottom 31), the byte a
+    via saves its removed land in; `ValueError` for a layer that is no legacy copper
+    layer.
+    """
+    indexes = []
+    for layer in layers:
+        legacy = coerce_pcb_layer_ref(layer).legacy_layer_id
+        if legacy is None or not int(PcbLayer.TOP) <= legacy <= int(PcbLayer.BOTTOM):
+            raise ValueError(
+                f"a via removes a land only on a legacy copper layer, not {layer!r}"
+            )
+        indexes.append(legacy - int(PcbLayer.TOP))
+    return indexes
+
+
+# The separate-expansions flag: Altium's reader takes the bottom solder-mask
+# expansion from the bytes after this one only while it is nonzero (the Vias6
+# record notes, "Solder-Mask Expansions").
+_VIA_SEPARATE_MASK_EXPANSIONS_OFFSET = 241
+_VIA_BOTTOM_MASK_EXPANSION_OFFSET = 242
 _STACKCR_PCT_REL_OFFSETS = (0, 3, 6, 9, 12, 15, 18, 21)
 _STACKCR_USE_PERCENT_REL_OFFSETS = (1, 4, 7, 10, 16, 19)
 _STACKCR_SIZE_REL_OFFSETS = (2, 5, 8, 11, 14, 17, 20)
 _PROPAGATION_DELAY_REL_OFFSET = 17
+# The final block's last byte, after the drill pair and the delay: the
+# flag the via reader reads to choose the tenting form.
+_TENTING_FORM_REL_OFFSET = 21
 _PICOSECONDS_PER_SECOND = 1_000_000_000_000.0
 _SECONDS_PER_PICOSECOND = 1.0 / _PICOSECONDS_PER_SECOND
 _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS = {
@@ -51,6 +95,11 @@ _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS = {
     9: 0x09,
     21: 0x01,
 }
+# Thermal relief profiles: a uint32 count at tail +1, its uint32 stride at
+# +5, then the entries from +9, which move the final block (tail +9 onward:
+# length 9, drill pair, propagation delay, trailing byte) past them.
+_VIA_THERMAL_PROFILE_STRIDE = 30
+_VIA_FINAL_BLOCK_REL_OFFSETS = frozenset({9, 17, 21})
 
 log = logging.getLogger(__name__)
 
@@ -64,8 +113,11 @@ def _resolve_via_span_endpoint_ref(
     ref = registry.ref_for_legacy_layer(layer_id) if registry is not None else None
     if ref is None:
         ref = PcbLayerRef.from_legacy(layer_id)
-    if ref.family != PcbLayerFamily.SIGNAL:
-        raise PcbLayerResolutionError(f"Via {field_name} must be a signal layer")
+    # A via may end on an internal plane (owner #60).
+    if ref.family not in VIA_SPAN_ENDPOINT_FAMILIES:
+        raise PcbLayerResolutionError(
+            f"Via {field_name} must be a signal layer or internal plane"
+        )
     return ref
 
 
@@ -112,10 +164,10 @@ class AltiumPcbVia(PcbGraphicalObject):
         hole_size: Drill hole diameter (internal units)
         layer_start: Start layer (1=TOP, 32=BOTTOM)
         layer_end: End layer
-        net_index: Links to net (uint16, 0xFFFF=unlinked)
+        net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
 
         # Linkage
-        polygon_index: Polygon pour linkage (uint16, 0xFFFF=unlinked)
+        polygon_index: Polygon pour linkage (uint16, PCB_UNLINKED_INDEX when unlinked)
         component_index: Component linkage (uint16, None=free primitive) [from PcbPrimitive]
 
         # Plane connection
@@ -144,7 +196,8 @@ class AltiumPcbVia(PcbGraphicalObject):
         solder_mask_expansion_mode: Mask expansion mode (0=NoMask, 1=Rule, 2=Manual)
         paste_mask_expansion_mode: Mask expansion mode (0=NoMask, 1=Rule, 2=Manual)
         soldermask_expansion_manual: Derived bool (True when mode==Manual)
-        soldermask_expansion_linked: Soldermask expansions are linked
+        uses_separate_mask_expansions: The bottom solder-mask expansion is
+            stored apart from the top one (otherwise it equals the top one)
         soldermask_expansion_from_hole_edge: Expansion measured from hole edge flag
 
         # Power plane fields
@@ -172,13 +225,13 @@ class AltiumPcbVia(PcbGraphicalObject):
         pos_tolerance: Alias for hole_positive_tolerance.
         neg_tolerance: Alias for hole_negative_tolerance.
         stackcr_pct_tokens: Raw StackCR percent lane bytes from VIA tail zone.
-            Maps to native `IPCB_Pad4.Get/SetState_StackCRPct(OnLayer/ExOnLayer)` routing.
+            Maps to Altium's per-layer stack corner radius percentage.
         stackcr_use_percent_tokens: Raw StackCR use-percent lane bytes from VIA tail zone.
-            Non-zero token semantics route through `Get/SetState_StackCRUsePercentOnLayer`.
+            A non-zero token selects the percentage on that layer.
             Note: tail byte `+13` is not included here; it is owned separately as
             `drill_layer_pair_type`.
         stackcr_size_tokens: Raw StackCR size lane bytes from VIA tail zone.
-            Maps to native `Get/SetState_StackCRSizeOnLayer` routing.
+            Maps to Altium's per-layer stack corner radius size.
     """
 
     def __init__(self) -> None:
@@ -211,7 +264,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         self.soldermask_expansion_back: int = 0
         self.solder_mask_expansion_mode: int = 0  # Offset 66: mask expansion mode
         self.paste_mask_expansion_mode: int = 0  # Offset 59: mask expansion mode
-        self.soldermask_expansion_linked: bool = False
+        self._uses_separate_mask_expansions: bool = False
         self.soldermask_expansion_from_hole_edge: bool = False
         self._has_soldermask_expansion_front: bool = False
         self._has_soldermask_expansion_back: bool = False
@@ -243,11 +296,12 @@ class AltiumPcbVia(PcbGraphicalObject):
         self._neg_tolerance_offset: int = 295
         self._tail_start_offset: int = 299
         self._drill_layer_pair_type_offset: int = 312
+        self._thermal_table_length: int = 0
         self._external_stack_entry_count: int = 0
         self._external_stack_entry_stride: int = 0
 
-        # Offsets 5-6: Polygon pour linkage (uint16, 0xFFFF=unlinked; VIAs never in polygon)
-        self.polygon_index: int = 0xFFFF
+        # Offsets 5-6: Polygon pour linkage (uint16, PCB_UNLINKED_INDEX when unlinked; VIAs never in polygon)
+        self.polygon_index: int = PCB_UNLINKED_INDEX
         # Offsets 9-12: Always 0xFFFFFFFF for VIAs (unused association slots)
         self._reserved_9_12: bytes = b"\xff" * 4
         # Offset 31: Plane connection style enum
@@ -285,14 +339,20 @@ class AltiumPcbVia(PcbGraphicalObject):
         self.cache_valid_71: int = 0
         # Offset 72: Cache flags byte (0 or 0x10 in corpus)
         self.cache_flags_72: int = 0
-        self._padding_73: int = 0x00  # Offset 73: always 0
+        self._padding_73: int = 0x00  # Offset 73: high byte of native UnionIndex
         # Offsets 203-206: Invariant across entire corpus [0x0F, 0x00, 0x03, 0x01]
         self._invariant_203_206: bytes = bytes([0x0F, 0x00, 0x03, 0x01])
         self._raw_assy_testpoint_top_byte: int = 0x00
         self._raw_assy_testpoint_bottom_byte: int = 0x00
-        self._raw_soldermask_linked_byte: int = 0x00
+        self._raw_separate_mask_expansions_byte: int = 0x00
+        # The bottom solder-mask expansion bytes as stored (None for an
+        # authored via); written back while the flag is off (Appz #739).
+        self._stored_bottom_mask_expansion: int | None = None
         self._raw_soldermask_from_hole_edge_byte: int = 0x00
         self._raw_drill_layer_pair_type_byte: int = 0x00
+        # The final block's last byte; an authored via is written with 1.
+        self._raw_tenting_form_byte: int = 0x01
+        self._tenting_form_dirty: bool = False
         self._reserved_246_pre_tolerance: bytes = b"\x00" * 45
         self._tail_299_plus: bytes = b""
         self.stackcr_pct_tokens: list[int] = [0] * len(_STACKCR_PCT_REL_OFFSETS)
@@ -331,12 +391,140 @@ class AltiumPcbVia(PcbGraphicalObject):
             entries.append((layer_id, size_on_layer, entry_state_raw))
         return entries
 
+    def set_uniform_diameter_mils(self, diameter_mils: float) -> None:
+        """Set SIMPLE Via core and inline diameters together, in mils.
+
+        Requires a complete prefix through hole tolerances, a canonical removed
+        map, an empty canonical external table and legacy copper endpoints.
+        Slots outside the existing span become zero.
+        Diameter must cover the existing nonnegative nominal hole.
+        Other stack modes/layouts reject without mutation. Drill, span, removed
+        lands and protection structures are unchanged; this does not run DRC.
+        """
+        units = float(diameter_mils) * 10000.0
+        if not math.isfinite(units) or units < 0:
+            raise ValueError("Via diameter must be finite and nonnegative")
+        diameter = int(round(units))
+        if diameter > 0x7FFFFFFF:
+            raise ValueError("Via diameter exceeds signed 32-bit storage")
+        if self.hole_size < 0 or diameter < self.hole_size:
+            raise ValueError("Via diameter must cover a nonnegative nominal hole")
+        self._validate_uniform_diameter_stack()
+        start, end = self.layer_start, self.layer_end
+        if not 1 <= start <= 32 or not 1 <= end <= 32:
+            raise ValueError("Uniform Via diameter requires legacy copper endpoints")
+        lower, upper = min(start, end), max(start, end)
+        diameters = [
+            diameter if lower <= layer <= upper else 0 for layer in range(1, 33)
+        ]
+        self.diameter, self.diameter_by_layer = diameter, diameters
+
+    def _validate_uniform_diameter_stack(self) -> None:
+        self._validate_uniform_diameter_source()
+        if self.via_mode != PcbViaMode.SIMPLE:
+            raise ValueError("Uniform Via diameter requires SIMPLE stack mode")
+        if len(self.diameter_by_layer) != 32:
+            raise ValueError("Uniform Via diameter requires complete stack tables")
+        if self.external_stack_entries or self._external_stack_entry_count != 0:
+            raise ValueError("Uniform Via diameter does not support external entries")
+        if (
+            not 0 <= self._external_stack_entry_stride <= 64
+            or self.external_stack_marker != 42
+        ):
+            raise ValueError(
+                "Uniform Via diameter requires a canonical empty external table"
+            )
+
+    def _validate_uniform_diameter_source(self) -> None:
+        # Partial footers and noncanonical booleans can normalize on serialization.
+        if self._subrecord_length < 299:
+            raise ValueError("Uniform Via diameter requires a complete stack prefix")
+        if self._raw_binary is not None and any(
+            value not in (0, 1) for value in self._raw_binary[5 + 209 : 5 + 241]
+        ):
+            raise ValueError("Uniform Via diameter requires a canonical removed map")
+
+    @property
+    def uses_separate_mask_expansions(self) -> bool:
+        """
+        Whether the bottom solder-mask expansion is stored apart from the top.
+
+        Altium's separate-expansions flag, saved in Vias6 payload byte 241
+        (the Vias6 record notes, "Solder-Mask Expansions"). While it is False
+        the via has one expansion, and
+        ``soldermask_expansion_back`` reads as ``soldermask_expansion_front``.
+        It is True whenever the two expansions differ, so the writer keeps the
+        saved flag consistent with them, as Altium does. Setting it False
+        makes the bottom expansion follow the top one.
+        """
+        return self._uses_separate_mask_expansions or (
+            self.soldermask_expansion_front != self.soldermask_expansion_back
+        )
+
+    @uses_separate_mask_expansions.setter
+    def uses_separate_mask_expansions(self, value: bool) -> None:
+        self._uses_separate_mask_expansions = bool(value)
+        if not value:
+            self.soldermask_expansion_back = self.soldermask_expansion_front
+
+    @property
+    def soldermask_expansion_linked(self) -> bool:
+        """
+        Deprecated inverse of ``uses_separate_mask_expansions``.
+
+        True while the bottom solder-mask expansion follows the top one.
+        """
+        return not self.uses_separate_mask_expansions
+
+    @soldermask_expansion_linked.setter
+    def soldermask_expansion_linked(self, value: bool) -> None:
+        self.uses_separate_mask_expansions = not bool(value)
+
     @property
     def stackcr_use_percent_flags(self) -> tuple[bool, ...]:
         """
         Return StackCR use-percent lane booleans derived from raw lane tokens.
         """
         return tuple(bool(int(v)) for v in self.stackcr_use_percent_tokens)  # type: ignore[return-value]
+
+    @property
+    def thermal_profiles(self) -> list[PcbPadThermalProfile] | None:
+        """
+        The via's saved thermal relief profiles, in the pad entry form
+        (``PcbPadThermalProfile``). Altium saves a simple via's single profile
+        on layer ``0`` and an external-stack via's on its layers (``74``). Empty when
+        the tail saves none; ``None``
+        when its stride is not the 30-byte form these fields are read from.
+        """
+        tail = self._tail_299_plus
+        length = self._thermal_table_length
+        if (
+            length
+            and struct.unpack_from("<I", tail, 5)[0] != _VIA_THERMAL_PROFILE_STRIDE
+        ):
+            return None
+        return [
+            decode_pcb_thermal_profile(tail[at : at + _VIA_THERMAL_PROFILE_STRIDE])
+            for at in range(9, 9 + length, _VIA_THERMAL_PROFILE_STRIDE)
+        ]
+
+    @staticmethod
+    def _thermal_table_length_at(
+        payload: bytes, subrecord_length: int, tail_start: int, drill_offset: int
+    ) -> int:
+        """Length of the thermal entries before the final block, else 0."""
+        at = int(tail_start) + 1
+        if at + 8 > int(subrecord_length):
+            return 0
+        count, stride = struct.unpack_from("<II", payload, at)
+        # Altium's reader takes count * stride bytes whatever the stride (the
+        # Vias6 record notes, "Thermal Relief Profiles And The Final Block").
+        if stride <= 0 or count <= 0:
+            return 0
+        length = int(count) * int(stride)
+        if int(drill_offset) + length >= int(subrecord_length):
+            return 0
+        return length
 
     @property
     def propagation_delay_ps(self) -> float:
@@ -483,7 +671,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         Rebuild bytes 5..12 from promoted fields.
         """
         comp_idx = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.component_index is None
             else min(0xFFFF, int(self.component_index))
         )
@@ -500,7 +688,9 @@ class AltiumPcbVia(PcbGraphicalObject):
             self.polygon_index = struct.unpack("<H", raw[0:2])[0]
         if len(raw) >= 4:
             comp_raw = struct.unpack("<H", raw[2:4])[0]
-            self.component_index = None if comp_raw == 0xFFFF else int(comp_raw)
+            self.component_index = (
+                None if comp_raw == PCB_UNLINKED_INDEX else int(comp_raw)
+            )
         if len(raw) >= 8:
             self._reserved_9_12 = bytes(raw[4:8])
 
@@ -690,6 +880,31 @@ class AltiumPcbVia(PcbGraphicalObject):
         return PcbRecordType.VIA
 
     @property
+    def native_union_index(self) -> int:
+        """
+        The complete native `UnionIndex` dword at payload +70..+73.
+
+        Altium stores a union id there in full: a via-stitching or
+        via-shielding child holds its SmartUnion id (0x100002, 0x200002, ...).
+        `union_index` remains the low-byte compatibility view (issue #138).
+        """
+        return (
+            int(self._raw_union_index_byte)
+            | (int(self.cache_valid_71) << 8)
+            | (int(self.cache_flags_72) << 16)
+            | (int(self._padding_73) << 24)
+        )
+
+    @native_union_index.setter
+    def native_union_index(self, value: int) -> None:
+        packed = int(value) & 0xFFFFFFFF
+        self._raw_union_index_byte = packed & 0xFF
+        self.union_index = packed & 0xFF
+        self.cache_valid_71 = (packed >> 8) & 0xFF
+        self.cache_flags_72 = (packed >> 16) & 0xFF
+        self._padding_73 = (packed >> 24) & 0xFF
+
+    @property
     def hole_positive_tolerance(self) -> int:
         """
         Upper drill-hole tolerance in internal units.
@@ -846,26 +1061,16 @@ class AltiumPcbVia(PcbGraphicalObject):
         """
         Parse SubRecord 1 (main geometry).
         """
-        cursor = offset
-
-        if len(data) < cursor + 4:
-            raise ValueError("SubRecord 1: not enough data for length field")
-
-        subrecord_length = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-        subrecord_start = cursor
-        subrecord_end = cursor + subrecord_length
-
-        if len(data) < subrecord_end:
-            raise ValueError(
-                f"SubRecord 1: truncated, expected {subrecord_length} bytes, got {len(data) - cursor}"
-            )
-        if subrecord_length < 31:
-            raise ValueError(f"SubRecord 1: too short ({subrecord_length} bytes)")
-
-        payload = data[subrecord_start:subrecord_end]
+        # A short SubRecord 1, or one cut by the stream end, is read from the
+        # bytes present; Altium reads every field the record holds and zero
+        # for the rest (reader probes PY_RECORDS-046/047, run
+        # 20260928T184700-reader-probes-pcblib: a 28-byte via loads, and a
+        # 60-byte via keeps its thermal relief air gap and conductor width).
+        present, subrecord_end, _ = read_pcb_subrecord(data, offset)
+        subrecord_length = len(present)
         self._subrecord_length = int(subrecord_length)
-        self._raw_subrecord1_content = bytes(payload)
+        self._raw_subrecord1_content = bytes(present)
+        payload = zero_filled(present, _VIA_CORE_BLOCK_END)
 
         self.layer = int(payload[0])  # Always 74 (MULTI_LAYER) for VIAs
         self._raw_flags1 = int(payload[1])
@@ -881,14 +1086,17 @@ class AltiumPcbVia(PcbGraphicalObject):
         self.net_index = struct.unpack("<H", payload[3:5])[0]
         self.polygon_index = struct.unpack("<H", payload[5:7])[0]
         comp_idx_raw = struct.unpack("<H", payload[7:9])[0]
-        self.component_index = None if comp_idx_raw == 0xFFFF else int(comp_idx_raw)
+        self.component_index = (
+            None if comp_idx_raw == PCB_UNLINKED_INDEX else int(comp_idx_raw)
+        )
         self._reserved_9_12 = bytes(payload[9:13])
         self.x = struct.unpack("<i", payload[13:17])[0]
         self.y = struct.unpack("<i", payload[17:21])[0]
         self.diameter = struct.unpack("<i", payload[21:25])[0]
         self.hole_size = struct.unpack("<i", payload[25:29])[0]
-        self.layer_start = int(payload[29])
-        self.layer_end = int(payload[30])
+        # Altium gives a via whose layer-pair bytes are absent the pair 1..32.
+        self.layer_start = int(payload[29]) if subrecord_length > 29 else 1
+        self.layer_end = int(payload[30]) if subrecord_length > 30 else 32
 
         # Reset optional tails before conditionally populating.
         self._has_soldermask_expansion_front = False
@@ -897,6 +1105,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         self.drill_layer_pair_type = 0
         self.union_index = 0
         self._tail_layout_shift = 0
+        self._thermal_table_length = 0
         (
             self._soldermask_from_hole_edge_offset,
             self._pos_tolerance_offset,
@@ -909,9 +1118,12 @@ class AltiumPcbVia(PcbGraphicalObject):
         self._invariant_203_206 = bytes([0x0F, 0x00, 0x03, 0x01])
         self._raw_assy_testpoint_top_byte = 0x00
         self._raw_assy_testpoint_bottom_byte = 0x00
-        self._raw_soldermask_linked_byte = 0x00
+        self._raw_separate_mask_expansions_byte = 0x00
+        self._stored_bottom_mask_expansion = None
         self._raw_soldermask_from_hole_edge_byte = 0x00
         self._raw_drill_layer_pair_type_byte = 0x00
+        self._raw_tenting_form_byte = 0x00
+        self._tenting_form_dirty = False
         self._hole_positive_tolerance = PCB_HOLE_TOLERANCE_UNSET
         self._hole_negative_tolerance = PCB_HOLE_TOLERANCE_UNSET
         self.cache_planes = 0x00
@@ -949,7 +1161,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         self.external_stack_entries = []
         self.external_stack_marker = 0x0000002A
 
-        if subrecord_length > 74:
+        if subrecord_length > 31:
             self.plane_connect_style = int(payload[31])
             self.thermal_relief_airgap = struct.unpack("<i", payload[32:36])[0]
             self.thermal_relief_conductorcount = int(payload[36])
@@ -992,7 +1204,8 @@ class AltiumPcbVia(PcbGraphicalObject):
 
         # Stack table at offset 246 is universal across ALL via modes.
         # SIMPLE vias may have count=0 (marker only) or count=1 (one entry + marker).
-        if subrecord_length >= 258:
+        # Altium reads it from any via longer than 254 bytes.
+        if subrecord_length > _VIA_DYNAMIC_SUFFIX_AFTER:
             self._external_stack_entry_count = int(
                 struct.unpack("<I", payload[246:250])[0]
             )
@@ -1025,25 +1238,54 @@ class AltiumPcbVia(PcbGraphicalObject):
             self._tail_start_offset,
             self._drill_layer_pair_type_offset,
         ) = self._tail_layout_offsets(self._tail_layout_shift)
+        self._thermal_table_length = self._thermal_table_length_at(
+            payload,
+            subrecord_length,
+            self._tail_start_offset,
+            self._drill_layer_pair_type_offset,
+        )
+        self._drill_layer_pair_type_offset += self._thermal_table_length
         self._unique_id_offset = self._soldermask_from_hole_edge_offset + 1
         self._tail_signature_offset = self._unique_id_offset + 16
 
+        # Altium zero-fills the 246-byte prefix and copies the declared bytes
+        # over it (the Vias6 record notes, "Admitted Native Layout And
+        # Framing"), so each prefix field reads from its own bytes whenever
+        # they are present.
+        prefix = zero_filled(present, _VIA_PREFIX_LENGTH)
+        if subrecord_length > 206:
+            self._invariant_203_206 = bytes(prefix[203:207])
+        self._raw_assy_testpoint_top_byte = int(prefix[207])
+        self._raw_assy_testpoint_bottom_byte = int(prefix[208])
+        self.is_assy_testpoint_top = (self._raw_assy_testpoint_top_byte & 0x01) != 0
+        self.is_assy_testpoint_bottom = (
+            self._raw_assy_testpoint_bottom_byte & 0x01
+        ) != 0
+        for i in range(32):
+            self.is_pad_removed[i] = prefix[209 + i] != 0
+        # Altium sets UseSeparateExpansions from a nonzero byte 241 and takes
+        # the bottom expansion from bytes 242..245 only while it is set, the
+        # top expansion otherwise. A via that ends before
+        # byte 241 therefore has one expansion for both sides, as ADDevelop
+        # 26.10.1.6 exports legacy 209-byte vias.
+        separate_offset = _VIA_SEPARATE_MASK_EXPANSIONS_OFFSET
+        self._raw_separate_mask_expansions_byte = int(prefix[separate_offset])
+        self._uses_separate_mask_expansions = (
+            self._raw_separate_mask_expansions_byte != 0
+        )
+        self._has_soldermask_expansion_back = subrecord_length >= _VIA_PREFIX_LENGTH
+        bottom_offset = _VIA_BOTTOM_MASK_EXPANSION_OFFSET
+        stored_bottom = struct.unpack("<i", prefix[bottom_offset : bottom_offset + 4])[
+            0
+        ]
+        self._stored_bottom_mask_expansion = stored_bottom
+        self.soldermask_expansion_back = (
+            stored_bottom
+            if self._uses_separate_mask_expansions
+            else self.soldermask_expansion_front
+        )
+
         if subrecord_length >= 246:
-            self._invariant_203_206 = bytes(payload[203:207])
-            self._raw_assy_testpoint_top_byte = int(payload[207])
-            self._raw_assy_testpoint_bottom_byte = int(payload[208])
-            self.is_assy_testpoint_top = (self._raw_assy_testpoint_top_byte & 0x01) != 0
-            self.is_assy_testpoint_bottom = (
-                self._raw_assy_testpoint_bottom_byte & 0x01
-            ) != 0
-            for i in range(32):
-                self.is_pad_removed[i] = payload[209 + i] != 0
-            self._raw_soldermask_linked_byte = int(payload[241])
-            self.soldermask_expansion_linked = (
-                self._raw_soldermask_linked_byte & 0x01
-            ) != 0
-            self.soldermask_expansion_back = struct.unpack("<i", payload[242:246])[0]
-            self._has_soldermask_expansion_back = True
             mask_offset = self._soldermask_from_hole_edge_offset
             if 0 <= mask_offset < subrecord_length:
                 self._raw_soldermask_from_hole_edge_byte = int(payload[mask_offset])
@@ -1088,7 +1330,9 @@ class AltiumPcbVia(PcbGraphicalObject):
                 _STACKCR_SIZE_REL_OFFSETS,
             )
             propagation_delay_offset = (
-                self._tail_start_offset + _PROPAGATION_DELAY_REL_OFFSET
+                self._tail_start_offset
+                + _PROPAGATION_DELAY_REL_OFFSET
+                + self._thermal_table_length
             )
             if propagation_delay_offset + 4 <= subrecord_length:
                 propagation_delay_seconds = float(
@@ -1103,9 +1347,35 @@ class AltiumPcbVia(PcbGraphicalObject):
                     propagation_delay_seconds * _PICOSECONDS_PER_SECOND
                 )
                 self._propagation_delay_dirty = False
+            tenting_form_offset = (
+                self._tail_start_offset
+                + _TENTING_FORM_REL_OFFSET
+                + self._thermal_table_length
+            )
+            if tenting_form_offset < subrecord_length:
+                self._raw_tenting_form_byte = int(payload[tenting_form_offset])
 
-        cursor = subrecord_end
-        return cursor - offset
+        return subrecord_end - offset
+
+    @property
+    def tents_by_rule(self) -> bool:
+        """Whether the via's tenting follows the mask rule rather than its
+        own tent flags: the final block's last byte.
+
+        Altium's reader zeroes it for a record that ends before it, so a via
+        saved before the final block held it (209, 246 and 316-byte records)
+        reads False and keeps its own tent flags. ADDevelop 26.10.1.6 covers a
+        Rule-mode via with its tent flags set where this byte is 0, and opens
+        it where the byte is 1 and no rule applies. Altium's writer saves 1;
+        setting False writes 0, which Altium reads as it reads a record
+        without the byte. An authored via follows the rule.
+        """
+        return self._raw_tenting_form_byte != 0
+
+    @tents_by_rule.setter
+    def tents_by_rule(self, value: bool) -> None:
+        self._raw_tenting_form_byte = 0x01 if value else 0x00
+        self._tenting_form_dirty = True
 
     def _state_signature(self) -> tuple:
         """
@@ -1118,7 +1388,7 @@ class AltiumPcbVia(PcbGraphicalObject):
             int(self.hole_size),
             int(self.layer_start),
             int(self.layer_end),
-            int(self.net_index) if self.net_index is not None else 0xFFFF,
+            int(self.net_index) if self.net_index is not None else PCB_UNLINKED_INDEX,
             bool(self.is_locked),
             bool(self.is_tent_top),
             bool(self.is_tent_bottom),
@@ -1135,7 +1405,7 @@ class AltiumPcbVia(PcbGraphicalObject):
             int(self.soldermask_expansion_front),
             int(self.soldermask_expansion_back),
             int(self.solder_mask_expansion_mode),
-            bool(self.soldermask_expansion_linked),
+            bool(self.uses_separate_mask_expansions),
             bool(self.soldermask_expansion_from_hole_edge),
             int(self.via_mode),
             tuple(int(v) for v in self.diameter_by_layer),
@@ -1188,9 +1458,10 @@ class AltiumPcbVia(PcbGraphicalObject):
             bytes(self._invariant_203_206),
             int(self._raw_assy_testpoint_top_byte),
             int(self._raw_assy_testpoint_bottom_byte),
-            int(self._raw_soldermask_linked_byte),
+            int(self._raw_separate_mask_expansions_byte),
             int(self._raw_soldermask_from_hole_edge_byte),
             int(self._raw_drill_layer_pair_type_byte),
+            int(self._raw_tenting_form_byte),
             bytes(self.unique_id_bytes),
             bytes(self.tail_signature_bytes),
             bytes(self._reserved_246_pre_tolerance),
@@ -1207,13 +1478,13 @@ class AltiumPcbVia(PcbGraphicalObject):
     @staticmethod
     def _u16_or_unlinked(value: int | None) -> int:
         """
-        Encode optional uint16 index with 0xFFFF as unlinked sentinel.
+        Encode optional uint16 index with PCB_UNLINKED_INDEX as the unlinked sentinel.
         """
         if value is None:
-            return 0xFFFF
+            return PCB_UNLINKED_INDEX
         value_int = int(value)
         if value_int < 0:
-            return 0xFFFF
+            return PCB_UNLINKED_INDEX
         return min(value_int, 0xFFFF)
 
     @staticmethod
@@ -1234,25 +1505,17 @@ class AltiumPcbVia(PcbGraphicalObject):
         return raw[:length]
 
     @staticmethod
-    def _external_shift_from_table(
-        subrecord_length: int, count: int, stride: int
-    ) -> int:
+    def _external_shift_from_table(count: int, stride: int) -> int:
         """
-        Return dynamic EXTERNAL tail shift from stack-entry table metadata.
+        Return the tail shift of a stack-entry table: its rows' total length.
         """
         count_int = int(count)
         stride_int = int(stride)
-        if count_int <= 0 or count_int > 64:
+        # No count or stride ceiling: a shifted field past the payload end is
+        # simply absent, so the table needs no fit check here.
+        if count_int <= 0 or stride_int <= 0:
             return 0
-        if stride_int <= 0 or stride_int > 64:
-            return 0
-
-        shift = count_int * stride_int
-        if (291 + shift + 4) > int(subrecord_length):
-            return 0
-        if (312 + shift) >= int(subrecord_length):
-            return 0
-        return shift
+        return count_int * stride_int
 
     @staticmethod
     def _compute_tail_layout_shift(
@@ -1264,24 +1527,30 @@ class AltiumPcbVia(PcbGraphicalObject):
         """
         Return tail layout shift for VIA records with per-layer stack entries.
 
-        The stack table at offset 246 (count/stride/entries/marker) is universal
-        across ALL via modes.  SIMPLE vias with count=1 have subrecord_length=330
-        (321+9), identical structure to EXTERNAL_STACK.  Shift = count * stride.
+        Altium reads the stack table at offset 246 (count, stride, rows) of
+        every via longer than 254 bytes, in any via mode, and reads the
+        following block straight after the rows whether or not the later
+        blocks are present (the Vias6 record notes, "Admitted Native Layout
+        And Framing"). A
+        309-byte SIMPLE via with one row therefore keeps its tolerances at
+        +300 and +304.
         """
-        if int(subrecord_length) >= 330:
-            if payload is not None and len(payload) >= 254:
-                count = int(struct.unpack("<I", payload[246:250])[0])
-                stride = int(struct.unpack("<I", payload[250:254])[0])
-                dynamic_shift = AltiumPcbVia._external_shift_from_table(
-                    subrecord_length=subrecord_length,
-                    count=count,
-                    stride=stride,
-                )
-                if dynamic_shift > 0:
-                    return dynamic_shift
-            # Fallback: legacy single-entry EXTERNAL tail.
-            if int(via_mode) == PcbViaMode.EXTERNAL_STACK:
-                return 9
+        if (
+            int(subrecord_length) > _VIA_DYNAMIC_SUFFIX_AFTER
+            and payload is not None
+            and len(payload) >= _VIA_DYNAMIC_SUFFIX_AFTER
+        ):
+            count = int(struct.unpack("<I", payload[246:250])[0])
+            stride = int(struct.unpack("<I", payload[250:254])[0])
+            dynamic_shift = AltiumPcbVia._external_shift_from_table(
+                count=count,
+                stride=stride,
+            )
+            if dynamic_shift > 0:
+                return dynamic_shift
+        # Fallback: legacy single-entry EXTERNAL tail.
+        if int(subrecord_length) >= 330 and int(via_mode) == PcbViaMode.EXTERNAL_STACK:
+            return 9
         return 0
 
     @staticmethod
@@ -1298,6 +1567,134 @@ class AltiumPcbVia(PcbGraphicalObject):
             312 + base,
         )
 
+    def _build_pre_tolerance_stack_bytes(self, pre_tol_len: int) -> bytes:
+        pre_tol = bytearray(
+            self._fit_bytes(self._reserved_246_pre_tolerance, pre_tol_len)
+        )
+        if pre_tol_len < 8:
+            return bytes(pre_tol)
+        entries = [
+            (int(layer_id), int(size_on_layer), int(entry_state_raw))
+            for (layer_id, size_on_layer, entry_state_raw) in (
+                self.external_stack_entries or []
+            )
+        ]
+        table_count = int(self._external_stack_entry_count) or len(entries)
+        table_stride = int(self._external_stack_entry_stride)
+        if table_count > 0:
+            table_stride = max(9, table_stride if table_stride > 0 else 9)
+
+        max_count_by_space = max(0, (pre_tol_len - 8) // max(1, table_stride))
+        table_count = max(0, min(table_count, max_count_by_space, len(entries)))
+
+        struct.pack_into("<I", pre_tol, 0, int(table_count))
+        struct.pack_into("<I", pre_tol, 4, int(table_stride))
+        for idx in range(table_count):
+            entry_off = 8 + idx * table_stride
+            if entry_off + 9 > pre_tol_len:
+                break
+            layer_id, size_on_layer, entry_state_raw = entries[idx]
+            struct.pack_into("<I", pre_tol, entry_off, layer_id & 0xFFFFFFFF)
+            struct.pack_into("<i", pre_tol, entry_off + 4, int(size_on_layer))
+            pre_tol[entry_off + 8] = self._u8(entry_state_raw)
+        marker_off = 8 + (table_count * table_stride)
+        if marker_off + 4 <= pre_tol_len:
+            struct.pack_into(
+                "<I",
+                pre_tol,
+                marker_off,
+                int(self.external_stack_marker) & 0xFFFFFFFF,
+            )
+        return bytes(pre_tol)
+
+    def _serialize_tolerance_and_tail_block(
+        self,
+        content: bytearray,
+        content_length: int,
+        *,
+        mask_offset: int,
+        pos_tolerance_offset: int,
+        neg_tolerance_offset: int,
+        tail_start_offset: int,
+        drill_layer_pair_type_offset: int,
+        unique_id_offset: int,
+        tail_signature_offset: int,
+    ) -> None:
+        pre_tol_end = min(
+            content_length,
+            pos_tolerance_offset if pos_tolerance_offset > 246 else content_length,
+        )
+        pre_tol_len = max(0, pre_tol_end - 246)
+        _write_bytes(content, 246, self._build_pre_tolerance_stack_bytes(pre_tol_len))
+        if 0 <= mask_offset < content_length:
+            mask_byte = int(self._raw_soldermask_from_hole_edge_byte) & ~0x01
+            if self.soldermask_expansion_from_hole_edge:
+                mask_byte |= 0x01
+            _write_u8(content, mask_offset, mask_byte, u8=self._u8)
+        _write_bytes(
+            content, unique_id_offset, self._fit_bytes(self.unique_id_bytes, 16)
+        )
+        _write_bytes(
+            content,
+            tail_signature_offset,
+            self._fit_bytes(self.tail_signature_bytes, 16),
+        )
+        _write_i32(content, pos_tolerance_offset, int(self.pos_tolerance))
+        _write_i32(content, neg_tolerance_offset, int(self.neg_tolerance))
+        _write_bytes(content, tail_start_offset, self._tail_299_plus)
+        for offsets, tokens in (
+            (_STACKCR_PCT_REL_OFFSETS, self.stackcr_pct_tokens),
+            (_STACKCR_USE_PERCENT_REL_OFFSETS, self.stackcr_use_percent_tokens),
+            (_STACKCR_SIZE_REL_OFFSETS, self.stackcr_size_tokens),
+        ):
+            for idx, rel in enumerate(offsets):
+                if idx < len(tokens):
+                    _write_u8(
+                        content,
+                        tail_start_offset + int(rel),
+                        int(tokens[idx]),
+                        u8=self._u8,
+                    )
+        thermal = self._serialized_thermal_table_length(
+            content_length, drill_layer_pair_type_offset
+        )
+        drill_layer_pair_type_offset += thermal
+        propagation_delay_offset = (
+            tail_start_offset + _PROPAGATION_DELAY_REL_OFFSET + thermal
+        )
+        if (
+            self._propagation_delay_dirty
+            or getattr(self, "_raw_subrecord1_content", None) is None
+        ):
+            for rel, value in _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS.items():
+                shifted = thermal if rel in _VIA_FINAL_BLOCK_REL_OFFSETS else 0
+                _write_u8(
+                    content,
+                    tail_start_offset + int(rel) + shifted,
+                    int(value),
+                    u8=self._u8,
+                )
+            _write_f32(
+                content,
+                propagation_delay_offset,
+                float(self._propagation_delay_ps) * _SECONDS_PER_PICOSECOND,
+            )
+        if 0 <= drill_layer_pair_type_offset < content_length:
+            _write_u8(
+                content,
+                drill_layer_pair_type_offset,
+                int(self.drill_layer_pair_type),
+                u8=self._u8,
+            )
+        tenting_form_offset = tail_start_offset + _TENTING_FORM_REL_OFFSET + thermal
+        if self._tenting_form_dirty and tenting_form_offset < content_length:
+            _write_u8(
+                content,
+                tenting_form_offset,
+                int(self._raw_tenting_form_byte),
+                u8=self._u8,
+            )
+
     def serialize_to_binary(self) -> bytes:
         """
         Serialize VIA record to binary format.
@@ -1306,6 +1703,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         emits a deterministic SubRecord payload preserving original record length
         and reserved bytes when available.
         """
+        self._size_removed_land_row()
         state_sig = self._state_signature()
         cached_sig = getattr(self, "_raw_binary_signature", None)
         if self._raw_binary is not None and cached_sig == state_sig:
@@ -1324,129 +1722,20 @@ class AltiumPcbVia(PcbGraphicalObject):
 
         self._serialize_header_and_geometry(content)
         self._serialize_extended_thermal_block(content)
-
         self._serialize_pad_removal_block(content)
 
-        # Tolerances and trailing preserved tail.
         if content_length > 246:
-            pre_tol_end = min(
-                content_length,
-                pos_tolerance_offset if pos_tolerance_offset > 246 else content_length,
-            )
-            pre_tol_len = max(0, pre_tol_end - 246)
-            pre_tol = bytearray(
-                self._fit_bytes(self._reserved_246_pre_tolerance, pre_tol_len)
-            )
-            # Stack table is universal - write count/stride/entries/marker for all modes.
-            if pre_tol_len >= 8:
-                entries = [
-                    (int(layer_id), int(size_on_layer), int(entry_state_raw))
-                    for (layer_id, size_on_layer, entry_state_raw) in (
-                        self.external_stack_entries or []
-                    )
-                ]
-                table_count = int(self._external_stack_entry_count)
-                if table_count <= 0:
-                    table_count = len(entries)
-
-                table_stride = int(self._external_stack_entry_stride)
-                if table_count > 0:
-                    if table_stride <= 0:
-                        table_stride = 9
-                    table_stride = max(9, table_stride)
-
-                max_count_by_space = max(0, (pre_tol_len - 8) // max(1, table_stride))
-                if table_count > max_count_by_space:
-                    table_count = max_count_by_space
-                if table_count > len(entries):
-                    table_count = len(entries)
-                if table_count < 0:
-                    table_count = 0
-
-                struct.pack_into("<I", pre_tol, 0, int(table_count))
-                struct.pack_into("<I", pre_tol, 4, int(table_stride))
-                for idx in range(table_count):
-                    entry_off = 8 + idx * table_stride
-                    if entry_off + 9 > pre_tol_len:
-                        break
-                    layer_id, size_on_layer, entry_state_raw = entries[idx]
-                    struct.pack_into("<I", pre_tol, entry_off, layer_id & 0xFFFFFFFF)
-                    struct.pack_into("<i", pre_tol, entry_off + 4, int(size_on_layer))
-                    pre_tol[entry_off + 8] = self._u8(entry_state_raw)
-                marker_off = 8 + (table_count * table_stride)
-                if marker_off + 4 <= pre_tol_len:
-                    struct.pack_into(
-                        "<I",
-                        pre_tol,
-                        marker_off,
-                        int(self.external_stack_marker) & 0xFFFFFFFF,
-                    )
-
-            _write_bytes(content, 246, bytes(pre_tol))
-            if 0 <= mask_offset < content_length:
-                mask_byte = int(self._raw_soldermask_from_hole_edge_byte) & ~0x01
-                if self.soldermask_expansion_from_hole_edge:
-                    mask_byte |= 0x01
-                _write_u8(content, mask_offset, mask_byte, u8=self._u8)
-            _write_bytes(
-                content, unique_id_offset, self._fit_bytes(self.unique_id_bytes, 16)
-            )
-            _write_bytes(
+            self._serialize_tolerance_and_tail_block(
                 content,
-                tail_signature_offset,
-                self._fit_bytes(self.tail_signature_bytes, 16),
+                content_length,
+                mask_offset=mask_offset,
+                pos_tolerance_offset=pos_tolerance_offset,
+                neg_tolerance_offset=neg_tolerance_offset,
+                tail_start_offset=tail_start_offset,
+                drill_layer_pair_type_offset=drill_layer_pair_type_offset,
+                unique_id_offset=unique_id_offset,
+                tail_signature_offset=tail_signature_offset,
             )
-            _write_i32(content, pos_tolerance_offset, int(self.pos_tolerance))
-            _write_i32(content, neg_tolerance_offset, int(self.neg_tolerance))
-            _write_bytes(content, tail_start_offset, self._tail_299_plus)
-            for idx, rel in enumerate(_STACKCR_PCT_REL_OFFSETS):
-                if idx < len(self.stackcr_pct_tokens):
-                    _write_u8(
-                        content,
-                        tail_start_offset + int(rel),
-                        int(self.stackcr_pct_tokens[idx]),
-                        u8=self._u8,
-                    )
-            for idx, rel in enumerate(_STACKCR_USE_PERCENT_REL_OFFSETS):
-                if idx < len(self.stackcr_use_percent_tokens):
-                    _write_u8(
-                        content,
-                        tail_start_offset + int(rel),
-                        int(self.stackcr_use_percent_tokens[idx]),
-                        u8=self._u8,
-                    )
-            for idx, rel in enumerate(_STACKCR_SIZE_REL_OFFSETS):
-                if idx < len(self.stackcr_size_tokens):
-                    _write_u8(
-                        content,
-                        tail_start_offset + int(rel),
-                        int(self.stackcr_size_tokens[idx]),
-                        u8=self._u8,
-                    )
-            propagation_delay_offset = tail_start_offset + _PROPAGATION_DELAY_REL_OFFSET
-            if (
-                self._propagation_delay_dirty
-                or getattr(self, "_raw_subrecord1_content", None) is None
-            ):
-                for rel, value in _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS.items():
-                    _write_u8(
-                        content,
-                        tail_start_offset + int(rel),
-                        int(value),
-                        u8=self._u8,
-                    )
-                _write_f32(
-                    content,
-                    propagation_delay_offset,
-                    float(self._propagation_delay_ps) * _SECONDS_PER_PICOSECOND,
-                )
-            if 0 <= drill_layer_pair_type_offset < content_length:
-                _write_u8(
-                    content,
-                    drill_layer_pair_type_offset,
-                    int(self.drill_layer_pair_type),
-                    u8=self._u8,
-                )
 
         record = bytearray()
         record.append(0x03)  # VIA type
@@ -1478,7 +1767,6 @@ class AltiumPcbVia(PcbGraphicalObject):
         if content_length >= 330:
             table_count, table_stride = self._resolve_external_stack_table_shape()
             inferred_shift = self._external_shift_from_table(
-                subrecord_length=content_length,
                 count=table_count,
                 stride=table_stride,
             )
@@ -1504,6 +1792,15 @@ class AltiumPcbVia(PcbGraphicalObject):
             unique_id_offset,
             tail_signature_offset,
         )
+
+    def _serialized_thermal_table_length(
+        self, content_length: int, drill_offset: int
+    ) -> int:
+        """The preserved thermal entries' length when the written tail holds them."""
+        length = int(self._thermal_table_length)
+        if length <= 0 or int(drill_offset) + length >= int(content_length):
+            return 0
+        return length
 
     def _resolve_external_stack_table_shape(self) -> tuple[int, int]:
         """Resolve count and stride for the serialized external stack table."""
@@ -1555,7 +1852,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         _write_u16(3, self._u16_or_unlinked(self.net_index))
         _write_u16(5, min(0xFFFF, int(self.polygon_index)))
         component_index = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.component_index is None
             else min(0xFFFF, int(self.component_index))
         )
@@ -1626,11 +1923,23 @@ class AltiumPcbVia(PcbGraphicalObject):
                 0x01 if self.is_pad_removed[idx] else 0x00,
                 u8=self._u8,
             )
-        linked_byte = int(self._raw_soldermask_linked_byte) & ~0x01
-        if self.soldermask_expansion_linked:
-            linked_byte |= 0x01
-        _write_u8(content, 241, linked_byte, u8=self._u8)
-        _write_i32(content, 242, int(self.soldermask_expansion_back))
+        # Altium writes the flag as 0 or 1 and reads any nonzero byte as set;
+        # an unchanged flag keeps its stored byte.
+        separate = self.uses_separate_mask_expansions
+        separate_byte = int(self._raw_separate_mask_expansions_byte)
+        if (separate_byte != 0) != separate:
+            separate_byte = int(separate)
+        _write_u8(
+            content, _VIA_SEPARATE_MASK_EXPANSIONS_OFFSET, separate_byte, u8=self._u8
+        )
+        # While the flag is off Altium reads the top expansion for the bottom
+        # and ignores bytes 242..245, so a read via writes back the bytes it
+        # stored there: an unchanged save stays byte for byte (Appz #739). An
+        # authored via, or one whose expansions now differ, writes its value.
+        bottom = int(self.soldermask_expansion_back)
+        if not separate and self._stored_bottom_mask_expansion is not None:
+            bottom = self._stored_bottom_mask_expansion
+        _write_i32(content, _VIA_BOTTOM_MASK_EXPANSION_OFFSET, bottom)
 
     def _diameter_for_layer(self, layer: PcbLayer) -> int:
         """
@@ -1676,112 +1985,52 @@ class AltiumPcbVia(PcbGraphicalObject):
             return hi == PcbLayer.BOTTOM.value and not self.is_tent_bottom
         return False
 
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | None = None,
-        render_holes: bool = True,
-    ) -> list[str]:
+    def _size_removed_land_row(self) -> None:
         """
-        Render via annular ring and drill hole to SVG for one layer.
+        Size a removed-land via's one base-alias stack row at the via's diameter, as
+        Altium saves every such row: the row `remove_copper_lands` added and one read
+        from a file alike, so a changed diameter leaves no stale row.
         """
-        if ctx is None:
-            return []
-        if for_layer is None:
-            return []
-        if not self._should_render_on_layer(for_layer):
-            return []
+        entries = self.external_stack_entries
+        if len(entries) != 1 or not any(self.is_pad_removed):
+            return
+        layer, _size, state = entries[0]
+        if layer == _VIA_STACK_ROW_BASE_ALIAS:
+            self.external_stack_entries = [(layer, int(self.diameter), state)]
 
-        if for_layer.is_copper():
-            diameter_iu = self._diameter_for_layer(for_layer)
-        elif for_layer == PcbLayer.TOP_SOLDER:
-            base_dia = int(self.diameter or self._diameter_for_layer(PcbLayer.TOP) or 0)
-            diameter_iu = base_dia + 2 * get_via_mask_expansion_iu(self, "top")
-        elif for_layer == PcbLayer.BOTTOM_SOLDER:
-            base_dia = int(
-                self.diameter or self._diameter_for_layer(PcbLayer.BOTTOM) or 0
-            )
-            diameter_iu = base_dia + 2 * get_via_mask_expansion_iu(self, "bottom")
-        else:
-            return []
-        if diameter_iu <= 0:
-            return []
+    def remove_copper_lands(self, layers: Sequence[PcbLayerLike]) -> None:
+        """
+        Remove the via's land on each copper layer, as Altium saves such a via:
+        one byte per legacy copper layer at 209..241 and one stack-table row,
+        the base alias (saved V7 layer 0x01800004) at the via's diameter with
+        state 0.
+        The row grows the record by its 9 bytes, and its size is the via's
+        diameter when the via is written.
 
-        outer_radius_mm = max((diameter_iu / 10000.0) * _MIL_TO_MM / 2.0, 0.0)
-        hole_radius_mm = 0.0
-        if for_layer.is_copper():
-            hole_radius_mm = max(self.hole_size_mils * _MIL_TO_MM / 2.0, 0.0)
-        cx = ctx.x_to_svg(self.x_mils)
-        cy = ctx.y_to_svg(self.y_mils)
-        color = stroke or ctx.layer_color(for_layer)
-
-        ring_attrs: list[str] = []
-        if include_metadata:
-            ring_attrs.extend(
-                [
-                    'data-primitive="via"',
-                ]
-            )
-            ring_attrs.extend(ctx.layer_metadata_attrs(for_layer.value))
-            ring_attrs.extend(
-                ctx.relationship_metadata_attrs(
-                    net_index=self.net_index,
-                )
-            )
-            ring_id_attr = ctx.primitive_id_attr(
-                "via",
-                self,
-                layer_id=for_layer.value,
-                role="main",
-            )
-            if ring_id_attr:
-                ring_attrs.append(ring_id_attr)
-
-        elements = [
-            f'<circle cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-            f'r="{ctx.fmt(outer_radius_mm)}" fill="{html.escape(color)}" {" ".join(ring_attrs)}/>'
-        ]
-
+        Args:
+            layers: Copper layers, as `add_via` takes them. A layer that is
+                no legacy copper layer has no byte to save the removed land
+                in and raises `ValueError` before the via changes.
+        """
+        indexes = _removed_land_copper_indexes(layers)
+        for index in indexes:
+            self.is_pad_removed[index] = True
         if (
-            render_holes
-            and for_layer.is_copper()
-            and hole_radius_mm > 0
-            and should_render_via_drill_hole(self)
+            not indexes
+            or self.external_stack_entries
+            or self._external_stack_entry_count
         ):
-            hole_attrs: list[str] = []
-            if include_metadata:
-                hole_attrs.extend(
-                    [
-                        'data-primitive="via-hole"',
-                        'data-hole-kind="round"',
-                        'data-hole-plating="plated"',
-                        'data-hole-render="fill"',
-                        'data-hole-owner="via"',
-                    ]
-                )
-                hole_attrs.extend(ctx.layer_metadata_attrs(for_layer.value))
-                hole_attrs.extend(
-                    ctx.relationship_metadata_attrs(
-                        net_index=self.net_index,
-                    )
-                )
-                hole_id_attr = ctx.primitive_id_attr(
-                    "via",
-                    self,
-                    layer_id=for_layer.value,
-                    role="hole",
-                )
-                if hole_id_attr:
-                    hole_attrs.append(hole_id_attr)
-            elements.append(
-                f'<circle cx="{ctx.fmt(cx)}" cy="{ctx.fmt(cy)}" '
-                f'r="{ctx.fmt(hole_radius_mm)}" fill="#FFFFFF" {" ".join(hole_attrs)}/>'
-            )
-
-        return elements
+            return
+        self.external_stack_entries = [
+            (_VIA_STACK_ROW_BASE_ALIAS, int(self.diameter), 0)
+        ]
+        self._external_stack_entry_count = 1
+        self._external_stack_entry_stride = _VIA_STACK_ROW_LENGTH
+        self._subrecord_length = (
+            int(self._subrecord_length or _VIA_SUBRECORD_DEFAULT_LENGTH)
+            + _VIA_STACK_ROW_LENGTH
+        )
+        self._tail_layout_shift = _VIA_STACK_ROW_LENGTH
 
     def __repr__(self) -> str:
         """

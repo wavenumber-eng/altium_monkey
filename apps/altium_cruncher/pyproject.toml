@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling==1.31.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "altium-cruncher"
+dynamic = ["version"]
+description = "Cross-platform Altium CLI utilities built on altium-monkey"
+readme = "README.md"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "NOTICE.md"]
+requires-python = ">=3.12,<3.15"
+authors = [
+    { name = "Wavenumber LLC" },
+]
+dependencies = [
+    "altium-monkey==2026.11.26",
+    "colorama>=0.4.6",
+    "easyeda-monkey>=2026.9.11",
+    "json-with-comments>=1.2.10",
+    "jsonschema>=4.0.0",
+    "jsonschema-rs>=0.48.1,<0.49",
+    "msgspec==0.21.1",
+    "openpyxl>=3.1.0",
+    "rich>=13.7.0",
+    "shapely>=2.1.1",
+    "typing-extensions>=4.15.0",
+    "wn-geometer==2026.11.22",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+
+[project.urls]
+Homepage = "https://github.com/wavenumber-eng/altium_monkey"
+Documentation = "https://wavenumber-eng.github.io/altium_monkey/cli/"
+Repository = "https://github.com/wavenumber-eng/altium_monkey"
+Issues = "https://github.com/wavenumber-eng/altium_monkey/issues"
+
+[project.scripts]
+altium-cruncher = "altium_cruncher._cli:main"
+acr = "altium_cruncher._cli:main"
+ad = "altium_cruncher.altium_cruncher_cmd_launch:main_ad"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/py/altium_cruncher/**",
+    "/README.md",
+    "/LICENSE",
+    "/NOTICE.md",
+    "/pyproject.toml",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/py/altium_cruncher"]
+
+[tool.hatch.version]
+path = "src/py/altium_cruncher/_version.py"

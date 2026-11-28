@@ -6,19 +6,53 @@ TrueType font metrics and falls back to simpler approximations when a font
 cannot be loaded.
 """
 
+from __future__ import annotations
+
 import logging
+import math
 import platform
+import struct
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .altium_font_resolver import FontResolution
+    from .altium_ttf_metrics import TrueTypeFont
 
 log = logging.getLogger(__name__)
 
 
-# Family-specific width correction for missing bold faces.
+# Family-specific width correction for missing bold faces, in em per visible
+# glyph. GDI+ simulated bold widens each visible glyph of Microsoft Sans Serif
+# by 41 of the face's 2048 design units.
 SYNTHETIC_BOLD_FALLBACK_GLYPH_FACTORS: dict[str, float] = {
-    "microsoft sans serif": 0.020018,
+    "microsoft sans serif": 41 / 2048,
 }
+
+# Families whose italic WPF simulates on the upright face. Altium removes the
+# WPF right side bearing, which WPF reports for a simulated italic glyph after
+# shearing its bounding box: the bearing shrinks by floor(87/256 of the glyph's
+# top in design units), with the top raised by the bold widening when bold is
+# simulated too. Families are listed only once WPF's simulation is confirmed:
+# WPF groups some single-face families (Arial Black, Copperplate Gothic Bold)
+# with other faces and does not simulate them.
+_SYNTHETIC_ITALIC_FALLBACK_FAMILIES: frozenset[str] = frozenset(
+    {"microsoft sans serif"}
+)
+_WPF_ITALIC_SIMULATION_SHEAR = 87 / 256
 
 
 # Some named instances need the Windows GDI+ path to preserve face-specific widths.
+# Only width-axis (wdth) instances belong here. Weight-axis (wght) instances such
+# as Bahnschrift Light/SemiBold are intentionally absent: the font's wght axis
+# does not vary advance widths, so every measurement backend (default-instance
+# TTF, GDI, GDI+ MeasureString) agrees with the shared metrics this module
+# already produces, and those metrics match Altium's justification boxes
+# exactly. Painted ink can still drift a few percent of an em past the measured
+# width because GDI+ DrawString places glyphs with per-glyph deviations from
+# the advances its own MeasureString reports; that is a renderer-side
+# inconsistency in Altium's text painting, not a width-metric error to correct
+# here.
 GDIPLUS_NAMED_INSTANCE_FAMILIES: set[str] = {
     "bahnschrift light condensed",
 }
@@ -37,6 +71,120 @@ def _normalize_text_for_gdiplus_compatible_ttf_metrics(text: str) -> str:
     return text.translate(GDIPLUS_COMPATIBLE_TTF_TEXT_TRANSLATION)
 
 
+@dataclass(frozen=True)
+class _FaceLayout:
+    """
+    A resolved face measured at one pixel size, as GDI+ and WPF lay it out.
+    """
+
+    font: TrueTypeFont
+    font_size_px: float
+    use_altium_algorithm: bool
+    # Em added per visible glyph when bold is simulated, else 0.
+    bold_widening_em: float
+    italic_simulated: bool
+
+
+def _face_layout(
+    font: TrueTypeFont,
+    resolution: FontResolution,
+    font_name: str,
+    font_size_px: float,
+    style: tuple[bool, bool],
+    use_altium_algorithm: bool,
+) -> _FaceLayout:
+    """
+    Return the layout of a resolved face, with the styles Windows simulates.
+    """
+    from .altium_font_resolver import FontResolutionStatus
+
+    bold, italic = style
+    family = font_name.lower()
+    simulated = (
+        resolution.status == FontResolutionStatus.STYLE_FALLBACK
+        and resolution.resolved_family == font_name
+    )
+    widening = SYNTHETIC_BOLD_FALLBACK_GLYPH_FACTORS.get(family, 0.0)
+    return _FaceLayout(
+        font=font,
+        font_size_px=font_size_px,
+        use_altium_algorithm=use_altium_algorithm,
+        bold_widening_em=widening if simulated and bold else 0.0,
+        italic_simulated=(
+            simulated and italic and family in _SYNTHETIC_ITALIC_FALLBACK_FAMILIES
+        ),
+    )
+
+
+def _final_bearing_px(face: _FaceLayout, character: str) -> float:
+    """
+    Return the right side bearing Altium removes after the final character.
+
+    Altium's string measurement subtracts the WPF bearing of
+    the last non-space character. WPF has none for a character the face lacks
+    (such as U+2010 in Arial), so that text keeps its full measured width.
+    """
+    font = face.font
+    glyph_id = font.cmap.get(ord(character))
+    if glyph_id is None:
+        return 0.0
+    bearing_units = font.get_rsb(glyph_id) * font.units_per_em
+    if face.italic_simulated:
+        widening_units = face.bold_widening_em * font.units_per_em
+        top_units = font.get_glyph_top(glyph_id) + widening_units
+        bearing_units -= math.floor(_WPF_ITALIC_SIMULATION_SHEAR * top_units)
+    return bearing_units * face.font_size_px / font.units_per_em
+
+
+def _simple_layout_width(face: _FaceLayout, text: str, include_rsb: bool) -> float:
+    """
+    Return the width GDI+ measures for one line on its simple layout path.
+
+    The simple path sums advances without kerning and ignores trailing
+    whitespace; a simulated bold face widens each visible glyph.
+    """
+    font = face.font
+    measurement_text = _normalize_text_for_gdiplus_compatible_ttf_metrics(text)
+    if face.use_altium_algorithm:
+        width = font.measure_text_altium(
+            measurement_text, face.font_size_px, include_rsb=True
+        )
+    else:
+        width = font.measure_text(measurement_text, face.font_size_px, include_rsb=True)
+    measured_text = text.rstrip()
+    visible_glyph_count = sum(1 for char in measured_text if not char.isspace())
+    width += visible_glyph_count * face.font_size_px * face.bold_widening_em
+    if include_rsb or not measured_text:
+        return width
+    return width - _final_bearing_px(face, measured_text[-1])
+
+
+def _full_layout_width(face: _FaceLayout, text: str, include_rsb: bool) -> float:
+    """
+    Return the width GDI+ measures on its full layout path.
+
+    Text with line breaks, tabs, or characters the face lacks takes this path:
+    the widest line wins, a tab advances one design unit, a carriage return
+    nothing, and kern pairs apply within each tab- and CR-free run.
+    """
+    font = face.font
+    unit_px = face.font_size_px / font.units_per_em
+    width = max(
+        (
+            _simple_layout_width(
+                face, line.replace("\r", "").replace("\t", ""), include_rsb=True
+            )
+            + (line.count("\t") + _gdi_line_kerning(font, line)) * unit_px
+            for line in _gdi_typographic_lines(text)
+        ),
+        default=0.0,
+    )
+    final_character = _last_non_space_character(text)
+    if include_rsb or final_character is None or final_character in "\r\n\t":
+        return width
+    return width - _final_bearing_px(face, final_character)
+
+
 def _measure_ttf_pure(
     text: str,
     font_name: str,
@@ -50,47 +198,25 @@ def _measure_ttf_pure(
     Measure text width using the resolved TrueType face.
     """
     try:
-        from .altium_font_resolver import (
-            FontResolutionStatus,
-            resolve_font_with_style,
-        )
+        from .altium_font_resolver import resolve_font_with_style
         from .altium_ttf_metrics import get_font
 
         resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
-        font_path = None if resolution.path is None else str(resolution.path)
-
-        if font_path is None:
+        if resolution.path is None:
             return None
 
-        font = get_font(font_path)
-        measurement_text = _normalize_text_for_gdiplus_compatible_ttf_metrics(text)
-
-        if use_altium_algorithm:
-            width = font.measure_text_altium(
-                measurement_text, font_size_px, include_rsb=include_rsb
-            )
-        else:
-            width = font.measure_text(
-                measurement_text, font_size_px, include_rsb=include_rsb
-            )
-
-        synthetic_bold_factor = SYNTHETIC_BOLD_FALLBACK_GLYPH_FACTORS.get(
-            font_name.lower()
+        font = get_font(str(resolution.path), font_name)
+        face = _face_layout(
+            font,
+            resolution,
+            font_name,
+            font_size_px,
+            (bold, italic),
+            use_altium_algorithm,
         )
-        if (
-            width is not None
-            and synthetic_bold_factor is not None
-            and bold
-            and not italic
-            and resolution.status == FontResolutionStatus.STYLE_FALLBACK
-            and resolution.resolved_family == font_name
-        ):
-            measured_text = text.rstrip()
-            visible_glyph_count = sum(1 for char in measured_text if not char.isspace())
-            if visible_glyph_count > 0:
-                width += visible_glyph_count * font_size_px * synthetic_bold_factor
-
-        return width
+        if _gdiplus_full_layout(text, font):
+            return _full_layout_width(face, text, include_rsb)
+        return _simple_layout_width(face, text, include_rsb)
     except Exception as e:
         log.debug("TTF parser error: %s", e)
         return None
@@ -298,7 +424,7 @@ def _measure_text_prefix_widths(
         resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
         if resolution.path is None:
             raise ValueError("font is unresolved")
-        font = get_font(str(resolution.path))
+        font = get_font(str(resolution.path), font_name)
         measurement_text = _normalize_text_for_gdiplus_compatible_ttf_metrics(text)
         scale = font_size_px / font.units_per_em
         total = 0.0
@@ -341,7 +467,7 @@ def _measure_text_geometry_glyph_box(
     bold: bool = False,
     italic: bool = False,
 ) -> tuple[float, float]:
-    """Measure the unrotated TextGeometryItem glyph box, including spaces."""
+    """Measure the unrotated text item glyph box, including spaces."""
     if not text:
         return 0.0, 0.0
     try:
@@ -352,7 +478,8 @@ def _measure_text_geometry_glyph_box(
         resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
         if resolution.path is None:
             raise ValueError("font is unresolved")
-        font = get_font(str(resolution.path))
+        font = get_font(str(resolution.path), font_name)
+        # codec: UTF-16 code units for text measurement
         encoded = text.encode("utf-16-le", errors="surrogatepass")
         code_units = [
             int.from_bytes(encoded[index : index + 2], "little")
@@ -404,40 +531,18 @@ def measure_gdi_typographic_bounds(
         resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
         if resolution.path is None:
             raise ValueError("font is unresolved")
-        font = get_font(str(resolution.path))
-        logical_lines = _gdi_typographic_lines(text)
-        raw_width = max(
-            (
-                measure_text_width(
-                    line.replace("\r", "").replace("\t", ""),
-                    font_size_px,
-                    font_name,
-                    bold=bold,
-                    italic=italic,
-                    include_rsb=True,
-                )
-                + line.count("\t") * font_size_px / font.units_per_em
-                for line in logical_lines
-            ),
-            default=0.0,
+        font = get_font(str(resolution.path), font_name)
+        # measure_text_width already follows GDI+ simple and full layout and
+        # removes the final bearing, as the managed box does.
+        width = measure_text_width(
+            text, font_size_px, font_name, bold=bold, italic=italic
         )
-        final_character = _last_non_space_character(text)
-        if final_character is not None and final_character not in "\r\n\t":
-            raw_width -= _right_side_bearing(
-                final_character,
-                font_size_px,
-                font_name,
-                bold=bold,
-                italic=italic,
-            )
         cell_height = font.ascender + font.descender
-        height_units = (
-            font.gdi_line_spacing
-            if any(character in text for character in "\r\n\t")
-            else cell_height
-        )
-        height = len(logical_lines) * font_size_px * height_units / font.units_per_em
-        return raw_width, height
+        full_layout = _gdiplus_full_layout(text, font)
+        height_units = font.gdi_line_spacing if full_layout else cell_height
+        line_count = len(_gdi_typographic_lines(text))
+        height = line_count * font_size_px * height_units / font.units_per_em
+        return width, height
     except (OSError, ValueError):
         logical_lines = _gdi_typographic_lines(text)
         width = max(
@@ -456,6 +561,109 @@ def measure_gdi_typographic_bounds(
         return width, len(logical_lines) * font_size_px
 
 
+def _measure_managed_gdi_typographic_bounds(
+    text: str,
+    font_size_px: float,
+    font_name: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    source_size: float | None = None,
+    coordinate_scale: int = 1,
+) -> tuple[float, float]:
+    """Preserve managed measure-font and single-precision scale staging."""
+    width, fallback_height = measure_gdi_typographic_bounds(
+        text,
+        font_size_px,
+        font_name,
+        bold=bold,
+        italic=italic,
+    )
+    if not text:
+        return width, fallback_height
+    try:
+        from .altium_font_resolver import resolve_font_with_style
+        from .altium_ttf_metrics import get_font
+
+        resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
+        if resolution.path is None:
+            raise ValueError("font is unresolved")
+        font = get_font(str(resolution.path), font_name)
+        measure_size = _as_float32(100.0 * font.get_factor())
+        from .altium_font_resolver import FontResolutionStatus
+
+        if (
+            bold
+            and not italic
+            and font_name.lower() == "microsoft sans serif"
+            and resolution.status is FontResolutionStatus.STYLE_FALLBACK
+            and resolution.resolved_family == font_name
+        ):
+            face = _face_layout(
+                font, resolution, font_name, measure_size, (bold, italic), False
+            )
+            layout_width = (
+                _full_layout_width(face, text, include_rsb=False)
+                if _gdiplus_full_layout(text, font)
+                else _simple_layout_width(face, text, include_rsb=False)
+            )
+            width_at_measure = _as_float32(layout_width)
+        else:
+            width_at_measure = _managed_gdi_width_at_measure(
+                text, font, measure_size, font_name
+            )
+        height_units = (
+            font.gdi_line_spacing
+            if _gdiplus_full_layout(text, font)
+            else font.ascender + font.descender
+        )
+        line_count = len(_gdi_typographic_lines(text))
+        height_at_measure = _as_float32(
+            line_count * height_units * (measure_size / font.units_per_em)
+        )
+        target_scale = _as_float32(
+            float(font_size_px) / measure_size
+            if source_size is None
+            else float(source_size) * coordinate_scale / 100.0
+        )
+        return (
+            _as_float32(_as_float32(width_at_measure) * target_scale)
+            / coordinate_scale,
+            _as_float32(height_at_measure * target_scale) / coordinate_scale,
+        )
+    except (OSError, ValueError, ZeroDivisionError):
+        return width, fallback_height
+
+
+from ._sch_managed_numeric import managed_f32 as _as_float32
+
+
+def _managed_gdi_width_at_measure(
+    text: str, font: TrueTypeFont, measure_size: float, font_name: str
+) -> float:
+    """Mirror the GDI+ downward-rounded advance before WPF RSB removal."""
+    if any(character in text for character in "\r\n\t"):
+        width, _ = measure_gdi_typographic_bounds(text, measure_size, font_name)
+        return _as_float32(width)
+    normalized = _normalize_text_for_gdiplus_compatible_ttf_metrics(text).rstrip()
+    if not normalized:
+        return 0.0
+    raw_advance = font._get_raw_advance_sum(normalized)
+    advance = _as_float32_downward(raw_advance * measure_size / font.units_per_em)
+    glyph_id = font.cmap.get(ord(normalized[-1]), 0)
+    bearing = _as_float32(font.get_rsb(glyph_id))
+    return _as_float32(advance - _as_float32(bearing * measure_size))
+
+
+def _as_float32_downward(value: float) -> float:
+    nearest = _as_float32(value)
+    if nearest <= value:
+        return nearest
+    bits = struct.unpack("<I", struct.pack("<f", nearest))[0]
+    adjusted = bits - 1 if nearest > 0.0 else bits + 1
+    return struct.unpack("<f", struct.pack("<I", adjusted))[0]
+
+
 def _gdi_typographic_lines(text: str) -> tuple[str, ...]:
     lines: list[str] = []
     start = 0
@@ -468,38 +676,59 @@ def _gdi_typographic_lines(text: str) -> tuple[str, ...]:
     return tuple(lines)
 
 
+def _gdiplus_full_layout(text: str, font: TrueTypeFont) -> bool:
+    """Return whether GDI+ lays out ``text`` on its full, not simple, path.
+
+    Line breaks, tabs, and characters the font lacks (drawn through font
+    fallback) leave the simple path. The full path kerns and measures each
+    line at the font's line spacing instead of its ascent plus descent.
+    """
+    return any(
+        character in "\r\n\t" or ord(character) not in font.cmap for character in text
+    )
+
+
+def gdiplus_full_layout_extra_height(
+    text: str,
+    font_size_px: float,
+    font_name: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+) -> float:
+    """Return how much taller GDI+ measures a line of ``text`` than usual.
+
+    Zero unless the text takes GDI+'s full layout path, which adds the font's
+    line gap to the line height.
+    """
+    try:
+        from .altium_font_resolver import resolve_font_with_style
+        from .altium_ttf_metrics import get_font
+
+        resolution = resolve_font_with_style(font_name, bold=bold, italic=italic)
+        if resolution.path is None:
+            return 0.0
+        font = get_font(str(resolution.path), font_name)
+    except (OSError, ValueError):
+        return 0.0
+    if not _gdiplus_full_layout(text, font):
+        return 0.0
+    gap_units = font.gdi_line_spacing - font.ascender - font.descender
+    return font_size_px * gap_units / font.units_per_em
+
+
+def _gdi_line_kerning(font: TrueTypeFont, line: str) -> int:
+    """Sum kern pairs within each tab- and CR-free run of one logical line."""
+    return sum(
+        font.get_kerning_sum(run) for run in line.replace("\r", "\t").split("\t")
+    )
+
+
 def _last_non_space_character(text: str) -> str | None:
     index = len(text) - 1
     while index >= 0 and text[index] == " ":
         index -= 1
     return None if index < 0 else text[index]
-
-
-def _right_side_bearing(
-    character: str,
-    font_size_px: float,
-    font_name: str,
-    *,
-    bold: bool,
-    italic: bool,
-) -> float:
-    included = measure_text_width(
-        character,
-        font_size_px,
-        font_name,
-        bold=bold,
-        italic=italic,
-        include_rsb=True,
-    )
-    excluded = measure_text_width(
-        character,
-        font_size_px,
-        font_name,
-        bold=bold,
-        italic=italic,
-        include_rsb=False,
-    )
-    return included - excluded
 
 
 def measure_text_width_accurate(text: str, font_size_px: int = 8) -> float:
@@ -537,7 +766,7 @@ def _get_baseline_offset_ttf(font_size_px: float, font_name: str) -> float | Non
         if not font_path:
             return None
 
-        font = get_font(font_path)
+        font = get_font(font_path, font_name)
 
         factor = font.units_per_em / (font.ascender + abs(font.descender))
 
@@ -601,7 +830,7 @@ def _measure_text_height_ttf(
         if resolution.path is None:
             return None
 
-        font = get_font(str(resolution.path))
+        font = get_font(str(resolution.path), font_name)
 
         if use_altium_algorithm:
             factor = font.get_factor()

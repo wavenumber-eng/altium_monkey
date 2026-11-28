@@ -80,6 +80,29 @@ _COMPONENT_BOUND_PARAMETER_NAMES = frozenset(
 )
 
 
+def _source_object_key(source: object) -> str:
+    """Return a record's source object key: its stored UniqueID, or its file slot.
+
+    Altium gives an object it loads without a UniqueID a new random one
+    (Altium's new unique id), so no stored value names it. For such a
+    loaded record the key is its file slot, ``slot:<stream>:<index>``: the key
+    the drawing and the compiled design share for an unchanged file. Joins on
+    it also match the record's document, as the ``component:<n>`` and
+    ``sheet_symbol:<n>`` stand-ins do. Info wrappers resolve to their record.
+    """
+    unique_id = str(getattr(source, "unique_id", "") or "")
+    if unique_id:
+        return unique_id
+    record = (
+        source if isinstance(source, SchPrimitive) else getattr(source, "record", None)
+    )
+    index = getattr(record, "_stream_record_index", None)
+    if not isinstance(index, int):
+        return ""
+    stream = getattr(record, "_source_stream", None) or "FileHeader"
+    return f"slot:{stream}:{index}"
+
+
 def _parameter_attachment_role(
     parameter: AltiumSchParameter, owner: object | None
 ) -> Literal["ordinary", "comment", "description", "length", "pin_state", "unattached"]:
@@ -126,8 +149,14 @@ def _source_descendant_exclusions(
 
 
 def _document_source_parents(document: AltiumSchDoc) -> dict[int, object | None]:
+    # Altium's document import loads records in file order, and
+    # Altium's owner lookup finds an owner only among records already
+    # loaded: a forward, self or out-of-range owner is no owner. Every owner is
+    # therefore an earlier record, so every upward walk ends.
+    records_in_order = list(document.all_objects)
+    position = {id(record): slot for slot, record in enumerate(records_in_order)}
     parents: dict[int, object | None] = {}
-    for record in document.all_objects:
+    for slot, record in enumerate(records_in_order):
         parent = record.parent
         reference = document._normalized_owner_refs.get(id(record))
         if parent is None and reference is not None:
@@ -139,6 +168,8 @@ def _document_source_parents(document: AltiumSchDoc) -> dict[int, object | None]
             )
             if 0 <= index < len(records):
                 parent = records[index]
+        if parent is not None and position.get(id(parent), slot) >= slot:
+            parent = None
         parents[id(record)] = parent
     return parents
 
@@ -219,7 +250,7 @@ def _component_object_list_owner(record: SchPrimitive) -> SchPrimitive | None:
     if isinstance(record, AltiumSchParameter):
         if altium_name_key(record.name) in _COMPONENT_BOUND_PARAMETER_NAMES:
             return None
-        # UpdateOwner rewrites one ParameterList owner, not a recursive chain.
+        # Altium's owner update rewrites one ParameterList owner, not a recursive chain.
         if owner is not None and owner.record_type == SchRecordType.IMPL_PARAMS:
             owner = owner.parent
     return owner
@@ -235,7 +266,7 @@ def _record_import_ignores_source(record: object) -> bool:
         SchRecordType.HEADER,
     ):
         return False
-    # Pin and document import bypass ImportDataObject; an opaque key on those
+    # Pin and document import bypass Altium's data object import; an opaque key on those
     # families must not acquire semantics merely because the raw model kept it.
     return _read_param_boolean(record._record, _IGNORE_ON_LOAD_FIELD)
 
@@ -455,11 +486,19 @@ def _logical_component_suffix_ids(
     objects: Iterable[object], components: Iterable[AltiumSchComponent]
 ) -> frozenset[int]:
     """Prepare fresh SchDoc suffix gates from first-level graphical membership."""
+    components = tuple(components)
+    # Altium's harness component part id suffix bypasses the implemented-member
+    # census for SchDoc owners (only HarnessLayoutDrawing suppresses it).
+    result = {
+        id(component)
+        for component in components
+        if component.record_type == SchRecordType.HARNESS_COMPONENT
+        and component.part_count > 2
+    }
     modes, fields = _logical_component_field_owners(components)
     if not modes:
-        return frozenset()
+        return frozenset(result)
     first_parts: dict[int, int] = {}
-    result: set[int] = set()
     # Only the >1 predicate is needed. Keep one part per component, rather
     # than retaining every distinct part in a potentially large definition.
     for record in objects:

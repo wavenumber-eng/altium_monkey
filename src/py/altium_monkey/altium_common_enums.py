@@ -1,6 +1,33 @@
 """Shared enum definitions used across schematic and PCB workflows."""
 
 from enum import IntEnum
+from typing import TypeVar
+
+_EnumT = TypeVar("_EnumT", bound=IntEnum)
+
+
+def _byte_enum_or_raw_int(
+    enum_type: type[_EnumT], value: int, field_name: str
+) -> _EnumT | int:
+    """Return a named byte enum member or retain an unnamed byte value."""
+    if not 0 <= value <= 255:
+        raise ValueError(f"{field_name} must be between 0 and 255, got {value}")
+    try:
+        return enum_type(value)
+    except ValueError:
+        return value
+
+
+def _named_byte_enum_value(
+    enum_type: type[_EnumT], value: _EnumT | int, field_name: str
+) -> int:
+    """Return a named enum's byte value for authored serialization."""
+    try:
+        return int(enum_type(value))
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{field_name} must be a named {enum_type.__name__} value, got {value!r}"
+        ) from None
 
 
 class ComponentKind(IntEnum):

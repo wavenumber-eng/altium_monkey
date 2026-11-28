@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.native_build_info.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.native_build_info.a0"
+    },
+    "version": {
+      "type": "string"
+    },
+    "source": {
+      "$ref": "#/$defs/NativeBuildSource"
+    },
+    "compiler": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "profile": {
+      "type": "string"
+    },
+    "opt_level": {
+      "type": "string"
+    },
+    "debug_assertions": {
+      "type": "boolean"
+    },
+    "overflow_checks": {
+      "type": "boolean"
+    },
+    "static_crt": {
+      "type": "boolean"
+    },
+    "cargo_lock_sha256": {
+      "type": "string",
+      "description": "SHA-256 of the tracked UTF-8 Cargo.lock with CRLF normalized to LF, matching Git's source representation."
+    },
+    "toolchain_file_sha256": {
+      "type": "string",
+      "description": "SHA-256 of the tracked UTF-8 rust-toolchain.toml with CRLF normalized to LF."
+    },
+    "rust_flags_sha256": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "version",
+    "source",
+    "compiler",
+    "target",
+    "profile",
+    "opt_level",
+    "debug_assertions",
+    "overflow_checks",
+    "static_crt",
+    "cargo_lock_sha256",
+    "toolchain_file_sha256",
+    "rust_flags_sha256"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Compiled producer facts returned by --build-info. Unknown or dirty source is usable for development but cannot produce a release package.",
+  "$defs": {
+    "NativeBuildSource": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tree": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "clean"
+            },
+            {
+              "type": "string",
+              "const": "dirty"
+            },
+            {
+              "type": "string",
+              "const": "unknown"
+            }
+          ]
+        }
+      },
+      "required": [
+        "commit",
+        "tree",
+        "state"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/native-build.tsp. Do not edit."
+}

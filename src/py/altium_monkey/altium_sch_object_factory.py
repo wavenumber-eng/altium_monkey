@@ -5,6 +5,7 @@ Shared construction helpers for public schematic object creation APIs.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -359,6 +360,8 @@ def make_sch_pin(
     swap_id_part: str = "",
     swap_id_sequence: str = "",
     default_value: str = "",
+    defined_functions: Sequence[str] = (),
+    selected_functions: Sequence[str] = (),
     symbol_inner: IeeeSymbol = IeeeSymbol.NONE,
     symbol_outer: IeeeSymbol = IeeeSymbol.NONE,
     symbol_inner_edge: IeeeSymbol = IeeeSymbol.NONE,
@@ -482,6 +485,8 @@ def make_sch_pin(
         swap_id_part=swap_id_part,
         swap_id_sequence=swap_id_sequence,
         default_value=default_value,
+        defined_functions=defined_functions or None,
+        selected_functions=selected_functions or None,
         symbol_inner=_validate_ieee_symbol_enum("symbol_inner", symbol_inner),
         symbol_outer=_validate_ieee_symbol_enum("symbol_outer", symbol_outer),
         symbol_inner_edge=_validate_ieee_symbol_enum(

@@ -48,26 +48,6 @@ def _lexical_identity_components(identity: str) -> list[str]:
     return components
 
 
-def _normalize_logical_source_identity(identity: str) -> str:
-    """Normalize one project-root-relative identity without host path behavior."""
-    normalized = _normalize_project_document_identity(identity)
-    if normalized == ".." or normalized.startswith("../"):
-        raise ValueError("logical source identity escapes the project root")
-    return normalized
-
-
-def _combine_project_document_identity(
-    project_identity: str,
-    document_reference: str,
-) -> str:
-    """Resolve a raw document reference against its logical project parent."""
-    project = _normalize_logical_source_identity(project_identity)
-    document = _normalize_project_document_identity(document_reference)
-    parent = project.rpartition("/")[0]
-    combined = f"{parent}/{document}" if parent else document
-    return _normalize_logical_source_identity(combined)
-
-
 def _logical_source_identity_key(identity: str) -> str:
     """Return the scalar-wise Unicode-lowercase, no-normalization key."""
     return "".join(character.lower() for character in identity)

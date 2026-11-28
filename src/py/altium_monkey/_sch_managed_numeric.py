@@ -2,27 +2,27 @@
 
 from __future__ import annotations
 
-import ctypes
 import math
 import struct
-import sys
-from collections.abc import Callable
-from functools import cache
-from typing import cast
 
 _DEGREES_TO_RADIANS = struct.unpack("<f", struct.pack("<I", 0x3C8EFA35))[0]
-_MCW_RC = 0x300
-_RC_DOWN = 0x100
-type _UnaryFloatFunction = Callable[[float], float]
-type _ControlFloatFunction = Callable[[object, int, int], int]
 
 
 def managed_f32(value: float) -> float:
     return struct.unpack("<f", struct.pack("<f", value))[0]
 
 
+def abs_safe_i32(value: int) -> int:
+    return (1 << 31) - 1 if value == -(1 << 31) else abs(value)
+
+
 def unchecked_i32(value: int) -> int:
     return ((value + (1 << 31)) % (1 << 32)) - (1 << 31)
+
+
+def unchecked_i16(value: int) -> int:
+    """An unchecked (short) cast, as Altium's short-integer read does."""
+    return ((value + (1 << 15)) % (1 << 16)) - (1 << 15)
 
 
 def split_coord_toward_zero(value: int) -> tuple[int, int]:
@@ -44,9 +44,7 @@ def managed_gdi_rotate_translate(
     angle_degrees: float,
 ) -> tuple[int, int]:
     """Mirror GDI+ Matrix float staging for Altium endpoint markers."""
-    angle = managed_f32(angle_degrees)
-    radians = _down_multiply(angle, _DEGREES_TO_RADIANS)
-    sine, cosine = _downward_sin_cos(radians)
+    sine, cosine = managed_rotation_sin_cos(angle_degrees)
     local_x = _down_f32(float(point[0]))
     local_y = _down_f32(float(point[1]))
     translation_x = managed_f32(float(origin[0]))
@@ -68,43 +66,11 @@ def managed_gdi_rotate_translate(
     return _gdi_integer(x), _gdi_integer(y)
 
 
-def _downward_sin_cos(radians: float) -> tuple[float, float]:
-    if sys.platform != "win32":
-        return _down_f32(math.sin(radians)), _down_f32(math.cos(radians))
-
-    sine_function, cosine_function, control_function = _windows_float_functions()
-    saved = ctypes.c_uint()
-    if control_function(ctypes.byref(saved), 0, 0) != 0:
-        raise RuntimeError("failed to read the native floating-point control word")
-    changed = ctypes.c_uint()
-    if control_function(ctypes.byref(changed), _RC_DOWN, _MCW_RC) != 0:
-        raise RuntimeError("failed to enter the GDI+ floating-point rounding mode")
-    try:
-        return sine_function(radians), cosine_function(radians)
-    finally:
-        if control_function(ctypes.byref(changed), saved.value, _MCW_RC) != 0:
-            raise RuntimeError("failed to restore the floating-point control word")
-
-
-@cache
-def _windows_float_functions() -> tuple[
-    _UnaryFloatFunction,
-    _UnaryFloatFunction,
-    _ControlFloatFunction,
-]:
-    unary_float_type = ctypes.CFUNCTYPE(ctypes.c_float, ctypes.c_float)
-    control_float_type = ctypes.CFUNCTYPE(
-        ctypes.c_int,
-        ctypes.POINTER(ctypes.c_uint),
-        ctypes.c_uint,
-        ctypes.c_uint,
-    )
-    runtime = ctypes.CDLL("ucrtbase.dll")
-    return (
-        cast(_UnaryFloatFunction, unary_float_type(("sinf", runtime))),
-        cast(_UnaryFloatFunction, unary_float_type(("cosf", runtime))),
-        cast(_ControlFloatFunction, control_float_type(("_controlfp_s", runtime))),
-    )
+def managed_rotation_sin_cos(angle_degrees: float) -> tuple[float, float]:
+    """Stage a managed FLOAT angle without changing OS rounding modes."""
+    angle = managed_f32(angle_degrees)
+    radians = _down_multiply(angle, _DEGREES_TO_RADIANS)
+    return _down_f32(math.sin(radians)), _down_f32(math.cos(radians))
 
 
 def _down_multiply(first: float, second: float) -> float:
@@ -112,7 +78,15 @@ def _down_multiply(first: float, second: float) -> float:
 
 
 def _down_add(first: float, second: float) -> float:
-    return _down_f32(first + second)
+    # TwoSum retains the signed residue when binary64 loses a tiny addend.
+    # Inputs are staged binary32; their binary64 sum cannot overflow.
+    total = first + second
+    virtual_second = total - first
+    residue = (first - (total - virtual_second)) + (second - virtual_second)
+    nearest = managed_f32(total)
+    if nearest > total or (nearest == total and residue < 0.0):
+        return _next_down_f32(nearest)
+    return nearest
 
 
 def _down_f32(value: float) -> float:

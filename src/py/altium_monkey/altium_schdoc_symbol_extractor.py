@@ -28,7 +28,9 @@ from .altium_record_types import CoordPoint, SchRecordType
 from .altium_sch_enums import Rotation90
 from .altium_serializer import sanitize_stream_name
 from .altium_symbol_transform import (
-    normalize_rectangle_coords,
+    normalize_rectangle_family_coords,
+    transform_arc_like_geometry,
+    transform_text_like_attributes,
     transform_pin_orientation,
     transform_point_to_symbol_space,
 )
@@ -367,7 +369,7 @@ def _copy_component_metadata(
             source.component_kind_version2,
         )
 
-    # PartIDLocked (uses Export_Boolean_WithDefault in Altium)
+    # PartIDLocked (Altium writes it as a Boolean with a default)
     if hasattr(source, "part_id_locked"):
         setattr(target_symbol, "part_id_locked", source.part_id_locked)
 
@@ -701,6 +703,8 @@ def _transform_child_to_symbol_space(
         )
 
     _transform_pin_like_orientation(result, orient, mirror)
+    transform_arc_like_geometry(result, orient, mirror, to_symbol=True)
+    transform_text_like_attributes(result, orient, mirror, to_symbol=True)
     return result
 
 
@@ -801,12 +805,7 @@ def _transform_graphic_for_symbol(
     template: AltiumSchComponent,
 ) -> object:
     transformed = _transform_child_to_symbol_space(graphic, template)
-    record_type = getattr(transformed, "record_type", None)
-    if record_type in (
-        SchRecordType.RECTANGLE,
-        SchRecordType.ROUND_RECTANGLE,
-    ):
-        normalize_rectangle_coords(transformed)
+    normalize_rectangle_family_coords(transformed)
     if hasattr(transformed, "parent"):
         setattr(transformed, "parent", None)
     if hasattr(transformed, "owner_index"):
@@ -1174,5 +1173,5 @@ def _sanitize_filename(name: str) -> str:
 
 
 def _symbol_storage_name(display_name: str) -> str:
-    """Apply Altium's governed FixName transform for SchLib storage."""
+    """Apply Altium's name fix for SchLib storage."""
     return sanitize_stream_name(display_name)

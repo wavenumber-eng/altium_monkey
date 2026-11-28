@@ -116,7 +116,7 @@ def calculate_pin_text_position(
     )
 
     # "flag" = true when text rotates WITH the pin (same vertical status after XOR)
-    # flag = IsRotationVertical(rotationBy90) ^ IsRotationVertical(state_Orientation)
+    # flag = vertical(text rotation) XOR vertical(pin orientation)
     text_is_vertical = is_rotation_vertical(text_rotation)
     pin_is_vertical = is_rotation_vertical(pin_orientation)
     rotates_with_pin = text_is_vertical != pin_is_vertical
@@ -202,7 +202,7 @@ def apply_text_alignment(
     draw_y = y + y_offset
 
     # Create rotation transform around ORIGINAL anchor (not offset position)
-    # This is the key insight from DrawGraphObjectBase
+    # as Altium's base drawing does
     if rotation == Rotation90.DEG_90:
         original_x = x  # draw_x + x_offset
         original_y = y  # draw_y - y_offset

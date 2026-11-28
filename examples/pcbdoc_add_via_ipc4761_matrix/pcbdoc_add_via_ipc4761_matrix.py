@@ -109,7 +109,7 @@ def _set_manual_mask(
     via.soldermask_expansion_manual = True
     via.soldermask_expansion_front = _mils(front_mils)
     via.soldermask_expansion_back = _mils(back_mils)
-    via.soldermask_expansion_linked = linked
+    via.uses_separate_mask_expansions = not linked
     via.soldermask_expansion_from_hole_edge = from_hole_edge
 
 

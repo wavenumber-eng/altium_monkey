@@ -2,26 +2,35 @@
 Parse PCB track primitive records.
 """
 
-import html
 import logging
 import struct
 from typing import TYPE_CHECKING
 
-from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_record_pcb__svg_support import (
-    svg_layer_ref,
-    svg_matches_requested_layer,
+from .altium_pcb_keepout import pcb_keepout_reader_default
+from .altium_pcb_subrecord import (
+    pcb_primitive_reader_template,
+    read_pcb_subrecord,
+    template_filled,
 )
-from .altium_record_types import PcbGraphicalObject, PcbLayer, PcbRecordType
+from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
+from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
+    PcbGraphicalObject,
+    PcbRecordType,
+)
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import (
         PcbLayerRegistry,
         PcbPrimitiveLayerState,
     )
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
 
 log = logging.getLogger(__name__)
+
+
+# A Track main record through SubPolyIndex (offsets 0-34); the template
+# also leaves SubPolyIndex (33-34) unlinked.
+_TRACK_READER_TEMPLATE = pcb_primitive_reader_template(35, unlinked_offsets=(33,))
 
 
 class AltiumPcbTrack(PcbGraphicalObject):
@@ -37,8 +46,8 @@ class AltiumPcbTrack(PcbGraphicalObject):
         end_y: End Y position (internal units)
         width: Line width (internal units)
         layer: Layer number (1=TOP, 32=BOTTOM, etc.)
-        component_index: Links to component (uint16, 0xFFFF=unlinked)
-        net_index: Links to net (uint16, 0xFFFF=unlinked)
+        component_index: Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
+        net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
         polygon_index: Polygon index (uint16)
         subpoly_index: Sub-polygon index (uint16)
         union_index: Header union field (uint32, 0xFFFFFFFF=none). For
@@ -127,27 +136,13 @@ class AltiumPcbTrack(PcbGraphicalObject):
             )
         cursor += 1
 
-        # Parse SubRecord 1: Main data
-        if len(data) < cursor + 4:
-            raise ValueError("Data too short for SubRecord length")
-
-        subrecord_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-
-        if len(data) < cursor + subrecord_len:
-            raise ValueError(
-                f"SubRecord truncated: expected {subrecord_len} bytes, got {len(data) - cursor}"
-            )
-
-        content = data[cursor : cursor + subrecord_len]
-        cursor += subrecord_len
+        # Parse SubRecord 1: Main data. A subrecord shorter than 35 bytes, or
+        # one cut by the stream end, is read from the bytes present over
+        # Altium's reader template, as Altium loads it: an omitted link index
+        # or SubPolyIndex is unlinked.
+        content, cursor, subrecord_len = read_pcb_subrecord(data, cursor)
         self._original_content_len = subrecord_len
-
-        # Parse SubRecord content
-        if len(content) < 35:
-            log.warning(
-                f"TRACK SubRecord shorter than expected: {len(content)} bytes (expected >=35)"
-            )
+        content = template_filled(content, _TRACK_READER_TEMPLATE)
 
         pos = 0
 
@@ -170,7 +165,7 @@ class AltiumPcbTrack(PcbGraphicalObject):
 
         # Net index (offset 3-4)
         self.net_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.net_index == 0xFFFF:
+        if self.net_index == PCB_UNLINKED_INDEX:
             self.net_index = None
         pos += 2
 
@@ -180,7 +175,7 @@ class AltiumPcbTrack(PcbGraphicalObject):
 
         # Component index (offset 7-8) - key linkage
         self.component_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.component_index == 0xFFFF:
+        if self.component_index == PCB_UNLINKED_INDEX:
             self.component_index = None
         pos += 2
 
@@ -232,6 +227,9 @@ class AltiumPcbTrack(PcbGraphicalObject):
         if pos < len(content):
             self.keepout_restrictions = content[pos]
             pos += 1
+        else:
+            # Saved before the field existed: Altium reads its prefilled value.
+            self.keepout_restrictions = pcb_keepout_reader_default(self.is_keepout)
 
         # Reserved tail (offset 46-48, always 0)
         self._reserved_tail = (
@@ -310,14 +308,18 @@ class AltiumPcbTrack(PcbGraphicalObject):
         content.append(flags2)
 
         # Net index (offset 3-4)
-        net_idx = self.net_index if self.net_index is not None else 0xFFFF
+        net_idx = self.net_index if self.net_index is not None else PCB_UNLINKED_INDEX
         content.extend(struct.pack("<H", net_idx))
 
         # Polygon index (offset 5-6)
         content.extend(struct.pack("<H", self.polygon_index))
 
         # Component index (offset 7-8)
-        comp_idx = self.component_index if self.component_index is not None else 0xFFFF
+        comp_idx = (
+            self.component_index
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX
+        )
         content.extend(struct.pack("<H", comp_idx))
 
         # Union index (offset 9-12)
@@ -337,22 +339,23 @@ class AltiumPcbTrack(PcbGraphicalObject):
         # Subpolyindex (offset 33-34)
         content.extend(struct.pack("<H", self.subpoly_index))
 
-        # Trailing fields (offsets 35-48) - three format generations:
-        #   36B (very old): stops 1 byte into solder_mask_expansion
-        #   45B (pre-5.01): stops after v7_layer_id (no keepout_restrictions)
-        #   49B (modern AD17+): full record with keepout_restrictions + reserved_tail
+        # Native tail layout: SelectionMemoryFlags at +35, UnionIndex at
+        # +36..39, an opaque boolean at +40, V7 uint32 at +41..44, and
+        # KeepoutRestrictions uint32 at +45..48. Complete boundaries are
+        # 35/36/40/41/45/49; captured generations are 36/41/45/49. The
+        # compatibility fields below retain their existing public behavior.
         # Preserve original subrecord length for byte-identical round-trip.
         target_len = self._original_content_len
         remaining = target_len - len(content)
 
         if remaining > 0:
-            # Solder mask expansion (offset 35-38, int32)
+            # Compatibility dword spanning native +35 and +36..38.
             sme_bytes = struct.pack("<i", self.solder_mask_expansion)
             content.extend(sme_bytes[: min(4, remaining)])
             remaining = target_len - len(content)
 
         if remaining > 0:
-            # Paste mask expansion (offset 39-40, int16)
+            # Compatibility int16 spanning native UnionIndex +39 and bool +40.
             pme_bytes = struct.pack("<h", self.paste_mask_expansion)
             content.extend(pme_bytes[: min(2, remaining)])
             remaining = target_len - len(content)
@@ -364,12 +367,12 @@ class AltiumPcbTrack(PcbGraphicalObject):
             remaining = target_len - len(content)
 
         if remaining > 0:
-            # Keepout restrictions (offset 45)
+            # Compatibility low byte of native KeepoutRestrictions at +45.
             content.append(self.keepout_restrictions & 0xFF)
             remaining = target_len - len(content)
 
         if remaining > 0:
-            # Reserved tail (offset 46-48)
+            # Compatibility tail preserving KeepoutRestrictions +46..48.
             tail = bytes(self._reserved_tail[:3]).ljust(3, b"\x00")
             content.extend(tail[:remaining])
 
@@ -420,77 +423,6 @@ class AltiumPcbTrack(PcbGraphicalObject):
         Get width in mils.
         """
         return self._from_internal_units(self.width)
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | PcbLayerRef | None = None,
-    ) -> list[str]:
-        """
-        Render track to SVG as a stroked line segment.
-
-        Args:
-            ctx: PCB SVG render context.
-            stroke: Optional stroke color override.
-            include_metadata: Include data-* attributes for downstream tooling.
-
-        Returns:
-            List containing one SVG line element, or empty if no context.
-        """
-        if ctx is None:
-            return []
-        layer_ref = svg_layer_ref(self)
-        if not svg_matches_requested_layer(self, for_layer, layer_ref):
-            return []
-
-        try:
-            layer_enum = PcbLayer(int(self.layer))
-        except ValueError:
-            layer_enum = None
-
-        stroke_color = stroke or (
-            ctx.layer_color(layer_enum) if layer_enum is not None else "#808080"
-        )
-        stroke_width = max(self.width_mils * 0.0254, 0.001)
-
-        attrs = [
-            f'x1="{ctx.fmt(ctx.x_to_svg(self.start_x_mils))}"',
-            f'y1="{ctx.fmt(ctx.y_to_svg(self.start_y_mils))}"',
-            f'x2="{ctx.fmt(ctx.x_to_svg(self.end_x_mils))}"',
-            f'y2="{ctx.fmt(ctx.y_to_svg(self.end_y_mils))}"',
-            f'stroke="{html.escape(stroke_color)}"',
-            f'stroke-width="{ctx.fmt(stroke_width)}"',
-            'stroke-linecap="round"',
-            'fill="none"',
-        ]
-
-        if include_metadata:
-            attrs.append('data-primitive="track"')
-            if layer_ref is not None:
-                attrs.extend(ctx.layer_metadata_attrs_for_ref(layer_ref))
-                layer_identifier = ctx.layer_identifier_for_ref(layer_ref)
-            else:
-                attrs.extend(ctx.layer_metadata_attrs(int(self.layer)))
-                layer_identifier = int(self.layer)
-            attrs.extend(
-                ctx.relationship_metadata_attrs(
-                    net_index=self.net_index,
-                    component_index=self.component_index,
-                )
-            )
-            element_id_attr = ctx.primitive_id_attr(
-                "track",
-                self,
-                layer_id=layer_identifier,
-                role="main",
-            )
-            if element_id_attr:
-                attrs.append(element_id_attr)
-
-        return [f"<line {' '.join(attrs)}/>"]
 
     def __repr__(self) -> str:
         return (

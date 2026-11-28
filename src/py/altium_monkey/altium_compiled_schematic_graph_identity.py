@@ -259,6 +259,7 @@ def _stable_source_selector(
 
 
 def _deterministic_uuidv7(address: str) -> str:
+    # codec: hash input for a deterministic identity
     digest = hashlib.sha256(address.encode("utf-8")).digest()
     value = bytearray(16)
     value[:6] = SCH_COMPILED_SCHEMATIC_GRAPH_IDENTITY_EPOCH_MS.to_bytes(6, "big")

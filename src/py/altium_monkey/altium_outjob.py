@@ -48,7 +48,6 @@ Project Variable Substitution:
     # and profile-specific presets can be defined in separate modules.
 """
 
-import configparser
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -59,7 +58,12 @@ from .altium_pcb_enums import (
     pcb_mechanical_v7_saved_layer_ids,
     pcb_signal_v7_saved_layer_ids,
 )
-from .altium_configparser_helpers import preserve_option_case as _preserve_option_case
+from ._altium_workspace_ini import (
+    decode_outjob_text,
+    fill_workspace_config,
+    new_workspace_config,
+    scan_workspace_ini,
+)
 
 
 __all__ = [
@@ -342,10 +346,13 @@ class GerberOutput:
     origin_position: str = "Relative"
     output_format: str = "Different"
     plot_layers: str = ""
+    # Altium writes the board profile film (.GM) only when the record asks.
+    plot_board_profile: bool = False
 
     def to_spec(self) -> OutJobOutputSpec:
         doc = _normalize_path(self.document_path)
         layers = self.plot_layers or _default_gerber_plot_layers()
+        profile = (("PlotBoardProfile", "True"),) if self.plot_board_profile else ()
         config = OutJobConfigRecord(
             record_name="GerberView",
             fields=(
@@ -360,12 +367,18 @@ class GerberOutput:
                     "OptimizeChangeLocationCommands",
                     _bool_str(self.optimize_change_location_commands),
                 ),
+                *(
+                    (("CentrePlots", _bool_str(self.origin_position == "Center")),)
+                    if self.origin_position in ("Absolute", "Relative", "Center")
+                    else ()
+                ),
                 ("OriginPosition", self.origin_position),
                 ("OutputFormat", self.output_format),
                 ("Plot.Set", layers),
                 ("SoftwareArcs", _bool_str(self.software_arcs)),
                 ("Sorted", _bool_str(self.sorted_output)),
                 ("DocumentPath", doc),
+                *profile,
             ),
         )
         return OutJobOutputSpec(
@@ -417,6 +430,11 @@ class GerberX2Output:
                 (
                     "OptimizeChangeLocationCommands",
                     _bool_str(self.optimize_change_location_commands),
+                ),
+                *(
+                    (("CentrePlots", _bool_str(self.origin_position == "Center")),)
+                    if self.origin_position in ("Absolute", "Relative", "Center")
+                    else ()
                 ),
                 ("OriginPosition", self.origin_position),
                 ("OutputFormat", self.output_format),
@@ -785,8 +803,8 @@ class AltiumOutJob:
     """
 
     def __init__(self) -> None:
-        self.config = configparser.ConfigParser()
-        self.config.optionxform = _preserve_option_case
+        # Altium gives '%' no meaning, so values are never interpolated.
+        self.config = new_workspace_config()
         self._medium_count = 0
         self._output_count = 0
         # Track medium names -> indices for the enable flag system
@@ -803,12 +821,11 @@ class AltiumOutJob:
         """
         filepath = Path(filepath)
         outjob = cls()
-        try:
-            with open(filepath, "r", encoding="utf-8-sig") as f:
-                outjob.config.read_file(f)
-        except UnicodeDecodeError:
-            with open(filepath, "r", encoding="latin-1") as f:
-                outjob.config.read_file(f)
+        text, _encoding = decode_outjob_text(filepath.read_bytes())
+        # Altium reads OutJob settings through an IOptionsReader; its INI reader
+        # (IniFileReader) skips malformed lines, merges repeated sections, and
+        # keeps the first value of a repeated key.
+        fill_workspace_config(outjob.config, scan_workspace_ini(text, str(filepath)))
 
         # Count existing mediums/outputs so add_* methods continue from the right index
         section = "OutputGroup1"
@@ -1360,6 +1377,7 @@ class AltiumOutJob:
             document_path=pcbdoc_path,
             units=units,
             generate_csv_format=csv_format,
+            generate_text_format=not csv_format,
         )
         return self.add_output_spec(output.to_spec(), enabled_medium=enabled_medium)
 
@@ -1515,7 +1533,8 @@ class AltiumOutJob:
             current = self.config.get(sec, key, fallback="")
             if "DocumentPath=" not in current:
                 continue
-            updated = re.sub(r"DocumentPath=[^|]*", f"DocumentPath={doc_path}", current)
+            replacement = f"DocumentPath={doc_path}"
+            updated = re.sub(r"DocumentPath=[^|]*", lambda _: replacement, current)
             self.config.set(sec, key, updated)
 
     # ------------------------------------------------------------------ #
@@ -1547,11 +1566,11 @@ class AltiumOutJob:
             idx += 1
         return result
 
-    def get_output_mediums(self) -> list[dict[str, str]]:
+    def get_output_mediums(self) -> list[dict[str, str | int]]:
         """
         Get list of output mediums defined in this OutJob.
         """
-        result = []
+        result: list[dict[str, str | int]] = []
         sec = "OutputGroup1"
         if not self.config.has_section(sec):
             return result

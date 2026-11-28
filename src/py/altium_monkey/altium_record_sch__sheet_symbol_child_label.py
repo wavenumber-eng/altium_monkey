@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING
 
 from .altium_record_sch__label import AltiumSchLabel
-from .altium_sch_record_helpers import validate_record_enum_value
+from .altium_sch_record_helpers import validate_saved_byte
 from .altium_serializer import (
     AltiumSerializer,
     Fields,
@@ -58,11 +58,11 @@ class AltiumSchSheetSymbolChildLabel(AltiumSchLabel):
         self.text_horz_anchor, self._has_text_horz_anchor = serializer.read_int(
             record, "TextHorzAnchor", default=0
         )
-        validate_record_enum_value("TextHorzAnchor", self.text_horz_anchor, 3)
+        validate_saved_byte("TextHorzAnchor", self.text_horz_anchor)
         self.text_vert_anchor, self._has_text_vert_anchor = serializer.read_int(
             record, "TextVertAnchor", default=0
         )
-        validate_record_enum_value("TextVertAnchor", self.text_vert_anchor, 3)
+        validate_saved_byte("TextVertAnchor", self.text_vert_anchor)
         unique_id, self._has_unique_id, self._used_utf8_unique_id = (
             read_dynamic_string_field(
                 serializer,
@@ -80,8 +80,8 @@ class AltiumSchSheetSymbolChildLabel(AltiumSchLabel):
         self._source_unique_id = str(self.unique_id or "")
 
     def serialize_to_record(self) -> dict[str, object]:
-        validate_record_enum_value("TextHorzAnchor", self.text_horz_anchor, 3)
-        validate_record_enum_value("TextVertAnchor", self.text_vert_anchor, 3)
+        validate_saved_byte("TextHorzAnchor", self.text_horz_anchor)
+        validate_saved_byte("TextVertAnchor", self.text_vert_anchor)
         record = super().serialize_to_record()
         serializer = AltiumSerializer(self._detect_case_mode())
         raw = self._raw_record

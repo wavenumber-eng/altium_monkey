@@ -17,11 +17,11 @@ from .altium_serializer import (
     read_dynamic_string_field,
     write_dynamic_string_field,
 )
+from ._sch_managed_numeric import unchecked_i16
 from .altium_sch_record_helpers import detect_case_mode_method_from_uppercase_fields
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
 
 
 MAX_IMPLEMENTATION_DATAFILES = 32_767
@@ -41,8 +41,17 @@ def _remove_fields(record: dict[str, object], *names: str) -> None:
             record.pop(key)
 
 
-def _remove_identity(record: dict[str, object]) -> None:
-    _remove_fields(record, "UniqueID", "%UTF8%UniqueID")
+def _remove_identity(record: dict[str, object], source: object | None) -> None:
+    """
+    Drop UniqueID from an authored wrapper record.
+
+    Altium's implementation map import, the implementation list import, and Altium's
+    data object import do not read UniqueID, and the exporter does not write it. A
+    record read from a file keeps whatever it stored, so an unchanged save writes it
+    back.
+    """
+    if source is None:
+        _remove_fields(record, "UniqueID", "%UTF8%UniqueID")
 
 
 def _read_dynamic(
@@ -154,7 +163,7 @@ class _ImplementationWrapper(SchGraphicalObject):
         record = super().serialize_to_record()
         if self.owner_part_id == 0:
             _remove_fields(record, "OwnerPartId")
-        _remove_identity(record)
+        _remove_identity(record, self._raw_record)
         return record
 
 
@@ -218,6 +227,7 @@ class AltiumSchImplementation(SchPrimitive):
         self._has_is_current = False
         self._has_datafile_count = False
         self._description_source = _DynamicSource()
+        self._model_name_source = _DynamicSource()
         self._vault_source = _DynamicSource()
         self._item_source = _DynamicSource()
         self._revision_source = _DynamicSource()
@@ -263,9 +273,13 @@ class AltiumSchImplementation(SchPrimitive):
         self.use_component_library = (
             use_component_library or datalinks_locked or database_locked
         )
-        self.model_name, self._has_model_name = serializer.read_str(
-            record, "ModelName", default=""
+        # Altium's file format reader reads ModelName through the parameter list, where
+        # a %UTF8% pair replaces the ANSI pair and a record without one is trimmed
+        # (Altium's %UTF8% field read / the plain wide field read).
+        self.model_name, self._model_name_source = _read_dynamic(
+            serializer, record, view, "ModelName"
         )
+        self._has_model_name = self._model_name_source.present
         self.model_type, self._has_model_type = serializer.read_str(
             record, "ModelType", default=""
         )
@@ -310,8 +324,9 @@ class AltiumSchImplementation(SchPrimitive):
         count, self._has_datafile_count = serializer.read_int(
             record, "DatafileCount", default=0
         )
-        _validate_indexed_count("DatafileCount", count, MAX_IMPLEMENTATION_DATAFILES)
-        for index in range(count):
+        # Altium's implementation import reads DatafileCount with
+        # Altium's short-integer import (a 16-bit wrap) and loops that many times.
+        for index in range(unchecked_i16(count)):
             location, location_source = _read_dynamic(
                 serializer, record, view, f"ModelDatafile{index}"
             )
@@ -447,13 +462,16 @@ class AltiumSchImplementation(SchPrimitive):
         record: dict[str, object],
         raw: dict[str, object] | None,
     ) -> None:
-        for field, value, present, source in (
-            (
+        if self.model_name != self._source_model_name or raw is None:
+            _write_dynamic(
+                serializer,
+                record,
+                raw,
                 "ModelName",
                 self.model_name,
-                self._has_model_name,
-                self._source_model_name,
-            ),
+                self._model_name_source,
+            )
+        for field, value, present, source in (
             (
                 "ModelType",
                 self.model_type,
@@ -589,27 +607,6 @@ class AltiumSchImplementation(SchPrimitive):
         _append_named_values(result, values, after_links)
         return result
 
-    def to_geometry(
-        self,
-        _ctx: object | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp]":
-        from .altium_sch_geometry_oracle import SchGeometryBounds, SchGeometryRecord
-
-        result = SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="implementation",
-            object_id="eImplementation",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=[],
-            extras={"error": "export_to_screen_show_failed"},
-        )
-        return result if wrap_record else result.operations
-
     def __repr__(self) -> str:
         return f"<AltiumSchImplementation '{self.model_name}' type={self.model_type}>"
 
@@ -667,32 +664,11 @@ class AltiumSchMapDefinerList(SchPrimitive):
 
     def serialize_to_record(self) -> dict[str, object]:
         record = super().serialize_to_record()
-        _remove_identity(record)
+        _remove_identity(record, self._raw_record)
         return record
 
     def __repr__(self) -> str:
         return "<AltiumSchMapDefinerList>"
-
-    def to_geometry(
-        self,
-        _ctx: object | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp]":
-        from .altium_sch_geometry_oracle import SchGeometryBounds, SchGeometryRecord
-
-        result = SchGeometryRecord(
-            handle="",
-            unique_id="",
-            kind="implementationmap",
-            object_id="eImplementationMap",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=[],
-            extras={"error": "export_to_screen_show_failed"},
-        )
-        return result if wrap_record else result.operations
 
 
 class AltiumSchMapDefiner(SchPrimitive):
@@ -726,7 +702,8 @@ class AltiumSchMapDefiner(SchPrimitive):
         count, self._has_implementation_designators = serializer.read_int(
             record, "DesImpCount", default=0
         )
-        _validate_indexed_count("DesImpCount", count, MAX_INDEXED_ITEMS_PER_RECORD)
+        # Altium's integer import of DesImpCount, then one DesImp<n> per count; a
+        # negative count reads none.
         self.implementation_designators = [
             serializer.read_str(record, f"DesImp{index}", default="")[0]
             for index in range(count)
@@ -744,7 +721,7 @@ class AltiumSchMapDefiner(SchPrimitive):
         raw = self._raw_record
         self._write_design_interface(serializer, record, raw)
         self._write_design_implementations(serializer, record, raw)
-        _remove_identity(record)
+        _remove_identity(record, self._raw_record)
         return record
 
     def _write_design_interface(
@@ -775,7 +752,13 @@ class AltiumSchMapDefiner(SchPrimitive):
         changed = tuple(self.implementation_designators) != (
             self._source_implementation_designators
         )
-        if (
+        stored_count = any(key.casefold() == "desimpcount" for key in record)
+        if not changed and raw is not None and stored_count:
+            # An unchanged list keeps the count as stored, which may read as
+            # fewer entries than it spells (a negative count, or one beyond
+            # Int32).
+            pass
+        elif (
             self.implementation_designators
             or self._has_implementation_designators
             or changed

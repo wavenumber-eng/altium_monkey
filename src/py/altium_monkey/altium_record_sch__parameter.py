@@ -4,17 +4,14 @@ import math
 import re
 import uuid
 from decimal import Decimal
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
+
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryOp,
-        SchGeometryRecord,
-    )
 
 from .altium_record_types import (
+    saved_byte_enum,
     CoordPoint,
     ReadOnlyState,
     SchPointMils,
@@ -23,8 +20,6 @@ from .altium_record_types import (
     TextJustification,
     TextOrientation,
     _set_record_location_mils,
-    color_to_hex,
-    rgb_to_win32_color,
 )
 from .altium_text_semantics import altium_name_key, trim_altium_whitespace
 from ._sch_managed_defaults import TEXT_COLOR
@@ -40,13 +35,30 @@ from .altium_sch_record_helpers import (
     detect_case_mode_method_from_uppercase_fields,
     serialize_present_coord_point,
 )
-from .altium_sch_svg_renderer import SchSvgRenderContext
+from ._sch_paint_source_context import _PaintSourceContext
 from ._sch_source_admission import _SourceAdmission
-from .altium_text_metrics import (
-    get_baseline_offset,
-    measure_text_height,
-    measure_text_width,
-)
+
+
+class _JunctionShapeArgs(TypedDict):
+    x1_px: float
+    y1_px: float
+    x2_px: float
+    y2_px: float
+    corner_x_radius_px: float
+    corner_y_radius_px: float
+    sheet_height_px: float
+    units_per_px: int
+
+
+def _paint_ir_line_override(ctx: _PaintSourceContext, color: int) -> int:
+    """Apply a component color override to parameter text in Paint IR.
+
+    Altium temporarily recolors every child of an overridden (or not-fitted)
+    component with the component line color before drawing it.
+    """
+    if ctx._paint_ir_staging and ctx.line_color_override is not None:
+        return int(ctx.line_color_override)
+    return color
 
 
 class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
@@ -102,6 +114,7 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         self._has_text_vert_anchor: bool = False
         self._has_is_image_parameter: bool = False
         self._used_utf8_text: bool = False  # True if original used %UTF8%Text key
+        self._used_utf8_name: bool = False
         self._used_utf8_description: bool = False
         self._capture_parameter_source_state()
 
@@ -159,7 +172,11 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         self.location = CoordPoint(x, y, x_frac, y_frac)
 
         # Name and Text
-        self.name, self._has_name = s.read_str(r, Fields.NAME, default="")
+        # Altium's parameter list lets a %UTF8%Name pair replace Name
+        # (Altium's %UTF8% field read), as for every string field it reads.
+        self.name, self._has_name, self._used_utf8_name = read_dynamic_string_field(
+            s, r, r, Fields.NAME, default=""
+        )
         # Prefer %UTF8%Text for Unicode support (Greek letters like Omega, +/- , micro, deg, etc.)
         # Fall back to Text/TEXT for ASCII-only content
         self.text, self._has_text, self._used_utf8_text = read_dynamic_string_field(
@@ -177,11 +194,18 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         orientation_val, self._has_orientation = s.read_int(
             r, Fields.ORIENTATION, default=0
         )
-        self.orientation = TextOrientation(orientation_val)
+        self.orientation = saved_byte_enum(
+            TextOrientation, orientation_val, "Orientation", TextOrientation.DEGREES_0
+        )
         justification_val, self._has_justification = s.read_int(
             r, Fields.JUSTIFICATION, default=0
         )
-        self.justification = TextJustification(justification_val)
+        self.justification = saved_byte_enum(
+            TextJustification,
+            justification_val,
+            "Justification",
+            TextJustification.BOTTOM_LEFT,
+        )
 
         self.is_hidden, self._has_is_hidden = s.read_bool(
             r, Fields.IS_HIDDEN, default=False
@@ -206,7 +230,9 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
             r, Fields.READ_ONLY_STATE, default=0
         )
         if self._has_read_only_state:
-            self.read_only_state = ReadOnlyState(ro_val)
+            self.read_only_state = saved_byte_enum(
+                ReadOnlyState, ro_val, "ReadOnlyState", ReadOnlyState.NONE
+            )
 
         (
             self.description,
@@ -333,17 +359,26 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         serializer: AltiumSerializer,
         raw_record: _RecordFields | None,
     ) -> None:
-        if self._has_name or self.name != self._source_name:
-            serializer.write_str(
+        # An unchanged Name and its %UTF8% pair stay exactly as read; an edit
+        # rewrites both, so a stale sidecar cannot shadow the new name. A new
+        # record always writes its Name.
+        if raw_record is None or self.name != self._source_name:
+            write_dynamic_string_field(
+                serializer,
                 record,
                 Fields.NAME,
                 self.name,
-                raw_record,
-                force=self.name != self._source_name,
+                raw_record=raw_record,
+                used_utf8_sidecar=self._used_utf8_name,
+                was_present=self._has_name,
+                force=True,
             )
-        if self.text != self._source_text and not self.text:
+        # An unchanged stored Text (even an empty or blank one) and its %UTF8%
+        # pair stay exactly as read: only a new record or an edit writes it.
+        text_changed = self.text != self._source_text
+        if text_changed and not self.text:
             self._remove_fields_case_insensitively(record, ["Text", "%UTF8%Text"])
-        elif self._has_text or self.text != self._source_text or raw_record is None:
+        elif text_changed or raw_record is None:
             write_dynamic_string_field(
                 serializer,
                 record,
@@ -376,7 +411,9 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
             serializer.write_int(
                 record,
                 Fields.ORIENTATION,
-                self.orientation.value,
+                self._saved_enum_code(
+                    Fields.ORIENTATION, self.orientation, TextOrientation.DEGREES_0
+                ),
                 raw_record,
                 force=self.orientation != self._source_orientation,
             )
@@ -384,7 +421,11 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
             serializer.write_int(
                 record,
                 Fields.JUSTIFICATION,
-                self.justification.value,
+                self._saved_enum_code(
+                    Fields.JUSTIFICATION,
+                    self.justification,
+                    TextJustification.BOTTOM_LEFT,
+                ),
                 raw_record,
                 force=self.justification != self._source_justification,
             )
@@ -470,7 +511,9 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
             serializer.write_int(
                 record,
                 Fields.READ_ONLY_STATE,
-                self.read_only_state.value,
+                self._saved_enum_code(
+                    Fields.READ_ONLY_STATE, self.read_only_state, ReadOnlyState.NONE
+                ),
                 raw_record,
                 force=self.read_only_state != self._source_read_only_state,
             )
@@ -584,7 +627,7 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         else:
             serializer.remove_field(record, Fields.IS_IMAGE_PARAMETER)
 
-    def _display_text(self, ctx: SchSvgRenderContext) -> str:
+    def _display_text(self, ctx: _PaintSourceContext) -> str:
         from .altium_text_semantics import altium_name_key
 
         override = ctx._parameter_render_overrides.get(id(self))
@@ -597,185 +640,11 @@ class AltiumSchParameter(SingleFontBindableRecordMixin, SchPrimitive):
         if altium_name_key(self.name) == "RULE":
             return self.description
         text = ctx.substitute_parameters(self.text)
+        if not text and ctx._paint_ir_staging and self.text.startswith("="):
+            # Altium's ReplaceEmptyValueWithName shows the formula text when
+            # the referenced value is empty.
+            text = self.text
         return f"{self.name}: {text}" if self.show_name else text
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp] | None":
-        """
-        Build the geometry record emitted for this parameter.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_font_payload,
-            make_solid_brush,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        if (
-            ctx is not None
-            and not ctx._parameter_is_imported(self)
-            and (not self.is_hidden or id(self) in ctx._visible_hidden_parameter_ids)
-        ):
-            display_text = self._display_text(ctx)
-            if not display_text or display_text == "<no parameter>":
-                return None
-            baseline_x, baseline_y = ctx.transform_coord_precise(self.location)
-
-            render_override = ctx._parameter_render_overrides.get(id(self))
-            use_variant_style = bool(
-                render_override is not None and render_override.use_variant_style
-            )
-            fill_raw = (
-                0x008000
-                if use_variant_style
-                else int(self.color)
-                if self.color is not None
-                else 0
-            )
-            fill_hex = color_to_hex(fill_raw)
-            fill_hex = ctx.apply_compile_mask_color(
-                fill_hex, ctx.component_compile_masked is True
-            )
-            fill_raw = rgb_to_win32_color(
-                int(fill_hex[1:3], 16),
-                int(fill_hex[3:5], 16),
-                int(fill_hex[5:7], 16),
-            )
-            angle = self.orientation.value * 90
-            rotation_deg = float(-angle)
-
-            if use_variant_style:
-                is_bold = is_italic = True
-                is_underline = False
-                font_name = ctx._get_display_font_name(
-                    "Times New Roman", is_bold, is_italic
-                )
-                font_size_px = ctx._pt_to_px(10.0, font_name, is_bold, is_italic)
-                font_size_for_width = font_size_px
-            else:
-                font_name, font_size_px, is_bold, is_italic, is_underline = (
-                    ctx.get_font_info(self.font_id)
-                )
-                font_size_for_width = ctx.get_font_size_for_width(self.font_id)
-            text_width = measure_text_width(
-                display_text,
-                font_size_for_width,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-            )
-            text_height = measure_text_height(
-                font_size_px,
-                font_name,
-                bold=is_bold,
-                italic=is_italic,
-                use_altium_algorithm=False,
-            )
-            baseline_offset = get_baseline_offset(font_size_px, font_name)
-
-            justification = self.justification.value
-            h_align = justification % 3
-            v_align = justification // 3
-
-            h_offset = 0.0
-            if h_align == 1:
-                h_offset = text_width / 2.0
-            elif h_align == 2:
-                h_offset = text_width
-
-            v_offset = 0.0
-            if v_align == 0:
-                v_offset = baseline_offset
-            elif v_align == 1:
-                v_offset = -(text_height / 2.0 - baseline_offset)
-            elif v_align == 2:
-                v_offset = -(text_height - baseline_offset)
-
-            if angle == 0:
-                baseline_x -= h_offset
-                baseline_y -= v_offset
-            elif angle == 90:
-                baseline_y += h_offset
-                baseline_x -= v_offset
-            elif angle == 180:
-                baseline_x += h_offset
-                baseline_y += v_offset
-            elif angle == 270:
-                baseline_y -= h_offset
-                baseline_x += v_offset
-
-            point_size = float(int(font_size_px))
-
-            theta = math.radians(rotation_deg)
-            geometry_x_px = baseline_x + point_size * math.sin(theta)
-            geometry_y_px = baseline_y - point_size * math.cos(theta)
-            geometry_x, geometry_y = svg_coord_to_geometry(
-                geometry_x_px,
-                geometry_y_px,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-
-            operations = [
-                SchGeometryOp.string(
-                    x=geometry_x,
-                    y=geometry_y,
-                    text=display_text,
-                    font=make_font_payload(
-                        name=font_name,
-                        size_px=font_size_px,
-                        units_per_px=units_per_px,
-                        rotation=rotation_deg,
-                        underline=is_underline,
-                        italic=is_italic,
-                        bold=is_bold,
-                        strikeout=False,
-                    ),
-                    brush=make_solid_brush(fill_raw),
-                )
-            ]
-            if not wrap_record:
-                return operations
-
-            return SchGeometryRecord(
-                handle=f"{document_id}\\{self.unique_id}",
-                unique_id=self.unique_id,
-                kind="parameter",
-                object_id="eParameter",
-                bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-                operations=wrap_record_operations(
-                    self.unique_id,
-                    operations,
-                    units_per_px=units_per_px,
-                ),
-            )
-
-        if not wrap_record:
-            return []
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="parameter",
-            object_id="eParameter",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=[
-                SchGeometryOp.push_transform([1, 0, 0, 1, 0, -(units_per_px * 1000)]),
-                SchGeometryOp.begin_group(),
-                SchGeometryOp.begin_group("DocumentMainGroup"),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.end_group(),
-                SchGeometryOp.pop_transform(),
-            ],
-        )
 
     _detect_case_mode = detect_case_mode_method_from_uppercase_fields
 
@@ -1209,94 +1078,3 @@ class AltiumSchImageParameter(AltiumSchParameter):
         )
         self.text = "|".join(f"{name}={value}" for name, value in values)
         return super().serialize_to_record()
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp] | None":
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            unwrap_record_operations,
-            wrap_record_operations,
-        )
-
-        if ctx is None:
-            ctx = SchSvgRenderContext()
-
-        operations: list[SchGeometryOp] = []
-        model_record: SchGeometryRecord | None = None
-        model = self._model_source(ctx._source_admission)
-        to_geometry = getattr(model, "to_geometry", None)
-        if callable(to_geometry):
-            candidate = to_geometry(
-                ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if isinstance(candidate, SchGeometryRecord):
-                model_record = candidate
-            if isinstance(candidate, SchGeometryRecord) and not self.is_hidden:
-                operations.append(
-                    SchGeometryOp.begin_group(
-                        getattr(model, "unique_id", ""),
-                        render_group_id=ctx.render_group_id(model) or None,
-                        render_group_identity=ctx.render_group_identity(model),
-                        render_source_id=id(model),
-                    )
-                )
-                operations.extend(
-                    unwrap_record_operations(
-                        candidate,
-                        unique_id=getattr(model, "unique_id", ""),
-                    )
-                )
-                operations.append(SchGeometryOp.end_group())
-
-        if not wrap_record:
-            return operations
-        bounds = self._geometry_own_bounds(ctx, model_record)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="image_parameter",
-            object_id="eImageParameter",
-            bounds=bounds or SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
-    def _geometry_own_bounds(
-        self,
-        ctx: SchSvgRenderContext,
-        model_record: "SchGeometryRecord | None",
-    ) -> "SchGeometryBounds":
-        if model_record is not None and model_record.bounds is not None:
-            return model_record.bounds
-        from .altium_schdoc import AltiumSchDoc
-
-        return AltiumSchDoc._harness_parameter_text_bounds(self, ctx)
-
-    def _to_component_comment_geometry(
-        self,
-        ctx: SchSvgRenderContext | None = None,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-        wrap_record: bool = True,
-    ) -> "SchGeometryRecord | list[SchGeometryOp] | None":
-        """Render through the plain Comment wrapper created by the engine."""
-        return super().to_geometry(
-            ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            wrap_record=wrap_record,
-        )

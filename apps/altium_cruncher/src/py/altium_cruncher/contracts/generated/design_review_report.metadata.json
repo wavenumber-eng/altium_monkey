@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "design_review_report",
+    "source": "../outputs/design-review-manifest",
+    "title": "Design review report",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.design_review_report.a0"
+}

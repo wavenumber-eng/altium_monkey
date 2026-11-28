@@ -14,7 +14,8 @@ Use it when you need to:
 6. place footprints from `.PcbLib`
 7. add component bodies and embedded 3D model payloads
 8. inspect and author user-defined PCB unions
-9. inventory extractable footprints and embedded payloads before selecting one
+9. inspect and author embedded board arrays for PCB panelization
+10. inventory extractable footprints and embedded payloads before selecting one
 
 ## Loading And Validation Boundary
 
@@ -166,15 +167,16 @@ V7 saved layer ids such as `16908305` for Mechanical 17 or `16777248` for
 Mid31 as `layer=` unless a method explicitly documents a V7 override.
 
 For extended mechanical and AD 26.8 128-signal-layer workflows, pass
-`PcbLayerRef` values or documented semantic tokens. Track, arc, fill, text, and
-region helpers can author ordinary numbered mechanical layers through
-Mechanical53.
-They can also author V7-only signal refs such as `PcbLayerRef.mid_layer(126)`
-when a matching enabled layer stack has been attached with
-`set_layer_stack_document(...)`, normally from `.stackupx`.
+`PcbLayerRef` values or documented semantic tokens. Track, arc, fill, text,
+region, and component-body helpers can author ordinary numbered mechanical
+layers through Mechanical53. Track, arc, fill, text, and region helpers can
+author V7-only signal refs such as `PcbLayerRef.mid_layer(126)` when a matching
+enabled layer stack has been attached with `set_layer_stack_document(...)`,
+normally from `.stackupx`.
 
-See [PCB layers](api_patterns/pcb_layers.md) for the current public boundary,
-including the still-gated pad/via and PcbLib signal-layer cases.
+See [PCB Layers & Layer Stacks](pcb_layer_stacks.md) for the complete layer ID
+systems, stackup models, and authoring matrix (including the still-gated
+pad/via and PcbLib signal-layer cases).
 
 ## Pads
 
@@ -183,12 +185,14 @@ including the still-gated pad/via and PcbLib signal-layer cases.
 Slotted holes require `slot_length_mils`.
 
 `add_pad(...)` accepts fractional `corner_radius_percent` values for
-rounded-rectangle pads on the top or bottom layer, matching Altium's exact
-percent storage. Read the exact value back with
-`pad.corner_radius_percent_exact` or resolve the effective radius with
-`pad.corner_radius_mils_on_layer(layer)`. Whole-number percents keep the
-legacy integer-only storage, so existing output is unchanged. See the
-[PcbDoc format contract](format_contracts/pcbdoc.md) for the storage details.
+rounded-rectangle pads on the top or bottom layer, matching Altium's dual-lane
+storage (the pad record carries the legacy rounded integer percent per layer,
+while the board `CornerRadiusChamfer` stream stores exact fractional percents).
+Read values back with `pad.corner_radius_percentage`,
+`pad.corner_radius_percent_exact`, `pad.exact_corner_radius_percent_by_layer`,
+or resolve the effective radius with `pad.corner_radius_mils_on_layer(layer)`.
+Whole-number percents write only the legacy integer lane so existing output is
+unchanged; round-tripped documents preserve both lanes.
 
 Parsed component pads expose their stored removed-copper-land state through
 `pad.removed_copper_layers` and `pad.is_copper_land_removed(layer)`. Change one
@@ -244,12 +248,107 @@ records from `record_type`, `record_leader`, and payload bytes. This is a
 preservation/transcode API for imported dimensions, not a high-level dimension
 construction API or full object-oriented dimension model.
 
-## Text
+## Text & Barcodes
 
 `AltiumPcbDoc.add_text(...)` accepts `font_kind="stroke"`, `"truetype"`, or
-`"barcode"`. Stroke text accepts `stroke_font_type="default"`,
-`"sans-serif"`, or `"serif"` (native ids 1, 2, and 3). This is the same
-stroke-font vocabulary used by PcbLib footprint text helpers.
+`"barcode"` (`PcbTextKind.STROKE`, `TRUETYPE`, `BARCODE`). Stroke text accepts
+`stroke_font_type="default"`, `"sans-serif"`, or `"serif"` (native ids 1, 2,
+and 3). This is the same stroke-font vocabulary used by PcbLib footprint text
+helpers.
+
+### Barcodes (1D & 2D)
+
+`AltiumPcbDoc.add_text(...)` (and `AltiumPcbFootprint.add_text(...)` /
+`PcbDocBuilder.add_text(...)`) supports all four Altium PCB barcode
+symbologies via `PcbBarcodeKind` and `PcbBarcodeRenderMode`:
+
+| Symbology | Type | Notes |
+| --- | --- | --- |
+| `CODE_39` (`0`) | 1D | ISO/IEC 16388 full-ASCII (`'H'`/`'h'` fixed, [AOD-011](altium_output_differences.md#aod-011)) |
+| `CODE_128` (`1`) | 1D | Arbitrary-length ASCII with Code A/B switching (non-ASCII refused, [AOD-012](altium_output_differences.md#aod-012)) |
+| `QR_CODE` (`2`) | 2D | ECC Level M, versions 1–40, automatic numeric, alphanumeric, or byte encoding |
+| `DATA_MATRIX` (`3`) | 2D | ECC 200, square sizes 10×10..144×144, ASCII encodation |
+
+Key barcode options and defaults on `add_text(..., font_kind=PcbTextKind.BARCODE)`:
+
+- `barcode_kind=PcbBarcodeKind.CODE_39`
+- `barcode_render_mode=PcbBarcodeRenderMode.BY_FULL_WIDTH` (`BY_MIN_WIDTH = 0`,
+  `BY_FULL_WIDTH = 1`; `BY_FULL_WIDTH` rounds module width half-to-even)
+- `barcode_full_size_mils=(1050.0, 210.0)` and `barcode_min_width_mils=0.0`
+  (2D QR / Data Matrix auto-compute saved box dimensions from module count)
+- `barcode_margin_mils=(20.0, 20.0)`, `barcode_show_text=True`,
+  `barcode_inverted=True`, and `font_name="Arial"` (sets `barcode_font_name`
+  for the optional regular-style TrueType caption)
+
+```python
+from altium_monkey import (
+    AltiumPcbDoc,
+    PcbBarcodeKind,
+    PcbBarcodeRenderMode,
+    PcbLayer,
+    PcbTextKind,
+)
+
+pcbdoc = AltiumPcbDoc()
+pcbdoc.add_text(
+    text="SN-2026-0042",
+    position_mils=(500.0, 500.0),
+    height_mils=60.0,
+    layer=PcbLayer.TOP_OVERLAY,
+    font_kind=PcbTextKind.BARCODE,
+    barcode_kind=PcbBarcodeKind.QR_CODE,
+    barcode_render_mode=PcbBarcodeRenderMode.BY_MIN_WIDTH,
+    barcode_min_width_mils=12.0,
+    barcode_show_text=True,
+    barcode_inverted=False,
+)
+```
+
+Parsed barcode records expose `barcode_kind`, `barcode_render_mode`,
+`barcode_full_width_mils`, `barcode_full_height_mils`,
+`barcode_min_width_mils`, `barcode_inverted`, `barcode_show_text`, and
+`barcode_font_name` on `AltiumPcbText`. All four symbologies render natively in
+`Fab` outputs (Gerber, IPC-2581, and SVG); see
+[`pcbdoc_barcodes_1d_and_2d`](../examples/pcbdoc_barcodes_1d_and_2d/README.md).
+
+In the fabrication outputs, TrueType text, barcodes and keepout Text differ
+from Altium's in a few places. The
+[Altium output differences](altium_output_differences.md) register lists
+what differs and why (TrueType outlines AOD-009, font aliases AOD-010,
+embedded font collection faces AOD-034, fonts the machine lacks AOD-049,
+Code 39 AOD-011, Code 128 AOD-012, keepout Text AOD-042; AOD-033 and
+AOD-048 record where the font choice matches Altium's). The
+[Text & Font Rendering](fonts.md) page explains how Stroke, TrueType, and
+Barcode text are resolved and flattened across platforms.
+
+### Special strings in text
+
+A `.Name` in a PCB text draws the value of the special string or project
+parameter `Name` (`.PCB_PART_NUMBER`, `.Layer_Name`, `.Hole_Count`; names
+match without case). `substitute_pcb_special_strings(text, params,
+multiline=...)` and the Fab views draw them as Altium 26.10's Gerber and
+IPC-2581 outputs do:
+
+- A single-line text that starts with `.` is one special string: everything
+  after the dot is its name. `.Hole_Count holes` and `.A.B` look up the whole
+  name and, finding no value, draw as written.
+- Any other single-line text, and every text frame (`multiline=True`), has
+  each name replaced in place: `Holes: .Hole_Count` draws `Holes: 14`, and
+  `x.Hole_Count` draws `x14`. An unquoted name is letters, digits and
+  ``[\]^_` ``; any other character ends it, and another `.` starts the next
+  name.
+- `'.Name'` in single quotes is one name, which may hold spaces, dots and
+  dashes, and draws its value without the quotes: with project parameters
+  `Part No` = `WN-77` and `Rev` = `B2`, `'.Part No'-'.Rev'` draws
+  `WN-77-B2`; `'.Hole_Count'.'.Pad_Count'` draws `14.15`. Quote names to
+  put them next to each other or after a leading dot. Double quotes are
+  ordinary text: `".Hole_Count"` draws `"14"`.
+- `+` is never an operator, and quoted text that is not a name stays as
+  written: `'Holes ' + .Hole_Count` draws `'Holes ' + 14`. To combine text
+  and values, write them side by side: `Holes: .Hole_Count`, or
+  `'.Pad_Count'/'.Hole_Count'` for `15/14`.
+- A name with no value draws as written, with its quotes if it had them, and
+  the Fab view reports it (`special_string_unresolved`).
 
 ## Embedded 3D Models
 
@@ -285,7 +384,7 @@ payload = pcbdoc.get_embedded_model_payload(model.index)
 Corrupt supported payloads remain visible in the inventory with
 `payload_available=False`, no hash, and no decompressed size. Selecting that
 payload raises a clear decompression error. For the focused JSON contract, see
-[embedded PCB assets](api_patterns/embedded_assets.md).
+[Asset & Library Extraction](api_patterns/assets.md#focused-embedded-pcb-assets-embedded_asset_inventory).
 
 ## Extractable Assets
 
@@ -310,31 +409,64 @@ Embedded payload selections return `payload` bytes and a suggested
 `extraction_filename`. Footprint selections return a single-footprint
 `AltiumPcbLib`. The JSON-ready inventory uses
 `altium_monkey.extractable_assets.a0`. For the shared reference and JSON
-contract, see [extractable assets](api_patterns/extractable_assets.md).
+contract, see [Asset & Library Extraction](api_patterns/assets.md).
+
+## Fabrication & Manufacturing Outputs
+
+Use `board.fab(...)` to normalize a `.PcbDoc` once through Altium's rules and
+emit **Gerber X2/X1** (`to_gerbers`), **NC Drill** (`to_nc_drill`),
+**IPC-2581B** (`to_ipc2581`), **PCB SVG** (`to_svg`, `to_layer_svgs`),
+**Pick and Place CSV** (`to_pnp`), and **PCB BOM CSV** (`to_bom`), or query the
+resolved geometry directly via `fab.view()`. Every `to_*` method is also
+available as a one-call shortcut directly on `AltiumPcbDoc` and returns an
+in-memory `FabOutput`.
+
+```python
+board = AltiumPcbDoc.from_file("board.PcbDoc")
+fab = board.fab()
+fab.to_gerbers().write("out/gerber")
+fab.to_nc_drill().write("out/gerber")
+fab.to_ipc2581().write("out/ipc2581")
+```
+
+See the dedicated [Fab & FabView](fab.md) guide for the full workflow, options,
+layer keys, custom `FabView` queries, and
+[Altium output differences](altium_output_differences.md).
 
 ## SVG Rendering
 
-`AltiumPcbDoc.to_svg(...)`, `to_layer_svgs(...)`, and
-`to_board_outline_svg(...)` accept `PcbSvgRenderOptions`.
+`AltiumPcbDoc.to_svg(**options)` and `to_layer_svgs(**options)` take the
+board's inputs (`ContextOptions`; project parameters as `parameters`) and the
+Fab SVG options (`SvgOptions`: `layers`, `layer_colours`, `scale`, `mirror`,
+`clip_to_outline`, `clip_holes`, `metadata`, `hidden_component_texts`,
+`degenerate_strokes`, `annotations`) and return a `FabOutput`: `to_svg` gives `board.svg`,
+`to_layer_svgs` one `<key>.svg` per layer key of the board's Fab view and
+`DRILLS.svg`. `layers=["PROFILE"]` draws the board outline alone.
 
-Normal PCB SVG output includes a root `viewBox` in millimeter coordinates.
-Set `PcbSvgRenderOptions(include_view_box=False)` when a downstream consumer
-needs width and height without a root viewBox. This does not change geometry,
-layer keys, filenames, or metadata identifiers.
+```python
+board = AltiumPcbDoc.from_file("board.PcbDoc")
+svg = board.to_svg(scale=10.0, metadata=True)["board.svg"].text
+layers = board.to_layer_svgs(layers=("TOP", "DRILLS"))
+```
 
 Layer identifiers remain token-based for the current public SVG contract.
 `PcbLayer.to_json_name()` returns legacy tokens such as `TOP`, `BOTTOM`, and
 `TOPOVERLAY`; `PcbLayerRef` covers V7 tokens such as `MECHANICAL33` and
 `MID126`. `PcbLayer.to_display_name()` returns default user-facing labels such
 as `Top Layer` and `Top Overlay`.
-For parsed PcbDoc files, prefer `ResolvedLayerStack` when actual board-specific
-layer names are required; SVG `data-layer-display-name` uses resolved names
-when available and falls back to `PcbLayer.to_display_name()`.
+For parsed PcbDoc files, use `pcbdoc.layers()` (`PcbLayerContext`) when actual
+board-specific layer names, substacks, regions, or physical envelopes are
+required; Fab SVG emits `data-key` and `data-layer` (Altium's resolved display
+name for the layer).
 Supported simple primitives on Mechanical17 through Mechanical53 and
-StackUpX-backed Mid31 through Mid126 render/select by V7 tokens and do not
-invent legacy layer ids.
+StackUpX-backed Mid31 through Mid126 render/select by their FabView keys and do
+not invent legacy layer ids.
 
 ## Layer Stack Inspection
+
+For a complete map of Altium's layer ID schemes, `PcbLayerContext`, V8/V9
+storage precedence, `.stackup`/`.stackupx` rules, and authoring gotchas, see
+[PCB Layers & Layer Stacks](pcb_layer_stacks.md).
 
 `AltiumLayerStackDocument` is the source-aware layer-stack model for PcbDoc
 inspection and canonical empty-board stack synthesis. It preserves native stack
@@ -485,18 +617,21 @@ across sources, so helpers such as `substack_by_source_ref(...)`,
 with or without braces. Treat substack and region names as display labels that
 may collide or be renamed.
 
-`ResolvedLayerStack` remains the read-only convenience view for consumer layer
-names, enabled-layer checks, and reports such as `pcbdoc_stats`. Do not use it
-as the source for new PcbDoc authoring. Use `AltiumLayerStackDocument` whenever
-you need to write stack data, export `.stackup`/`.stackupx`, or inspect
-source-aware topology, branch, or bend-line evidence. See
+Use `pcbdoc.layers()` (`PcbLayerContext`) as the canonical read-only view for
+layer names, enabled-layer checks, regions, faces, mounts, drill pairs, and
+nanometre Z envelopes (the older `ResolvedLayerStack` helper is deprecated).
+Use `AltiumLayerStackDocument` whenever you need to write stack data for a new
+board, export `.stackup`/`.stackupx`, or inspect source-aware topology, branch,
+or bend-line evidence, and use `pcbdoc.board_stack_declaration_evidence()` to
+audit raw Board6 stack keys without inflating embedded XML. See
 [`pcbdoc_flex_topology_report`](../examples/pcbdoc_flex_topology_report/README.md)
-for a complete query report.
+and [PCB Layers & Layer Stacks](pcb_layer_stacks.md).
 
-Arbitrary layer-stack editing is not part of the public writer contract yet.
-Use `set_layer_stack_template(...)` for the current limited rigid-board
-template helper. That helper is routed through the source-aware layer-stack
-model and preserves the established two-layer/four-layer output semantics.
+Arbitrary in-place layer-stack editing of already-loaded `.PcbDoc` files is not
+yet part of the public writer contract; use `PcbDocBuilder.set_layer_stack_document(...)`
+when synthesizing new rigid or rigid-flex boards, or
+`set_layer_stack_template(...)` for the established two-layer/four-layer
+template shortcut.
 
 ## Mechanical Layer Kinds
 
@@ -519,11 +654,10 @@ pcbdoc.set_mechanical_layer_kind("MECHANICAL13", MechanicalLayerKind.BODY_3D_TOP
 pcbdoc.save("mechanical_kind.PcbDoc")
 ```
 
-Mechanical layers 1 through 16 use classic PCB layer ids in the mapping.
-Mechanical layers 17 through 32 use Altium's extended
-`0x04000000 | mechanical_number` id form. This is the mechanical-kind mapping
-id family, not the primitive `PcbLayer` enum and not the serialized V7
-saved-layer id family.
+Mechanical layers 1 through 16 use classic PCB layer ids (`57..72`) in the
+mapping. Mechanical layers 17 through 32 use Altium's runtime `TV7_Layer`
+mechanical encoding (`0x04000000 | mechanical_number`) — distinct from both the
+legacy `PcbLayer` enum and serialized V7 saved-layer ids (`0x01020000 + n`).
 
 ## Via Protection, Tenting, And Delay
 
@@ -604,16 +738,107 @@ For mutation, assign `pad.hole_positive_tolerance_mils`,
 state; the raw fields remain available as internal-unit integers for advanced
 round-trip work.
 
-## Current Gaps
+## Embedded Board Arrays (Panelization)
 
-PcbDoc does not yet use `ObjectCollection`.
+Altium panel `.PcbDoc` files store child-board repeats and viewports in
+`EmbeddedBoards6`. `AltiumPcbDoc` parses the full section on load into
+`pcbdoc.embedded_boards` (`tuple[AltiumPcbEmbeddedBoard, ...]`) and
+`pcbdoc.embedded_board_section_diagnostics`.
 
-There is no public generic PcbDoc object deletion API in this release.
+To inspect embedded board records as typed values without raising on partial or
+unusual fields, use `interpret_embedded_board(...)` or
+`interpret_embedded_boards(...)` from `altium_monkey.altium_pcb_embedded_board`:
 
-Mutations outside the high-level helper methods generally require direct
-record-list edits and should be validated carefully. Counted Header/Data
-synchronization is automatic for owned sections, but relationship cleanup and
-cascading deletion remain the caller's responsibility.
+```python
+from altium_monkey import AltiumPcbDoc
+from altium_monkey.altium_pcb_embedded_board import (
+    PcbEmbeddedBoardKind,
+    PcbEmbeddedBoardOriginMode,
+    interpret_embedded_boards,
+)
+
+panel = AltiumPcbDoc.from_file("panel.PcbDoc")
+for src in interpret_embedded_boards(panel.embedded_boards):
+    if src.kind == PcbEmbeddedBoardKind.ARRAY:
+        print(
+            src.document_path,
+            f"{src.rows}x{src.columns}",
+            f"rot={src.rotation_degrees} mirror={src.mirror}",
+            f"origin={src.origin_anchor}",
+        )
+```
+
+- `PcbEmbeddedBoardOriginMode.BOARD_ORIGIN` (`0`) anchors the child's `Board6`
+  origin at `(x, y)`; `PcbEmbeddedBoardOriginMode.BOTTOM_LEFT` (`1`, the
+  default when authoring) anchors the lower-left corner of the child board
+  outline bounding box (arcs included).
+- Coordinates, pitches, and `cached_extent` on `PcbEmbeddedBoardSource` are in
+  Altium internal units (`1e-4` mil); `rotation_degrees` is in degrees.
+- Absent `TRANSMIT*` flags read as `True`; `src.untransmitted_layers` lists the
+  V7 saved layer IDs excluded via `TRANSMITLAYERS`.
+
+### Authoring Embedded Board Arrays
+
+Append a new embedded board array to an `AltiumPcbDoc` with
+`pcbdoc.add_embedded_board_array(...)` (positions and pitches are in **mils**):
+
+```python
+from altium_monkey import AltiumPcbDoc, PcbLayer
+from altium_monkey.altium_pcb_embedded_board import PcbEmbeddedBoardOriginMode
+
+child = AltiumPcbDoc.from_file("child.PcbDoc")
+panel = AltiumPcbDoc()
+panel.add_embedded_board_array(
+    child,
+    position_mils=(500.0, 500.0),
+    rows=2,
+    columns=3,
+    row_pitch_mils=2200.0,
+    column_pitch_mils=3200.0,
+    rotation_degrees=0.0,
+    mirror=False,
+    origin_mode=PcbEmbeddedBoardOriginMode.BOTTOM_LEFT,
+    layer=PcbLayer.TOP,
+    untransmitted_layers=(PcbLayer.MECHANICAL_15,),
+)
+panel.save("panel.PcbDoc")
+```
+
+- Pass a loaded `AltiumPcbDoc`, a `Path` / `str`, or `None` with an explicit
+  `document_path=...`. When `child` is a loaded board with an outline,
+  `add_embedded_board_array(...)` computes Altium's cached extent (`X1..Y2`)
+  automatically.
+- `untransmitted_layers` accepts `PcbLayer` / `PcbLayerRef` values with a V7
+  saved layer ID. `transmit_drill_table`, `transmit_board_shape`,
+  `transmit_dimensions`, and `transmit_layer_stack_table` all default to `True`
+  (only `False` flags are serialized, matching Altium).
+- Low-level encoding helpers (`PcbEmbeddedBoardArraySpec`,
+  `embedded_board_array_extent`, `encode_embedded_board_array`,
+  `format_mil_length`, `format_rotation_text`, `format_transmit_layers`) are
+  available in `altium_monkey.altium_pcb_embedded_board_authoring`.
+- **Current scope:** `add_embedded_board_array(...)` is append-only on
+  `AltiumPcbDoc` (there is no remove/edit helper or `PcbDocBuilder` wrapper
+  yet). For how panels lower to Gerber, NC drill, IPC-2581B, SVG, Pick & Place,
+  and BOM, see [Panels & Embedded Board Arrays](fab.md#panels-and-embedded-board-arrays)
+  and [`pcbdoc_embedded_board_panel`](../examples/pcbdoc_embedded_board_panel/README.md).
+
+## Guarantees & Stability Boundaries
+
+- **Atomic Header/Data sections:** For every counted section owned by the
+  writer, `save(...)` treats `Header` (little-endian 32-bit record count) and
+  `Data` as one serialization unit. Unowned or unsupported sections remain raw
+  passthrough; count-changing shape-based-region writes fail closed if the
+  source contains opaque bytes that cannot be proven safe to regenerate.
+- **Native stack topology joins:** `AltiumLayerStackDocument` joins substacks
+  and regions by native IDs (`AltiumStackSubstack.source_stackup_ref` and
+  `AltiumStackRegion.layerstack_id`), not display names. Lookup helpers
+  (`substack_by_source_ref(...)`, `board_regions_for_layerstack_id(...)`,
+  `layers_for_substack(...)`, `layers_for_board_region(...)`,
+  `branches_for_stack_ref(...)`) normalize GUID refs with or without braces.
+- **Current gaps:** PcbDoc does not yet use `ObjectCollection`, and there is no
+  public generic PcbDoc object deletion API in this release. Direct record-list
+  edits remain an advanced escape hatch; relationship cleanup and cascading
+  deletion remain the caller's responsibility.
 
 ## Examples
 
@@ -661,8 +886,12 @@ Start with:
 40. [`pcbdoc_extract_embedded_3d_models`](../examples/pcbdoc_extract_embedded_3d_models/README.md)
 41. [`pcbdoc_extract_embedded_fonts`](../examples/pcbdoc_extract_embedded_fonts/README.md)
 42. [`embedded_asset_inventory`](../examples/embedded_asset_inventory/README.md)
-43. [`pcbdoc_v7_128_signal_track_row`](../examples/pcbdoc_v7_128_signal_track_row/README.md)
-44. [`pcb_v7_mechanical_layer_track_rows`](../examples/pcb_v7_mechanical_layer_track_rows/README.md)
+43. [`pcbdoc_128_signal_layers`](../examples/pcbdoc_128_signal_layers/README.md)
+44. [`pcbdoc_extended_mechanical_layers`](../examples/pcbdoc_extended_mechanical_layers/README.md)
+45. [`pcbdoc_inspect_layer_heights`](../examples/pcbdoc_inspect_layer_heights/README.md)
+46. [`pcbdoc_barcodes_1d_and_2d`](../examples/pcbdoc_barcodes_1d_and_2d/README.md)
+47. [`pcbdoc_embedded_board_panel`](../examples/pcbdoc_embedded_board_panel/README.md)
+48. [`pcbdoc_vgroove_panel`](../examples/pcbdoc_vgroove_panel/README.md)
 
 See [API patterns](api_patterns/index.md) for public vs careful mutation
 guidance.

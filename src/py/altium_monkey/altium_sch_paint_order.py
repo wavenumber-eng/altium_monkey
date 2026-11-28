@@ -38,7 +38,7 @@ from .altium_record_sch__rectangle import AltiumSchRectangle
 from .altium_record_sch__sheet_symbol import AltiumSchSheetSymbol
 from .altium_record_sch__sheet_name import AltiumSchSheetName
 from .altium_record_types import LineWidth, SchGraphicalObject
-from .altium_sch_geometry_oracle import SchGeometryBounds, SchGeometryRecord
+from ._sch_native_bounds import _NativeSchBounds
 
 
 _GENERATED_RECORD_ID = re.compile(r"^(IEEE|PIE|TPL)(\d{5})$")
@@ -162,7 +162,7 @@ class _HarnessBundleSpatialIndex:
                     )
         return tuple(state_uids), tuple(edges)
 
-    def predecessors(self, own_bounds: SchGeometryBounds) -> tuple[str, ...]:
+    def predecessors(self, own_bounds: _NativeSchBounds) -> tuple[str, ...]:
         background_bounds = _label_background_bounds(own_bounds)
         query_bounds = _normalized_bounds(background_bounds)
         candidates: set[int] = set()
@@ -276,7 +276,7 @@ def _harness_bundle_paint_shape(
     )
 
 
-def _normalized_bounds(bounds: SchGeometryBounds) -> tuple[int, int, int, int]:
+def _normalized_bounds(bounds: _NativeSchBounds) -> tuple[int, int, int, int]:
     return (
         min(bounds.left, bounds.right),
         min(bounds.bottom, bounds.top),
@@ -404,7 +404,7 @@ def _offset_segment_edges(
     return ((moved1[0], moved2[0]), (moved1[1], moved2[1]))
 
 
-def _point_in_bounds(point: tuple[int, int], bounds: SchGeometryBounds) -> bool:
+def _point_in_bounds(point: tuple[int, int], bounds: _NativeSchBounds) -> bool:
     return (
         bounds.left <= point[0] <= bounds.right
         and bounds.bottom <= point[1] <= bounds.top
@@ -422,7 +422,7 @@ def _is_between_axis(first: int, second: int, value: int) -> bool:
 def _segment_intersects_bounds(
     point1: tuple[int, int],
     point2: tuple[int, int],
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
 ) -> bool:
     if _point_in_bounds(point1, bounds) or _point_in_bounds(point2, bounds):
         return True
@@ -438,7 +438,7 @@ def _segment_intersects_bounds(
 def _segment_intersects_vertical_edge(
     point1: tuple[int, int],
     point2: tuple[int, int],
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
     edge_x: int,
 ) -> bool:
     if not _is_between_axis(point1[0], point2[0], edge_x):
@@ -457,7 +457,7 @@ def _segment_intersects_vertical_edge(
 def _segment_intersects_horizontal_edge(
     point1: tuple[int, int],
     point2: tuple[int, int],
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
     edge_y: int,
 ) -> bool:
     if not _is_between_axis(point1[1], point2[1], edge_y):
@@ -473,8 +473,8 @@ def _segment_intersects_horizontal_edge(
     return float(bounds.left) <= intersect_x <= float(bounds.right)
 
 
-def _label_background_bounds(own_bounds: SchGeometryBounds) -> SchGeometryBounds:
-    return SchGeometryBounds(
+def _label_background_bounds(own_bounds: _NativeSchBounds) -> _NativeSchBounds:
+    return _NativeSchBounds(
         left=_unchecked_i32(own_bounds.left - 100_000),
         top=_unchecked_i32(own_bounds.top + 200_000),
         right=_unchecked_i32(own_bounds.right + 100_000),
@@ -483,7 +483,7 @@ def _label_background_bounds(own_bounds: SchGeometryBounds) -> SchGeometryBounds
 
 
 def _label_bundle_predecessors(
-    own_bounds: SchGeometryBounds,
+    own_bounds: _NativeSchBounds,
     document_bundles: Iterable[AltiumSchHarnessBundle | _HarnessBundlePaintShape]
     | _HarnessBundleSpatialIndex,
 ) -> tuple[str, ...]:
@@ -514,7 +514,7 @@ def _label_bundle_predecessors(
 def _harness_predecessor_state_uids(
     source_object: object,
     *,
-    label_own_bounds: SchGeometryBounds | None = None,
+    label_own_bounds: _NativeSchBounds | None = None,
     document_bundles: Iterable[AltiumSchHarnessBundle | _HarnessBundlePaintShape]
     | _HarnessBundleSpatialIndex = (),
 ) -> tuple[str, ...]:
@@ -583,7 +583,7 @@ class _ManagedPaintRectangle:
     height: int = 0
 
     @classmethod
-    def from_bounds(cls, bounds: SchGeometryBounds) -> _ManagedPaintRectangle:
+    def from_bounds(cls, bounds: _NativeSchBounds) -> _ManagedPaintRectangle:
         return cls(
             min(bounds.left, bounds.right),
             min(bounds.top, bounds.bottom),
@@ -610,7 +610,7 @@ class _ManagedPaintRectangle:
 class _NonAccessibleBoundsSource:
     """An iterator-accepted source object's own bounds, before paint inflation."""
 
-    own_bounds: SchGeometryBounds | None
+    own_bounds: _NativeSchBounds | None
     is_accessible: bool = False
     is_fsm_state: bool = False
     include_accessible: bool = False
@@ -1069,7 +1069,7 @@ def _component_field_objects(
     owner: AltiumSchComponent, children: Sequence[object]
 ) -> list[object]:
     fields = _component_bound_field_slots(children)
-    # UpdateOwner replaces these slots in import order; superseded candidates
+    # Altium's owner update replaces these slots in import order; superseded candidates
     # are not ordinary list children and must never be resurrected by filters.
     return [fields[role] for role in ("designator", "comment") if role in fields]
 
@@ -1254,6 +1254,7 @@ def _semantic_source_objects(
     included_source_ids: set[int],
     *,
     sort_root_transparency: bool,
+    sort_root_index_in_sheet: bool,
     eligible_source_ids: set[int] | None,
     parent_by_source_id: Mapping[int, object | None] | None = None,
 ) -> list[object]:
@@ -1287,6 +1288,18 @@ def _semantic_source_objects(
             eligible_source_ids=eligible_source_ids,
         )
     ]
+    if sort_root_index_in_sheet:
+        source_positions = {
+            id(source): index for index, source in enumerate(source_objects)
+        }
+        effective_roots.sort(
+            key=lambda root: (
+                value
+                if isinstance((value := getattr(root, "index_in_sheet", None)), int)
+                and value >= 0
+                else source_positions[id(root)]
+            )
+        )
     if sort_root_transparency:
         effective_roots = _sort_transparent_objects(effective_roots)
     stack = list(reversed(effective_roots))
@@ -1387,16 +1400,6 @@ def _source_generated_key(source_object: object) -> _GeneratedSourceKey | None:
     return prefix, _normalized_record_index(source_object, 0)
 
 
-def _generated_record_keys(
-    records: Sequence[SchGeometryRecord],
-) -> set[_GeneratedSourceKey]:
-    return {
-        key
-        for record in records
-        if (key := _generated_source_key(record.unique_id)) is not None
-    }
-
-
 def _identified_source_ids(
     source_objects: Sequence[object],
     record_ids: set[str],
@@ -1437,37 +1440,6 @@ def _anonymous_source_ids(
     return matched
 
 
-def _included_source_ids(
-    source_objects: Sequence[object],
-    records: Sequence[SchGeometryRecord],
-    eligible_source_ids: set[int] | None,
-) -> tuple[set[int], set[_GeneratedSourceKey]]:
-    record_ids = {record.unique_id for record in records if record.unique_id}
-    generated_keys = _generated_record_keys(records)
-    anonymous_counts = Counter(
-        str(record.kind or "") for record in records if not record.unique_id
-    )
-    included = _identified_source_ids(source_objects, record_ids, generated_keys)
-    included.update(
-        _anonymous_source_ids(
-            source_objects,
-            included,
-            anonymous_counts,
-            eligible_source_ids,
-        )
-    )
-    return included, generated_keys
-
-
-def _tagged_source_object(
-    source_objects: Sequence[object], record: SchGeometryRecord
-) -> object | None:
-    source_index = record.source_object_index
-    if source_index is None or not 0 <= source_index < len(source_objects):
-        return None
-    return source_objects[source_index]
-
-
 def _index_semantic_objects(
     semantic_objects: Sequence[object],
     generated_source_keys: set[_GeneratedSourceKey],
@@ -1489,113 +1461,6 @@ def _index_semantic_objects(
         if not unique_id and generated_key not in generated_source_keys:
             anonymous_by_kind[_source_geometry_kind(source_object)].append(position)
     return positions, generated_positions, anonymous_by_kind
-
-
-def _match_anonymous_record_positions(
-    records: Sequence[SchGeometryRecord],
-    anonymous_by_kind: dict[str, deque[int]],
-) -> dict[int, int]:
-    anonymous_positions: dict[int, int] = {}
-    for record_position, record in enumerate(records):
-        candidates = anonymous_by_kind[str(record.kind or "")]
-        if not record.unique_id and candidates:
-            anonymous_positions[record_position] = candidates.popleft()
-    return anonymous_positions
-
-
-def _position_maps(
-    source_objects: Sequence[object],
-    semantic_objects: Sequence[object],
-    generated_source_keys: set[_GeneratedSourceKey],
-    records: Sequence[SchGeometryRecord],
-) -> tuple[
-    dict[str, int],
-    dict[_GeneratedSourceKey, int],
-    dict[int, int],
-]:
-    positions, generated_positions, anonymous_by_kind = _index_semantic_objects(
-        semantic_objects,
-        generated_source_keys,
-    )
-    semantic_positions = {
-        id(source_object): position
-        for position, source_object in enumerate(semantic_objects)
-    }
-    tagged_positions = {
-        record_position: semantic_positions[id(source_object)]
-        for record_position, record in enumerate(records)
-        if (source_object := _tagged_source_object(source_objects, record)) is not None
-        and id(source_object) in semantic_positions
-    }
-    untagged_records = [
-        record
-        for record in records
-        if _tagged_source_object(source_objects, record) is None
-    ]
-    untagged_positions = [
-        record_position
-        for record_position, record in enumerate(records)
-        if _tagged_source_object(source_objects, record) is None
-    ]
-    anonymous_positions = _match_anonymous_record_positions(
-        untagged_records,
-        anonymous_by_kind,
-    )
-    tagged_positions.update(
-        {
-            untagged_positions[record_position]: source_position
-            for record_position, source_position in anonymous_positions.items()
-        }
-    )
-    return (
-        positions,
-        generated_positions,
-        tagged_positions,
-    )
-
-
-def _source_positions(
-    source_objects: Sequence[object],
-    records: Sequence[SchGeometryRecord],
-    *,
-    sort_root_transparency: bool,
-    eligible_source_ids: set[int] | None,
-    parent_by_source_id: Mapping[int, object | None] | None = None,
-) -> tuple[
-    dict[str, int],
-    dict[_GeneratedSourceKey, int],
-    dict[int, int],
-]:
-    tagged_source_ids = {
-        id(source_object)
-        for record in records
-        if (source_object := _tagged_source_object(source_objects, record)) is not None
-    }
-    untagged_records = [
-        record
-        for record in records
-        if _tagged_source_object(source_objects, record) is None
-    ]
-    included_ids, generated_source_keys = _included_source_ids(
-        source_objects,
-        untagged_records,
-        eligible_source_ids,
-    )
-    included_ids.update(tagged_source_ids)
-    generated_source_keys.update(_generated_record_keys(records))
-    semantic_objects = _semantic_source_objects(
-        source_objects,
-        included_ids,
-        sort_root_transparency=sort_root_transparency,
-        eligible_source_ids=eligible_source_ids,
-        parent_by_source_id=parent_by_source_id,
-    )
-    return _position_maps(
-        source_objects,
-        semantic_objects,
-        generated_source_keys,
-        records,
-    )
 
 
 _DELAYED_HARNESS_TYPES = (
@@ -1645,47 +1510,6 @@ def _unique_sources_by_uid(source_objects: Sequence[object]) -> dict[str, object
     return sources
 
 
-def _record_source_object(
-    source_objects: Sequence[object],
-    sources_by_uid: dict[str, object],
-    record: SchGeometryRecord,
-) -> object | None:
-    tagged = _tagged_source_object(source_objects, record)
-    if tagged is not None:
-        return tagged
-    return sources_by_uid.get(str(record.unique_id or ""))
-
-
-def _record_blocks(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-) -> tuple[list[object | None], list[list[SchGeometryRecord]]]:
-    roots_by_id = _root_sources_by_id(source_objects)
-    sources_by_uid = _unique_sources_by_uid(source_objects)
-    block_sources: list[object | None] = []
-    block_records: list[list[SchGeometryRecord]] = []
-    block_by_source_id: dict[int, int] = {}
-    for source_object in source_objects:
-        root = roots_by_id[id(source_object)]
-        if id(root) in block_by_source_id:
-            continue
-        block_by_source_id[id(root)] = len(block_records)
-        block_sources.append(root)
-        block_records.append([])
-    for record in records:
-        source = _record_source_object(source_objects, sources_by_uid, record)
-        root = roots_by_id[id(source)] if source is not None else None
-        block_index = block_by_source_id.get(id(root)) if root is not None else None
-        if block_index is None:
-            block_index = len(block_records)
-            block_sources.append(root)
-            block_records.append([])
-            if root is not None:
-                block_by_source_id[id(root)] = block_index
-        block_records[block_index].append(record)
-    return block_sources, block_records
-
-
 def _document_bundle_index(
     block_sources: Sequence[object | None],
     source_objects: Sequence[object],
@@ -1706,22 +1530,10 @@ def _document_bundle_index(
     return _HarnessBundleSpatialIndex(bundles)
 
 
-def _block_state_uid(
-    source: object | None,
-    records: Sequence[SchGeometryRecord],
-) -> str:
-    raw_state_uid = (
-        getattr(source, "unique_id", "")
-        if source is not None
-        else records[0].unique_id or ""
-    )
-    return str(raw_state_uid or "")
-
-
 def _block_predecessors(
     source: object | None,
     bundle_index: _HarnessBundleSpatialIndex,
-    label_own_bounds: dict[int, SchGeometryBounds],
+    label_own_bounds: dict[int, _NativeSchBounds],
 ) -> tuple[str, ...]:
     if source is None or not isinstance(source, _DELAYED_HARNESS_TYPES):
         return ()
@@ -1731,53 +1543,6 @@ def _block_predecessors(
         label_own_bounds=label_bounds,
         document_bundles=bundle_index,
     )
-
-
-def _delayed_paint_objects_for_blocks(
-    block_sources: Sequence[object | None],
-    block_records: Sequence[Sequence[SchGeometryRecord]],
-    bundle_index: _HarnessBundleSpatialIndex,
-    label_own_bounds: dict[int, SchGeometryBounds],
-) -> list[_DelayedPaintObject]:
-    return [
-        _DelayedPaintObject(
-            key=f"block:{block_index}",
-            initial_state_uid=_block_state_uid(source, records),
-            group_id=f"block:{block_index}",
-            predecessor_state_uids=_block_predecessors(
-                source,
-                bundle_index,
-                label_own_bounds,
-            ),
-        )
-        for block_index, (source, records) in enumerate(
-            zip(block_sources, block_records, strict=True)
-        )
-    ]
-
-
-def _harness_delayed_record_order(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-    *,
-    label_own_bounds: dict[int, SchGeometryBounds] | None = None,
-) -> list[SchGeometryRecord]:
-    """Exercise delayed block placement with caller-supplied source-state bounds."""
-    block_sources, block_records = _record_blocks(records, source_objects)
-    if not any(isinstance(source, _DELAYED_HARNESS_TYPES) for source in block_sources):
-        return list(records)
-    bundle_index = _document_bundle_index(block_sources, source_objects)
-    paint_objects = _delayed_paint_objects_for_blocks(
-        block_sources,
-        block_records,
-        bundle_index,
-        label_own_bounds or {},
-    )
-    plan = _plan_delayed_paint_order(paint_objects)
-    blocks_by_key = {
-        f"block:{index}": block for index, block in enumerate(block_records)
-    }
-    return [record for key in plan.group_order for record in blocks_by_key[key]]
 
 
 def _runtime_harness_events(
@@ -1825,44 +1590,6 @@ def _runtime_harness_events(
     return events, source_index_by_key
 
 
-def _runtime_group_ids_by_source_index(
-    records: Sequence[SchGeometryRecord],
-    *,
-    native_svg_export: bool,
-) -> dict[int, str]:
-    group_ids: dict[int, str] = {}
-    for record in records:
-        source_index = record.source_object_index
-        if source_index is None or source_index in group_ids:
-            continue
-        render_group_id = str(record.render_group_id or record.unique_id or "")
-        group_id = render_group_id
-        if not native_svg_export:
-            group_id = str(
-                record.render_group_identity
-                or (f"{record.object_id}\0{render_group_id}" if render_group_id else "")
-            )
-        if group_id:
-            group_ids[source_index] = group_id
-    return group_ids
-
-
-def _runtime_label_bounds(
-    records: Sequence[SchGeometryRecord],
-    label_indexes: set[int],
-) -> dict[int, SchGeometryBounds]:
-    bounds_by_index: dict[int, SchGeometryBounds] = {}
-    for record in records:
-        source_index = record.source_object_index
-        if (
-            source_index in label_indexes
-            and source_index not in bounds_by_index
-            and record.bounds is not None
-        ):
-            bounds_by_index[source_index] = record.bounds
-    return bounds_by_index
-
-
 def _runtime_bundle_index(
     source_objects: Sequence[object],
     *,
@@ -1903,47 +1630,6 @@ def _runtime_release_children(
     }
 
 
-def _append_runtime_releases(
-    output: list[SchGeometryRecord],
-    anchor: str,
-    release_children: dict[str, tuple[str, ...]],
-    records_by_key: dict[str, list[SchGeometryRecord]],
-    ready_keys: set[str],
-) -> None:
-    pending = list(reversed(release_children.get(anchor, ())))
-    while pending:
-        released = pending.pop()
-        ready_keys.add(released)
-        output.extend(records_by_key[released])
-        records_by_key[released].clear()
-        pending.extend(reversed(release_children.get(released, ())))
-
-
-def _apply_runtime_event(
-    output: list[SchGeometryRecord],
-    source_index: int,
-    event_key: str,
-    delayed_indexes: set[int],
-    delayed_keys: set[str],
-    release_children: dict[str, tuple[str, ...]],
-    records_by_key: dict[str, list[SchGeometryRecord]],
-    ready_keys: set[str],
-) -> None:
-    if source_index in delayed_indexes:
-        if event_key in delayed_keys:
-            return
-        ready_keys.add(event_key)
-        output.extend(records_by_key[event_key])
-        records_by_key[event_key].clear()
-    _append_runtime_releases(
-        output,
-        event_key,
-        release_children,
-        records_by_key,
-        ready_keys,
-    )
-
-
 def _runtime_root_source(
     source_object: object,
     roots_by_id: dict[int, object],
@@ -1964,220 +1650,6 @@ def _runtime_root_source(
     return root
 
 
-def _runtime_tagged_source(
-    record: SchGeometryRecord,
-    source_objects: Sequence[object],
-) -> tuple[int, object] | None:
-    source_index = record.source_object_index
-    if source_index is None or not 0 <= source_index < len(source_objects):
-        return None
-    return source_index, source_objects[source_index]
-
-
-def _runtime_record_root_index(
-    record: SchGeometryRecord,
-    source_objects: Sequence[object],
-    nested_root_indexes: dict[int, int],
-) -> int | None:
-    tagged = _runtime_tagged_source(record, source_objects)
-    if tagged is None:
-        return -1 if record.kind == "sheet" else None
-    source_index, source_object = tagged
-    if getattr(source_object, "parent", None) is None:
-        return source_index
-    return nested_root_indexes.get(source_index)
-
-
-def _runtime_nested_root_indexes(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-) -> dict[int, int]:
-    roots_by_id: dict[int, object] = {}
-    root_ids_by_source_index: dict[int, int] = {}
-    for record in records:
-        tagged = _runtime_tagged_source(record, source_objects)
-        if tagged is None:
-            continue
-        source_index, source_object = tagged
-        if (
-            source_index in root_ids_by_source_index
-            or getattr(source_object, "parent", None) is None
-        ):
-            continue
-        root_ids_by_source_index[source_index] = id(
-            _runtime_root_source(source_object, roots_by_id)
-        )
-    needed_root_ids = set(root_ids_by_source_index.values())
-    root_indexes = {
-        id(source_object): source_index
-        for source_index, source_object in enumerate(source_objects)
-        if id(source_object) in needed_root_ids
-    }
-    return {
-        source_index: root_indexes[root_id]
-        for source_index, root_id in root_ids_by_source_index.items()
-        if root_id in root_indexes
-    }
-
-
-def _apply_runtime_events_before(
-    output: list[SchGeometryRecord],
-    event_items: Sequence[tuple[int, str]],
-    event_position: int,
-    root_index: int,
-    delayed_indexes: set[int],
-    delayed_keys: set[str],
-    release_children: dict[str, tuple[str, ...]],
-    records_by_key: dict[str, list[SchGeometryRecord]],
-    ready_keys: set[str],
-) -> int:
-    while (
-        event_position < len(event_items)
-        and event_items[event_position][0] < root_index
-    ):
-        source_index, event_key = event_items[event_position]
-        _apply_runtime_event(
-            output,
-            source_index,
-            event_key,
-            delayed_indexes,
-            delayed_keys,
-            release_children,
-            records_by_key,
-            ready_keys,
-        )
-        event_position += 1
-    return event_position
-
-
-def _append_runtime_root_block(
-    output: list[SchGeometryRecord],
-    block: Sequence[SchGeometryRecord],
-    root_index: int,
-    delayed_indexes: set[int],
-    key_by_source_index: dict[int, str],
-    records_by_key: dict[str, list[SchGeometryRecord]],
-) -> None:
-    if root_index not in delayed_indexes:
-        output.extend(block)
-        return
-    records_by_key[key_by_source_index[root_index]].extend(block)
-
-
-def _merge_runtime_splice_records(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-    nested_root_indexes: dict[int, int],
-    delayed_indexes: set[int],
-    key_by_source_index: dict[int, str],
-    plan: _DelayedPaintPlan,
-) -> list[SchGeometryRecord]:
-    delayed_keys = set(plan.delayed_registrations)
-    release_children = _runtime_release_children(plan)
-    records_by_key = {
-        key_by_source_index[source_index]: [] for source_index in delayed_indexes
-    }
-    ready_keys: set[str] = set()
-    output: list[SchGeometryRecord] = []
-    event_items = sorted(
-        (source_index, key) for source_index, key in key_by_source_index.items()
-    )
-    event_position = 0
-    record_index = 0
-    while record_index < len(records):
-        root_index = _runtime_record_root_index(
-            records[record_index],
-            source_objects,
-            nested_root_indexes,
-        )
-        if root_index is None:
-            break
-        event_position = _apply_runtime_events_before(
-            output,
-            event_items,
-            event_position,
-            root_index,
-            delayed_indexes,
-            delayed_keys,
-            release_children,
-            records_by_key,
-            ready_keys,
-        )
-        block_end = record_index + 1
-        while (
-            block_end < len(records)
-            and _runtime_record_root_index(
-                records[block_end],
-                source_objects,
-                nested_root_indexes,
-            )
-            == root_index
-        ):
-            block_end += 1
-        _append_runtime_root_block(
-            output,
-            records[record_index:block_end],
-            root_index,
-            delayed_indexes,
-            key_by_source_index,
-            records_by_key,
-        )
-        if (
-            event_position < len(event_items)
-            and event_items[event_position][0] == root_index
-        ):
-            source_index, event_key = event_items[event_position]
-            _apply_runtime_event(
-                output,
-                source_index,
-                event_key,
-                delayed_indexes,
-                delayed_keys,
-                release_children,
-                records_by_key,
-                ready_keys,
-            )
-            event_position += 1
-        record_index = block_end
-    _apply_runtime_events_before(
-        output,
-        event_items,
-        event_position,
-        event_items[-1][0] + 1,
-        delayed_indexes,
-        delayed_keys,
-        release_children,
-        records_by_key,
-        ready_keys,
-    )
-    for event_key in plan.end_flush:
-        output.extend(records_by_key[event_key])
-    output.extend(records[record_index:])
-    return output
-
-
-def _runtime_group_block_end(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-    nested_root_indexes: dict[int, int],
-    record_index: int,
-    root_index: int | None,
-) -> int:
-    block_end = record_index + 1
-    while (
-        root_index is not None
-        and block_end < len(records)
-        and _runtime_record_root_index(
-            records[block_end],
-            source_objects,
-            nested_root_indexes,
-        )
-        == root_index
-    ):
-        block_end += 1
-    return block_end
-
-
 def _runtime_group_block_id(
     root_index: int | None,
     group_ids_by_source_index: Mapping[int, str],
@@ -2188,179 +1660,3 @@ def _runtime_group_block_id(
         if group_id:
             return group_id
     return f"\0anonymous:{anonymous_index}"
-
-
-def _runtime_apply_group_moves(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-    nested_root_indexes: dict[int, int],
-    group_ids_by_source_index: Mapping[int, str],
-    moves: Sequence[tuple[str, str]],
-) -> list[SchGeometryRecord]:
-    if not moves:
-        return list(records)
-    blocks_by_group_id: dict[str, list[list[SchGeometryRecord]]] = defaultdict(list)
-    groups = _GroupSequence()
-    record_index = 0
-    anonymous_index = 0
-    while record_index < len(records):
-        root_index = _runtime_record_root_index(
-            records[record_index],
-            source_objects,
-            nested_root_indexes,
-        )
-        block_end = _runtime_group_block_end(
-            records,
-            source_objects,
-            nested_root_indexes,
-            record_index,
-            root_index,
-        )
-        group_id = _runtime_group_block_id(
-            root_index,
-            group_ids_by_source_index,
-            anonymous_index,
-        )
-        if group_id.startswith("\0anonymous:"):
-            anonymous_index += 1
-        groups.append(group_id)
-        blocks_by_group_id[group_id].append(list(records[record_index:block_end]))
-        record_index = block_end
-
-    for anchor_group_id, moved_group_id in moves:
-        anchor_node = groups.node(anchor_group_id)
-        moved_node = groups.node(moved_group_id)
-        if anchor_node is not None and moved_node is not None:
-            groups.insert_after(anchor_node, moved_group_id)
-    return [
-        record
-        for group_id in groups.values()
-        for block in blocks_by_group_id[group_id]
-        for record in block
-    ]
-
-
-def _harness_splice_runtime_record_order(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Sequence[object],
-    *,
-    show_template_graphics: bool = False,
-    native_svg_export: bool = False,
-    source_admission: _SourceAdmission = _SourceAdmission(),
-) -> list[SchGeometryRecord]:
-    """Apply first-level harness delays without per-unrelated-root allocation."""
-    delayed_indexes = {
-        source_index
-        for source_index, source_object in enumerate(source_objects)
-        if source_admission.admits(source_object)
-        and type(source_object)
-        in {
-            AltiumSchHarnessLayoutConnectionPoint,
-            AltiumSchHarnessLayoutLabel,
-            AltiumSchHarnessSplice,
-        }
-        and getattr(source_object, "parent", None) is None
-    }
-    if not delayed_indexes:
-        return list(records)
-
-    label_indexes = {
-        source_index
-        for source_index in delayed_indexes
-        if type(source_objects[source_index]) is AltiumSchHarnessLayoutLabel
-    }
-    label_bounds = _runtime_label_bounds(records, label_indexes)
-    missing_label_bounds = label_indexes.difference(label_bounds)
-    if missing_label_bounds:
-        raise ValueError("harness layout label runtime ordering requires own bounds")
-    bundle_index = _runtime_bundle_index(
-        source_objects,
-        enabled=bool(label_indexes),
-        source_admission=source_admission,
-    )
-    predecessors_by_source_index = {
-        source_index: _harness_predecessor_state_uids(
-            source_objects[source_index],
-            label_own_bounds=label_bounds.get(source_index),
-            document_bundles=bundle_index,
-        )
-        for source_index in delayed_indexes
-    }
-    nested_root_indexes = _runtime_nested_root_indexes(records, source_objects)
-    group_ids_by_source_index = _runtime_group_ids_by_source_index(
-        records,
-        native_svg_export=native_svg_export,
-    )
-    events, source_index_by_key = _runtime_harness_events(
-        source_objects,
-        delayed_indexes,
-        predecessors_by_source_index,
-        group_ids_by_source_index,
-        show_template_graphics=show_template_graphics,
-        source_admission=source_admission,
-    )
-    plan = _plan_delayed_paint_order(events)
-    key_by_source_index = {
-        source_index: key for key, source_index in source_index_by_key.items()
-    }
-    merged = _merge_runtime_splice_records(
-        records,
-        source_objects,
-        nested_root_indexes,
-        delayed_indexes,
-        key_by_source_index,
-        plan,
-    )
-    return _runtime_apply_group_moves(
-        merged,
-        source_objects,
-        nested_root_indexes,
-        group_ids_by_source_index,
-        plan.create_group_after,
-    )
-
-
-def order_geometry_records_by_source(
-    records: Sequence[SchGeometryRecord],
-    source_objects: Iterable[object],
-    *,
-    sort_root_transparency: bool = False,
-    eligible_source_objects: Iterable[object] | None = None,
-    parent_by_source_id: Mapping[int, object | None] | None = None,
-) -> list[SchGeometryRecord]:
-    """Return records in the source container's observable drawing order."""
-    source_sequence = list(source_objects)
-    eligible_source_ids = (
-        None
-        if eligible_source_objects is None
-        else {id(source_object) for source_object in eligible_source_objects}
-    )
-    positions, generated_positions, record_positions = _source_positions(
-        source_sequence,
-        records,
-        sort_root_transparency=sort_root_transparency,
-        eligible_source_ids=eligible_source_ids,
-        parent_by_source_id=parent_by_source_id,
-    )
-    unknown_base = len(source_sequence) + 1
-
-    def paint_position(
-        indexed_record: tuple[int, SchGeometryRecord],
-    ) -> tuple[int, int]:
-        original_position, record = indexed_record
-        source_position = record_positions.get(original_position)
-        if source_position is None and record.unique_id is not None:
-            source_position = positions.get(record.unique_id)
-        if source_position is None:
-            generated_key = _generated_source_key(record.unique_id)
-            if generated_key is not None:
-                source_position = generated_positions.get(generated_key)
-        if source_position is None and record.kind == "sheet":
-            source_position = -1
-        if source_position is None:
-            source_position = unknown_base + original_position
-        return source_position, original_position
-
-    indexed_records = list(enumerate(records))
-    indexed_records.sort(key=paint_position)
-    return [record for _, record in indexed_records]

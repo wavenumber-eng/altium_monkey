@@ -1,0 +1,680 @@
+{
+  "toon-themes": {
+    "saved": {
+      "mask": "auto",
+      "silk": "auto"
+    },
+    "white": {
+      "mask": "#EEEEEE",
+      "silk": "#000000"
+    },
+    "black": {
+      "mask": "#000000",
+      "silk": "#F5F5F5"
+    },
+    "blue": {
+      "mask": "#1D4F91",
+      "silk": "#F5F5F5"
+    },
+    "red": {
+      "mask": "#A62A2A",
+      "silk": "#F5F5F5"
+    },
+    "purple": {
+      "mask": "#6F3C8A",
+      "silk": "#F5F5F5"
+    },
+    "yellow": {
+      "mask": "#D6A600",
+      "silk": "#F5F5F5"
+    },
+    "green": {
+      "mask": "#176B3A",
+      "silk": "#F5F5F5"
+    }
+  },
+  "toon-preset": {
+    "schema": "pcb.svg.config.a1",
+    "global": {
+      "include_metadata": true,
+      "styles": {
+        "board_substrate": {
+          "enabled": true,
+          "color": "auto",
+          "rigid_color": "#B6A26B",
+          "flex_color": "#D18B28"
+        },
+        "board_outline": {
+          "color": "#000000",
+          "line_width_mm": 0.25
+        },
+        "soldermask_film": {
+          "color": "auto",
+          "coverlay_color": "#D18B28",
+          "opacity": 0.75
+        },
+        "board_cutouts": {
+          "scope": "interior",
+          "color": "#555555",
+          "outline_width_mm": 0.24,
+          "outline_opacity": 0.25,
+          "hatch": false,
+          "hatch_spacing_mm": 1,
+          "hatch_angle_deg": 45,
+          "hatch_line_width_mm": 0.12,
+          "hatch_color": "#777777",
+          "hatch_opacity": 0.18,
+          "label": "",
+          "label_color": "#444444",
+          "label_opacity": 0.25,
+          "label_max_font_size_mm": 3,
+          "label_fill_ratio": 0.72
+        },
+        "smd_pads": {
+          "enabled": true,
+          "color": "#DFC951"
+        },
+        "through_hole_pads": {
+          "enabled": true,
+          "color": "#DFC951"
+        },
+        "copper_traces": {
+          "enabled": true,
+          "color": "#DFC951"
+        },
+        "vias": {
+          "enabled": true,
+          "color": "#DFC951"
+        },
+        "copper_polygons": {
+          "enabled": true,
+          "color": "#DFC951"
+        },
+        "drills": {
+          "plated_color": "#D3D3D3",
+          "non_plated_color": "#D3D3D3",
+          "outline": true,
+          "respect_tenting": true
+        },
+        "slots": {
+          "plated_color": "#D3D3D3",
+          "non_plated_color": "#D3D3D3",
+          "outline": true,
+          "respect_tenting": true
+        },
+        "silkscreen_component_graphics": {
+          "enabled": true,
+          "color": "auto"
+        },
+        "silkscreen_designators": {
+          "enabled": true,
+          "color": "auto"
+        },
+        "silkscreen_board_graphics": {
+          "enabled": true,
+          "color": "auto"
+        },
+        "silkscreen_surface": {
+          "clip_mode": "film"
+        },
+        "illustration": {
+          "enabled": true,
+          "line_width_mm": 0.025,
+          "opacity": 1
+        }
+      }
+    },
+    "layer_outputs": {
+      "enabled": false
+    },
+    "views": [
+      {
+        "name": "top",
+        "mirror": false,
+        "group_id": "toon-top",
+        "output_svg": "{board}__{view}.svg",
+        "layers": [
+          "BOARD_SUBSTRATE",
+          "SURFACE_COPPER_TOP",
+          "SOLDERMASK_FILM_TOP",
+          "TOPOVERLAY",
+          "BOARD_CUTOUTS",
+          "BOARD_OUTLINE",
+          "BEND_LINES",
+          "DRILLS",
+          "SLOTS",
+          "ILLUSTRATION_TOP"
+        ]
+      },
+      {
+        "name": "bottom",
+        "mirror": true,
+        "group_id": "toon-bottom",
+        "output_svg": "{board}__{view}.svg",
+        "layers": [
+          "BOARD_SUBSTRATE",
+          "SURFACE_COPPER_BOTTOM",
+          "SOLDERMASK_FILM_BOTTOM",
+          "BOTTOMOVERLAY",
+          "BOARD_CUTOUTS",
+          "BOARD_OUTLINE",
+          "BEND_LINES",
+          "DRILLS",
+          "SLOTS",
+          "ILLUSTRATION_BOTTOM"
+        ]
+      }
+    ]
+  },
+  "resolved-defaults": {
+    "view": {
+      "enabled": true,
+      "group_id": null,
+      "output_svg": null,
+      "layers": [],
+      "mirror": null,
+      "assembly_hlr_mode": "detail",
+      "styles": {},
+      "description": null
+    },
+    "component": {
+      "side": null,
+      "projection": null,
+      "assembly_hlr": {},
+      "pin1_enabled": null,
+      "pin1_pad": null,
+      "cathode_pad": null,
+      "anode_pad": null,
+      "diode_type": null,
+      "diode_color": null,
+      "diode": null,
+      "diode_line_art": null,
+      "show_designator": null
+    },
+    "schema": "pcb.svg.config.a1",
+    "global": {
+      "pcbdoc": null,
+      "canvas": {
+        "bounds": "board_outline",
+        "margin_mm": 1
+      },
+      "include_metadata": true,
+      "show_empty_layers": false,
+      "clip_to_outline": true,
+      "clip_holes_from_copper": true,
+      "mirror_bottom_view": true,
+      "svg_scale": 10,
+      "clean_output": false,
+      "styles": {
+        "board_substrate": {
+          "enabled": true,
+          "color": "auto",
+          "rigid_color": "#B6A26B",
+          "flex_color": "#D18B28"
+        },
+        "illustration": {
+          "enabled": true,
+          "line_width_mm": 0.025,
+          "opacity": 0.25
+        },
+        "assembly_designators": {
+          "enabled": true,
+          "fill_ratio": 0.8,
+          "min_font_size_mm": 0,
+          "max_font_size_mm": 5,
+          "font_family": "sans-serif",
+          "font_weight": "700",
+          "opacity": 1,
+          "stroke_color": "#FFFFFF",
+          "stroke_width_mm": 0
+        },
+        "soldermask_film": {
+          "enabled": true,
+          "color": "auto",
+          "coverlay_color": "#D18B28",
+          "opacity": 1
+        },
+        "bend_lines": {
+          "enabled": true,
+          "color": "#D97706",
+          "opacity": 0.8,
+          "line_width_mm": 0.15,
+          "line_style": "dashed",
+          "dash_length_mm": 0.5,
+          "dash_gap_mm": 0.3,
+          "extension_mm": 1
+        },
+        "board_outline": {
+          "enabled": true,
+          "color": "#000000",
+          "line_width_mm": 0.1
+        },
+        "board_cutouts": {
+          "enabled": true,
+          "scope": "all",
+          "color": "#880000EE",
+          "hatch": true,
+          "hatch_spacing_mm": 0.5,
+          "hatch_angle_deg": 45,
+          "hatch_line_width_mm": 0.08,
+          "hatch_opacity": 0.55,
+          "outline_opacity": 0.1,
+          "label": "CUTOUT",
+          "label_opacity": 0.1,
+          "label_max_font_size_mm": 3,
+          "label_fill_ratio": 0.72,
+          "label_rotation_min_gain": 0.25,
+          "font_family": "sans-serif",
+          "font_weight": "700",
+          "outline_style": "dashed",
+          "outline_dash_mm": 0.5,
+          "outline_width_mm": 0.05
+        },
+        "drills": {
+          "enabled": true,
+          "plated_color": "#D0D0D0",
+          "non_plated_color": "#ADD8E6",
+          "opacity": 1,
+          "outline": false,
+          "outline_width_mm": 0.1,
+          "respect_tenting": false
+        },
+        "slots": {
+          "enabled": true,
+          "plated_color": "#D0D0D0",
+          "non_plated_color": "#ADD8E6",
+          "opacity": 1,
+          "outline": false,
+          "outline_width_mm": 0.1,
+          "respect_tenting": false
+        },
+        "copper_traces": {
+          "enabled": true,
+          "color": "#eeeeee"
+        },
+        "vias": {
+          "enabled": true,
+          "color": "#eeeeee"
+        },
+        "copper_polygons": {
+          "enabled": true,
+          "color": "#eeeeee"
+        },
+        "smd_pads": {
+          "enabled": true,
+          "color": "#DDDDDD"
+        },
+        "through_hole_pads": {
+          "enabled": true,
+          "color": "#DDDDDD"
+        },
+        "silkscreen_component_graphics": {
+          "enabled": false,
+          "color": "#000000"
+        },
+        "silkscreen_designators": {
+          "enabled": true,
+          "color": "#000000"
+        },
+        "silkscreen_board_graphics": {
+          "enabled": true,
+          "color": "#AAAAAA"
+        },
+        "silkscreen_surface": {
+          "clip_mode": "none"
+        },
+        "pin1_marker": {
+          "enabled": true,
+          "color": "#FF0000bb",
+          "dot_diameter_mm": 0.35,
+          "min_dot_diameter_mm": 0.25,
+          "diode_label_opacity": 0.5,
+          "font_family": "sans-serif",
+          "font_weight": "700"
+        },
+        "keepout": {
+          "enabled": true,
+          "color": "#CC00CC"
+        },
+        "assembly_hlr": {
+          "enabled": true,
+          "color": "#009EFF",
+          "line_width_mm": 0.08,
+          "round_digits": 3
+        }
+      }
+    },
+    "pin1": {
+      "exclude_designator_prefixes": [
+        "R",
+        "C",
+        "L"
+      ],
+      "diode_ak_labels": true
+    },
+    "layer_outputs": {
+      "enabled": false,
+      "layers": "auto",
+      "include_special_layers": [
+        "BOARD_OUTLINE",
+        "BOARD_CUTOUTS",
+        "DRILLS",
+        "SLOTS"
+      ],
+      "output_dir": "layers"
+    },
+    "views": [
+      {
+        "name": "top_assy_view",
+        "enabled": true,
+        "group_id": "pcb-svg-view-top",
+        "output_svg": "views/{board}__top_assy_view.svg",
+        "layers": [
+          "BOARD_OUTLINE",
+          "BOARD_CUTOUTS",
+          "SURFACE_COPPER_TOP",
+          "DRILLS",
+          "SLOTS",
+          "TOPOVERLAY",
+          "ASSEMBLY_HLR_TOP",
+          "ILLUSTRATION_TOP",
+          "ASSEMBLY_DESIGNATORS_TOP",
+          "PIN1_TOP"
+        ],
+        "assembly_hlr_mode": "outline",
+        "mirror": false,
+        "styles": {
+          "silkscreen_designators": {
+            "enabled": false
+          }
+        },
+        "description": "Top assembly view"
+      },
+      {
+        "name": "bottom_assy_view",
+        "enabled": true,
+        "group_id": "pcb-svg-view-bottom",
+        "output_svg": "views/{board}__bottom_assy_view.svg",
+        "layers": [
+          "BOARD_OUTLINE",
+          "BOARD_CUTOUTS",
+          "SURFACE_COPPER_BOTTOM",
+          "DRILLS",
+          "SLOTS",
+          "BOTTOMOVERLAY",
+          "ASSEMBLY_HLR_BOTTOM",
+          "ILLUSTRATION_BOTTOM",
+          "ASSEMBLY_DESIGNATORS_BOTTOM",
+          "PIN1_BOTTOM"
+        ],
+        "assembly_hlr_mode": "outline",
+        "mirror": true,
+        "styles": {
+          "silkscreen_designators": {
+            "enabled": false
+          }
+        },
+        "description": "Bottom assembly view"
+      },
+      {
+        "name": "top_diode_view",
+        "enabled": true,
+        "group_id": "pcb-svg-view-top-diodes",
+        "output_svg": "views/{board}__top_diode_view.svg",
+        "layers": [
+          "BOARD_OUTLINE",
+          "BOARD_CUTOUTS",
+          "SURFACE_COPPER_TOP",
+          "DRILLS",
+          "SLOTS",
+          "DIODES_TOP"
+        ],
+        "assembly_hlr_mode": "outline",
+        "mirror": false,
+        "description": "Top copper, drills, and diode orientation overlay"
+      },
+      {
+        "name": "bottom_diode_view",
+        "enabled": true,
+        "group_id": "pcb-svg-view-bottom-diodes",
+        "output_svg": "views/{board}__bottom_diode_view.svg",
+        "layers": [
+          "BOARD_OUTLINE",
+          "BOARD_CUTOUTS",
+          "SURFACE_COPPER_BOTTOM",
+          "DRILLS",
+          "SLOTS",
+          "DIODES_BOTTOM"
+        ],
+        "assembly_hlr_mode": "outline",
+        "mirror": true,
+        "description": "Bottom copper, drills, and diode orientation overlay"
+      }
+    ],
+    "assembly": {
+      "default_projection": "detail",
+      "dnp_projection": "bounding_box",
+      "designator_color": "#0094FFa0",
+      "dnp_designator_color": "#FF0000",
+      "hide_silkscreen_designators": false,
+      "exclude_kinds": [
+        "graphical",
+        "net_tie"
+      ],
+      "exclude_designator_prefixes": [],
+      "outline_parameter": "ASSEMBLY_OUTLINE",
+      "designator_parameter": "ASSEMBLY_DESIGNATOR",
+      "pin1_parameter": "PIN1_MARKER"
+    },
+    "dnp": {
+      "color": "#8a8a8a",
+      "hatch": false,
+      "hatch_spacing_mm": 1.5,
+      "hatch_angle_deg": 45,
+      "hatch_line_width_mm": 0.08
+    },
+    "diodes": {
+      "enabled": true,
+      "line_art": true,
+      "marker_color": "#FF0000",
+      "numeric_cathode_pad": "2",
+      "cathode_pad_names": [
+        "K",
+        "C"
+      ],
+      "designator_prefixes": [
+        "D",
+        "LED"
+      ],
+      "parameter_terms": [
+        "diode",
+        "schottky",
+        "zener",
+        "tvs",
+        "led"
+      ],
+      "color_mode": "shaded",
+      "cathode_parameter": "CATHODE_PAD",
+      "anode_parameter": "ANODE_PAD",
+      "type_parameter": "DIODE_TYPE",
+      "color_parameter": "DIODE_COLOR"
+    },
+    "components": {}
+  },
+  "style-order": [
+    "board_substrate",
+    "board_outline",
+    "board_cutouts",
+    "soldermask_film",
+    "bend_lines",
+    "drills",
+    "slots",
+    "copper_traces",
+    "vias",
+    "copper_polygons",
+    "smd_pads",
+    "through_hole_pads",
+    "silkscreen_component_graphics",
+    "silkscreen_designators",
+    "silkscreen_board_graphics",
+    "silkscreen_surface",
+    "pin1_marker",
+    "keepout",
+    "assembly_hlr",
+    "illustration",
+    "assembly_designators"
+  ],
+  "jsonc-key-comments": {
+    "enabled": "Enable this rendering rule.",
+    "color": "SVG color value, usually #RRGGBB.",
+    "plated_color": "SVG color for plated drill/slot features.",
+    "non_plated_color": "SVG color for non-plated drill/slot features.",
+    "outline": "Draw drill/slot boundaries with unfilled centers instead of filled marks.",
+    "respect_tenting": "Hide plated drill/slot marks covered by solder mask on the rendered side.",
+    "line_width_mm": "Stroke width in millimeters.",
+    "line_style": "Stroke style. Options: solid, dashed.",
+    "dash_length_mm": "Dash length in millimeters when line_style is dashed.",
+    "hatch": "Enable hatch fill for this layer/style.",
+    "scope": "Board cutouts used by clipping, film and cutout artwork; interior excludes boundary-touching/outside contours. Options: all, interior.",
+    "hatch_spacing_mm": "Hatch spacing in millimeters.",
+    "hatch_angle_deg": "Hatch angle in degrees.",
+    "hatch_line_width_mm": "Hatch stroke width in millimeters.",
+    "hatch_color": "Hatch color; omitted uses the cutout outline color.",
+    "hatch_opacity": "Hatch opacity from 0.0 to 1.0, independent of the outline.",
+    "outline_opacity": "Cutout outline opacity from 0.0 to 1.0.",
+    "label": "Cutout label text; an empty string disables labels.",
+    "label_color": "Label color; omitted uses the cutout outline color.",
+    "label_opacity": "Cutout label opacity from 0.0 to 1.0.",
+    "label_max_font_size_mm": "Maximum fitted cutout label font size in millimeters.",
+    "label_fill_ratio": "Fraction of cutout width/height available to the fitted label (0 to 1).",
+    "min_font_size_mm": "Minimum fitted designator font size in millimeters (0 disables the floor).",
+    "font_family": "CSS font-family for rendered text labels.",
+    "font_weight": "CSS font-weight for rendered text labels (e.g. '400', '700', 'bold').",
+    "outline_style": "Outline stroke style. Options: solid, dashed.",
+    "outline_dash_mm": "Dash length in millimeters when outline_style is dashed.",
+    "outline_width_mm": "Outline stroke width in millimeters.",
+    "opacity": "Layer opacity from 0.0 to 1.0.",
+    "dot_diameter_mm": "Pin-1 marker dot diameter in millimeters.",
+    "min_dot_diameter_mm": "Minimum pin-1 marker dot diameter in millimeters.",
+    "diode_label_opacity": "Opacity of diode A/K pad labels on PIN1 layers (0.0 to 1.0).",
+    "round_digits": "Decimal places retained in generated SVG path coordinates."
+  },
+  "jsonc-comments": {
+    "schema": "PCB SVG config contract id.",
+    "global": "Global settings applied to layer outputs and composed views.",
+    "global.pcbdoc": "Optional PcbDoc selector when a PrjPcb contains multiple boards.",
+    "global.canvas": "SVG viewBox normalization policy.",
+    "global.canvas.bounds": "Canvas bounds mode. Options: all_geometry, board_outline.",
+    "global.canvas.margin_mm": "Canvas margin added around the chosen bounds.",
+    "global.include_metadata": "Include Altium/source metadata in SVG data attributes.",
+    "global.show_empty_layers": "Emit empty physical layers when no primitives are present.",
+    "global.clip_to_outline": "Clip rendered geometry to the board outline.",
+    "global.clip_holes_from_copper": "Clip drills and slots out of copper layers.",
+    "global.mirror_bottom_view": "Mirror bottom-side views into assembly-view orientation.",
+    "global.svg_scale": "Multiplier for SVG width and height attributes.",
+    "global.clean_output": "Reserved cleanup flag for generated output directories.",
+    "global.styles": "Default style table for physical and synthetic layers.",
+    "global.styles.illustration": "Component illustration enabled, line_width_mm and opacity. Views inherit global values and override only the supplied fields.",
+    "global.styles.assembly_designators": "Projected labels: enabled, color (assembly.designator_color fallback), opacity, fill_ratio, min_font_size_mm, max_font_size_mm, font_family, font_weight, stroke_color and stroke_width_mm.",
+    "global.styles.assembly_designators.stroke_color": "Text outline CSS color, painted behind the fill. Default: #FFFFFF.",
+    "global.styles.assembly_designators.stroke_width_mm": "Full outline stroke width in board millimetres; 0 disables it. Label fitting is unchanged.",
+    "global.styles.board_substrate": "Bare board fill for BOARD_SUBSTRATE. Place before copper and film; physical bores and scoped cutouts remain open.",
+    "global.styles.board_substrate.color": "Global substrate CSS color override or auto (default) for region-local resolution.",
+    "global.styles.board_substrate.rigid_color": "Rigid-substrate fallback when no authored or saved board-core color exists. Default: #B6A26B.",
+    "global.styles.board_substrate.flex_color": "Flex-substrate fallback when no authored material color exists. Default: #D18B28 (amber polyimide).",
+    "global.styles.soldermask_film": "Region-local solder-mask or coverlay film clipped to the board profile and cutouts.",
+    "global.styles.soldermask_film.color": "Global film CSS color override or auto (default): authored material color, then saved Altium 3D mask color for solder mask, then a surface-class fallback.",
+    "global.styles.soldermask_film.coverlay_color": "Coverlay fallback when no authored material color exists. Default: #D18B28 (amber polyimide).",
+    "global.styles.soldermask_film.opacity": "Film opacity from 0 (transparent) to 1 (opaque, default).",
+    "global.styles.silkscreen_surface": "Surface clipping shared by top/bottom physical silkscreen artwork.",
+    "global.styles.silkscreen_surface.clip_mode": "Silkscreen clipping: none preserves authored overlay; board removes board voids; film also removes film apertures and uncoated regions. Default: none.",
+    "global.styles.bend_lines": "Flat rigid-flex bend-line annotations; these do not fold or deform the board.",
+    "global.styles.bend_lines.color": "Bend-line CSS color. Default: #D97706.",
+    "global.styles.bend_lines.opacity": "Bend-line opacity from 0 (transparent) to 1 (opaque). Default: 0.8.",
+    "global.styles.bend_lines.dash_length_mm": "Bend-line dash length in millimeters. Default: 0.5.",
+    "global.styles.bend_lines.dash_gap_mm": "Gap between bend-line dashes in millimeters. Default: 0.3.",
+    "global.styles.bend_lines.extension_mm": "Absolute distance each endpoint extends beyond the owning-region chord. Default: 1 mm per end.",
+    "pin1": "Pin-1 marker detection and display policy.",
+    "pin1.exclude_designator_prefixes": "Component designator prefixes excluded from automatic pin-1 markers.",
+    "pin1.exclude_two_pin_prefixes": "Two-pin component designator prefixes excluded from automatic pin-1 markers (default [\"X\", \"Y\"]).",
+    "pin1.diode_ak_labels": "For detected diodes, draw A/K inside the anode and cathode pad bounds instead of a Pin 1 dot.",
+    "pad_labels": "Pad designator label virtual layer policy (PAD_LABELS_TOP, PAD_LABELS_BOTTOM).",
+    "assembly": "Assembly projection defaults for component virtual layers.",
+    "assembly.default_projection": "Projection mode for fitted components. Options: bounding_box, detail, none, outline, simple.",
+    "assembly.dnp_projection": "Projection mode for DNP components. Options: bounding_box, detail, none, outline, simple.",
+    "assembly.designator_color": "Text color for fitted component designators.",
+    "assembly.dnp_designator_color": "Text color for DNP component designators.",
+    "assembly.hide_silkscreen_designators": "Hide authored physical silkscreen designators when projected assembly designators are requested. Default: false.",
+    "assembly.exclude_kinds": "Altium component kinds excluded by default from assembly outlines, designators, and Pin 1 (default: [\"graphical\", \"net_tie\"]).",
+    "assembly.exclude_designator_prefixes": "Optional designator prefixes excluded by default from assembly outlines, designators, and Pin 1.",
+    "assembly.outline_parameter": "Altium component/footprint boolean parameter controlling assembly outline visibility (default: ASSEMBLY_OUTLINE).",
+    "assembly.designator_parameter": "Altium component/footprint boolean parameter controlling assembly designator visibility (default: ASSEMBLY_DESIGNATOR).",
+    "assembly.pin1_parameter": "Altium component/footprint boolean parameter controlling Pin 1 marker visibility (default: PIN1_MARKER).",
+    "dnp": "DNP marker style.",
+    "diodes": "Diode/cathode marker detection policy.",
+    "diodes.enabled": "Enable diode/cathode marker detection.",
+    "diodes.line_art": "Draw diode line art when possible.",
+    "diodes.marker_color": "Cathode marker color.",
+    "diodes.numeric_cathode_pad": "Default numeric cathode pad designator.",
+    "diodes.cathode_pad_names": "Pad names treated as cathode pads.",
+    "diodes.designator_prefixes": "Designator prefixes treated as diode-like parts.",
+    "diodes.parameter_terms": "Parameter text terms treated as diode-like parts.",
+    "diodes.color_mode": "Diode SVG coloring mode: 'shaded' (subtype/LED fill + outline + white halo) or 'monochrome'.",
+    "diodes.cathode_parameter": "Footprint/component parameter naming the cathode pad (skips auto-detection when present; 'none' suppresses).",
+    "diodes.anode_parameter": "Optional footprint/component parameter naming the anode pad.",
+    "diodes.type_parameter": "Footprint/component parameter naming the diode subtype (normal, led, schottky, zener, tvs).",
+    "diodes.color_parameter": "Optional footprint/component parameter naming the shaded SVG color (#RRGGBB or named color).",
+    "components": "Per-designator overrides keyed by component designator.",
+    "layer_outputs": "Config-driven physical layer SVG output policy.",
+    "layer_outputs.enabled": "Enable individual physical layer SVG outputs.",
+    "layer_outputs.layers": "Physical PCB layers to render. Options: auto, native PCB layer name, layer id, TOP, BOTTOM, TOPOVERLAY, BOTTOMOVERLAY, MECHANICAL_1..MECHANICAL_32.",
+    "layer_outputs.include_special_layers": "Synthetic layers also emitted with layer outputs. Options: BOARD_SUBSTRATE, BOARD_OUTLINE, BOARD_CUTOUTS, DRILLS, SLOTS, BEND_LINES, ASSEMBLY_HLR_TOP, ASSEMBLY_HLR_BOTTOM, ASSEMBLY_DESIGNATORS_TOP, ASSEMBLY_DESIGNATORS_BOTTOM, PIN1_TOP, PIN1_BOTTOM, DIODES_TOP, DIODES_BOTTOM, SOLDERMASK_FILM_TOP, SOLDERMASK_FILM_BOTTOM, SURFACE_COPPER_TOP, SURFACE_COPPER_BOTTOM, ILLUSTRATION_TOP, and ILLUSTRATION_BOTTOM.",
+    "layer_outputs.output_dir": "Output directory for physical layer SVG files.",
+    "views": "Explicit composed SVG views. Each item has its own draw-order layer list.",
+    "views.name": "Stable view name used by --views and output token replacement.",
+    "views.enabled": "Enable this composed view.",
+    "views.group_id": "SVG group id used for this composed view.",
+    "views.output_svg": "Output SVG path template. Supports {board} and {view}.",
+    "views.layers": "Draw-order layer list. Options: native PCB layer names, layer ids, BOARD_SUBSTRATE, BOARD_OUTLINE, BOARD_CUTOUTS, DRILLS, SLOTS, BEND_LINES, ASSEMBLY_HLR_TOP, ASSEMBLY_HLR_BOTTOM, ASSEMBLY_DESIGNATORS_TOP, ASSEMBLY_DESIGNATORS_BOTTOM, PIN1_TOP, PIN1_BOTTOM, DIODES_TOP, DIODES_BOTTOM, SOLDERMASK_FILM_TOP, SOLDERMASK_FILM_BOTTOM, SURFACE_COPPER_TOP, SURFACE_COPPER_BOTTOM, ILLUSTRATION_TOP, and ILLUSTRATION_BOTTOM.",
+    "views.mirror": "Mirror this view horizontally into assembly orientation.",
+    "views.assembly_hlr_mode": "Assembly projection mode for this view. Options: detail, outline, bounding_box, none, simple.",
+    "views.styles": "Style overrides applied only to this composed view.",
+    "views.description": "Human-readable view description."
+  },
+  "schema": "pcb.svg.config.a1",
+  "special-layers": [
+    "BOARD_SUBSTRATE",
+    "BOARD_OUTLINE",
+    "BOARD_CUTOUTS",
+    "CUTOUTS",
+    "DRILLS",
+    "SLOTS",
+    "ASSEMBLY_HLR_TOP",
+    "ASSEMBLY_HLR_BOTTOM",
+    "ASSEMBLY_OUTLINES_TOP",
+    "ASSEMBLY_OUTLINES_BOTTOM",
+    "ASSEMBLY_DESIGNATORS_TOP",
+    "ASSEMBLY_DESIGNATORS_BOTTOM",
+    "PIN1_TOP",
+    "PIN1_BOTTOM",
+    "POLARITY_TOP",
+    "POLARITY_BOTTOM",
+    "DIODES_TOP",
+    "DIODES_BOTTOM",
+    "CAPACITORS_TOP",
+    "CAPACITORS_BOTTOM",
+    "INDUCTORS_TOP",
+    "INDUCTORS_BOTTOM",
+    "RESISTORS_TOP",
+    "RESISTORS_BOTTOM",
+    "PAD_LABELS_TOP",
+    "PAD_LABELS_BOTTOM",
+    "SOLDERMASK_FILM_TOP",
+    "SOLDERMASK_FILM_BOTTOM",
+    "SURFACE_COPPER_TOP",
+    "SURFACE_COPPER_BOTTOM",
+    "BEND_LINES",
+    "ILLUSTRATION_TOP",
+    "ILLUSTRATION_BOTTOM"
+  ]
+}

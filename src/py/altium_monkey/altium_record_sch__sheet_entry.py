@@ -2,13 +2,12 @@
 
 from dataclasses import dataclass
 from enum import IntEnum
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 from .altium_record_types import SchPrimitive, SchRecordType
 from .altium_sch_binding import SingleFontBindableRecordMixin
@@ -23,7 +22,7 @@ from .altium_serializer import (
 from .altium_sch_record_helpers import (
     BasicEntryDistanceMilsMixin,
     validate_basic_entry_distance_fields,
-    validate_record_enum_value,
+    validate_saved_byte,
 )
 from ._sch_managed_defaults import (
     SHEET_ENTRY_BORDER_COLOR,
@@ -98,7 +97,7 @@ class AltiumSchSheetEntry(
     Sheet entry record.
 
     Port tab on hierarchical sheet symbol (connects to PORT in sub-sheet).
-    Inherits from SchDataBasicEntry in native which provides:
+    Inherits from Altium's basic entry in native which provides:
     - Name, TextFontID, TextStyle, HarnessType, Side, DistanceFromTop
     """
 
@@ -106,7 +105,7 @@ class AltiumSchSheetEntry(
         super().__init__()
         self._apply_authored_graphical_metadata_defaults()
         self._init_single_font_binding()
-        # Core entry properties (from SchDataBasicEntry)
+        # Core entry properties (from Altium's basic entry)
         self.name: str = "0"  # Entry signal name (NOT "text")
         self.text_font_id: int = 1  # TextFontID (NOT "font_id")
         self.side: int = 0  # 0=Left, 1=Right, 2=Top, 3=Bottom
@@ -211,11 +210,11 @@ class AltiumSchSheetEntry(
 
         # Parse Side
         self.side, self._has_side = s.read_int(record, Fields.SIDE, default=0)
-        validate_record_enum_value("Side", self.side, 3)
+        validate_saved_byte("Side", self.side)
 
         # Parse IOType
         self.io_type, self._has_io_type = s.read_int(record, Fields.IO_TYPE, default=0)
-        validate_record_enum_value("IOType", self.io_type, 3)
+        validate_saved_byte("IOType", self.io_type)
 
         # Parse DistanceFromTop. Native V5 exports the whole 100-mil step
         # count plus optional DistanceFromTop_Frac1 millionths of one step.
@@ -264,7 +263,7 @@ class AltiumSchSheetEntry(
             SchSheetEntryArrowKind.BLOCK_TRIANGLE,
         ).value
         source_style, self._has_style = s.read_int(record, Fields.STYLE, default=0)
-        validate_record_enum_value("Style", source_style, 7)
+        validate_saved_byte("Style", source_style)
         self.style = 0
 
         # Parse TextStyle - may be string or int
@@ -310,10 +309,10 @@ class AltiumSchSheetEntry(
         return record
 
     def _validate_for_write(self) -> None:
-        validate_record_enum_value("Side", self.side, 3)
-        validate_record_enum_value("IOType", self.io_type, 3)
-        validate_record_enum_value("Style", self.style, 7)
-        validate_record_enum_value("ArrowKind", self.arrow_kind, 3)
+        validate_saved_byte("Side", self.side)
+        validate_saved_byte("IOType", self.io_type)
+        validate_saved_byte("Style", self.style)
+        validate_saved_byte("ArrowKind", self.arrow_kind)
         validate_basic_entry_distance_fields(
             self.distance_from_top,
             self.distance_from_top_frac,
@@ -560,7 +559,7 @@ class AltiumSchSheetEntry(
         self, harness_color: int | None = None
     ) -> tuple[str, str, str, str]:
         from .altium_record_types import color_to_hex
-        from .altium_sch_svg_renderer import apply_dark, apply_light, modify_color
+        from ._sch_paint_source_context import apply_dark, apply_light, modify_color
 
         base_color = 0xE7BCAD if harness_color is None else int(harness_color)
         main_fill = apply_light(base_color, 40)
@@ -575,13 +574,13 @@ class AltiumSchSheetEntry(
             color_to_hex(shadow_stroke),
         )
 
-    def _effective_is_harness_entry(self, ctx: "SchSvgRenderContext") -> bool:
+    def _effective_is_harness_entry(self, ctx: "_PaintSourceContext") -> bool:
         return (
             self.is_harness_entry
             or str(self.unique_id or "") in ctx.harness_sheet_entry_colors
         )
 
-    def _effective_harness_color(self, ctx: "SchSvgRenderContext") -> int | None:
+    def _effective_harness_color(self, ctx: "_PaintSourceContext") -> int | None:
         return ctx.harness_sheet_entry_colors.get(str(self.unique_id or ""))
 
     def _entry_symbol_width(self) -> float:
@@ -1416,7 +1415,7 @@ class AltiumSchSheetEntry(
 
     def _build_native_entry_layout(
         self,
-        ctx: "SchSvgRenderContext",
+        ctx: "_PaintSourceContext",
         *,
         parent_x: float,
         parent_y: float,
@@ -1504,156 +1503,6 @@ class AltiumSchSheetEntry(
             shadow_stroke=palette[3],
         )
 
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        parent_x: float = 0,
-        parent_y: float = 0,
-        parent_width: float = 400,
-        parent_height: float = 300,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        """
-        Build an oracle-aligned geometry record for this sheet entry.
-        """
-        import math
-
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            make_font_payload,
-            make_pen,
-            make_solid_brush,
-            make_text_with_overline_operations,
-            split_overline_text,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-        from .altium_text_metrics import measure_text_width
-
-        offset = self._distance_from_top_native_units() * ctx.scale
-
-        center_y = parent_y + offset
-        stroke_color_raw, fill_color_raw = self._sheet_entry_fill_colors()
-        layout = self._build_native_entry_layout(
-            ctx,
-            parent_x=parent_x,
-            parent_y=parent_y,
-            parent_width=parent_width,
-            parent_height=parent_height,
-            offset=offset,
-            center_y=center_y,
-        )
-        points = layout.points
-        shadow_points = layout.shadow_points
-        text_x = layout.text_x
-        text_y = layout.text_y
-
-        display_text = self.display_name
-        (
-            clean_text,
-            text_width,
-            text_x,
-            text_y,
-            text_rotation,
-            baseline_font_size,
-            font_payload,
-        ) = self._sheet_entry_text_layout(
-            ctx,
-            display_text,
-            text_x,
-            text_y,
-            units_per_px,
-            split_overline_text,
-            measure_text_width,
-            make_font_payload,
-        )
-        operations = self._sheet_entry_polygon_operations(
-            ctx,
-            layout,
-            points,
-            shadow_points,
-            fill_color_raw,
-            stroke_color_raw,
-            units_per_px,
-            SchGeometryOp,
-            make_pen,
-            make_solid_brush,
-            svg_coord_to_geometry,
-        )
-        if clean_text:
-            operations.extend(
-                self._sheet_entry_text_operation(
-                    ctx,
-                    display_text,
-                    text_x,
-                    text_y,
-                    text_rotation,
-                    baseline_font_size,
-                    font_payload,
-                    units_per_px,
-                    make_text_with_overline_operations,
-                )
-            )
-
-        all_points = [*points, *shadow_points]
-        min_x = min((point[0] for point in all_points), default=parent_x)
-        max_x = max((point[0] for point in all_points), default=parent_x)
-        min_y = min((point[1] for point in all_points), default=parent_y)
-        max_y = max((point[1] for point in all_points), default=parent_y)
-
-        if clean_text:
-            min_x, max_x, min_y, max_y = self._expand_text_bounds(
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                text_x,
-                text_y,
-                text_width,
-                baseline_font_size,
-                text_rotation,
-            )
-
-        sheet_height = float(ctx.sheet_height or 0.0)
-        connection_point = svg_coord_to_geometry(
-            layout.connection_x if layout.connection_x is not None else points[0][0],
-            layout.connection_y if layout.connection_y is not None else points[0][1],
-            sheet_height_px=sheet_height,
-            units_per_px=units_per_px,
-        )
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="sheetentry",
-            object_id="eSheetEntry",
-            bounds=SchGeometryBounds(
-                left=int(math.floor(min_x * 100000)),
-                top=int(math.floor((sheet_height - min_y) * 100000)),
-                right=int(math.ceil(max_x * 100000)),
-                bottom=int(math.ceil((sheet_height - max_y) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-            extras={
-                "connection_points": [
-                    {
-                        "id": "sheet-entry-hotspot",
-                        "kind": "connection",
-                        "role": "ratsnest-anchor",
-                        "point": [connection_point[0], connection_point[1]],
-                        "source_kind": "sheet_entry_hotspot",
-                    }
-                ]
-            },
-        )
-
     def _sheet_entry_fill_colors(self) -> tuple[int, int]:
         stroke_color_raw = int(self.color) if self.color is not None else 0x101010
         fill_color_raw = (
@@ -1696,206 +1545,6 @@ class AltiumSchSheetEntry(
             entry_half_height=entry_half_height,
             entry_width=entry_width,
             arrow_depth=arrow_depth,
-        )
-
-    def _sheet_entry_text_layout(
-        self,
-        ctx: "SchSvgRenderContext",
-        display_text: str,
-        text_x: float,
-        text_y: float,
-        units_per_px: int,
-        split_overline_text: Any,
-        measure_text_width: Any,
-        make_font_payload: Any,
-    ) -> tuple[str, float, float, float, float, float, Any]:
-        font_name, font_size_px, font_bold, font_italic, _ = ctx.get_font_info(
-            self.text_font_id
-        )
-        font_size_for_width = ctx.get_font_size_for_width(self.text_font_id)
-        font_spec = (
-            ctx.font_manager.get_font_info(self.text_font_id)
-            if ctx.font_manager
-            else None
-        )
-        baseline_font_size = float(int(font_size_px))
-        clean_text, _ = split_overline_text(
-            display_text,
-            single_slash_negation=ctx.options.single_slash_negation,
-        )
-        text_width = (
-            measure_text_width(
-                clean_text,
-                font_size_for_width,
-                font_name,
-                bold=font_bold,
-                italic=font_italic,
-            )
-            if clean_text
-            else 0.0
-        )
-        vertical_center_offset = max(0, (int(baseline_font_size) - 1) // 2)
-        text_rotation = (
-            -90.0 if self.side in (SheetEntrySide.TOP, SheetEntrySide.BOTTOM) else 0.0
-        )
-        if display_text:
-            if self.side == SheetEntrySide.LEFT:
-                text_y = text_y + vertical_center_offset
-            elif self.side == SheetEntrySide.RIGHT:
-                text_x = text_x - text_width
-                text_y = text_y + vertical_center_offset
-            elif self.side == SheetEntrySide.TOP:
-                text_y = text_y + text_width
-        font_payload = make_font_payload(
-            name=str(font_spec.get("name", font_name)) if font_spec else str(font_name),
-            size_px=font_size_px,
-            units_per_px=units_per_px,
-            rotation=text_rotation,
-            underline=bool(font_spec.get("underline", False)) if font_spec else False,
-            italic=bool(font_spec.get("italic", font_italic))
-            if font_spec
-            else bool(font_italic),
-            bold=bool(font_spec.get("bold", font_bold))
-            if font_spec
-            else bool(font_bold),
-            strikeout=bool(font_spec.get("strikeout", False)) if font_spec else False,
-        )
-        return (
-            clean_text,
-            text_width,
-            text_x,
-            text_y,
-            text_rotation,
-            baseline_font_size,
-            font_payload,
-        )
-
-    def _sheet_entry_polygon_operations(
-        self,
-        ctx: "SchSvgRenderContext",
-        layout: _SheetEntryGeometryLayout,
-        points: list[tuple[float, float]],
-        shadow_points: list[tuple[float, float]],
-        fill_color_raw: int,
-        stroke_color_raw: int,
-        units_per_px: int,
-        geometry_op_cls: Any,
-        make_pen: Any,
-        make_solid_brush: Any,
-        svg_coord_to_geometry: Any,
-    ) -> list[Any]:
-        def geometry_polygon(
-            poly_points: list[tuple[float, float]],
-        ) -> list[list[float]]:
-            return [
-                list(
-                    svg_coord_to_geometry(
-                        point_x,
-                        point_y,
-                        sheet_height_px=float(ctx.sheet_height or 0.0),
-                        units_per_px=units_per_px,
-                    )
-                )
-                for point_x, point_y in poly_points
-            ]
-
-        operations: list[Any] = []
-        if self._effective_is_harness_entry(ctx):
-            if shadow_points:
-                shadow_polygon = geometry_polygon(shadow_points)
-                operations.append(
-                    geometry_op_cls.polygons(
-                        [shadow_polygon],
-                        brush=make_solid_brush(
-                            _sheet_entry_color_raw_from_hex(
-                                layout.shadow_fill or "#000000"
-                            ),
-                            alpha=0x7D,
-                        ),
-                    )
-                )
-                operations.append(
-                    geometry_op_cls.polygons(
-                        [shadow_polygon],
-                        pen=make_pen(
-                            _sheet_entry_color_raw_from_hex(
-                                layout.shadow_stroke or "#000000"
-                            ),
-                            width=0,
-                        ),
-                    )
-                )
-            if points:
-                main_polygon = geometry_polygon(points)
-                operations.append(
-                    geometry_op_cls.polygons(
-                        [main_polygon],
-                        brush=make_solid_brush(
-                            _sheet_entry_color_raw_from_hex(
-                                layout.harness_fill or "#000000"
-                            )
-                        ),
-                    )
-                )
-                operations.append(
-                    geometry_op_cls.polygons(
-                        [main_polygon],
-                        pen=make_pen(
-                            _sheet_entry_color_raw_from_hex(
-                                layout.harness_stroke or "#000000"
-                            ),
-                            width=0,
-                        ),
-                    )
-                )
-            return operations
-
-        if points:
-            main_polygon = geometry_polygon(points)
-            operations.append(
-                geometry_op_cls.polygons(
-                    [main_polygon],
-                    brush=make_solid_brush(fill_color_raw),
-                )
-            )
-            operations.append(
-                geometry_op_cls.polygons(
-                    [main_polygon],
-                    pen=make_pen(stroke_color_raw, width=0),
-                )
-            )
-        return operations
-
-    def _sheet_entry_text_operation(
-        self,
-        ctx: "SchSvgRenderContext",
-        display_text: str,
-        text_x: float,
-        text_y: float,
-        text_rotation: float,
-        baseline_font_size: float,
-        font_payload: object,
-        units_per_px: int,
-        make_text_with_overline_operations: Callable[..., list["SchGeometryOp"]],
-    ) -> list["SchGeometryOp"]:
-        font_name, font_size_px, font_bold, font_italic, _ = ctx.get_font_info(
-            self.text_font_id
-        )
-        return make_text_with_overline_operations(
-            text=display_text,
-            baseline_x_px=text_x,
-            baseline_y_px=text_y,
-            sheet_height_px=float(ctx.sheet_height or 0.0),
-            font_payload=font_payload,
-            font_size_px=font_size_px,
-            font_name=font_name,
-            bold=font_bold,
-            italic=font_italic,
-            brush_color_raw=int(self.text_color or 0),
-            rotation_deg=text_rotation,
-            units_per_px=units_per_px,
-            geometry_step_px=baseline_font_size,
-            single_slash_negation=ctx.options.single_slash_negation,
         )
 
     def _expand_text_bounds(

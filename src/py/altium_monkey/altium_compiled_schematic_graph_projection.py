@@ -18,6 +18,7 @@ from .altium_compiled_design_model import (
     AltiumCompiledNetTerminal,
     AltiumCompiledPhysicalDocument,
     AltiumCompiledPhysicalSheetSymbol,
+    _RealizedPageContext,
 )
 from .altium_compiled_schematic_graph import (
     AltiumCompiledSchematicGraph,
@@ -32,6 +33,7 @@ from .altium_compiled_schematic_graph_identity import (
     compiled_schematic_pin_source_identity,
 )
 from .altium_sch_display_mode import _pin_owner_part_id_for_component_view
+from .altium_compiled_design_support import _compiler_pin_unique_id
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ._compiler_source import _CompilerDocumentSource
@@ -404,7 +406,7 @@ def _pin_matches_terminal(
     pin_name: str,
     pin_source_uid: str,
 ) -> bool:
-    source_uid = str(getattr(pin, "unique_id", "") or "")
+    source_uid = _compiler_pin_unique_id(pin, body.source_component)
     owner_part = _pin_owner_part_id_for_component_view(pin)
     selector_matches = (
         str(getattr(pin, "designator", "") or "") == pin_designator
@@ -434,6 +436,16 @@ def _source_pin_for_terminal(
             pin_source_uid=pin_source_uid,
         )
     ]
+    if len(candidates) > 1 and pin_source_uid:
+        # A PinUniqueId is the pin's handle (Altium's parameter owner update),
+        # which several pins of one component can share; Altium still
+        # compiles each pin object, so the pin is the one this terminal names.
+        candidates = [
+            pin
+            for pin in candidates
+            if str(getattr(pin, "designator", "") or "") == pin_designator
+            and str(getattr(pin, "name", "") or "") == pin_name
+        ]
     if len(candidates) != 1:
         raise ValueError(
             "compiled schematic terminal must resolve to exactly one source pin: "
@@ -674,6 +686,7 @@ class _ProjectionState:
     realized_occurrences: tuple[_PageOccurrenceEvidence, ...]
     page_occurrence_by_key: dict[str, str]
     page_occurrences_by_physical: dict[str, list[str]]
+    realized_page_context: tuple[_RealizedPageContext, ...]
     hierarchy_by_child_page: dict[str, str]
     component_owned_drawing_elements: set[tuple[str, str]]
     compile_diagnostics: list[AltiumCompileDiagnostic]
@@ -782,6 +795,7 @@ def _build_definition_and_occurrence_rows(
     unit_occurrence_by_key: dict[str, str] = {}
     page_occurrence_by_key: dict[str, str] = {}
     page_occurrences_by_physical: dict[str, list[str]] = defaultdict(list)
+    realized_page_context: list[_RealizedPageContext] = []
     for occurrence in realized_occurrences:
         physical = physical_by_id[occurrence.physical_document_id]
         logical = logical_by_id[physical.logical_document_id]
@@ -812,6 +826,12 @@ def _build_definition_and_occurrence_rows(
         unit["page_occurrence_refs"] = [page["id"]]
         graph.unit_occurrences.append(unit)
         graph.page_occurrences.append(page)
+        realized_page_context.append(
+            _RealizedPageContext(
+                realized_page_ref=str(page["id"]),
+                physical_document_id=occurrence.physical_document_id,
+            )
+        )
         unit_occurrence_by_key[occurrence.key] = str(unit["id"])
         page_occurrence_by_key[occurrence.key] = str(page["id"])
         page_occurrences_by_physical[physical.id].append(str(page["id"]))
@@ -825,6 +845,7 @@ def _build_definition_and_occurrence_rows(
         realized_occurrences=realized_occurrences,
         page_occurrence_by_key=page_occurrence_by_key,
         page_occurrences_by_physical=page_occurrences_by_physical,
+        realized_page_context=tuple(realized_page_context),
         hierarchy_by_child_page={},
         component_owned_drawing_elements=set(),
         compile_diagnostics=compile_diagnostics,
@@ -944,6 +965,27 @@ def _build_component_rows(
     return component_by_body_and_page, body_by_page_and_source_uid
 
 
+def _bus_member_elements(compiled: AltiumCompiledDesign) -> set[tuple[str, str]]:
+    """Retain actual bus attachments before redundant roots lose their context."""
+    result: set[tuple[str, str]] = set()
+    for net in compiled.nets:
+        if net.scope != "physical_local":
+            continue
+        for endpoint in net.endpoints:
+            if endpoint.role != "bus_member":
+                continue
+            if len(net.physical_document_ids) != 1:
+                raise ValueError(
+                    "physical-local nets must belong to exactly one physical page"
+                )
+            result.update(
+                (net.physical_document_ids[0], element_id)
+                for element_id in {_graphical_element_id(endpoint), endpoint.object_id}
+                if element_id
+            )
+    return result
+
+
 def _aggregate_net_elements(
     nets: Sequence[AltiumCompiledNet],
 ) -> set[tuple[str, str]]:
@@ -983,12 +1025,20 @@ def _component_pin_terminal_row(
         pin_name=terminal.pin_name,
         pin_source_uid=terminal._source_pin_uid,
     )
+    pin_uid = _compiler_pin_unique_id(pin, body.source_component)
+    shared = pin_uid and any(
+        other is not pin
+        and _compiler_pin_unique_id(other, body.source_component) == pin_uid
+        for other in getattr(body.source_component, "pins", ()) or ()
+    )
     source = compiled_schematic_pin_source_identity(
         component_source_uid=body.source_object_id,
         owner_part_id=getattr(pin, "owner_part_id", None),
         pin_designator=str(getattr(pin, "designator", "") or ""),
         pin_name=str(getattr(pin, "name", "") or ""),
-        pin_source_uid=getattr(pin, "unique_id", None),
+        # A pin ID several pins of the component share tells them apart no
+        # better than a missing one, so they take the UID-less identity.
+        pin_source_uid=None if shared else pin_uid,
     )
     component_ref = component_by_body_and_page[(body.id, page_ref)]
     row = _source_row(
@@ -1211,6 +1261,7 @@ def _local_net_topology(
     state: _ProjectionState,
     net: AltiumCompiledNet,
     terminal_rows: list[dict[str, object]],
+    aggregate_elements: set[tuple[str, str]],
 ) -> dict[str, list[str]]:
     terminal_refs = sorted(str(row["id"]) for row in terminal_rows)
     if terminal_refs:
@@ -1222,6 +1273,9 @@ def _local_net_topology(
             if element_id
             and (net.physical_document_ids[0], element_id)
             not in state.component_owned_drawing_elements
+            # A shared carrier selects the page drawing, not a scalar island.
+            # Its generated members may have no independent retained topology.
+            and (net.physical_document_ids[0], element_id) not in aggregate_elements
         }
     )
     return {"graphical_selectors": graphical_selectors} if graphical_selectors else {}
@@ -1231,13 +1285,16 @@ def _materialize_local_nets(
     state: _ProjectionState,
     physical_local_nets: Sequence[AltiumCompiledNet],
     terminal_rows_by_net_page: dict[tuple[str, str], list[dict[str, object]]],
+    aggregate_elements: set[tuple[str, str]],
 ) -> dict[tuple[str, str], str]:
     refs: dict[tuple[str, str], str] = {}
     for net in physical_local_nets:
         physical_id = net.physical_document_ids[0]
         for page_ref in state.page_occurrences_by_physical[physical_id]:
             terminal_rows = terminal_rows_by_net_page[(net.id, page_ref)]
-            topology = _local_net_topology(state, net, terminal_rows)
+            topology = _local_net_topology(
+                state, net, terminal_rows, aggregate_elements
+            )
             if not topology:
                 continue
             local_ref = state.allocator.allocate_derived(
@@ -1269,15 +1326,17 @@ def _drawing_target(
     page_ref: str,
     connectivity_id: str,
     drawing_id: str,
-    local_ref: str,
+    local_ref: str | None,
     aggregate_elements: set[tuple[str, str]],
     terminal_by_page_element: dict[tuple[str, str], dict[str, object]],
-) -> tuple[str, str]:
+) -> tuple[str, str] | None:
     if (physical_id, connectivity_id) in aggregate_elements or (
         physical_id,
         drawing_id,
     ) in aggregate_elements:
         return "sch.page_occurrence", page_ref
+    if local_ref is None:
+        return None
     terminal = terminal_by_page_element.get((page_ref, drawing_id))
     if terminal is not None:
         return "sch.terminal_occurrence", str(terminal["id"])
@@ -1304,8 +1363,6 @@ def _build_net_drawing_links(
         physical_id = net.physical_document_ids[0]
         for page_ref in state.page_occurrences_by_physical[physical_id]:
             local_ref = local_net_ref_by_net_page.get((net.id, page_ref))
-            if not local_ref:
-                continue
             for item in (*net.endpoints, *net.items):
                 drawing_id = _drawing_element_id(item)
                 if (
@@ -1326,6 +1383,8 @@ def _build_net_drawing_links(
                     aggregate_elements=aggregate_elements,
                     terminal_by_page_element=terminal_by_page_element,
                 )
+                if target is None:
+                    continue
                 selector = (page_ref, drawing_id)
                 if (
                     targets.setdefault(selector, target) != target
@@ -1347,10 +1406,11 @@ def _build_net_rows(
     component_by_body_and_page: dict[tuple[str, str], str],
     body_by_page_and_source_uid: dict[tuple[str, str], _BodyOccurrenceEvidence],
 ) -> dict[tuple[str, str], list[dict[str, object]]]:
+    bus_member_elements = _bus_member_elements(state.compiled)
     nets = _scalar_physical_local_nets(state.compiled)
     if any(len(net.physical_document_ids) != 1 for net in nets):
         raise ValueError("physical-local nets must belong to exactly one physical page")
-    aggregate_elements = _aggregate_net_elements(nets)
+    aggregate_elements = _aggregate_net_elements(nets) | bus_member_elements
     rows_by_net_page, row_by_page_element = _collect_terminal_candidates(
         state,
         physical_local_nets=nets,
@@ -1358,7 +1418,9 @@ def _build_net_rows(
         component_by_body_and_page=component_by_body_and_page,
         body_by_page_and_source_uid=body_by_page_and_source_uid,
     )
-    local_refs = _materialize_local_nets(state, nets, rows_by_net_page)
+    local_refs = _materialize_local_nets(
+        state, nets, rows_by_net_page, aggregate_elements
+    )
     _build_net_drawing_links(
         state,
         physical_local_nets=nets,
@@ -1601,6 +1663,29 @@ def build_compiled_schematic_graph(
     source_documents: Sequence[AltiumSchDoc | _CompilerDocumentSource] | None = None,
 ) -> tuple[AltiumCompiledSchematicGraph, tuple[AltiumPhysicalPageMetadata, ...]]:
     """Build the generic graph and narrow Altium physical-page metadata."""
+    graph, metadata, _context = _build_compiled_schematic_graph_with_page_context(
+        design,
+        compiled,
+        component_body_evidence=component_body_evidence,
+        compile_diagnostics=compile_diagnostics,
+        source_documents=source_documents,
+    )
+    return graph, metadata
+
+
+def _build_compiled_schematic_graph_with_page_context(
+    design: "AltiumDesign",
+    compiled: AltiumCompiledDesign,
+    *,
+    component_body_evidence: Sequence[AltiumCompiledComponent],
+    compile_diagnostics: list[AltiumCompileDiagnostic] | None = None,
+    source_documents: Sequence[AltiumSchDoc | _CompilerDocumentSource] | None = None,
+) -> tuple[
+    AltiumCompiledSchematicGraph,
+    tuple[AltiumPhysicalPageMetadata, ...],
+    tuple[_RealizedPageContext, ...],
+]:
+    """Retain page ownership where allocated IDs meet occurrence evidence."""
     from ._compiler_source import _compiler_document_source
 
     scope = compiled_schematic_graph_design_scope(
@@ -1639,7 +1724,7 @@ def build_compiled_schematic_graph(
 
     metadata = _physical_page_metadata(state)
     validate_compiled_schematic_graph(graph.to_json())
-    return graph, metadata
+    return graph, metadata, state.realized_page_context
 
 
 __all__ = ["build_compiled_schematic_graph"]

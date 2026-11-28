@@ -18,7 +18,9 @@ _MAX_NAME_UTF16_UNITS = 200
 
 
 def _name_size_is_bounded(value: str) -> bool:
+    # codec: file-name limits in UTF-8 bytes and UTF-16 units
     return len(value.encode("utf-8")) <= _MAX_NAME_UTF8_BYTES and (
+        # codec: file-name limits in UTF-8 bytes and UTF-16 units
         len(value.encode("utf-16-le")) // 2 <= _MAX_NAME_UTF16_UNITS
     )
 
@@ -47,6 +49,7 @@ def _truncate_name(value: str) -> str:
     if _name_size_is_bounded(value):
         return value
     stem, extension = _split_extension(value)
+    # codec: hash input for a file-name suffix
     marker = "_" + hashlib.sha256(value.encode("utf-8")).hexdigest()[:16]
     if not _name_size_is_bounded(marker + extension):
         stem = value
@@ -56,7 +59,9 @@ def _truncate_name(value: str) -> str:
 
 
 def _fit_stem_with_suffix(stem: str, suffix: str) -> str:
+    # codec: file-name limits in UTF-8 bytes and UTF-16 units
     suffix_utf8_bytes = len(suffix.encode("utf-8"))
+    # codec: file-name limits in UTF-8 bytes and UTF-16 units
     suffix_utf16_units = len(suffix.encode("utf-16-le")) // 2
     if (
         suffix_utf8_bytes > _MAX_NAME_UTF8_BYTES
@@ -69,7 +74,9 @@ def _fit_stem_with_suffix(stem: str, suffix: str) -> str:
     used_utf8_bytes = 0
     used_utf16_units = 0
     for character in stem:
+        # codec: file-name limits in UTF-8 bytes and UTF-16 units
         character_utf8_bytes = len(character.encode("utf-8"))
+        # codec: file-name limits in UTF-8 bytes and UTF-16 units
         character_utf16_units = len(character.encode("utf-16-le")) // 2
         if (
             used_utf8_bytes + character_utf8_bytes > available_utf8_bytes

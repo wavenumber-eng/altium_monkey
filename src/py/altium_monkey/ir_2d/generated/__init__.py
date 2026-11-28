@@ -1,0 +1,6 @@
+"""Generated IR 2D msgspec bindings."""
+
+from .codecs import GeneratedSchemaDecodeError, GeneratedStructuralCodec
+from .models import Ir2DAnchor, Ir2DAnchorRole, Ir2DAreaNode, Ir2DBase64, Ir2DCodeMarkNode, Ir2DGroupNode, Ir2DHitArea, Ir2DHitGeometry, Ir2DHitPath, Ir2DHitPoint, Ir2DImageAsset, Ir2DImageMimeType, Ir2DImageNode, Ir2DInteractionPolicy, Ir2DKey, Ir2DNode, Ir2DObjectLink, Ir2DObjectLinkRole, Ir2DObjectTypeToken, Ir2DOpacity, Ir2DPaintLayer, Ir2DPathGeometry, Ir2DPathNode, Ir2DRealizationSelector, Ir2DScene, Ir2DSceneInstanceNode, Ir2DTextHorizontalAnchor, Ir2DTextNode, Ir2DTextVerticalAnchor, Ir2DUuidV7, WN_MODEL_OPS, WN_SCHEMA_ROOTS
+
+__all__ = ("Ir2DAnchor", "Ir2DAnchorRole", "Ir2DAreaNode", "Ir2DBase64", "Ir2DCodeMarkNode", "Ir2DGroupNode", "Ir2DHitArea", "Ir2DHitGeometry", "Ir2DHitPath", "Ir2DHitPoint", "Ir2DImageAsset", "Ir2DImageMimeType", "Ir2DImageNode", "Ir2DInteractionPolicy", "Ir2DKey", "Ir2DNode", "Ir2DObjectLink", "Ir2DObjectLinkRole", "Ir2DObjectTypeToken", "Ir2DOpacity", "Ir2DPaintLayer", "Ir2DPathGeometry", "Ir2DPathNode", "Ir2DRealizationSelector", "Ir2DScene", "Ir2DSceneInstanceNode", "Ir2DTextHorizontalAnchor", "Ir2DTextNode", "Ir2DTextVerticalAnchor", "Ir2DUuidV7", "WN_MODEL_OPS", "WN_SCHEMA_ROOTS", "GeneratedSchemaDecodeError", "GeneratedStructuralCodec",)

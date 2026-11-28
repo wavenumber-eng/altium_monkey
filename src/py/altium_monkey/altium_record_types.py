@@ -11,7 +11,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import IntEnum
 from math import isfinite
-from typing import TYPE_CHECKING, Any, Callable, cast, overload
+from typing import TYPE_CHECKING, Any, Callable, Final, TypeVar, cast, overload
 
 from .altium_sch_enums import PinOrientation as PinOrientation  # noqa: F401
 from .altium_sch_enums import SchHorizontalAlign as SchHorizontalAlign  # noqa: F401
@@ -29,9 +29,11 @@ _MANAGED_GEOMETRY_DYNAMIC_UNIQUE_ID_RECORD_CODES = frozenset(
 )
 
 if TYPE_CHECKING:
+    from .sch_paint_ir._diagnostics import SchPaintDiagnostic
     from .altium_font_manager import FontIDManager
-    from .altium_serializer import AltiumSerializer
+    from .altium_serializer import AltiumSerializer, FieldDef
     from .altium_sch_binding import SchematicBindingContext
+    from .sch_paint_ir import SchPaintContext, SchPaintIR, SchPaintSvgOptions
 
 # =============================================================================
 # Case-Insensitive Dictionary
@@ -144,11 +146,37 @@ def _generate_available_unique_id(
 class _ManagedUniqueIdOwner:
     """Shared managed identity lifecycle for document and library objects."""
 
-    unique_id: str | None
     _is_unique_id_locked: bool
 
+    @property
+    def unique_id(self) -> str | None:
+        """
+        The UniqueID, kept in the instance dictionary as a plain attribute is.
+
+        A SchLib that indexes its identities (``_schlib_index``) is told of
+        each new value, so adding to the library needs no walk of it.
+        """
+        try:
+            return cast(str | None, self.__dict__["unique_id"])
+        except KeyError:
+            raise AttributeError("unique_id") from None
+
+    @unique_id.setter
+    def unique_id(self, value: str | None) -> None:
+        self.__dict__["unique_id"] = value
+        index = self.__dict__.get("_schlib_index")
+        if index is not None:
+            index.saw_unique_id(self)
+
+    @unique_id.deleter
+    def unique_id(self) -> None:
+        try:
+            del self.__dict__["unique_id"]
+        except KeyError:
+            raise AttributeError("unique_id") from None
+
     def _set_unique_id(self, value: str) -> None:
-        """Apply the managed SetUniqueId lock rule."""
+        """Apply Altium's unique id lock rule."""
         if not self._is_unique_id_locked:
             self._update_unique_id(value)
 
@@ -675,6 +703,49 @@ class LineStyle(IntEnum):
     DASHED = 1
     DOTTED = 2
     DASH_DOT = 3  # Dash-dot pattern (from LineStyleExt)
+
+
+_SavedEnumT = TypeVar("_SavedEnumT", bound=IntEnum)
+
+
+def saved_byte_enum(
+    enum_type: type[_SavedEnumT], value: int, field_name: str, unnamed: _SavedEnumT
+) -> _SavedEnumT:
+    """Read a saved byte-backed enum as Altium reads it.
+
+    Altium's record field readers cast any byte unchecked (the byte read
+    refuses only text outside 0..255), so an
+    unnamed byte reads as ``unnamed``, the value Altium computes or draws with.
+    The record keeps the stored byte, so an unchanged save writes it back.
+    """
+    if not 0 <= value <= 255:
+        raise ValueError(f"{field_name} must be between 0 and 255, got {value}")
+    try:
+        return enum_type(value)
+    except ValueError:
+        return unnamed
+
+
+def saved_line_width(value: int, field_name: str = "LineWidth") -> LineWidth:
+    """Read a saved size byte: Altium casts it unchecked and draws an
+    unnamed size as Small (100000)."""
+    return saved_byte_enum(LineWidth, value, field_name, LineWidth.SMALL)
+
+
+def saved_line_style(primary: int, extended: int = 0) -> LineStyle:
+    """Read a saved ``LineStyle`` / ``LineStyleExt`` pair as Altium does.
+
+    Altium's line-style read takes an unnamed ``LineStyle`` byte as the
+    minimum, solid; its extended read then lets a
+    larger ``LineStyleExt`` byte replace it unchecked, and an unnamed result
+    draws solid.
+    """
+    base = saved_byte_enum(LineStyle, primary, "LineStyle", LineStyle.SOLID)
+    if not 0 <= extended <= 255:
+        raise ValueError(f"LineStyleExt must be between 0 and 255, got {extended}")
+    if extended > int(base):
+        return saved_byte_enum(LineStyle, extended, "LineStyleExt", LineStyle.SOLID)
+    return base
 
 
 class LineShape(IntEnum):
@@ -1314,21 +1385,28 @@ class Primitive(ABC):
         """
         # Check if any version of this field exists in the record
         all_names = [canonical_name] + (alt_names or [])
-        existing_name = None
-        for name in all_names:
-            if name in record:
-                existing_name = name
-                break
+        existing_name = next((name for name in all_names if name in record), None)
 
         if existing_name:
-            # Update existing field with same name (preserves original casing)
-            record[existing_name] = str(value) if not isinstance(value, str) else value
+            self._update_existing_field(record, existing_name, value)
         else:
             # Field not present in record
             # Only add for NEW records (synthesis mode), or explicit OOP mutation.
             if self._raw_record is None or force:
                 field_name = self._field_name_for_new_field(canonical_name, alt_names)
                 record[field_name] = str(value) if not isinstance(value, str) else value
+
+    def _update_existing_field(
+        self, record: dict[str, Any], name: str, value: object
+    ) -> None:
+        """Write a field under the name it already has (keeps its casing)."""
+        record[name] = value if isinstance(value, str) else str(value)
+        if self._raw_record is not None and name in self._raw_record:
+            from .altium_serializer import _write_beside_stored_sidecar
+
+            # A field read from its %UTF8% pair keeps its stored pairs while
+            # unchanged; a new value drops the stale %UTF8% pair.
+            _write_beside_stored_sidecar(record, self._raw_record, name, record[name])
 
     def _field_name_for_new_field(
         self,
@@ -1343,7 +1421,10 @@ class Primitive(ABC):
         """
         names = alt_names or []
         if self._raw_record is not None and any(
-            key != "RECORD" and key.isupper() and len(key) > 2
+            key != "RECORD"
+            and not key.startswith("UNHANDLED")
+            and key.isupper()
+            and len(key) > 2
             for key in self._raw_record
         ):
             for name in [canonical_name, *names]:
@@ -1360,6 +1441,20 @@ class Primitive(ABC):
 
     def __repr__(self) -> str:
         return f"<{self.__class__.__name__} record={self.record_type.name}>"
+
+
+def _insert_after_stored_neighbor(
+    record: _RecordFields, raw: _RecordFields, stored: str
+) -> None:
+    """Insert raw[stored] after the nearest earlier raw key still in record."""
+    raw_keys = list(raw)
+    earlier = raw_keys[: raw_keys.index(stored)]
+    anchor = next((key for key in reversed(earlier) if key in record), None)
+    items = list(record.items())
+    index = 0 if anchor is None else list(record).index(anchor) + 1
+    items.insert(index, (stored, raw[stored]))
+    record.clear()
+    record.update(items)
 
 
 class _AccessibilityFlag:
@@ -1405,6 +1500,28 @@ class SchPrimitive(Primitive, _ManagedUniqueIdOwner):
     index_in_sheet = OptionalIntField()
     is_not_accessible = _AccessibilityFlag()
 
+    def _saved_enum_code(
+        self, field: "FieldDef | str", value: IntEnum, unnamed: IntEnum
+    ) -> int:
+        """Return the byte to write for a byte-backed enum.
+
+        A record read from a file keeps a stored unnamed byte (see
+        ``saved_byte_enum``) while its typed value still reads as that byte,
+        so an unchanged save writes the file's byte back; an edited value
+        writes its own code.
+        """
+        from .altium_serializer import AltiumSerializer
+
+        raw = self._raw_record
+        if raw is None:
+            return int(value)
+        source, present = AltiumSerializer().read_int(raw, field, default=0)
+        if not present or not 0 <= source <= 255:
+            return int(value)
+        if saved_byte_enum(type(value), source, str(field), unnamed) == value:
+            return source
+        return int(value)
+
     def __init__(self) -> None:
         super().__init__()
         # Initialize via descriptors (will call __set__)
@@ -1438,31 +1555,25 @@ class SchPrimitive(Primitive, _ManagedUniqueIdOwner):
         self._source_index_in_sheet = self.index_in_sheet
 
     def _apply_authored_graphical_metadata_defaults(self) -> None:
-        """Apply SchDataGraphicalObject detached defaults to adapter families."""
+        """Apply Altium's graphical object detached defaults to adapter families."""
         self.owner_part_id = -1
         self.owner_part_display_mode = 0
         self._graphically_locked = False
         self._capture_primitive_source_state()
 
     def _apply_imported_graphical_metadata_defaults(self) -> None:
-        """Apply ImportGraphicalObject zero/false semantics after base import."""
+        """Apply Altium's graphical object import zero/false semantics after base
+        import."""
         from .altium_serializer import AltiumSerializer
 
         serializer = AltiumSerializer()
-        self.owner_part_id = _require_int_width(
-            "OwnerPartId",
-            serializer._read_int_checked(self._record, "OwnerPartId", default=0)[0],
-            -(1 << 15),
-            (1 << 15) - 1,
-        )
-        self.owner_part_display_mode = _require_int_width(
-            "OwnerPartDisplayMode",
-            serializer._read_int_checked(
-                self._record, "OwnerPartDisplayMode", default=0
-            )[0],
-            0,
-            (1 << 8) - 1,
-        )
+        # Altium's graphical object import: OwnerPartId through Altium's short-integer
+        # import (wraps to 16 bits), OwnerPartDisplayMode through Altium's byte import
+        # (Convert.ToByte throws outside 0..255).
+        self.owner_part_id = serializer.read_short(self._record, "OwnerPartId")[0]
+        self.owner_part_display_mode = serializer.read_byte(
+            self._record, "OwnerPartDisplayMode"
+        )[0]
         self._graphically_locked = False
         self._capture_primitive_source_state()
 
@@ -1476,32 +1587,32 @@ class SchPrimitive(Primitive, _ManagedUniqueIdOwner):
         """
         # Store raw record for round-trip
         super().parse_from_record(record, font_manager)
+        from .altium_utilities import schematic_read_patch
+
+        patch = schematic_read_patch(record)
+        if patch:
+            # Typed readers see the values Altium loads; the raw record keeps
+            # the stored values for writing back.
+            for key, value in patch.items():
+                self._record[key] = value
         r = self._record  # Case-insensitive view
 
         from .altium_serializer import AltiumSerializer
 
         serializer = AltiumSerializer()
-        self.owner_index = serializer._read_int_checked(r, "OwnerIndex", default=0)[0]
-        owner_part_id, owner_part_id_present = serializer._read_int_checked(
-            r, "OwnerPartId", default=0
-        )
-        self.owner_part_id = (
-            _require_int_width("OwnerPartId", owner_part_id, -(1 << 15), (1 << 15) - 1)
-            if owner_part_id_present
-            else None
-        )
-        owner_part_display_mode, owner_part_display_mode_present = (
-            serializer._read_int_checked(r, "OwnerPartDisplayMode", default=0)
+        # Altium's graphical object import reads OwnerIndex with Altium's integer import
+        # (the integer read: 0 when unparsable or outside Int32), OwnerPartId with
+        # Altium's short-integer import (the short-integer read: wraps to 16 bits) and
+        # OwnerPartDisplayMode with Altium's byte import (the byte read: Convert.ToByte
+        # throws outside 0..255).
+        self.owner_index = serializer.read_dotnet_int(r, "OwnerIndex")[0]
+        owner_part_id, owner_part_id_present = serializer.read_short(r, "OwnerPartId")
+        self.owner_part_id = owner_part_id if owner_part_id_present else None
+        owner_part_display_mode, owner_part_display_mode_present = serializer.read_byte(
+            r, "OwnerPartDisplayMode"
         )
         self.owner_part_display_mode = (
-            _require_int_width(
-                "OwnerPartDisplayMode",
-                owner_part_display_mode,
-                0,
-                (1 << 8) - 1,
-            )
-            if owner_part_display_mode_present
-            else None
+            owner_part_display_mode if owner_part_display_mode_present else None
         )
 
         # Note: Altium has a typo - "IsNotAccesible" (missing 's')
@@ -1512,9 +1623,7 @@ class SchPrimitive(Primitive, _ManagedUniqueIdOwner):
         self.unique_id = r.get("UniqueID")
 
         # Z-order position - descriptor handles int conversion
-        self.index_in_sheet = serializer._read_int_checked(
-            r, "IndexInSheet", default=0
-        )[0]
+        self.index_in_sheet = serializer.read_dotnet_int(r, "IndexInSheet")[0]
         self._capture_primitive_source_state()
 
     def serialize_to_record(self) -> dict[str, Any]:
@@ -1875,6 +1984,46 @@ class SchPrimitive(Primitive, _ManagedUniqueIdOwner):
         """
         self._bound_schematic_context = context
 
+    def to_paint_ir(self, ctx: "SchPaintContext | None" = None) -> "SchPaintIR":
+        """Build source-faithful Paint IR for this schematic primitive."""
+        from .sch_paint_ir import SchPaintContext
+
+        if ctx is not None and not isinstance(ctx, SchPaintContext):
+            raise TypeError("ctx must be a SchPaintContext")
+        return (ctx or SchPaintContext())._paint_ir_for(self)
+
+    def to_svg(
+        self,
+        ctx: "SchPaintContext | None" = None,
+        *,
+        svg_options: "SchPaintSvgOptions | None" = None,
+    ) -> str:
+        """Render this schematic primitive through its Paint IR scene."""
+        from dataclasses import replace
+
+        from .sch_paint_ir import (
+            SchPaintRenderError,
+            SchPaintSvgOptions,
+            SchPaintSvgRenderer,
+        )
+
+        if svg_options is not None and not isinstance(svg_options, SchPaintSvgOptions):
+            raise TypeError("svg_options must be a SchPaintSvgOptions")
+        scene = self.to_paint_ir(ctx)
+        bounds = scene.geometry_bounds_mil
+        if bounds is None and (svg_options is None or svg_options.viewport_mil is None):
+            raise SchPaintRenderError("render", "missing_viewport")
+        options = svg_options or SchPaintSvgOptions(padding_mil=50.0)
+        if options.viewport_mil is None:
+            options = replace(options, viewport_mil=bounds)
+        from .sch_paint_ir._svg import _mark_svg_incomplete
+
+        diagnostics: list[SchPaintDiagnostic] = []
+        return _mark_svg_incomplete(
+            SchPaintSvgRenderer(options)._render(scene, _svg_diagnostics=diagnostics),
+            len(diagnostics),
+        )
+
 
 class SchGraphicalObject(SchPrimitive):
     """
@@ -2021,20 +2170,11 @@ class SchGraphicalObject(SchPrimitive):
             from .altium_serializer import AltiumSerializer
 
             serializer = AltiumSerializer()
-            x = self._read_graphical_whole(record.get("Location.X", 0))
-            y = self._read_graphical_whole(record.get("Location.Y", 0))
-            x_frac, _ = serializer.read_int(record, "Location.X_Frac")
-            y_frac, _ = serializer.read_int(record, "Location.Y_Frac")
+            # Altium's coordinate import: the same reader the unchanged-axis check uses,
+            # so an unchanged stored axis is written back as stored.
+            x, x_frac, _ = serializer.read_coord(record, "Location", "X")
+            y, y_frac, _ = serializer.read_coord(record, "Location", "Y")
         self.location = CoordPoint(x, y, x_frac, y_frac)
-
-    @staticmethod
-    def _read_graphical_whole(value: object) -> int:
-        """Read the established graphical float adapter within Coord width."""
-        try:
-            parsed = int(float(str(value))) if value else 0
-        except (TypeError, ValueError, OverflowError):
-            return 0
-        return parsed if -(1 << 15) <= parsed <= (1 << 15) - 1 else 0
 
     def _parse_graphical_colors(
         self, raw_record: _RecordFields, record: CaseInsensitiveDict
@@ -2216,6 +2356,27 @@ class SchGraphicalObject(SchPrimitive):
         from .altium_serializer import require_coordinate_wire_parts
 
         require_coordinate_wire_parts(value, fraction, pascal)
+        self._write_plain_location_axis(
+            record, axis, value, fraction, was_present=was_present
+        )
+
+    def _write_plain_location_axis(
+        self,
+        record: _RecordFields,
+        axis: str,
+        value: int,
+        fraction: int,
+        *,
+        was_present: bool,
+    ) -> None:
+        canonical = f"LOCATION.{axis}"
+        pascal = f"Location.{axis}"
+        frac_canonical = f"LOCATION.{axis}_FRAC"
+        frac_pascal = f"Location.{axis}_Frac"
+        if self._location_axis_unchanged(axis, value, fraction):
+            # An unchanged stored axis keeps its stored fields, for example a
+            # Location.Y_Frac with no Location.Y (Altium's coord export omits a zero).
+            return
         if was_present or value != 0 or fraction != 0:
             self._update_field(
                 record,
@@ -2232,6 +2393,36 @@ class SchGraphicalObject(SchPrimitive):
                 [frac_pascal, frac_canonical],
                 force=True,
             )
+
+    def _restore_stored_field(self, record: _RecordFields, field: str) -> None:
+        """
+        Put a parsed record's stored field back exactly as read.
+
+        Used for a field whose typed value Altium's importer normalizes (so it
+        cannot be compared with the stored text) and that is unchanged: the
+        stored spelling and value return at their stored position, or the
+        field stays absent when the source did not have it.
+        """
+        raw = self._raw_record
+        if raw is None:
+            return
+        folded = field.casefold()
+        for key in [key for key in record if key.casefold() == folded]:
+            del record[key]
+        stored = next((key for key in raw if key.casefold() == folded), None)
+        if stored is not None:
+            _insert_after_stored_neighbor(record, raw, stored)
+
+    def _location_axis_unchanged(self, axis: str, value: int, fraction: int) -> bool:
+        """Whether a parsed record's Location axis still holds its read value."""
+        if self._raw_record is None:
+            return False
+        from .altium_serializer import AltiumSerializer
+
+        source_value, source_fraction, _ = AltiumSerializer().read_coord(
+            self._raw_record, "Location", axis
+        )
+        return (value, fraction) == (source_value, source_fraction)
 
     def _serialize_graphical_colors(self, record: _RecordFields) -> None:
         self._serialize_graphical_color(
@@ -2333,6 +2524,21 @@ class SchGraphicalObject(SchPrimitive):
             return
         serializer.write_int(record, field, value, self._raw_record, force=True)
 
+    def _serialize_saved_line_width(
+        self,
+        record: _RecordFields,
+        serializer: "AltiumSerializer",
+        field: str,
+        value: LineWidth,
+    ) -> None:
+        """Write a line width, keeping a stored unnamed byte that still reads as it."""
+        self._serialize_managed_family_int(
+            record,
+            serializer,
+            field,
+            self._saved_enum_code(field, value, LineWidth.SMALL),
+        )
+
     def _serialize_managed_family_color(
         self,
         record: _RecordFields,
@@ -2422,17 +2628,14 @@ class SchGraphicalObject(SchPrimitive):
     def location_mils(self, value: SchPointMils) -> None:
         return _set_record_location_mils(self, value)
 
-    def to_svg(self, ctx: Any | None = None) -> list[str]:
-        """
-        Legacy per-record SVG hook.
 
-        Most schematic graphics now render through the document-level IR path.
-        Record classes that still need direct SVG output should override this.
-        """
-        raise NotImplementedError(
-            f"{self.__class__.__name__} does not implement direct SVG rendering; "
-            "use the document-level schematic SVG pipeline instead"
-        )
+PCB_UNLINKED_INDEX: Final = 0xFFFF
+"""
+The PCB "unlinked index" sentinel: a primitive header's net, polygon,
+component, coordinate or dimension index, and a Track ``SubPolyIndex``, that
+names no owner. Altium's reader starts an older record from a template holding
+this value in those words.
+"""
 
 
 class PcbPrimitive(Primitive):
@@ -2450,9 +2653,11 @@ class PcbPrimitive(Primitive):
         super().__init__()
         self.layer: int = 0  # Layer number (1=TOP, 32=BOTTOM, 74=MULTI_LAYER)
         self.component_index: int | None = (
-            None  # Links to component (uint16, 0xFFFF for unlinked)
+            None  # Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
         )
-        self.net_index: int | None = None  # Links to net (uint16, 0xFFFF for unlinked)
+        self.net_index: int | None = (
+            None  # Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
+        )
         self.is_locked: bool = False  # Locked for editing
         self.is_keepout: bool = False  # Keepout primitive
         self.is_polygon_outline: bool = False  # Part of polygon outline

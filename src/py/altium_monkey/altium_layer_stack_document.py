@@ -13,9 +13,10 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum, IntEnum
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 import re
 import uuid
+import warnings
 import zlib
 
 from .altium_pcb_stream_helpers import format_bool_text as _format_bool_text
@@ -25,10 +26,12 @@ from .altium_pcb_stream_helpers import (
 )
 from .altium_pcb_stream_helpers import parse_altium_int_token as _parse_int_token
 from .altium_pcb_layer_ref import PcbLayerFamily, PcbLayerRef, PcbLayerResolutionError
+from .altium_pcb_enums import PcbV7SavedLayerId
 from .altium_record_types import PcbLayer
 from .altium_text_helpers import normalized_object_text as _text
 
 if TYPE_CHECKING:
+    from .altium_board import AltiumLayerStackup
     from .altium_pcbdoc_builder import (
         PcbDocBoardData,
         PcbDocBoardDataEntry,
@@ -38,14 +41,17 @@ if TYPE_CHECKING:
     from .altium_pcbdoc_layer_stack_builder import PcbDocLayerStackTemplate
     from .altium_record_pcb__board_region import AltiumPcbBoardRegion
     from .altium_stackup import AltiumStackupDocument
-    from .altium_stackupx import AltiumStackupXDocument
+    from .altium_stackupx import AltiumStackupXDocument, StackupXSpan, StackupXStack
 
 _V9_STACK_RE = re.compile(r"^V9_STACK_LAYER(\d+)_(.+)$", re.IGNORECASE)
 _V9_CACHE_RE = re.compile(r"^V9_CACHE_LAYER(\d+)_(.+)$", re.IGNORECASE)
 _LAYER_V8_RE = re.compile(r"^LAYER_V8_(\d+)_?(.+)$", re.IGNORECASE)
 _LEGACY_LAYER_RE = re.compile(r"^LAYER(\d+)(.+)$", re.IGNORECASE)
+_BOARD_BENDING_LINE_RE = re.compile(r"^BENDINGLINE(\d+)$", re.IGNORECASE)
+_BOARD_ARC_SPLIT_LINE_RE = re.compile(r"^ARCSPLITLINE(\d+)$", re.IGNORECASE)
+_BOARD_SPLIT_LINE_RE = re.compile(r"^SPLITLINE(\d+)$", re.IGNORECASE)
 _LENGTH_VALUE_RE = re.compile(
-    r"^\s*(?P<number>[-+]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?P<unit>mil|mm|um|m)?\s*$",
+    r"^\s*(?P<number>[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)\s*(?P<unit>mil|mm|um|m)?\s*$",
     re.IGNORECASE,
 )
 _SURFACE_FINISH_TYPE_ID = "B0827674-798C-4CF8-807C-8E6C2A11C145"
@@ -168,6 +174,196 @@ _AUTHORING_NAMESPACE = uuid.UUID("be2608b0-1b1d-59ec-bcfe-0eb88e9d8684")
 _MAX_NATIVE_SIGNAL_LAYER_COUNT = 128
 
 
+_BoardStackDeclarationFamily = Literal[
+    "embedded_stackup",
+    "substack_context",
+    "branch",
+    "split_line",
+    "bend_line",
+    "feature",
+]
+_BoardStackDeclarationState = Literal["absent", "empty", "present", "unresolved"]
+_BoardStackSourceUnresolvedReason = Literal[
+    "unretained_source",
+    "authored_source",
+    "changed_board",
+    "board_text_unaccounted",
+    "projected_board",
+]
+_BOARD_STACK_DECLARATION_FAMILIES: tuple[_BoardStackDeclarationFamily, ...] = (
+    "embedded_stackup",
+    "substack_context",
+    "branch",
+    "split_line",
+    "bend_line",
+    "feature",
+)
+_BOARD_SUBSTACK_DECLARATION_RE = re.compile(
+    r"^(?:V9_SUBSTACK\d+_|SUBSTACK\d+_|LAYERSUBSTACK_V8_\d+)"
+    r"(?:ID|NAME|ISFLEX|SHOWTOPDIELECTRIC|SHOWBOTTOMDIELECTRIC|SERVICE|USEDBYPRIMS|TYPE)$"
+)
+
+
+@dataclass(frozen=True)
+class PcbBoardStackDeclarationEvidence:
+    """One original Board6 declaration, without topology or applicability claims."""
+
+    family: _BoardStackDeclarationFamily
+    source_key: str | None
+    state: _BoardStackDeclarationState
+
+
+@dataclass(frozen=True)
+class PcbBoardStackSourceEvidence:
+    """Original declaration observations and their current Source binding."""
+
+    status: Literal["current", "unresolved"]
+    declarations: tuple[PcbBoardStackDeclarationEvidence, ...]
+    unresolved_reason: _BoardStackSourceUnresolvedReason | None
+
+
+def _unresolved_board_stack_source_evidence(
+    reason: _BoardStackSourceUnresolvedReason,
+    declarations: tuple[PcbBoardStackDeclarationEvidence, ...] = (),
+) -> PcbBoardStackSourceEvidence:
+    rows = declarations or tuple(
+        PcbBoardStackDeclarationEvidence(family, None, "unresolved")
+        for family in _BOARD_STACK_DECLARATION_FAMILIES
+    )
+    return PcbBoardStackSourceEvidence("unresolved", rows, reason)
+
+
+def _board_stack_declaration_rows(
+    fields: tuple[tuple[str, str], ...],
+) -> tuple[PcbBoardStackDeclarationEvidence, ...]:
+    grouped: dict[
+        _BoardStackDeclarationFamily, list[PcbBoardStackDeclarationEvidence]
+    ] = {family: [] for family in _BOARD_STACK_DECLARATION_FAMILIES}
+    for key, value in fields:
+        upper = key.upper()
+        family = _board_stack_declaration_family(upper)
+        if family is not None:
+            grouped[family].append(
+                PcbBoardStackDeclarationEvidence(
+                    family, key, _board_stack_declaration_state(family, upper, value)
+                )
+            )
+    return tuple(
+        row
+        for family in _BOARD_STACK_DECLARATION_FAMILIES
+        for row in grouped[family]
+        or [PcbBoardStackDeclarationEvidence(family, None, "absent")]
+    )
+
+
+def _board_stack_declaration_family(key: str) -> _BoardStackDeclarationFamily | None:
+    if key.startswith("V9_STACKCUSTOMDATA"):
+        return "embedded_stackup"
+    if key.startswith(
+        ("V9_SUBSTACK", "SUBSTACK", "LAYERSUBSTACK_V8")
+    ) or _board_stack_context_key(key):
+        return "substack_context"
+    if key.startswith(("BRANCH_V8", "BRANCHSECTION_V8", "BRANCHSECTIONSTACK_V8")):
+        return "branch"
+    if key.startswith(("SPLITLINE", "ARCSPLITLINE")):
+        return "split_line"
+    if key.startswith("BENDINGLINE"):
+        return "bend_line"
+    if key.startswith(("RIGIDFLEXADVANCED", "FEATURE_")):
+        return "feature"
+    return None
+
+
+def _board_stack_row_suffix(key: str) -> str | None:
+    for pattern in (_V9_STACK_RE, _V9_CACHE_RE, _LAYER_V8_RE):
+        match = pattern.fullmatch(key)
+        if match is not None:
+            return match.group(2).upper()
+    return None
+
+
+def _board_stack_context_key(key: str) -> bool:
+    if not key.startswith(("V9_STACK_LAYER", "V9_CACHE_LAYER", "LAYER_V8")):
+        return False
+    suffix = _board_stack_row_suffix(key)
+    if suffix == "USEDBYPRIMS":
+        return False
+    return "CONTEXT" in key or "USEDBYPRIMS" in key
+
+
+def _board_stack_context_known(key: str) -> bool:
+    suffix = _board_stack_row_suffix(key)
+    if suffix is None:
+        return False
+    for ending in ("CONTEXT", "USEDBYPRIMS"):
+        if suffix.endswith(ending):
+            return bool(suffix[: -len(ending)].strip())
+    return False
+
+
+def _board_stack_count_state(value: str) -> _BoardStackDeclarationState:
+    if value == "0":
+        return "empty"
+    return "present" if re.fullmatch(r"[1-9][0-9]*", value) else "unresolved"
+
+
+def _board_stack_line_state(
+    family: Literal["split_line", "bend_line"],
+    key: str,
+    value: str,
+) -> _BoardStackDeclarationState:
+    count_key = "SPLITLINECOUNT" if family == "split_line" else "BENDINGLINECOUNT"
+    if key == count_key:
+        return _board_stack_count_state(value)
+    patterns = (
+        (_BOARD_SPLIT_LINE_RE, _BOARD_ARC_SPLIT_LINE_RE)
+        if family == "split_line"
+        else (_BOARD_BENDING_LINE_RE,)
+    )
+    return (
+        "present"
+        if any(pattern.fullmatch(key) for pattern in patterns)
+        else "unresolved"
+    )
+
+
+def _board_stack_feature_state(key: str, value: str) -> _BoardStackDeclarationState:
+    if key == "RIGIDFLEXADVANCED":
+        if value.isascii() and value.upper() in {"TRUE", "FALSE"}:
+            return "present" if value.upper() == "TRUE" else "empty"
+        return "unresolved"
+    return "present" if re.fullmatch(r"FEATURE_[0-9]+NAME", key) else "unresolved"
+
+
+def _board_stack_declaration_state(
+    family: _BoardStackDeclarationFamily,
+    key: str,
+    value: str,
+) -> _BoardStackDeclarationState:
+    if family == "embedded_stackup":
+        if key != "V9_STACKCUSTOMDATA":
+            return "unresolved"
+        return "empty" if value == "" else "present"
+    if family == "substack_context":
+        known = _BOARD_SUBSTACK_DECLARATION_RE.fullmatch(
+            key
+        ) or _board_stack_context_known(key)
+        return "present" if known else "unresolved"
+    if family == "branch":
+        known = any(
+            pattern.fullmatch(key)
+            for pattern in (
+                _BRANCH_V8_RE,
+                _BRANCHSECTION_V8_RE,
+                _BRANCHSECTIONSTACK_V8_RE,
+            )
+        )
+        return "present" if known else "unresolved"
+    if family == "split_line" or family == "bend_line":
+        return _board_stack_line_state(family, key, value)
+    return _board_stack_feature_state(key, value)
+
+
 def is_layer_stack_source_entry_key(key: str | None) -> bool:
     """
     Return true for Board6/Data entries owned by the layer-stack source model.
@@ -247,7 +443,7 @@ def _parse_int_like_token(value: object) -> int | None:
         return None
     try:
         return int(float(token))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -267,6 +463,23 @@ def _radius_raw_to_mils(value: int | None) -> float | None:
     if value is None:
         return None
     return float(value) / 10000.0
+
+
+def default_cache_layer_name(layer_id: int) -> str:
+    """
+    The name Altium restores for a V9 cache layer stored with a blank NAME.
+
+    Altium keeps the layer and writes its default name back (reader probe
+    PY_STACK-004, run 20260928T190001-reader-probes-pcbdoc-c: a blank
+    Multi-Layer cache name saves as ``Multi-Layer``). Empty for an id with no
+    known default name.
+    """
+    legacy_layer_id = _legacy_layer_id_from_v7_save_id(layer_id)
+    if legacy_layer_id is not None:
+        return PcbLayer(legacy_layer_id).to_display_name()
+    if (layer_id & 0xFFFF0000) == 0x01020000 and layer_id & 0xFFFF:
+        return f"Mechanical {layer_id & 0xFFFF}"
+    return ""
 
 
 def _legacy_layer_id_from_v7_save_id(saved_layer_id: int | None) -> int | None:
@@ -339,6 +552,17 @@ def _standard_token_from_legacy(legacy_layer_id: int | None) -> str | None:
     return None
 
 
+_FIXED_LAYER_FAMILIES = {
+    PcbLayer.TOP_OVERLAY: "overlay",
+    PcbLayer.BOTTOM_OVERLAY: "overlay",
+    PcbLayer.TOP_PASTE: "paste",
+    PcbLayer.BOTTOM_PASTE: "paste",
+    PcbLayer.TOP_SOLDER: "solder_mask",
+    PcbLayer.BOTTOM_SOLDER: "solder_mask",
+    PcbLayer.KEEPOUT: "keepout",
+}
+
+
 def _layer_family(
     *,
     display_name: str,
@@ -346,10 +570,15 @@ def _layer_family(
     type_id: str | None = None,
     copper_thickness_mils: float | None = None,
     dielectric_height_mils: float | None = None,
+    layer_id: int | None = None,
 ) -> str:
     type_family = _layer_family_from_type_id(type_id)
     if type_family:
         return type_family
+    # A V8 board lists its mechanical layers as stack rows: a renamed
+    # Mechanical 17 is still mechanical, by its saved identity.
+    if _is_mechanical_save_id(layer_id):
+        return "mechanical"
     name = display_name.upper()
     if legacy_layer_id is not None:
         try:
@@ -359,6 +588,16 @@ def _layer_family(
         if layer is not None:
             if layer.is_copper():
                 return "copper"
+            if layer.is_mechanical():
+                return "mechanical"
+            # A fixed layer's identity names its role, never its name: a
+            # stack row "Bot Mask" or KiCad's "F.Mask" saved on Bottom or Top
+            # Solder (with a mask's dielectric height) is the solder mask,
+            # and Altium's Gerber writes its openings
+            # (Rust kind_of).
+            identity = _FIXED_LAYER_FAMILIES.get(layer)
+            if identity is not None:
+                return identity
             if "SOLDER" in name:
                 return "solder_mask"
             if "PASTE" in name:
@@ -538,15 +777,46 @@ def _length_value_to_mils(value: object) -> float | None:
     return number
 
 
-def _layer_side(display_name: str, legacy_layer_id: int | None) -> str | None:
-    name = display_name.upper()
-    if legacy_layer_id == PcbLayer.TOP.value or name.startswith("TOP "):
+# The layers each board face holds, by identity; the pad masters have no
+# legacy layer, only their saved V7 ids.
+_TOP_PAD_MASTER_V7_LAYER_ID = 0x01030018
+_BOTTOM_PAD_MASTER_V7_LAYER_ID = 0x01030019
+_TOP_SIDE_LAYERS = frozenset(
+    layer.value
+    for layer in (
+        PcbLayer.TOP,
+        PcbLayer.TOP_OVERLAY,
+        PcbLayer.TOP_PASTE,
+        PcbLayer.TOP_SOLDER,
+    )
+)
+_BOTTOM_SIDE_LAYERS = frozenset(
+    layer.value
+    for layer in (
+        PcbLayer.BOTTOM,
+        PcbLayer.BOTTOM_OVERLAY,
+        PcbLayer.BOTTOM_PASTE,
+        PcbLayer.BOTTOM_SOLDER,
+    )
+)
+
+
+def _layer_side(
+    legacy_layer_id: int | None, v7_layer_id: int | None = None
+) -> str | None:
+    """A layer's board side from its identity, never its name: Top Layer and
+    the top overlay, paste, solder mask and pad master on top, their bottom counterparts
+    on the bottom, any other layer none. An inner copper layer named "TopInt
+    Layer" or "Bottom Layer" is inside, as Altium's IPC-2581 says."""
+
+    if v7_layer_id == _TOP_PAD_MASTER_V7_LAYER_ID:
         return "top"
-    if legacy_layer_id == PcbLayer.BOTTOM.value or name.startswith("BOTTOM "):
+    if v7_layer_id == _BOTTOM_PAD_MASTER_V7_LAYER_ID:
         return "bottom"
-    if "TOP" in name and "BOTTOM" not in name:
+    legacy = legacy_layer_id or _legacy_layer_id_from_v7_save_id(v7_layer_id)
+    if legacy in _TOP_SIDE_LAYERS:
         return "top"
-    if "BOTTOM" in name and "TOP" not in name:
+    if legacy in _BOTTOM_SIDE_LAYERS:
         return "bottom"
     return None
 
@@ -657,6 +927,9 @@ class AltiumLayerRegistry:
 class AltiumStackLayer:
     """
     One ordered physical layer-stack row.
+
+    ``dielectric_type`` preserves native DIELTYPE: 0 unspecified, 1 Core,
+    2 Prepreg, 3 SurfaceMaterial, 4 Film; unknown integers remain raw.
     """
 
     stack_index: int
@@ -902,6 +1175,35 @@ class AltiumStackBranch:
 
 
 @dataclass(frozen=True)
+class AltiumLayerPairSpan:
+    """A scoped StackupX span retained while its owning layer pair is unchanged."""
+
+    stack_ref: str
+    span_index: int
+    is_drill_span: bool
+    source_span_id: str = ""
+    auto_name: str = ""
+    span_type: str = ""
+    start_layer_id: str = ""
+    stop_layer_id: str = ""
+    _pair_state: tuple[str, str, int | None, bool | None, bool | None] | None = field(
+        default=None, repr=False, kw_only=True
+    )
+
+    def to_debug_json(self) -> dict[str, object]:
+        return {
+            "stack_ref": self.stack_ref,
+            "span_index": self.span_index,
+            "is_drill_span": self.is_drill_span,
+            "source_span_id": self.source_span_id,
+            "auto_name": self.auto_name,
+            "span_type": self.span_type,
+            "start_layer_id": self.start_layer_id,
+            "stop_layer_id": self.stop_layer_id,
+        }
+
+
+@dataclass(frozen=True)
 class AltiumLayerPair:
     """
     Drill/via span metadata parsed from Board6/Data layer-pair rows.
@@ -916,6 +1218,7 @@ class AltiumLayerPair:
     is_inverted: bool | None = None
     drill_guide: bool | None = None
     drill_drawing: bool | None = None
+    stackupx_spans: tuple[AltiumLayerPairSpan, ...] = ()
 
     def to_debug_json(self) -> dict[str, object]:
         return {
@@ -928,14 +1231,13 @@ class AltiumLayerPair:
             "is_inverted": self.is_inverted,
             "drill_guide": self.drill_guide,
             "drill_drawing": self.drill_drawing,
+            "stackupx_spans": [span.to_debug_json() for span in self.stackupx_spans],
         }
 
 
 @dataclass(frozen=True)
 class AltiumImpedanceProfile:
-    """
-    Layer Stack Manager impedance-profile metadata.
-    """
+    """Impedance metadata; ``name`` is AutoName, ``custom_name`` an optional label."""
 
     index: int
     source_family: str
@@ -946,6 +1248,7 @@ class AltiumImpedanceProfile:
     impedance: str = ""
     tolerance: str = ""
     transmission_line_count: int = 0
+    custom_name: str | None = None
 
     def to_debug_json(self) -> dict[str, object]:
         return {
@@ -953,6 +1256,7 @@ class AltiumImpedanceProfile:
             "source_family": self.source_family,
             "source_record_id": self.source_record_id,
             "name": self.name,
+            "custom_name": self.custom_name,
             "profile_type": self.profile_type,
             "profile_type_raw": self.profile_type_raw,
             "impedance": self.impedance,
@@ -1284,6 +1588,10 @@ class AltiumRigidStackRowSpec:
     solder-mask/overlay rows, StackupX properties, and explicit native layer
     metadata. Use `from_rigid_stack(...)` for the simpler copper plus
     one-dielectric-per-span case.
+
+    ``dielectric_type`` uses authored ``AltiumDielectricLayerKind`` values.
+    ``dielectric_type_raw`` preserves native DIELTYPE values when copying rows;
+    the authored field takes precedence when both are supplied.
     """
 
     name: str
@@ -1306,6 +1614,7 @@ class AltiumRigidStackRowSpec:
     registry_ref: str = ""
     stackupx_properties: tuple[tuple[str, str, str], ...] = ()
     stackupx_is_shared: bool | None = None
+    dielectric_type_raw: int | None = None
 
     @classmethod
     def overlay(cls, name: str) -> "AltiumRigidStackRowSpec":
@@ -1537,7 +1846,7 @@ class AltiumRigidStackRowSpec:
             ),
             dielectric_height_mils=getattr(layer, "dielectric_height_mils", None),
             dielectric_material=str(getattr(layer, "dielectric_material", "") or ""),
-            dielectric_type=getattr(layer, "dielectric_type", None),
+            dielectric_type_raw=getattr(layer, "dielectric_type", None),
             component_placement=getattr(layer, "component_placement", None),
             used_by_primitives=getattr(layer, "used_by_primitives", None),
             coverlay_expansion=str(getattr(layer, "coverlay_expansion", "") or ""),
@@ -1614,6 +1923,21 @@ def _coerce_dielectric_kind(value: AltiumDielectricLayerKind | int) -> int:
     except ValueError as exc:
         valid = ", ".join(item.name for item in AltiumDielectricLayerKind)
         raise ValueError(f"Unsupported dielectric kind {value!r}; use {valid}") from exc
+
+
+def _authored_dielectric_native_value(value: AltiumDielectricLayerKind | int) -> int:
+    # Direct dataclass inputs historically retain nonzero native integers.
+    # Semantic factories validate their authored enum before reaching this boundary.
+    kind = int(value)
+    return 1 if kind == AltiumDielectricLayerKind.CORE else kind
+
+
+def _native_dielectric_type_id(value: object) -> str:
+    if value == 1:
+        return _LAYER_SCHEMA_TYPE_IDS["core"]
+    if value == 2:
+        return _LAYER_SCHEMA_TYPE_IDS["prepreg"]
+    return _LAYER_SCHEMA_TYPE_IDS["dielectric"]
 
 
 def _coerce_stackup_type(value: object) -> AltiumStackupType:
@@ -2066,7 +2390,7 @@ def _build_board_bending_lines(
 ) -> tuple[AltiumBoardBendLine, ...]:
     indexed: list[tuple[int, AltiumBoardBendLine]] = []
     for key, value in raw_record.items():
-        match = re.match(r"^BENDINGLINE(\d+)$", key, re.IGNORECASE)
+        match = _BOARD_BENDING_LINE_RE.match(key)
         if match is None:
             continue
         indexed.append(
@@ -2079,7 +2403,7 @@ def _build_board_bending_lines(
 def _build_board_arc_split_lines(raw_record: Mapping[str, str]) -> tuple[str, ...]:
     indexed: list[tuple[int, str]] = []
     for key, value in raw_record.items():
-        match = re.match(r"^ARCSPLITLINE(\d+)$", key, re.IGNORECASE)
+        match = _BOARD_ARC_SPLIT_LINE_RE.match(key)
         if match is None:
             continue
         indexed.append((int(match.group(1)), str(value)))
@@ -2090,7 +2414,7 @@ def _build_board_arc_split_lines(raw_record: Mapping[str, str]) -> tuple[str, ..
 def _build_board_split_lines(raw_record: Mapping[str, str]) -> tuple[str, ...]:
     indexed: list[tuple[int, str]] = []
     for key, value in raw_record.items():
-        match = re.match(r"^SPLITLINE(\d+)$", key, re.IGNORECASE)
+        match = _BOARD_SPLIT_LINE_RE.match(key)
         if match is None:
             continue
         indexed.append((int(match.group(1)), str(value)))
@@ -2172,6 +2496,7 @@ class AltiumLayerStackDocument:
     stackupx_revision_date: str = ""
     stackupx_features: tuple[tuple[str, str], ...] = ()
     source: AltiumLayerStackSourceMap = field(default_factory=AltiumLayerStackSourceMap)
+    stackupx_span_diagnostics: tuple[tuple[str, str], ...] = ()
 
     @property
     def stackup_settings(self) -> AltiumStackupSettings:
@@ -2294,7 +2619,9 @@ class AltiumLayerStackDocument:
                     thickness_mils=spec.thickness_mils,
                     dielectric_constant=spec.dielectric_constant,
                     material=spec.material,
-                    dielectric_type=spec.dielectric_type,
+                    dielectric_type=_authored_dielectric_native_value(
+                        spec.dielectric_type
+                    ),
                     loss_tangent=spec.loss_tangent,
                 )
                 for spec in dielectric_specs
@@ -2638,10 +2965,13 @@ class AltiumLayerStackDocument:
         ordered_stack_entries: tuple[str, ...] = (),
         source_origin: str = "",
     ) -> "AltiumLayerStackDocument":
+        from .altium_board import native_stack_family
+
         raw_record = {
             str(key): str(value)
             for key, value in (getattr(board, "raw_record", {}) or {}).items()
         }
+        family = native_stack_family(raw_record)
         v9_groups = _group_indexed_fields(raw_record, _V9_STACK_RE)
         v8_groups = _group_indexed_fields(raw_record, _LAYER_V8_RE)
         cache_groups = _group_indexed_fields(raw_record, _V9_CACHE_RE)
@@ -2655,6 +2985,7 @@ class AltiumLayerStackDocument:
             v9_groups=v9_groups,
             v8_groups=v8_groups,
             prefer_lsm_loss_tangent=source_origin == "stackup",
+            family=family,
         )
         stack_layers = _with_stack_custom_data_layer_flags(
             stack_layers,
@@ -2664,23 +2995,21 @@ class AltiumLayerStackDocument:
         _append_cache_registry_entries(cache_groups, registry_entries)
         _append_legacy_registry_entries(board, registry_entries)
 
-        substacks = _build_substacks(board, stack_layers)
+        substacks = _with_stack_custom_substack_types(
+            _build_substacks(board, stack_layers), stack_custom_data
+        )
         primary_substack = substacks[0] if substacks else None
-        active_stack_ref = (
-            _text(raw_record.get("V9_MASTERSTACK_ID"))
-            or _text(raw_record.get("LAYERMASTERSTACK_V8ID"))
-            or (primary_substack.source_stackup_ref if primary_substack else None)
+        master = _master_stack_fields(raw_record, family)
+        active_stack_ref = master.stack_ref or (
+            primary_substack.source_stackup_ref if primary_substack else None
         )
 
         physical_stack = AltiumPhysicalStack(
             stack_ref=active_stack_ref or "default",
-            display_name=(
-                _text(raw_record.get("V9_MASTERSTACK_NAME"))
-                or _text(raw_record.get("LAYERMASTERSTACK_V8NAME"))
-                or "Master layer stack"
-            ),
-            source_family="v9" if v9_groups else "v8" if v8_groups else "legacy",
-            is_flex=_parse_altium_bool_token(raw_record.get("V9_MASTERSTACK_ISFLEX")),
+            display_name=master.display_name or "Master layer stack",
+            source_family=family
+            or ("v9" if v9_groups else "v8" if v8_groups else "legacy"),
+            is_flex=master.is_flex,
             service_stackup=(
                 primary_substack.service_stackup if primary_substack else None
             ),
@@ -2697,6 +3026,9 @@ class AltiumLayerStackDocument:
             source_origin=source_origin,
         )
 
+        layer_pairs, span_diagnostics = _with_stackupx_pair_spans(
+            _build_layer_pairs(board, stack_layers), stack_layers, stack_custom_data
+        )
         impedance_profiles, transmission_lines = _build_board_impedance_records(
             raw_record,
             stack_layers,
@@ -2719,7 +3051,13 @@ class AltiumLayerStackDocument:
             ),
             branches=_build_branches(raw_record),
             board_regions=_build_regions(board_regions),
-            layer_pairs=_build_layer_pairs(board, stack_layers),
+            layer_pairs=layer_pairs,
+            stackupx_span_diagnostics=span_diagnostics,
+            stackupx_features=tuple(
+                (feature.id, feature.name) for feature in stack_custom_data.features
+            )
+            if stack_custom_data is not None
+            else (),
             board_split_lines=_build_board_split_lines(raw_record),
             board_bending_lines=_build_board_bending_lines(raw_record),
             board_arc_split_lines=_build_board_arc_split_lines(raw_record),
@@ -2891,6 +3229,11 @@ class AltiumLayerStackDocument:
         with values generated from typed objects.
         """
         authored_values = self._authored_stack_values()
+        authored_pairs = {
+            match.group(1)
+            for key in authored_values
+            if (match := _LAYER_PAIR_KEY.match(key)) is not None
+        }
         entries: list[str] = []
         emitted_keys: set[str] = set()
         for raw in self.source.board_stack_entry_texts:
@@ -2898,6 +3241,11 @@ class AltiumLayerStackDocument:
             if key in authored_values:
                 entries.append(f"{key}={authored_values[key]}")
                 emitted_keys.add(key)
+            elif _stale_pair_field(key, authored_pairs):
+                # A field of a pair this document writes again that the pair
+                # no longer has (a back-drill pair's DRILLPAIRTYPE under a
+                # regular pair): Altium saves a pair's own fields only.
+                continue
             else:
                 entries.append(raw)
                 emitted_keys.add(key)
@@ -3094,9 +3442,21 @@ class AltiumLayerStackDocument:
     ) -> object:
         """
         Build the existing resolved consumer view from this model's source data.
+
+        Deprecated: use the document's layer context,
+        `AltiumPcbDoc.layers()`: its `physical_rows`, `envelope()` and
+        `board_regions`.
         """
         from .altium_resolved_layer_stack import (
             _resolved_layer_stack_from_layer_stack_document,
+        )
+
+        warnings.warn(
+            "to_resolved_layer_stack is deprecated; use the document's layer "
+            "context, AltiumPcbDoc.layers(): physical_rows, envelope(), "
+            "board_regions",
+            DeprecationWarning,
+            stacklevel=2,
         )
 
         return _resolved_layer_stack_from_layer_stack_document(
@@ -3128,6 +3488,9 @@ class AltiumLayerStackDocument:
             "branches": [branch.to_debug_json() for branch in self.branches],
             "board_regions": [region.to_debug_json() for region in self.board_regions],
             "layer_pairs": [pair.to_debug_json() for pair in self.layer_pairs],
+            "stackupx_span_diagnostics": [
+                list(row) for row in self.stackupx_span_diagnostics
+            ],
             "board_split_lines": list(self.board_split_lines),
             "board_bending_lines": [
                 line.to_debug_json() for line in self.board_bending_lines
@@ -3440,17 +3803,53 @@ def _validated_rigid_copper_row_indexes(
     return copper_row_indexes
 
 
+# Altium saves each outer overlay, solder-mask and paste row of a rigid stack with the
+# fixed layer of its side (V9_STACK_LAYERn_LAYERID: Top Paste 16973832, Top Overlay
+# 16973830 and Top Solder 16973834 above Top Layer). The rows keep no legacy layer id,
+# as the .stackup export requires.
+_SURFACE_ROW_LAYERS: dict[tuple[str, str], PcbV7SavedLayerId] = {
+    ("overlay", "top"): PcbV7SavedLayerId.TOP_OVERLAY,
+    ("overlay", "bottom"): PcbV7SavedLayerId.BOTTOM_OVERLAY,
+    ("solder_mask", "top"): PcbV7SavedLayerId.TOP_SOLDER,
+    ("solder_mask", "bottom"): PcbV7SavedLayerId.BOTTOM_SOLDER,
+    ("paste", "top"): PcbV7SavedLayerId.TOP_PASTE,
+    ("paste", "bottom"): PcbV7SavedLayerId.BOTTOM_PASTE,
+}
+# A coverlay row normalizes to the overlay family but is not an overlay layer.
+_NON_SURFACE_ROW_ALIASES = frozenset({"coverlay"})
+
+
+def _authored_surface_row_layer_ids(
+    row: AltiumRigidStackRowSpec,
+    *,
+    family: str,
+    side: str | None,
+) -> tuple[int | None, int | None]:
+    """The fixed saved layer of an outer overlay, solder-mask or paste row."""
+    layer_id = row.layer_id
+    raw_family = str(row.family or "").strip().lower()
+    saved = _SURFACE_ROW_LAYERS.get((family, side or ""))
+    if (
+        layer_id is None
+        and saved is not None
+        and raw_family not in _NON_SURFACE_ROW_ALIASES
+    ):
+        layer_id = int(saved)
+    return row.legacy_layer_id, layer_id
+
+
 def _authored_rigid_row_layer_ids(
     row: AltiumRigidStackRowSpec,
     *,
     family: str,
     copper_order: int | None,
     copper_count: int,
+    side: str | None = None,
 ) -> tuple[int | None, int | None]:
     legacy_layer_id = row.legacy_layer_id
     layer_id = row.layer_id
     if family != "copper" or copper_order is None:
-        return legacy_layer_id, layer_id
+        return _authored_surface_row_layer_ids(row, family=family, side=side)
     if legacy_layer_id is None:
         legacy_layer_id = _rigid_copper_legacy_layer_id(copper_order, copper_count)
     if layer_id is None:
@@ -3485,6 +3884,7 @@ def _build_authored_rigid_row_artifact(
     stack_ref: str,
     substack_ref: str,
     registry_refs_seen: set[str],
+    side: str | None = None,
 ) -> tuple[AltiumLayerRegistryEntry, AltiumStackLayer]:
     family = _normalized_rigid_row_family(row.family)
     display_name = _text(row.name) or f"Layer {index}"
@@ -3493,6 +3893,7 @@ def _build_authored_rigid_row_artifact(
         family=family,
         copper_order=copper_order,
         copper_count=copper_count,
+        side=side,
     )
     component_placement = _authored_rigid_row_component_placement(
         row,
@@ -3533,7 +3934,7 @@ def _build_authored_rigid_row_artifact(
         v7_layer_id=layer_id,
         source_layer_id=layer_id,
         source_record_id=source_record_id,
-        side=_layer_side(display_name, legacy_layer_id),
+        side=_layer_side(legacy_layer_id, layer_id),
         used_by_primitives=row.used_by_primitives,
         enabled=True,
         source_aliases=tuple(source_aliases),
@@ -3553,7 +3954,11 @@ def _build_authored_rigid_row_artifact(
         dielectric_loss_tangent=row.dielectric_loss_tangent,
         dielectric_height_mils=row.dielectric_height_mils,
         dielectric_material=row.dielectric_material,
-        dielectric_type=row.dielectric_type,
+        dielectric_type=(
+            _authored_dielectric_native_value(row.dielectric_type)
+            if row.dielectric_type is not None
+            else row.dielectric_type_raw
+        ),
         component_placement=component_placement,
         used_by_primitives=row.used_by_primitives,
         coverlay_expansion=row.coverlay_expansion,
@@ -3589,7 +3994,13 @@ def _build_authored_rigid_row_artifacts(
     registry_entries: list[AltiumLayerRegistryEntry] = []
     stack_layers: list[AltiumStackLayer] = []
     registry_refs_seen: set[str] = set()
+    first_copper, last_copper = copper_row_indexes[0], copper_row_indexes[-1]
     for index, row in enumerate(row_specs):
+        # Rows above the first copper row are on the top side; rows below the
+        # last copper row are on the bottom side.
+        side = (
+            "top" if index < first_copper else "bottom" if index > last_copper else None
+        )
         registry_entry, stack_layer = _build_authored_rigid_row_artifact(
             row,
             index=index,
@@ -3598,6 +4009,7 @@ def _build_authored_rigid_row_artifacts(
             stack_ref=stack_ref,
             substack_ref=substack_ref,
             registry_refs_seen=registry_refs_seen,
+            side=side,
         )
         registry_entries.append(registry_entry)
         stack_layers.append(stack_layer)
@@ -4315,11 +4727,7 @@ def _semantic_kvl_type_id_for_layer(layer: AltiumStackLayer) -> str:
             return _braced_schema_type_id("copper_plane")
         return _braced_schema_type_id("copper_signal")
     if family == "dielectric":
-        if layer.dielectric_type == 2:
-            return _braced_schema_type_id("prepreg")
-        if layer.dielectric_type == 0:
-            return _braced_schema_type_id("core")
-        return _braced_schema_type_id("dielectric")
+        return "{" + _native_dielectric_type_id(layer.dielectric_type) + "}"
     return _braced_schema_type_id("dielectric")
 
 
@@ -4953,27 +5361,70 @@ def _filter_stack_entries(
     return tuple(result)
 
 
+# A layer pair's Board6 key (LAYERPAIR<n><field>), and the fields this model
+# writes for a pair (_add_authored_layer_pair_values).
+_LAYER_PAIR_KEY = re.compile(r"^LAYERPAIR(\d+)(\D.*)$")
+_OWNED_PAIR_FIELD = re.compile(
+    r"^(LOW|HIGH|DRILLGUIDE|DRILLDRAWING|BACKDRILL|INVERTED|DRILLPAIRTYPE|SUBSTACK_\d+)$"
+)
+
+
+def _stale_pair_field(key: str, authored_pairs: set[str]) -> bool:
+    """Whether ``key`` is a field this model writes, of a pair it writes,
+    that the pair no longer has; a field it does not model stays."""
+    match = _LAYER_PAIR_KEY.match(key)
+    return (
+        match is not None
+        and match.group(1) in authored_pairs
+        and _OWNED_PAIR_FIELD.match(match.group(2)) is not None
+    )
+
+
 def _append_missing_authored_layer_pair_entries(
     entries: list[str],
     authored_values: Mapping[str, str],
     emitted_keys: set[str],
 ) -> None:
-    missing_entries = [
-        f"{key}={value}"
-        for key, value in authored_values.items()
-        if key.startswith("LAYERPAIR") and key not in emitted_keys
-    ]
-    if not missing_entries:
-        return
+    """Insert each authored pair field the source lacks: within its pair's
+    fields where the source holds the pair (before its substacks, a
+    substack after them), as Altium groups a pair's fields; a new pair's
+    after the last pair field."""
 
-    insert_index = len(entries)
-    for index, entry in enumerate(entries):
-        key = entry.split("=", 1)[0] if "=" in entry else entry
-        if key.startswith("LAYERPAIR"):
-            insert_index = index + 1
-    entries[insert_index:insert_index] = missing_entries
-    for entry in missing_entries:
-        emitted_keys.add(entry.split("=", 1)[0])
+    def key_of(entry: str) -> str:
+        return entry.split("=", 1)[0]
+
+    def field_of(entry: str) -> tuple[str, str] | None:
+        match = _LAYER_PAIR_KEY.match(key_of(entry))
+        return (match.group(1), match.group(2)) if match is not None else None
+
+    for key, value in authored_values.items():
+        field = field_of(key)
+        if field is None or key in emitted_keys:
+            continue
+        pair, name = field
+        group = [
+            i
+            for i, entry in enumerate(entries)
+            if (field_of(entry) or ("",))[0] == pair
+        ]
+        substacks = [
+            i
+            for i in group
+            if (field_of(entries[i]) or ("", ""))[1].startswith("SUBSTACK_")
+        ]
+        if substacks and not name.startswith("SUBSTACK_"):
+            insert_index = substacks[0]
+        elif group:
+            insert_index = group[-1] + 1
+        else:
+            pairs = [
+                i
+                for i, entry in enumerate(entries)
+                if key_of(entry).startswith("LAYERPAIR")
+            ]
+            insert_index = pairs[-1] + 1 if pairs else len(entries)
+        entries.insert(insert_index, f"{key}={value}")
+        emitted_keys.add(key)
 
 
 def _filter_primary_stack_core_entries(
@@ -5001,6 +5452,7 @@ def _stack_custom_data_entry(entries: tuple[str, ...]) -> str:
 
 def _authored_stack_custom_data_entry(document: AltiumLayerStackDocument) -> str:
     xml_bytes = document.to_stackupx().to_bytes()
+    # codec: base64 text is ASCII
     token = base64.b64encode(zlib.compress(xml_bytes)).decode("ascii")
     return f"V9_STACKCUSTOMDATA={token}"
 
@@ -5584,15 +6036,16 @@ def _add_authored_layer_pair_values(
     values: dict[str, str],
     pair: AltiumLayerPair,
 ) -> None:
+    # The fields in the order Altium saves a pair's.
     prefix = f"LAYERPAIR{pair.pair_index}"
     values[f"{prefix}LOW"] = pair.low_layer_token
     values[f"{prefix}HIGH"] = pair.high_layer_token
     _set_optional_bool(values, f"{prefix}DRILLGUIDE", pair.drill_guide)
     _set_optional_bool(values, f"{prefix}DRILLDRAWING", pair.drill_drawing)
     _set_optional_bool(values, f"{prefix}BACKDRILL", pair.is_backdrill)
-    _set_optional_bool(values, f"{prefix}INVERTED", pair.is_inverted)
     if pair.drill_pair_type_raw is not None:
         values[f"{prefix}DRILLPAIRTYPE"] = str(int(pair.drill_pair_type_raw))
+    _set_optional_bool(values, f"{prefix}INVERTED", pair.is_inverted)
     for index, substack_ref in enumerate(pair.source_substack_refs):
         values[f"{prefix}SUBSTACK_{index}"] = substack_ref
 
@@ -5627,6 +6080,52 @@ def _board_from_board_data(board_data: object) -> object:
     return AltiumBoard.from_record(merged)
 
 
+@dataclass(frozen=True)
+class _MasterStackFields:
+    stack_ref: str | None
+    display_name: str | None
+    is_flex: bool | None
+
+
+def _master_stack_fields(
+    raw_record: Mapping[str, str],
+    family: str | None,
+) -> _MasterStackFields:
+    """
+    Master stack id, name and ISFLEX from the selected Board6 family.
+
+    The selected family alone supplies them (ADDevelop 26.10.1.6
+    the Layer Stack Interchange notes); there is no per-field fall-through
+    between V9 and V8.
+    Without a decided family the earlier V9-then-V8 rule applies.
+    """
+    if family == "v9":
+        return _MasterStackFields(
+            stack_ref=_text(raw_record.get("V9_MASTERSTACK_ID")) or None,
+            display_name=_text(raw_record.get("V9_MASTERSTACK_NAME")) or None,
+            is_flex=_parse_altium_bool_token(raw_record.get("V9_MASTERSTACK_ISFLEX")),
+        )
+    if family == "v8":
+        return _MasterStackFields(
+            stack_ref=_text(raw_record.get("LAYERMASTERSTACK_V8ID")) or None,
+            display_name=_text(raw_record.get("LAYERMASTERSTACK_V8NAME")) or None,
+            is_flex=_parse_altium_bool_token(
+                raw_record.get("LAYERMASTERSTACK_V8ISFLEX")
+            ),
+        )
+    if family == "legacy":
+        return _MasterStackFields(stack_ref=None, display_name=None, is_flex=None)
+    return _MasterStackFields(
+        stack_ref=_text(raw_record.get("V9_MASTERSTACK_ID"))
+        or _text(raw_record.get("LAYERMASTERSTACK_V8ID"))
+        or None,
+        display_name=_text(raw_record.get("V9_MASTERSTACK_NAME"))
+        or _text(raw_record.get("LAYERMASTERSTACK_V8NAME"))
+        or None,
+        is_flex=_parse_altium_bool_token(raw_record.get("V9_MASTERSTACK_ISFLEX")),
+    )
+
+
 def _build_stack_layers(
     *,
     raw_record: dict[str, str],
@@ -5635,15 +6134,19 @@ def _build_stack_layers(
     v9_groups: dict[int, dict[str, str]],
     v8_groups: dict[int, dict[str, str]],
     prefer_lsm_loss_tangent: bool,
+    family: str | None = None,
 ) -> list[AltiumStackLayer]:
-    if v9_groups:
+    # A selected family supplies the rows even when it has none; it is not
+    # repaired from an older family. Without one, the first family with rows
+    # is used.
+    if family == "v9" or (family is None and v9_groups):
         return _build_indexed_stack_layers(
             groups=v9_groups,
             source_family="v9",
             registry_entries=registry_entries,
             prefer_lsm_loss_tangent=prefer_lsm_loss_tangent,
         )
-    if v8_groups:
+    if family == "v8" or (family is None and v8_groups):
         return _build_indexed_stack_layers(
             groups=v8_groups,
             source_family="v8",
@@ -5666,8 +6169,8 @@ def _build_indexed_stack_layers(
         display_name = _text(fields.get("NAME")) or f"Layer {index}"
         layer_id = _parse_int_token(fields.get("LAYERID"))
         legacy_layer_id = _legacy_layer_id_from_v7_save_id(layer_id)
-        copper_thickness = _float_token(fields.get("COPTHICK"))
-        dielectric_height = _float_token(fields.get("DIELHEIGHT"))
+        copper_thickness = _length_value_to_mils(fields.get("COPTHICK"))
+        dielectric_height = _length_value_to_mils(fields.get("DIELHEIGHT"))
         stackupx_properties = _stackupx_properties_from_indexed_fields(fields)
         advanced_family = _advanced_layer_family(fields)
         surface_finish = advanced_family == "surface_finish"
@@ -5680,6 +6183,7 @@ def _build_indexed_stack_layers(
                 type_id=fields.get("TYPEID"),
                 copper_thickness_mils=copper_thickness,
                 dielectric_height_mils=dielectric_height,
+                layer_id=layer_id,
             )
         )
         layer_height = dielectric_height
@@ -5712,7 +6216,7 @@ def _build_indexed_stack_layers(
                 v7_layer_id=layer_id,
                 source_layer_id=layer_id,
                 source_record_id=_text(fields.get("ID")),
-                side=_layer_side(display_name, legacy_layer_id),
+                side=_layer_side(legacy_layer_id, layer_id),
                 used_by_primitives=_parse_altium_bool_token(fields.get("USEDBYPRIMS")),
                 enabled=True,
                 source_aliases=(source_alias,),
@@ -5760,7 +6264,9 @@ def _build_legacy_stack_layers(
     registry_entries: dict[str, AltiumLayerRegistryEntry],
 ) -> list[AltiumStackLayer]:
     layers: list[AltiumStackLayer] = []
-    source_layers = tuple(getattr(board, "layer_stackup", ()) or ())
+    source_layers = _legacy_active_stack_layers(raw_record) or tuple(
+        getattr(board, "layer_stackup", ()) or ()
+    )
     for source_index, layer in enumerate(source_layers):
         legacy_layer_id = int(getattr(layer, "layer_id", 0) or 0)
         if not legacy_layer_id:
@@ -5781,7 +6287,7 @@ def _build_legacy_stack_layers(
                 family="copper",
                 standard_token=_standard_token_from_legacy(legacy_layer_id),
                 legacy_layer_id=legacy_layer_id,
-                side=_layer_side(display_name, legacy_layer_id),
+                side=_layer_side(legacy_layer_id),
                 enabled=True,
                 source_aliases=(f"LAYER{legacy_layer_id}",),
             ),
@@ -5817,6 +6323,51 @@ def _build_legacy_stack_layers(
                 )
             )
     return layers
+
+
+def _legacy_active_stack_layers(
+    raw_record: dict[str, str],
+) -> tuple["AltiumLayerStackup", ...]:
+    # The stack is the layers Altium's LAYERnNEXT walk reaches: a chain cut
+    # by a missing or non-copper layer keeps the layers before it (reader
+    # probe PY_STACK-003); a looping chain fails Board6 (`AltiumBoard`).
+    from .altium_board import LegacyLayerChainLoopError, legacy_layer_chain
+
+    try:
+        chain = legacy_layer_chain(raw_record)
+    except LegacyLayerChainLoopError:
+        return ()
+    return tuple(_legacy_active_stack_layer(raw_record, layer_id) for layer_id in chain)
+
+
+def _legacy_active_stack_layer(
+    raw_record: dict[str, str], layer_id: int
+) -> "AltiumLayerStackup":
+    from .altium_board import AltiumLayerStackup
+
+    prefix = f"LAYER{layer_id}"
+    return AltiumLayerStackup(
+        layer_id=layer_id,
+        name=_legacy_active_layer_name(raw_record, layer_id),
+        copper_thickness=_length_value_to_mils(raw_record.get(f"{prefix}COPTHICK")) or 0.0,
+        diel_constant=_float_token(raw_record.get(f"{prefix}DIELCONST")) or 0.0,
+        diel_height=_length_value_to_mils(raw_record.get(f"{prefix}DIELHEIGHT")) or 0.0,
+        diel_material=_text(raw_record.get(f"{prefix}DIELMATERIAL")),
+        diel_type=_parse_int_token(raw_record.get(f"{prefix}DIELTYPE")) or 0,
+    )
+
+
+def _legacy_active_layer_name(raw_record: dict[str, str], layer_id: int) -> str:
+    key = f"LAYER{layer_id}NAME"
+    if key in raw_record:
+        return _text(raw_record[key])
+    if layer_id == PcbLayer.TOP.value:
+        return "Top Layer"
+    if layer_id == PcbLayer.BOTTOM.value:
+        return "Bottom Layer"
+    if 2 <= layer_id <= 31:
+        return f"Mid-Layer {layer_id - 1}"
+    return f"Layer {layer_id}"
 
 
 def _legacy_dielectric_layer(
@@ -5900,15 +6451,44 @@ def _is_legacy_layer_key_for(key: str, legacy_layer_id: int) -> bool:
     return bool(suffix) and not suffix[0].isdigit()
 
 
+def _cache_registry_layer_family(
+    *, layer_id: int, display_name: str, legacy_layer_id: int | None
+) -> str:
+    """Use exact saved mechanical identity before display-name compatibility."""
+
+    if _is_mechanical_save_id(layer_id):
+        return "mechanical"
+    return _layer_family(display_name=display_name, legacy_layer_id=legacy_layer_id)
+
+
+def _is_mechanical_save_id(layer_id: int | None) -> bool:
+    """
+    Whether a saved layer id names a mechanical layer.
+
+    Altium decodes a saved id by its family byte alone; the mechanical family
+    is Mechanical n for every number, Mechanical 17 and up included.
+    """
+    return (
+        layer_id is not None
+        and 0 <= layer_id <= 0xFFFFFFFF
+        and PcbLayerRef.from_v7_saved_layer_id(layer_id).family
+        == PcbLayerFamily.MECHANICAL
+    )
+
+
 def _append_cache_registry_entries(
     cache_groups: dict[int, dict[str, str]],
     registry_entries: dict[str, AltiumLayerRegistryEntry],
 ) -> None:
     for index in sorted(cache_groups):
         fields = cache_groups[index]
-        display_name = _text(fields.get("NAME"))
         layer_id = _parse_int_token(fields.get("LAYERID"))
-        if not display_name or layer_id is None:
+        if layer_id is None:
+            # Altium drops a cache layer whose LAYERID is not a number
+            # (reader probe PY_STACK-004).
+            continue
+        display_name = _text(fields.get("NAME")) or default_cache_layer_name(layer_id)
+        if not display_name:
             continue
         legacy_layer_id = _legacy_layer_id_from_v7_save_id(layer_id)
         registry_ref = _model_id(
@@ -5920,7 +6500,8 @@ def _append_cache_registry_entries(
         )
         if registry_ref in registry_entries:
             continue
-        family = _layer_family(
+        family = _cache_registry_layer_family(
+            layer_id=layer_id,
             display_name=display_name,
             legacy_layer_id=legacy_layer_id,
         )
@@ -5933,7 +6514,7 @@ def _append_cache_registry_entries(
             v7_layer_id=layer_id,
             source_layer_id=layer_id,
             source_record_id=_text(fields.get("ID")),
-            side=_layer_side(display_name, legacy_layer_id),
+            side=_layer_side(legacy_layer_id, layer_id),
             used_by_primitives=_parse_altium_bool_token(fields.get("USEDBYPRIMS")),
             enabled=_parse_altium_bool_token(fields.get("MECHENABLED")),
             source_aliases=(f"V9_CACHE_LAYER{index}",),
@@ -5973,7 +6554,7 @@ def _append_legacy_registry_entries(
                 ),
                 standard_token=_standard_token_from_legacy(legacy_layer_id),
                 legacy_layer_id=legacy_layer_id,
-                side=_layer_side(display_name, legacy_layer_id),
+                side=_layer_side(legacy_layer_id),
                 enabled=True,
                 source_aliases=(f"LAYER{legacy_layer_id}",),
             ),
@@ -6012,6 +6593,26 @@ def _build_substacks(
     return results
 
 
+def _with_stack_custom_substack_types(
+    substacks: list[AltiumStackSubstack],
+    stackupx: "AltiumStackupXDocument | None",
+) -> list[AltiumStackSubstack]:
+    if stackupx is None:
+        return substacks
+    types_by_id = {
+        _normalized_source_id(stack.id): stack.stack_type
+        for stack in stackupx.stacks
+        if _normalized_source_id(stack.id)
+    }
+    # A matched empty Type is known metadata; None permits export inference.
+    return [
+        replace(stack, stackupx_stack_type=types_by_id[key])
+        if (key := _normalized_source_id(stack.source_stackup_ref)) in types_by_id
+        else stack
+        for stack in substacks
+    ]
+
+
 def _with_stack_custom_data_layer_flags(
     stack_layers: list[AltiumStackLayer],
     stackupx: "AltiumStackupXDocument | None",
@@ -6027,7 +6628,7 @@ def _with_stack_custom_data_layer_flags(
     """
     if stackupx is None:
         return stack_layers
-    custom_model = stackupx.to_layer_stack_document()
+    custom_model = stackupx._to_layer_stack_document_as_read()
     custom_stack = _stack_custom_data_primary_stack(custom_model)
     if custom_stack is None:
         return stack_layers
@@ -6035,7 +6636,8 @@ def _with_stack_custom_data_layer_flags(
     if not custom_layers:
         return stack_layers
     _append_stack_custom_registry_entries(custom_model, registry_entries)
-    return _merge_stack_custom_layers(stack_layers, custom_layers, custom_model)
+    layers = _merge_stack_custom_layers(stack_layers, custom_layers, custom_model)
+    return _with_stack_custom_scoped_metadata(layers, custom_model)
 
 
 def _stack_custom_data_primary_stack(
@@ -6111,6 +6713,7 @@ def _merge_stack_custom_layer_metadata(
     layer: AltiumStackLayer,
     custom_layer: AltiumStackLayer,
 ) -> AltiumStackLayer:
+    stackupx_type_id = layer.stackupx_type_id or custom_layer.stackupx_type_id
     adhesive = _overlaid_optional_bool(layer.is_adhesive, custom_layer.is_adhesive)
     stiffener = _overlaid_optional_bool(layer.is_stiffener, custom_layer.is_stiffener)
     stackupx_properties = custom_layer.stackupx_properties or layer.stackupx_properties
@@ -6131,17 +6734,28 @@ def _merge_stack_custom_layer_metadata(
         custom_layer.stackupx_substack_is_enabled,
     )
     if (
-        adhesive == layer.is_adhesive
-        and stiffener == layer.is_stiffener
-        and stackupx_properties == layer.stackupx_properties
-        and stackupx_substack_properties == layer.stackupx_substack_properties
-        and stackupx_is_shared == layer.stackupx_is_shared
-        and stackupx_substack_is_shared == layer.stackupx_substack_is_shared
-        and stackupx_substack_is_enabled == layer.stackupx_substack_is_enabled
+        stackupx_type_id,
+        adhesive,
+        stiffener,
+        stackupx_properties,
+        stackupx_substack_properties,
+        stackupx_is_shared,
+        stackupx_substack_is_shared,
+        stackupx_substack_is_enabled,
+    ) == (
+        layer.stackupx_type_id,
+        layer.is_adhesive,
+        layer.is_stiffener,
+        layer.stackupx_properties,
+        layer.stackupx_substack_properties,
+        layer.stackupx_is_shared,
+        layer.stackupx_substack_is_shared,
+        layer.stackupx_substack_is_enabled,
     ):
         return layer
     return replace(
         layer,
+        stackupx_type_id=stackupx_type_id,
         is_adhesive=adhesive,
         is_stiffener=stiffener,
         stackupx_properties=stackupx_properties,
@@ -6149,6 +6763,54 @@ def _merge_stack_custom_layer_metadata(
         stackupx_is_shared=stackupx_is_shared,
         stackupx_substack_is_shared=stackupx_substack_is_shared,
         stackupx_substack_is_enabled=stackupx_substack_is_enabled,
+    )
+
+
+def _with_stack_custom_scoped_metadata(
+    layers: list[AltiumStackLayer], custom_model: AltiumLayerStackDocument
+) -> list[AltiumStackLayer]:
+    by_id: dict[str, list[AltiumStackLayer]] = {}
+    for stack in custom_model.physical_stacks:
+        for row in stack.layers:
+            identity = _normalized_source_id(row.source_record_id)
+            if identity:
+                by_id.setdefault(identity, []).append(row)
+    return [
+        _with_layer_scoped_metadata(
+            row, by_id.get(_normalized_source_id(row.source_record_id), [])
+        )
+        for row in layers
+    ]
+
+
+def _with_layer_scoped_metadata(
+    layer: AltiumStackLayer, overlays: list[AltiumStackLayer]
+) -> AltiumStackLayer:
+    properties = layer.stackupx_substack_properties
+    shared = layer.stackupx_substack_is_shared
+    enabled = layer.stackupx_substack_is_enabled
+    for overlay in overlays:
+        properties = _merge_stackupx_substack_properties(
+            properties, overlay.stackupx_substack_properties
+        )
+        shared = _merge_stackupx_substack_shared(
+            shared, overlay.stackupx_substack_is_shared
+        )
+        enabled = _merge_stackupx_substack_enabled(
+            enabled, overlay.stackupx_substack_is_enabled
+        )
+    if (properties, shared, enabled) == (
+        layer.stackupx_substack_properties,
+        layer.stackupx_substack_is_shared,
+        layer.stackupx_substack_is_enabled,
+    ):
+        return layer
+    # Secondary stacks carry local overrides, not new master-layer defaults.
+    return replace(
+        layer,
+        stackupx_substack_properties=properties,
+        stackupx_substack_is_shared=shared,
+        stackupx_substack_is_enabled=enabled,
     )
 
 
@@ -6278,6 +6940,165 @@ def _overlaid_optional_bool(
     if source_value is None or bool(overlay_value):
         return bool(overlay_value)
     return source_value
+
+
+def _layer_pair_span_state(
+    pair: AltiumLayerPair,
+) -> tuple[str, str, int | None, bool | None, bool | None]:
+    return (
+        pair.low_layer_token.strip().upper(),
+        pair.high_layer_token.strip().upper(),
+        pair.drill_pair_type_raw,
+        pair.is_backdrill,
+        pair.is_inverted,
+    )
+
+
+def _bound_stackupx_span(
+    pair: AltiumLayerPair,
+    stack_ref: str,
+    index: int,
+    is_drill_span: bool,
+    span: StackupXSpan,
+) -> AltiumLayerPairSpan:
+    return AltiumLayerPairSpan(
+        stack_ref=stack_ref,
+        span_index=index,
+        is_drill_span=is_drill_span,
+        source_span_id=span.id,
+        auto_name=span.auto_name,
+        span_type=span.span_type,
+        start_layer_id=span.start_layer_id,
+        stop_layer_id=span.stop_layer_id,
+        _pair_state=_layer_pair_span_state(pair),
+    )
+
+
+def _stackupx_span_groups(
+    stack: StackupXStack,
+) -> tuple[tuple[bool, tuple[StackupXSpan, ...]], ...]:
+    return ((False, stack.via_spans), (True, stack.drill_spans))
+
+
+def _native_span_token_ids(
+    layers: Sequence[AltiumStackLayer],
+) -> dict[str, set[str]]:
+    tokens: dict[str, set[str]] = {}
+    for layer in layers:
+        if layer.family == "copper" and layer.source_record_id:
+            token = _layer_pair_token(layer).strip().upper()
+            tokens.setdefault(token, set()).add(
+                _normalized_source_id(layer.source_record_id)
+            )
+    return tokens
+
+
+def _pair_span_endpoints(
+    pair: AltiumLayerPair, tokens: dict[str, set[str]]
+) -> frozenset[str]:
+    low = tokens.get(pair.low_layer_token.strip().upper(), set())
+    high = tokens.get(pair.high_layer_token.strip().upper(), set())
+    if len(low) != 1 or len(high) != 1:
+        return frozenset()
+    return frozenset(low | high)
+
+
+def _matching_span_pairs(
+    pairs: Sequence[AltiumLayerPair],
+    tokens: dict[str, set[str]],
+    stack_ref: str,
+    is_drill: bool,
+    span: StackupXSpan,
+) -> list[int]:
+    scope = _normalized_source_id(stack_ref)
+    endpoints = frozenset(
+        (
+            _normalized_source_id(span.start_layer_id),
+            _normalized_source_id(span.stop_layer_id),
+        )
+    )
+    return [
+        index
+        for index, pair in enumerate(pairs)
+        if scope in {_normalized_source_id(ref) for ref in pair.source_substack_refs}
+        and bool(pair.is_backdrill) == is_drill
+        and _pair_span_endpoints(pair, tokens) == endpoints
+    ]
+
+
+def _duplicate_span_binding(
+    pair: AltiumLayerPair, stack_ref: str, is_drill: bool
+) -> bool:
+    return any(
+        _normalized_source_id(row.stack_ref) == _normalized_source_id(stack_ref)
+        and row.is_drill_span == is_drill
+        for row in pair.stackupx_spans
+    )
+
+
+def _stackupx_span_source_problem(
+    source: AltiumStackupXDocument, stack: StackupXStack, span: StackupXSpan
+) -> str | None:
+    scope = _normalized_source_id(stack.id)
+    if sum(_normalized_source_id(row.id) == scope for row in source.stacks) != 1:
+        return "expected one owning StackupX stack"
+    for endpoint in (span.start_layer_id, span.stop_layer_id):
+        matches = [
+            row
+            for row in stack.layers
+            if _normalized_source_id(row.id) == _normalized_source_id(endpoint)
+        ]
+        if len(matches) != 1 or matches[0].family != "copper":
+            return "expected one copper endpoint in the owning StackupX stack"
+    return None
+
+
+def _with_stackupx_pair_spans(
+    pairs: tuple[AltiumLayerPair, ...],
+    layers: Sequence[AltiumStackLayer],
+    source: AltiumStackupXDocument | None,
+) -> tuple[tuple[AltiumLayerPair, ...], tuple[tuple[str, str], ...]]:
+    if source is None:
+        return pairs, ()
+    tokens = _native_span_token_ids(layers)
+    result = list(pairs)
+    diagnostics: list[tuple[str, str]] = []
+    for stack in source.stacks:
+        for is_drill, spans in _stackupx_span_groups(stack):
+            for index, span in enumerate(spans):
+                problem = _stackupx_span_source_problem(source, stack, span)
+                if problem is not None:
+                    diagnostics.append(
+                        (stack.id, f"span {index} ({span.id}): {problem}")
+                    )
+                    continue
+                matches = _matching_span_pairs(pairs, tokens, stack.id, is_drill, span)
+                if len(matches) != 1:
+                    kind = "drill" if is_drill else "via"
+                    diagnostics.append(
+                        (
+                            stack.id,
+                            f"{kind} span {index} ({span.id}): expected one native layer pair, found {len(matches)}",
+                        )
+                    )
+                    continue
+                position = matches[0]
+                if _duplicate_span_binding(result[position], stack.id, is_drill):
+                    diagnostics.append(
+                        (
+                            stack.id,
+                            f"span {index} ({span.id}): expected one StackupX span per native pair and stack",
+                        )
+                    )
+                    continue
+                occurrence = _bound_stackupx_span(
+                    result[position], stack.id, index, is_drill, span
+                )
+                result[position] = replace(
+                    result[position],
+                    stackupx_spans=(*result[position].stackupx_spans, occurrence),
+                )
+    return tuple(result), tuple(diagnostics)
 
 
 def _build_layer_pairs(
@@ -6433,7 +7254,7 @@ def _build_stack_custom_data_impedance(
     stackupx = _stack_custom_data_stackupx(raw_record)
     if stackupx is None:
         return (), ()
-    model = stackupx.to_layer_stack_document()
+    model = stackupx._to_layer_stack_document_as_read()
     return tuple(model.impedance_profiles or ()), tuple(model.transmission_lines or ())
 
 
@@ -6445,11 +7266,9 @@ def _stack_custom_data_stackupx(
         return None
     try:
         xml_bytes = zlib.decompress(base64.b64decode(token))
-        if xml_bytes.startswith(b"?<"):
-            xml_bytes = xml_bytes[1:]
         from .altium_stackupx import AltiumStackupXDocument
 
-        return AltiumStackupXDocument.from_bytes(xml_bytes)
+        return AltiumStackupXDocument.from_embedded_bytes(xml_bytes)
     except Exception:
         return None
 
@@ -6711,6 +7530,14 @@ def _resolve_authored_layer_pair_token(
     document: AltiumLayerStackDocument,
     value: object,
 ) -> str:
+    # A layer ref saves its semantic token (TOP, MID1, PLANE1), as Altium
+    # saves LAYERPAIR<n>LOW and HIGH (Rust `authored_ref_token`).
+    if isinstance(value, PcbLayerRef):
+        if value.family in (PcbLayerFamily.NO_LAYER, PcbLayerFamily.UNKNOWN):
+            raise ValueError(
+                f"Layer-pair endpoint {value.token!r} has no semantic layer token"
+            )
+        return value.token
     if isinstance(value, PcbLayer):
         token = _standard_token_from_legacy(value.value)
         if token:
@@ -6763,11 +7590,17 @@ def _compact_layer_pair_endpoint(value: str) -> str:
 def _default_layer_pair_substack_refs(
     document: AltiumLayerStackDocument,
 ) -> tuple[str, ...]:
-    if document.active_stack_ref:
-        return (document.active_stack_ref,)
+    """A new pair's substack: the board's first substack (V9_SUBSTACK0_ID),
+    as Altium saves LAYERPAIR<n>SUBSTACK_0 on a board's pairs, not the master
+    stack (V9_MASTERSTACK_ID, the active stack ref); the active stack only
+    where the board has no substack."""
+    if document.source.origin == "stackupx" and document.physical_stacks:
+        return (document.physical_stacks[0].stack_ref,)
     for substack in document.substacks:
         if substack.source_stackup_ref:
             return (substack.source_stackup_ref,)
+    if document.active_stack_ref:
+        return (document.active_stack_ref,)
     for stack in document.physical_stacks:
         if stack.stack_ref:
             return (stack.stack_ref,)
@@ -6864,6 +7697,7 @@ def _build_regions(
                         ).items()
                     )
                 ),
+                # codec: base64 text is ASCII
                 extended_outline_tail_base64=base64.b64encode(
                     bytes(getattr(region, "_trailing_data", b"") or b"")
                 ).decode("ascii"),

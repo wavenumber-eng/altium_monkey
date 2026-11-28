@@ -222,7 +222,7 @@ def _bounds_pin_ordinal_visible(
 ) -> bool | None:
     parent = tree.parents[index]
     if parent is None:
-        # Detached OriginalContainer state is outside this attached-tree query.
+        # Detached original-container state is outside this attached-tree query.
         return False
     if not record.is_hidden:
         return True
@@ -276,8 +276,9 @@ def _build_bounds_traversal_index(
 ) -> _BoundsTraversalIndex:
     """Snapshot fixed-tree filters, with explicit library owner state.
 
-    The optional pin-index map supplies effective OwnerComponent.GetShowHiddenPins
-    results. Library-dependent ordinal filtering cannot infer that getter from
+    The optional pin-index map supplies the owner component's effective
+    show-hidden-pins results. Library-dependent ordinal filtering cannot infer
+    that setting from
     the component's saved flag or its historical library-cache state.
     """
     if document_kind not in (

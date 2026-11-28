@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Build, test, and publish
+    name: Build, test, and publish altium-monkey
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -37,13 +37,6 @@ jobs:
 
       - name: Set up uv
         uses: astral-sh/setup-uv@v8.2.0
-        with:
-          version: "0.13.4"
-
-      - name: Refresh Linux CA certificates
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ca-certificates
 
       - name: Prove selected interpreter
         run: |
@@ -86,7 +79,7 @@ jobs:
           grep -F "Package version: \`${version}\`" RELEASE_NOTES.md
 
       - name: Build distributions
-        run: uv run --locked --python 3.14 --with build python -m build --installer uv
+        run: uv run --locked --python 3.14 --with build python -m build
 
       - name: Check distributions
         run: uv run --locked --python 3.14 --with twine python -m twine check dist/*
@@ -124,5 +117,65 @@ jobs:
           wheel="${wheels[0]}"
           uv run --locked --python 3.14 python tools/validate_wheel.py --mode core --python 3.12 --wheel "${wheel}" --tests-root tests
 
-      - name: Publish package distributions to PyPI
-        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1; fixed certifi and sigstore
+      - name: Upload built altium-monkey wheel for CLI validation
+        uses: actions/upload-artifact@v4
+        with:
+          name: altium-monkey-dist
+          path: dist/*.whl
+          retention-days: 1
+
+      - name: Publish altium-monkey distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-cruncher:
+    name: Build, test, and publish altium-cruncher
+    needs: [publish]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi-cruncher
+      url: https://pypi.org/project/altium-cruncher/
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      UV_LINK_MODE: copy
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v6
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v8.2.0
+
+      - name: Download built altium-monkey wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: altium-monkey-dist
+          path: dist-monkey
+
+      - name: Build altium-cruncher distributions
+        run: uv run --locked --python 3.14 --with build python -m build apps/altium_cruncher --outdir dist-cruncher
+
+      - name: Check altium-cruncher distributions
+        run: uv run --locked --python 3.14 --with twine python -m twine check dist-cruncher/*
+
+      - name: Validate altium-cruncher wheel on Python 3.14 and Python 3.12
+        shell: bash
+        run: |
+          mapfile -d '' monkey_wheels < <(find dist-monkey -maxdepth 1 -name '*.whl' -print0)
+          mapfile -d '' cruncher_wheels < <(find dist-cruncher -maxdepth 1 -name '*.whl' -print0)
+          if [[ "${#monkey_wheels[@]}" -ne 1 || "${#cruncher_wheels[@]}" -ne 1 ]]; then
+            echo "Expected one monkey wheel and one cruncher wheel."
+            exit 1
+          fi
+          uv run --locked --python 3.14 python tools/validate_cruncher_wheel.py --python 3.14 --monkey-wheel "${monkey_wheels[0]}" --wheel "${cruncher_wheels[0]}"
+          uv run --locked --python 3.14 python tools/validate_cruncher_wheel.py --python 3.12 --monkey-wheel "${monkey_wheels[0]}" --wheel "${cruncher_wheels[0]}"
+
+      - name: Publish altium-cruncher distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-cruncher/

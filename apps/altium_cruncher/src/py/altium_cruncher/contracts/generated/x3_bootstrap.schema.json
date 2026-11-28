@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x3.bootstrap.a0",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "string",
+      "const": "x3.a0"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string",
+      "description": "Secret delivered only to the trusted parent process; never returned by an HTTP endpoint."
+    },
+    "frontend_url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "protocol",
+    "session_id",
+    "origin",
+    "token",
+    "frontend_url"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "$defs": {},
+  "$comment": "Generated from src/tsp/altium_cruncher/x3/host.tsp. Do not edit."
+}

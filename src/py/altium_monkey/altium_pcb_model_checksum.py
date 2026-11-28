@@ -6,7 +6,7 @@ def compute_altium_model_checksum(model_data: bytes) -> int:
     Compute Altium's native embedded PCB 3D model checksum.
 
     The return value is the unsigned 32-bit value reported by
-    `IPCB_Model.GetChecksum()` and written to component-body model references.
+    Altium's model checksum and written to component-body model references.
     `Models/Data` stores the same bits as a signed 32-bit integer when needed.
     """
     checksum = 0

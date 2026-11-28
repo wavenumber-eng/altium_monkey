@@ -6,9 +6,21 @@ import logging
 import struct
 from typing import Any
 
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    decode_pcb_record,
+    encode_pcb_ansi,
+    encode_pcb_pair,
+    trim_pcb_field,
+)
 from .altium_record_types import PcbRecordType, Primitive
 
 log = logging.getLogger(__name__)
+
+
+def _stored_model_name(name: str) -> str:
+    """The model name Altium stores: best-fit Windows-1252, edges trimmed."""
+    return trim_pcb_field(decode_pcb_ansi(encode_pcb_ansi(str(name))))
 
 
 class AltiumPcbModel(Primitive):
@@ -83,7 +95,7 @@ class AltiumPcbModel(Primitive):
 
         Note:
             MODEL records are length-prefixed property strings:
-                [4-byte uint32 length][ASCII key=value|...|]
+                [4-byte uint32 length][ANSI key=value|...|]
         """
         if len(data) < offset + 4:
             raise ValueError("Data too short for MODEL record")
@@ -91,23 +103,21 @@ class AltiumPcbModel(Primitive):
         cursor = offset
         record_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
         cursor += 4
-        if len(data) < cursor + record_len:
-            raise ValueError(
-                f"MODEL record truncated: expected {record_len} bytes, got {len(data) - cursor}"
-            )
-
+        # A last record that runs past the stream is read from the bytes
+        # present, as every PCB text record is (Appz
+        # #739, row PP-E9): it and the models before it are kept.
         payload = data[cursor : cursor + record_len]
-        cursor += record_len
+        cursor += len(payload)
 
-        text = payload.rstrip(b"\x00").decode("ascii", errors="replace")
-        props: dict[str, str] = {}
-        for part in text.split("|"):
-            if "=" not in part:
-                continue
-            key, value = part.split("=", 1)
-            props[key.strip().upper()] = value.strip()
+        # Values keep their spaces: a model name is text, and float()/int()
+        # accept the padding numeric fields may carry.
+        props = {
+            key.strip().upper(): value
+            for key, value in decode_pcb_record(payload).items()
+            if not key.startswith("UNHANDLED")
+        }
 
-        self.is_embedded = props.get("EMBED", "FALSE").upper() == "TRUE"
+        self.is_embedded = props.get("EMBED", "FALSE").strip().upper() == "TRUE"
         self.model_source = props.get("MODELSOURCE", "Undefined")
         self.id = props.get("ID", "")
         self.name = props.get("NAME", "")
@@ -182,18 +192,25 @@ class AltiumPcbModel(Primitive):
             checksum -= 0x100000000
 
         # Preserve AD-style property keys and ordering.
-        payload_text = (
-            f"EMBED={'TRUE' if self.is_embedded else 'FALSE'}|"
-            f"MODELSOURCE={self.model_source or 'Undefined'}|"
-            f"ID={self.id}|"
-            f"ROTX={_fmt_rotation(self.rotation_x)}|"
-            f"ROTY={_fmt_rotation(self.rotation_y)}|"
-            f"ROTZ={_fmt_rotation(self.rotation_z)}|"
-            f"DZ={_fmt_distance(self.z_offset)}|"
-            f"CHECKSUM={checksum}|"
-            f"NAME={self.name}"
+        fields = {
+            "EMBED": "TRUE" if self.is_embedded else "FALSE",
+            "MODELSOURCE": self.model_source or "Undefined",
+            "ID": self.id,
+            "ROTX": _fmt_rotation(self.rotation_x),
+            "ROTY": _fmt_rotation(self.rotation_y),
+            "ROTZ": _fmt_rotation(self.rotation_z),
+            "DZ": _fmt_distance(self.z_offset),
+            "CHECKSUM": str(checksum),
+            "NAME": _stored_model_name(self.name),
+        }
+        # MODEL records have no pipe before the first field. Altium keeps only
+        # the best-fit Windows-1252 NAME of a model, with no UNICODE__NAME
+        # sideband, and trims its edge white space (capture run
+        # 20260928T212755-F), so the record is written that way.
+        payload_bytes = (
+            b"".join(encode_pcb_pair(key, value) for key, value in fields.items())[1:]
+            + b"\x00"
         )
-        payload_bytes = payload_text.encode("ascii", errors="replace") + b"\x00"
         record = struct.pack("<I", len(payload_bytes)) + payload_bytes
 
         self._raw_binary = record

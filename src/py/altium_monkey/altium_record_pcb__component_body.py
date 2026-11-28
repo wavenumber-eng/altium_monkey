@@ -3,6 +3,7 @@ Parse PCB component body records from the component-body streams.
 """
 
 import logging
+import math
 import struct
 from typing import TYPE_CHECKING
 
@@ -10,7 +11,10 @@ from .altium_pcb_enums import PcbBodyProjection
 from .altium_pcb_enums import PcbRegionKind
 from .altium_pcb_enums import pcb_region_kind_to_native_kind
 from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_record_types import PcbGraphicalObject, PcbRecordType
+from .altium_pcb_property_helpers import parse_pcb_int_property as _property_int
+from .altium_pcb_property_helpers import parse_pcb_primitive_properties
+from .altium_pcb_text_codec import decode_pcb_ansi, encode_pcb_ansi
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbGraphicalObject, PcbRecordType
 
 # Reuse vertex classes from shapebased_region
 from .altium_record_pcb__shapebased_region import (
@@ -19,6 +23,10 @@ from .altium_record_pcb__shapebased_region import (
 )
 
 log = logging.getLogger(__name__)
+
+# Altium loads a body saved without MODEL.MODELSOURCE as "Undefined" and
+# writes that value when it saves the body.
+MODEL_SOURCE_DEFAULT = "Undefined"
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import PcbLayerRegistry, PcbPrimitiveLayerState
@@ -78,9 +86,9 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         self.layer: int = 13  # Default to MECHANICAL13
         self.is_locked: bool = False
         self.is_keepout: bool = False
-        self.net_index: int | None = 0xFFFF
-        self.polygon_index: int = 0xFFFF
-        self.component_index: int | None = 0xFFFF
+        self.net_index: int | None = PCB_UNLINKED_INDEX
+        self.polygon_index: int = PCB_UNLINKED_INDEX
+        self.component_index: int | None = PCB_UNLINKED_INDEX
         self.hole_count: int = 0
 
         # Region properties
@@ -92,7 +100,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         # 3D-specific properties
         self.standoff_height: int = 0  # Internal units
         self.overall_height: int = 0  # Internal units
-        self.body_projection: PcbBodyProjection = PcbBodyProjection.NONE
+        self.body_projection: PcbBodyProjection | int = PcbBodyProjection.NONE
         self.body_color_3d: int = 0x808080  # Default gray
         self.body_opacity_3d: float = 1.0
         self.identifier: str = ""
@@ -302,15 +310,11 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         props_len = _read_u32("properties_length")
         _require(props_len, "properties_payload")
         self._properties_raw = bytes(content[cursor : cursor + props_len])
-        props_text = self._properties_raw.decode("utf-8", errors="ignore")
+        props_text = decode_pcb_ansi(self._properties_raw)
         cursor += props_len
 
         # Parse properties
-        self.properties = {}
-        for pair in props_text.split("|"):
-            if "=" in pair:
-                key, value = pair.split("=", 1)
-                self.properties[key] = value
+        self.properties = parse_pcb_primitive_properties(props_text)
 
         # Skip null terminator if present
         self._props_has_null_terminator = (
@@ -364,6 +368,13 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
                 local_cursor += 4
                 return value
 
+            def _round_finite(value: float) -> int:
+                # A coordinate that is not a finite number cannot be this
+                # layout; the next candidate is tried (Appz #739).
+                if not math.isfinite(value):
+                    raise ValueError("ComponentBody outline vertex is not finite")
+                return int(round(value))
+
             def _local_read_f64(label: str) -> float:
                 nonlocal local_cursor
                 _local_require(8, label)
@@ -384,8 +395,10 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
                     vertex.end_angle = _local_read_f64("outline.end_angle")
                 else:
                     vertex.is_round = False
-                    vertex.x = int(round(_local_read_f64("outline.x")))
-                    vertex.y = int(round(_local_read_f64("outline.y")))
+                    vertex.saved_x = _local_read_f64("outline.x")
+                    vertex.saved_y = _local_read_f64("outline.y")
+                    vertex.x = _round_finite(vertex.saved_x)
+                    vertex.y = _round_finite(vertex.saved_y)
                     vertex.center_x = vertex.x
                     vertex.center_y = vertex.y
                 local_outline.append(vertex)
@@ -474,8 +487,10 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         """
         Parse properties dict into typed fields.
         """
-        # Region properties (inherited behavior)
-        pkind = int(self.properties.get("KIND", "0").strip().strip("\x00") or "0")
+        # Region properties (inherited behavior). A value that is not a
+        # number reads as its default and stays in `properties`; no evidence
+        # Altium drops the body for it.
+        pkind = _property_int(self.properties, "KIND")
         is_cutout = (
             self.properties.get("ISBOARDCUTOUT", "FALSE").strip().strip("\x00").upper()
             == "TRUE"
@@ -501,12 +516,8 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
             self.properties.get("ISSHAPEBASED", "FALSE").strip().strip("\x00").upper()
             == "TRUE"
         )
-        self.subpoly_index = int(
-            self.properties.get("SUBPOLYINDEX", "-1").strip().strip("\x00") or "-1"
-        )
-        self.union_index = int(
-            self.properties.get("UNIONINDEX", "0").strip().strip("\x00") or "0"
-        )
+        self.subpoly_index = _property_int(self.properties, "SUBPOLYINDEX", -1)
+        self.union_index = _property_int(self.properties, "UNIONINDEX")
 
         # 3D-specific properties
         # Parse heights (values with units like "21.6535mil")
@@ -517,14 +528,13 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
             value_str = value_str.strip().strip("\x00")
             if value_str.lower().endswith("mil"):
                 try:
-                    mils = float(value_str[:-3].strip())
-                except ValueError:
+                    return int(round(float(value_str[:-3].strip()) * 10000.0))
+                except (ValueError, OverflowError):
                     return 0
-                return int(round(mils * 10000.0))
             if value_str:
                 try:
                     return int(round(float(value_str)))
-                except ValueError:
+                except (ValueError, OverflowError):
                     return 0
             return 0
 
@@ -536,9 +546,10 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
             if not text:
                 return float(default)
             try:
-                return float(text)
+                parsed = float(text)
             except ValueError:
                 return float(default)
+            return parsed if math.isfinite(parsed) else float(default)
 
         def parse_int_value(value_str: str, default: int = 0) -> int:
             """
@@ -561,14 +572,14 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         cavity_str = self.properties.get("CAVITYHEIGHT", "0mil")
         self.cavity_height = parse_mil_value(cavity_str)
 
-        # Body projection
-        proj_value = int(
-            self.properties.get("BODYPROJECTION", "0").strip().strip("\x00") or "0"
-        )
+        # Body projection. A value the enum does not name is kept as the raw
+        # integer, as Altium keeps it (probe PY_RECORDS-071, run
+        # 20260928T184700-reader-probes-pcblib).
+        proj_value = _property_int(self.properties, "BODYPROJECTION")
         try:
             self.body_projection = PcbBodyProjection(proj_value)
         except ValueError:
-            self.body_projection = PcbBodyProjection.NONE
+            self.body_projection = proj_value
 
         # Colors and opacity
         self.body_color_3d = parse_int_value(
@@ -622,8 +633,17 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
             self.properties.get("MODEL.3D.ROTZ", "0")
         )
         self.model_3d_dz = parse_mil_value(self.properties.get("MODEL.3D.DZ", "0mil"))
-        self.model_type = parse_int_value(self.properties.get("MODEL.MODELTYPE", "0"))
-        self.model_source = self.properties.get("MODEL.MODELSOURCE", "")
+        # Altium reads a body that saves MODEL.MODELSOURCE or MODELID as
+        # Generic (1) unless it saves a readable MODEL.MODELTYPE, and builds one
+        # with neither key extruded from its outline, as 0 reads (Altium
+        # 26.10.1.6; the ComponentBodies6 record notes).
+        linked = "MODEL.MODELSOURCE" in self.properties or "MODELID" in self.properties
+        self.model_type = parse_int_value(
+            self.properties.get("MODEL.MODELTYPE", ""), 1 if linked else 0
+        )
+        self.model_source = self.properties.get(
+            "MODEL.MODELSOURCE", MODEL_SOURCE_DEFAULT
+        )
         self.model_extruded_min_z = parse_mil_value(
             self.properties.get("MODEL.EXTRUDED.MINZ", "0mil")
         )
@@ -745,9 +765,11 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         """
         return (
             int(self.layer),
-            int(self.net_index) if self.net_index is not None else 0xFFFF,
+            int(self.net_index) if self.net_index is not None else PCB_UNLINKED_INDEX,
             int(self.polygon_index),
-            int(self.component_index) if self.component_index is not None else 0xFFFF,
+            int(self.component_index)
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX,
             int(self.hole_count),
             bool(self.is_locked),
             bool(self.is_keepout),
@@ -966,12 +988,12 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         subrecord.append(0x02 if self.is_keepout else 0x00)
 
         net_index = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.net_index is None
             else max(0, min(0xFFFF, int(self.net_index)))
         )
         comp_index = (
-            0xFFFF
+            PCB_UNLINKED_INDEX
             if self.component_index is None
             else max(0, min(0xFFFF, int(self.component_index)))
         )
@@ -997,7 +1019,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
             subrecord.extend(struct.pack("<I", len(raw_properties)))
             subrecord.extend(raw_properties)
         else:
-            props_bytes = self._properties_string().encode("utf-8", errors="replace")
+            props_bytes = encode_pcb_ansi(self._properties_string())
             if not self._props_has_null_terminator and not props_bytes.endswith(
                 b"\x00"
             ):

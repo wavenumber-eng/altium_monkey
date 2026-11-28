@@ -1,68 +1,117 @@
-# altium-monkey
+# altium-monkey & altium-cruncher
 
-```text
-..........▓▓▓▓▓▓▓▓▓▓..............
-........▓▓▓▓▓▓▓▓▓▓▓▓▓▓............
-......▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓..........
-....▓▓▓▓░░░░░░▓▓░░░░░░▓▓▓▓........
-░░░░▓▓░░░░░░░░░░░░░░░░░░▓▓░░░░....
-░░░░▓▓░░....░░░░░░....░░▓▓░░░░....
-..░░▓▓░░██..░░░░░░██..░░▓▓░░......
-....▓▓░░░░░░░░░░░░░░░░░░▓▓........
-......▓▓░░░░░░░░░░░░░░▓▓..........
-........▓▓▓▓░░░░░░▓▓▓▓............
-............▓▓▓▓▓▓..........░░....
-..........▓▓▓▓▓▓▓▓▓▓......▓▓......
-..........▓▓▓▓▓▓▓▓▓▓....▓▓▓▓......
-........▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓........
-........▓▓▓▓░░▓▓░░▓▓▓▓............
-```
+`altium-monkey` is a Python library for reading, authoring, compiling, and
+rendering Altium Designer files directly from automation. `altium-cruncher`
+(`acr`) is the companion command-line application built on `altium-monkey` and
+distributed from the same repository as a separate PyPI wheel.
 
-`ALTIUM MONKEY`
+Build the Monkey-themed static HTML site locally at any time with
+`uv run python tools/build_docs.py` (or `--serve`).
 
-This is the documentation entry point for `altium-monkey`.
+## 1. Getting Started & Core Patterns
 
-The docs are intended to be:
+- [Installation & Packages](install.md) — installing `altium-monkey` (library)
+  and `altium-cruncher` (`acr` CLI) with `uv` or `pip` across Python 3.12–3.14
+- [Core API Patterns](api_patterns/index.md) — three abstraction tiers
+  (turnkey CLI vs. high-level workflows vs. low-level document access and
+  mutation), `ObjectCollection` ownership rules, and units
+- [Asset & Library Extraction](api_patterns/assets.md) — high-level
+  `asset_inventory(...)`, single-asset extraction, focused embedded PCB assets,
+  and library split/merge workflows
+- [Text & Font Rendering](fonts.md) — PCB Stroke/TrueType/Barcode flattening
+  plus Schematic Paint IR Skia/HarfBuzz/GDI+ text and bundled fallback fonts
 
-1. capability-first
-2. example-heavy
-3. easy for humans to scan
-4. easy for LLM tooling to parse
+## 2. Domain Guides
 
-Near-term focus:
+### PCB Domain
 
-1. keep the release/export flow simple
-2. keep the example set current with the public API
-3. keep the public Markdown documentation accurate and easy to scan
+- [PcbDoc](pcbdoc.md) — board authoring, mutation, custom pads, unions,
+  embedded board arrays, and serialization boundaries
+- [PCB Layers & Layer Stacks](pcb_layer_stacks.md) — Altium's four layer ID
+  schemes, `PcbLayer` vs. `PcbLayerRef`, `PcbLayerContext`, V8/V9 Board6 stack
+  precedence, `.stackup`, `.stackupx`, and V7 authoring gates
+- [PcbLib](pcblib.md) — PCB footprint libraries, pads, vias, 3D models, and
+  footprint SVG rendering
+- [Fab & FabView](fab.md) — unified PCB fabrication layer for Gerber X2/X1, NC
+  drill, IPC-2581B, PCB SVG, Pick & Place, PCB BOM, panels, custom `FabView`
+  queries, and planned ODB++ support
+- [Virtual Fab Layers](virtual_layers.md) — board-derived cutouts, Pin 1
+  markers, diode polarity glyphs, passive symbols (capacitors, inductors,
+  resistors), 3D assembly outlines, fitted designators, pad designator labels,
+  orthogonal visibility & `VirtualLayerOptions`, and mechanical-layer baking
 
-Domain guides:
+### Schematic Domain
 
-1. [SchDoc](schdoc.md)
-2. [SchLib](schlib.md)
-3. [PcbDoc](pcbdoc.md)
-4. [PcbLib](pcblib.md)
-5. [PrjPcb](prjpcb.md)
-6. [AltiumDesign](altium_design.md)
-7. [IntLib](intlib.md)
-8. [Draftsman](draftsman.md)
+- [SchDoc](schdoc.md) — schematic documents, `ObjectCollection` queries, mil
+  authoring, templates, embedded images, and symbol extraction
+- [SchLib](schlib.md) — schematic symbol libraries, merging, splitting, and SVG
+- [Schematic Rendering & Paint IR](sch_paint_ir.md) — Paint IR A0 display
+  lists, SVG/PNG rendering, editor views, automatic junctions, and legacy GOTIR
+  migration
 
-See the [examples index](examples/index.md) for the implemented sample set.
+### Projects, Design & Multi-Board
 
-See the [schemas](schemas/index.md) page for the public JSON and SVG metadata
-contracts emitted by `AltiumDesign`, `Netlist`, PCB SVG rendering, and
-embedded/extractable asset inventory.
+- [PrjPcb](prjpcb.md) — project containers, parameters, variants, document
+  reachability, and OutJobs
+- [AltiumDesign & Compiled Design](altium_design.md) — project compilation
+  (`design.b0` vs. C0 `AltiumCompilation` / `AltiumCompiledView`), compiled
+  schematic graphs, netlists, BOM, and PnP
+- [Multi-Board Systems](multiboard.md) — experimental read-only `.PrjMbd`,
+  `.MbsDoc`, cross-board system netlists, and `AltiumSystem` C0 compilation &
+  scoped schematic graphics
+- [IntLib](intlib.md) — integrated library extraction and transactional
+  authoring
 
-See the [format contracts](format_contracts/index.md) page for stable file,
-API, and SVG behavior that downstream users can rely on.
+### Draftsman & Desktop Automation
 
-See the [API patterns](api_patterns/index.md) page for units, object mutation
-patterns, [PCB layers](api_patterns/pcb_layers.md),
-[embedded PCB assets](api_patterns/embedded_assets.md),
-[extractable assets](api_patterns/extractable_assets.md), and higher-level
-API conventions.
+- [Draftsman](draftsman.md) — experimental `.PCBDwf` document workflows
+- [Launcher & OutJobs](launcher_outjob.md) — Windows `X2.EXE` automation,
+  `.OutJob` authoring, `AltiumOutJobRunner`, and operational limitations
 
-See the [public docs style foundation](style.md) for the shared CSS asset and
-generated-doc styling contract.
+## 3. CLI (`altium-cruncher` / `acr`)
 
-See the [release notes](../RELEASE_NOTES.md) for the current support boundary
-and known functional gaps.
+- [CLI Quick Start & Configuration](cli/index.md) — `acr`, `altium-cruncher`,
+  `ad`, `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`, `toon.config`,
+  `pcb-layer-step.jsonc`, and `bom.config`
+- [Fabrication & Outputs](cli/fab.md) — `acr fab`, `gerbz`, `ipc2581`, `vdoc`,
+  `bom`, `pnp`, `jlc`, and `pcb-layer-step`
+- [Rendering & Design Review](cli/rendering.md) — `acr pcb-svg`, `toon`,
+  `sch-svg`, `sch-ir`, `svg`, and `design` (`dr`)
+- [Monkey Change Orders (MCO)](cli/mco.md) — declarative JSONC CAD automation
+  across 38 typed operations (`acr mco run`, `init`, `list`)
+- [Full Command Reference](cli/commands.md) — complete catalog of every
+  `altium-cruncher` command across compilation, libraries, authoring, change
+  orders, and desktop automation
+
+## 4. Examples & Python API Reference
+
+- [Examples Showcase](examples/index.md) — runnable Python recipes indexed from
+  `examples/manifest.toml` with filterable cards and inline SVG previews in the
+  HTML site
+- **Python API Reference** — exact class signatures, methods, properties,
+  enums, and docstrings auto-generated from the declared Python package surface
+  (`tools/build_docs.py` -> `api/index.html`)
+
+## 5. Output & Wire Contracts
+
+- [Format Contracts](format_contracts/index.md) — stable output and wire
+  guarantees for [Gerber](format_contracts/gerber.md),
+  [SVG](format_contracts/svg.md), and
+  [Schematic JSON Interop](format_contracts/schematic_interop.md)
+- [JSON Schemas & TypeSpec](schemas/index.md) — unified TypeSpec rationale,
+  wire vs. adapter boundary, revision scheme (`a0`/`b0`/`c0`), and all 28
+  Draft 2020-12 JSON Schemas
+
+## 6. Altium Output Differences (AOD)
+
+- [Altium Output Differences](altium_output_differences.md) — standalone
+  `AOD-nnn` register of every known difference between `altium-monkey`'s
+  fabrication outputs and Altium Designer, plus options to reproduce Altium's
+  form
+
+## 7. Releases & Style
+
+- [Release Notes](releases/index.md) (and latest summary in
+  [RELEASE_NOTES.md](../RELEASE_NOTES.md)) — per-version changelog archive
+- [Style Foundation](style.md) — Monkey Kit CSS theme, Altium Stroke webfonts,
+  and HTML site build guide

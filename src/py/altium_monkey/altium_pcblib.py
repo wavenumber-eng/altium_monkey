@@ -7,18 +7,31 @@ import json
 import logging
 import struct
 import uuid
+import weakref
 import zlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Sequence
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Collection,
+    Iterable,
+    Mapping,
+    Protocol,
+    Sequence,
+    TypeVar,
+    Unpack,
+)
 
 from .altium_api_markers import public_api
+from .altium_file_version_info import FileVersionInfo, decode_file_version_info
 from .altium_embedded_assets import (
     EmbeddedAssetInventory,
     EmbeddedAssetReference,
     EmbeddedPcbFontSummary,
     EmbeddedPcbModelSummary,
+    embedded_font_summary,
     embedded_model_payload,
     embedded_model_summary,
     live_embedded_model_entries_from_builder,
@@ -35,9 +48,13 @@ from .altium_extractable_assets import (
     selected_asset_index,
     source_instance_id_for,
 )
-from .altium_embedded_files import sanitize_embedded_asset_name
+from .altium_embedded_files import (
+    EmbeddedFont,
+    build_embedded_font_record,
+    parse_pcblib_embedded_fonts,
+    sanitize_embedded_asset_name,
+)
 from .altium_pcb_stream_helpers import (
-    build_length_prefixed_ascii as _build_length_prefixed_ascii,
     count_length_prefixed_records as _count_length_prefixed_records,
 )
 from .altium_pcblib_sections import (
@@ -45,6 +62,7 @@ from .altium_pcblib_sections import (
     PcbLibLayerKindMapping,
     PcbLibSectionKeyEntry,
     PcbLibSectionKeys,
+    file_header_cut_inside_field,
 )
 from .altium_pcb_embedded_model_compose import (
     collect_pcblib_embedded_model_entries,
@@ -60,11 +78,14 @@ from .altium_pcb_corner_radius_chamfer import (
     serialize_corner_radius_chamfer_footprint_stream,
 )
 from .altium_pcb_custom_shapes import resolve_pcblib_custom_pad_shapes
+from ._pcb_footprint_companions import rebase_library_companions
 from .altium_pcb_extended_primitive_information import (
     AltiumPcbExtendedPrimitiveInformation,
     parse_extended_primitive_information_stream,
 )
-from .altium_ole import AltiumOleFile, AltiumOleWriter
+from .altium_ole import OLE_MAGIC, AltiumOleFile, AltiumOleWriter
+from .altium_common_enums import ComponentKind
+from .altium_pcb_component import parse_pcb_component_kind
 from .altium_pcb_enums import (
     MechanicalLayerKind,
     PadHoleShape,
@@ -95,14 +116,13 @@ from .altium_pcb_mask_expansion import (
     PcbMaskExpansionModeInput,
 )
 from .altium_pcb_property_helpers import (
+    _build_pcb_parameter_record,
     decode_dxp_parameter_value,
-    encode_dxp_parameter_value,
-    encode_pcb_unicode_sideband,
     parse_pcb_count_prefixed_property_records,
     parse_pcb_int_token,
-    resolve_pcb_unicode_field,
     serialize_pcb_count_prefixed_property_records,
 )
+from .altium_pcb_pad_authoring import validate_pad_designator_number
 from .altium_pcb_pad_bounds import pad_projection_bounds_mils
 from .altium_pcb_step_bounds import compute_step_model_bounds_mils
 from .altium_pcb_via_structure import (
@@ -124,27 +144,47 @@ from .altium_record_pcb__arc import AltiumPcbArc
 from .altium_record_pcb__text import AltiumPcbText
 from .altium_record_pcb__fill import AltiumPcbFill
 from .altium_record_pcb__region import AltiumPcbRegion
+from .altium_pcb_region_outline import OutlinePoint as PcbRegionOutlinePoint
 from .altium_record_pcb__shapebased_region import AltiumPcbShapeBasedRegion
 from .altium_record_pcb__via import AltiumPcbVia
 from .altium_record_pcb__component_body import AltiumPcbComponentBody
-from .altium_utilities import encode_altium_record
-from .altium_text_codec import decode_altium_ansi
+from .altium_pcb_text_codec import (
+    decode_pcb_ansi,
+    decode_pcb_name_block,
+    decode_pcb_code_unit_list,
+    decode_pcb_record,
+    encode_pcb_ansi,
+    encode_pcb_code_unit_list,
+    encode_pcb_record,
+    encode_pcb_name_block,
+    encode_pcb_text_record,
+    is_pcb_ansi_text,
+)
 
 if TYPE_CHECKING:
+    from .altium_pcb_layer_context import PcbLayerContext
     from .altium_pcblib_builder import (
         PcbLibBuildProfile,
         PcbLibLayerTable,
         PcbLibLegacyLayerEntry,
         PcbLibV7LayerEntry,
     )
-    from .altium_pcb_svg_renderer import PcbSvgRenderOptions
     from .altium_pcbdoc import AltiumPcbDoc
+    from .fab.fab import FootprintSvgOptions
+    from .fab.output import FabOutput
 
 log = logging.getLogger(__name__)
 
 PcbPointMils = Sequence[float]
 PcbBoundsMils = Sequence[float]
 _PcbLibSvgLayerCacheEntry = tuple[int, str, bool]
+
+
+class _BinaryRecord(Protocol):
+    def parse_from_binary(self, data: bytes, offset: int = 0) -> int: ...
+
+
+_RecordT = TypeVar("_RecordT", bound=_BinaryRecord)
 
 
 def _pcblib_svg_layer_cache_entry_from_ref(
@@ -229,6 +269,36 @@ def _pcblib_svg_board_record(
     return record
 
 
+def _attach_footprint_via_structures(
+    footprint: "AltiumPcbFootprint", raw_manager: bytes, raw_links: bytes
+) -> None:
+    """Parse a footprint's via-structure streams and attach them to its vias."""
+    structure_count, _structure_records = parse_pcb_count_prefixed_property_records(
+        raw_manager
+    )
+    link_count, _link_records = parse_pcb_count_prefixed_property_records(raw_links)
+    structures = parse_via_structure_manager_stream(raw_manager[4:])
+    links = parse_via_structure_links_stream(raw_links[4:])
+    if structure_count != len(structures) or link_count != len(links):
+        log.debug(
+            "PcbLib %s via-structure count mismatch: manager %d/%d, links %d/%d",
+            footprint.name,
+            structure_count,
+            len(structures),
+            link_count,
+            len(links),
+        )
+    footprint.via_structures = list(structures)
+    footprint.via_structure_links = list(links)
+    attach_via_structures_to_vias(
+        footprint.vias,
+        structures,
+        links,
+        primitive_records=footprint._record_order,
+    )
+    footprint._via_structure_signature = _via_structure_signature(footprint)
+
+
 @public_api
 @dataclass
 class AltiumPcbLibPrimitiveParameterGroup:
@@ -259,94 +329,13 @@ class AltiumPcbLibPrimitiveParameterGroup:
             props.pop("APPURTENANCE", None)
         props["VARIANTGUID"] = self.variant_guid
         props["COUNT"] = str(len(self.parameters))
-        # PCB streams use UNICODE__ sidebands instead of schematic %UTF8%
-        # sidecars, so sidecar synthesis is suppressed here.
-        payloads = [encode_altium_record(props, utf8_sidecars=False)[4:]]
-        for name, value in self.parameters.items():
-            record: dict[str, str] = {}
-            if any(ord(ch) > 0x7F for ch in f"{name}{value}"):
-                record["UNICODE"] = "EXISTS"
-            record["NAME"] = name
-            record["VALUE"] = encode_dxp_parameter_value(value)
-            if any(ord(ch) > 0x7F for ch in name):
-                record["UNICODE__NAME"] = encode_pcb_unicode_sideband(name)
-            if any(ord(ch) > 0x7F for ch in value):
-                record["UNICODE__VALUE"] = encode_pcb_unicode_sideband(value)
-            payloads.append(encode_altium_record(record, utf8_sidecars=False)[4:])
+        payloads = [encode_pcb_text_record(props, source=self.raw_header_payload)[4:]]
+        sources = self.raw_parameter_payloads
+        for index, (name, value) in enumerate(self.parameters.items()):
+            record = _build_pcb_parameter_record(name, value, imported=None)
+            source = sources[index] if index < len(sources) else None
+            payloads.append(encode_pcb_text_record(record, source=source)[4:])
         return tuple(payloads)
-
-
-def _region_record_has_extended_vertices(data: bytes, offset: int) -> bool:
-    """
-    Return true when a PcbLib REGION record uses extended arc-capable vertices.
-    """
-    if offset + 5 > len(data) or data[offset] != PcbRecordType.REGION:
-        return False
-    subrecord_len = struct.unpack("<I", data[offset + 1 : offset + 5])[0]
-    content_start = offset + 5
-    content_end = content_start + subrecord_len
-    if content_end > len(data) or subrecord_len < 26:
-        return False
-
-    content = data[content_start:content_end]
-    hole_count = struct.unpack("<H", content[14:16])[0]
-    props_len_pos = 18
-    if props_len_pos + 4 > len(content):
-        return False
-    props_len = struct.unpack("<I", content[props_len_pos : props_len_pos + 4])[0]
-    props_end = props_len_pos + 4 + props_len
-    if props_end > len(content):
-        return False
-
-    candidate_positions = [props_end]
-    if props_end < len(content) and content[props_end] == 0:
-        candidate_positions.append(props_end + 1)
-
-    for vertex_count_pos in candidate_positions:
-        simple_fits = _region_vertex_layout_fits(
-            content,
-            vertex_count_pos,
-            hole_count=hole_count,
-            outline_vertex_size=16,
-            outline_count_extra=0,
-        )
-        extended_fits = _region_vertex_layout_fits(
-            content,
-            vertex_count_pos,
-            hole_count=hole_count,
-            outline_vertex_size=37,
-            outline_count_extra=1,
-        )
-        if extended_fits and not simple_fits:
-            return True
-    return False
-
-
-def _region_vertex_layout_fits(
-    content: bytes,
-    vertex_count_pos: int,
-    *,
-    hole_count: int,
-    outline_vertex_size: int,
-    outline_count_extra: int,
-) -> bool:
-    if vertex_count_pos + 4 > len(content):
-        return False
-    outline_count = struct.unpack(
-        "<I", content[vertex_count_pos : vertex_count_pos + 4]
-    )[0]
-    cursor = vertex_count_pos + 4
-    cursor += (outline_count + outline_count_extra) * outline_vertex_size
-    if cursor > len(content):
-        return False
-    for _ in range(hole_count):
-        if cursor + 4 > len(content):
-            return False
-        hole_vertex_count = struct.unpack("<I", content[cursor : cursor + 4])[0]
-        cursor += 4 + (hole_vertex_count * 16)
-        if cursor > len(content):
-            return False
-    return cursor == len(content)
 
 
 def _coerce_point_mils(point: PcbPointMils, name: str) -> tuple[float, float]:
@@ -442,10 +431,14 @@ class AltiumPcbFootprint:
         ] = []
         self.raw_uniqueid_info: bytes | None = None
         self.raw_uniqueid_info_header: bytes | None = None
+        # Stream names match without case; a save keeps the source spelling.
+        self._uniqueid_info_storage = _UNIQUEID_INFO_STORAGE
         self.raw_corner_radius_chamfer: bytes | None = None
         self.corner_radius_chamfer: list[AltiumPcbCornerRadiusChamfer] = []
         self.raw_via_structure_manager: bytes | None = None
         self.raw_via_structures: bytes | None = None
+        self._mask_companion_streams: dict[str, bytes] = {}
+        self._mask_companion_primitives: tuple[object, ...] = ()
         self.via_structures: list[AltiumPcbViaStructure] = []
         self.via_structure_links: list[AltiumPcbViaStructureLink] = []
         self._parameter_signature: tuple[tuple[str, str], ...] | None = None
@@ -457,6 +450,9 @@ class AltiumPcbFootprint:
         self._authoring_builder: Any | None = None
         self._pcblib_svg_layer_names_by_v7_id: dict[int, str] = {}
         self._pcblib_svg_enabled_mechanical_v7_ids: tuple[int, ...] = ()
+        # The library that holds this footprint, set when the library loads or
+        # syncs its footprints.
+        self._library: "weakref.ref[AltiumPcbLib] | None" = None
 
     @property
     def primitives(self) -> tuple[object, ...]:
@@ -469,6 +465,30 @@ class AltiumPcbFootprint:
         via-structure side table indexes mixed primitive records.
         """
         return tuple(self._record_order)
+
+    def primitive_guid(self, record_index: int) -> tuple[int, uuid.UUID] | None:
+        """
+        Return the `PrimitiveGuids/Data` row of the primitive at a Data index.
+
+        `record_index` is the primitive's position in native `Data` stream
+        order (see `primitives`). Rows are 24 bytes: a `uint32` row type, a
+        `uint32` record index and the GUID in Windows little-endian field
+        order. The footprint's own component row (type `0x55`) is never
+        returned. Returns `None` when the stream is absent or not whole rows,
+        or when no row or more than one row addresses the index.
+        """
+        data = self.raw_primitive_guids
+        if data is None or len(data) % 24:
+            return None
+        found: tuple[int, uuid.UUID] | None = None
+        for offset in range(0, len(data), 24):
+            kind, index = struct.unpack_from("<II", data, offset)
+            if kind == 0x55 or index != record_index:
+                continue
+            if found is not None:
+                return None
+            found = (kind, uuid.UUID(bytes_le=bytes(data[offset + 8 : offset + 24])))
+        return found
 
     def __getstate__(self) -> dict[str, object]:
         state = dict(self.__dict__)
@@ -502,8 +522,73 @@ class AltiumPcbFootprint:
             raise ValueError("Footprint parameter name is required")
         self.parameters[key] = str(value)
 
+    @property
+    def component_kind(self) -> ComponentKind | int:
+        """
+        Footprint type from the `Parameters` stream; Standard when unset.
+
+        Altium saves a Net Tie footprint as `COMPONENTKIND=3` (In BOM) or
+        `COMPONENTKIND=4` (No BOM) and a Standard one with no field. The
+        versioned fields decide as they do for a placed component. A value
+        outside `ComponentKind` is kept as its integer. No field names which
+        pads a Net Tie joins.
+        """
+        return parse_pcb_component_kind(self.parameters)
+
+    @property
+    def component_kind_raw(self) -> str | None:
+        """Stored `COMPONENTKIND` text, or None when the footprint has none."""
+        return self.parameters.get("COMPONENTKIND")
+
+    def set_component_kind(self, kind: ComponentKind | int) -> None:
+        """
+        Set the footprint type in `Parameters`, in the forms Altium saves.
+
+        Standard removes the field; Mechanical, Graphical and the Net Tie
+        types write `COMPONENTKIND=<n>`; Standard (No BOM), Jumper and later
+        types write `COMPONENTKIND=0` with the type in `COMPONENTKINDVERSION2`,
+        as Altium saves a placed component's type.
+        """
+        value = int(kind)
+        if not 0 <= value <= 255:
+            raise ValueError(f"component kind must be a byte, got {value}")
+        fields: dict[str, str] = {}
+        if value >= ComponentKind.STANDARD_NO_BOM:
+            fields = {"COMPONENTKIND": "0", "COMPONENTKINDVERSION2": str(value)}
+        elif value != ComponentKind.STANDARD:
+            fields = {"COMPONENTKIND": str(value)}
+        # Present keys keep their place; new ones go last.
+        for key in ("COMPONENTKIND", "COMPONENTKINDVERSION2", "COMPONENTKINDVERSION3"):
+            if key in fields:
+                self.parameters[key] = fields[key]
+            else:
+                self.parameters.pop(key, None)
+
     def _bind_authoring_builder(self, builder: Any) -> None:
         self._authoring_builder = builder
+
+    def _bind_library(self, library: "AltiumPcbLib") -> None:
+        self._library = weakref.ref(library)
+
+    def layers(self) -> "PcbLayerContext":
+        """
+        Return the layer context this footprint is read in.
+
+        The context of the library that holds the footprint, the same object
+        `AltiumPcbLib.layers()` returns. A footprint no library holds, or one
+        authored but not yet saved into it, gets a library context of its own:
+        Altium's standard two-layer stack plus every layer it uses, with the
+        library's layer names.
+
+        Returns:
+            The footprint's `PcbLayerContext`.
+        """
+        library = self._library() if self._library is not None else None
+        if library is not None and any(item is self for item in library.footprints):
+            return library.layers()
+        from .altium_pcb_layer_context import build_footprint_layer_context
+
+        return build_footprint_layer_context(self)
 
     def _bind_pcblib_svg_layer_cache(
         self,
@@ -580,6 +665,7 @@ class AltiumPcbFootprint:
         is_test_fab_bottom: bool = False,
         is_assy_testpoint_top: bool = False,
         is_assy_testpoint_bottom: bool = False,
+        solder_mask_expansion_bottom_mils: float | None = None,
     ) -> AltiumPcbPad:
         """
         Add a pad to this footprint using public mil units.
@@ -594,7 +680,8 @@ class AltiumPcbFootprint:
             shape: Pad shape.
             rotation_degrees: Pad rotation in degrees.
             hole_size_mils: Drill hole size in mils. Use 0 for SMT pads.
-            plated: Optional plated-through flag.
+            plated: Optional plated-through flag. When omitted, a pad with a
+                hole is plated and one without is not.
             corner_radius_percent: Optional rounded-rectangle corner radius
                 percentage. Fractional values (for example `18.181818`) are
                 preserved exactly via the CornerRadiusChamfer lane for
@@ -634,10 +721,18 @@ class AltiumPcbFootprint:
             is_test_fab_bottom: Bottom-side fabrication testpoint flag.
             is_assy_testpoint_top: Top-side assembly testpoint flag.
             is_assy_testpoint_bottom: Bottom-side assembly testpoint flag.
+            solder_mask_expansion_bottom_mils: Optional signed bottom-side
+                solder-mask expansion in mils, saved separately from the top's
+                as Altium saves one. When omitted, the bottom side takes the
+                top's expansion.
 
         Returns:
             The authored `AltiumPcbPad` record.
         """
+        # A PcbLib footprint pad follows the PcbDoc pad number rule: Altium
+        # loses the pad and every later pad of the footprint once it is shown
+        # or saved (capture run 20260928T183655-I).
+        validate_pad_designator_number(designator)
         x_mils, y_mils = _coerce_point_mils(position_mils, "position_mils")
         return self._require_authoring_builder().add_pad(
             self,
@@ -677,6 +772,7 @@ class AltiumPcbFootprint:
             is_test_fab_bottom=is_test_fab_bottom,
             is_assy_testpoint_top=is_assy_testpoint_top,
             is_assy_testpoint_bottom=is_assy_testpoint_bottom,
+            solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
         )
 
     def add_custom_pad(
@@ -748,6 +844,7 @@ class AltiumPcbFootprint:
         """
         x_mils, y_mils = _coerce_point_mils(position_mils, "position_mils")
         offset_x_mils, offset_y_mils = _coerce_point_mils(offset_mils, "offset_mils")
+        validate_pad_designator_number(designator)
         return self._require_authoring_builder().add_custom_pad(
             self,
             designator=designator,
@@ -923,6 +1020,7 @@ class AltiumPcbFootprint:
         is_tent_bottom: bool | None = None,
         solder_mask_expansion_top_mils: float | None = None,
         solder_mask_expansion_bottom_mils: float | None = None,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
         is_test_fab_top: bool = False,
         is_test_fab_bottom: bool = False,
         is_assy_testpoint_top: bool = False,
@@ -954,7 +1052,14 @@ class AltiumPcbFootprint:
             solder_mask_expansion_top_mils: Optional signed top/front manual
                 solder-mask expansion in mils.
             solder_mask_expansion_bottom_mils: Optional signed bottom/back
-                manual solder-mask expansion in mils.
+                manual solder-mask expansion in mils. Without tenting, a side
+                left out takes the other side's value; differing sides are
+                saved as separate expansions.
+            solder_mask_expansion: Optional solder-mask mode saved as given,
+                whatever the tenting flags (`PcbMaskExpansion` or a mode
+                name): Altium saves tent flags beside a Rule mode too and
+                applies them where no rule saves tenting. Rule and None save
+                cache state 0 (read as Rule); Manual saves its expansion.
             is_test_fab_top: Top-side fabrication testpoint flag.
             is_test_fab_bottom: Bottom-side fabrication testpoint flag.
             is_assy_testpoint_top: Top-side assembly testpoint flag.
@@ -981,42 +1086,85 @@ class AltiumPcbFootprint:
             is_tent_bottom=is_tent_bottom,
             solder_mask_expansion_top_mil=solder_mask_expansion_top_mils,
             solder_mask_expansion_bottom_mil=solder_mask_expansion_bottom_mils,
+            solder_mask_expansion=solder_mask_expansion,
             is_test_fab_top=is_test_fab_top,
             is_test_fab_bottom=is_test_fab_bottom,
             is_assy_testpoint_top=is_assy_testpoint_top,
             is_assy_testpoint_bottom=is_assy_testpoint_bottom,
         )
 
+    def add_mask_record(
+        self,
+        primitive: AltiumPcbTrack | AltiumPcbArc | AltiumPcbFill | AltiumPcbRegion,
+        *,
+        solder_mask_expansion: PcbMaskExpansionInput = None,
+        paste_mask_expansion: PcbMaskExpansionInput = None,
+    ) -> "AltiumPcbExtendedPrimitiveInformation":
+        """
+        Save one of this footprint's primitives' own solder- and paste-mask modes.
+
+        Altium saves them as the primitive's ExtendedPrimitiveInformation
+        `Type=Mask` record in any mode: `None` (a side left out), `Rule`, or
+        `Manual` with its expansion (`PcbMaskExpansion` or a mode name).
+
+        Args:
+            primitive: A Track, Arc, Fill or ordinary Region of this footprint
+                with no Mask record yet.
+            solder_mask_expansion: The solder side.
+            paste_mask_expansion: The paste side.
+
+        Returns:
+            The record, as the footprint's ExtendedPrimitiveInformation keeps it.
+        """
+        return self._require_authoring_builder().add_mask_record(
+            self,
+            primitive,
+            solder_mask_expansion=solder_mask_expansion,
+            paste_mask_expansion=paste_mask_expansion,
+        )
+
     def add_region(
         self,
         *,
-        outline_points_mils: list[tuple[float, float]],
+        outline_points_mils: Sequence[PcbRegionOutlinePoint],
         layer: PcbLayerLike = PcbLayer.TOP,
-        hole_points_mils: list[list[tuple[float, float]]] | None = None,
+        hole_points_mils: Sequence[Sequence[PcbRegionOutlinePoint]] | None = None,
         kind: int | PcbRegionKind = PcbRegionKind.COPPER,
         is_board_cutout: bool = False,
         is_shapebased: bool = False,
         is_keepout: bool = False,
         keepout_restrictions: int = 0,
-        subpoly_index: int = 0,
+        subpoly_index: int | None = None,
         cavity_height_mils: float = 0.0,
         v7_layer: str | None = None,
     ) -> AltiumPcbRegion:
         """
-        Add a region polygon to this footprint using mil-unit vertices.
+        Add a region to this footprint using mil-unit vertices.
+
+        The outline is a list of `(x, y)` points or `PcbRegionOutlineVertex`
+        items, which may carry a true arc to the next vertex. A straight
+        outline writes an ordinary Region as before. An outline with arcs
+        writes Altium's own PcbLib arc profile: the exact vertices in the
+        Region's properties and the flattened contour Altium generates
+        beside them, which callers never compute. Read it back with
+        `region.exact_outline` (arcs) and `region.outline_vertices`
+        (flattened).
 
         Args:
-            outline_points_mils: Outer polygon vertices in mils.
+            outline_points_mils: Outer outline vertices in mils.
             layer: `PcbLayerRef`, semantic token, `PcbLayer`, or legacy/TV6
                 layer integer id. Raw integers remain legacy-only.
-            hole_points_mils: Optional list of hole polygons in mils.
+            hole_points_mils: Optional hole outlines in mils. Hole arcs are
+                flattened, because Altium stores Region holes as straight
+                point contours.
             kind: Native region kind. Prefer `PcbRegionKind` values when
                 authoring new public examples.
             is_board_cutout: Mark the region as a board cutout.
             is_shapebased: Write as shape-based region metadata where supported.
             is_keepout: Mark the region as a keepout.
             keepout_restrictions: Native keepout restriction bitmask.
-            subpoly_index: Native sub-polygon index.
+            subpoly_index: Native sub-polygon index; by default 0 for a
+                straight outline and -1 (no polygon) for one with arcs.
             cavity_height_mils: Cavity definition height in mils for
                 `PcbRegionKind.CAVITY_DEFINITION` regions.
             v7_layer: Optional native `V7_LAYER` property override for legacy
@@ -1088,7 +1236,11 @@ class AltiumPcbFootprint:
 
         Args:
             text: Text content.
-            position_mils: Text anchor position as `(x_mils, y_mils)`.
+            position_mils: Text position as `(x_mils, y_mils)`: X/Y, or for
+                a single-line Text with `text_justification` the point the
+                justification names on its text box (Altium's snap point,
+                from which it derives X/Y). A frame's position is its
+                lower-left corner.
             height_mils: Text height in mils.
             layer: `PcbLayerRef`, semantic token, `PcbLayer`, or legacy/TV6
                 layer integer id. Raw integers remain legacy-only.
@@ -1120,8 +1272,9 @@ class AltiumPcbFootprint:
                 `(width_mils, height_mils)`.
             is_frame: Create multiline text-frame text.
             frame_size_mils: Text-frame `(width_mils, height_mils)`.
-            text_justification: Optional `PcbTextJustification` for inverted
-                text.
+            text_justification: Optional `PcbTextJustification`, saved as
+                valid; it places a single-line Text by that point and aligns a
+                frame's lines.
 
         Returns:
             The authored `AltiumPcbText` record.
@@ -1388,66 +1541,57 @@ class AltiumPcbFootprint:
         pcbdoc.component_bodies = self.component_bodies
         return pcbdoc
 
-    def to_svg(
-        self,
-        options: "PcbSvgRenderOptions | None" = None,
-        project_parameters: dict[str, str] | None = None,
-    ) -> str:
+    def to_svg(self, **options: "Unpack[FootprintSvgOptions]") -> "FabOutput":
         """
-        Render this PcbLib footprint to a single composed SVG.
+        This footprint as one SVG image, in memory.
 
-        The footprint is rendered in its native footprint-local mil coordinate
-        system through the same PCB SVG renderer used for `AltiumPcbDoc`.
-        Footprints do not have a board outline, so the SVG viewBox is computed
-        from the footprint primitives.
+        The image is drawn from the footprint's Fab view, as `Fab.to_svg`
+        draws a board: in the footprint's own frame about its origin, a
+        pad's Rule-mode solder mask and paste expansion drawn as zero, as
+        the PcbLib editor shows it. A footprint has no board outline, so the
+        image is framed by what it draws.
 
         Args:
-            options: PCB SVG renderer options.
-            project_parameters: Optional project-level parameters used for PCB
-                text token substitution.
+            **options: The SVG options (`SvgOptions`: `layers`,
+                `layer_colours`, `scale`, `mirror`, `clip_holes`, `metadata`,
+                `annotations`, `hidden_component_texts`, `degenerate_strokes`)
+                and `parameters`, the project parameters its Texts' special
+                strings read. `annotations=[{"kind": "pad_labels"},
+                {"kind": "origin_marker"}]` labels each pad and marks the
+                origin.
 
         Returns:
-            SVG document text.
-        """
-        from .altium_pcb_svg_renderer import PcbSvgRenderer, PcbSvgRenderOptions
+            A `FabOutput` with one file, `board.svg`
+            (`output["board.svg"].text`).
 
-        render_options = replace(
-            options or PcbSvgRenderOptions(),
-            footprint_rule_mask_expansion_zero=True,
-        )
-        renderer = PcbSvgRenderer(options=render_options)
-        return renderer.render_board(
-            self._to_transient_pcbdoc_for_svg(),
-            project_parameters=project_parameters,
-        )
-
-    def to_layer_svgs(
-        self,
-        options: "PcbSvgRenderOptions | None" = None,
-        project_parameters: dict[str, str] | None = None,
-    ) -> dict[str, str]:
+        Raises:
+            TypeError: For an option it does not take.
+            ValueError: For a value an option rejects.
         """
-        Render this PcbLib footprint to one SVG per visible footprint layer.
+        from .fab.fab import footprint_output
+
+        return footprint_output(self, "svg", options)
+
+    def to_layer_svgs(self, **options: "Unpack[FootprintSvgOptions]") -> "FabOutput":
+        """
+        This footprint as one SVG image per layer key of its Fab view, in
+        memory.
 
         Args:
-            options: PCB SVG renderer options.
-            project_parameters: Optional project-level parameters used for PCB
-                text token substitution.
+            **options: The SVG options and `parameters`, as `to_svg` takes
+                them.
 
         Returns:
-            Dict mapping layer name to SVG document text.
-        """
-        from .altium_pcb_svg_renderer import PcbSvgRenderer, PcbSvgRenderOptions
+            A `FabOutput` with one file per layer key (`<key>.svg`) and the
+            holes (`DRILLS.svg`), every image in one frame.
 
-        render_options = replace(
-            options or PcbSvgRenderOptions(),
-            footprint_rule_mask_expansion_zero=True,
-        )
-        renderer = PcbSvgRenderer(options=render_options)
-        return renderer.render_layers(
-            self._to_transient_pcbdoc_for_svg(),
-            project_parameters=project_parameters,
-        )
+        Raises:
+            TypeError: For an option it does not take.
+            ValueError: For a value an option rejects.
+        """
+        from .fab.fab import footprint_output
+
+        return footprint_output(self, "layer_svgs", options)
 
     def add_embedded_3d_model(
         self,
@@ -1663,86 +1807,70 @@ class AltiumPcbFootprint:
                 if debug:
                     log.debug(f"Skipped {offset}-byte footprint name header")
 
+        # A record whose type Monkey does not know, or that does not decode,
+        # ends the typed view with a diagnostic; the stream is kept as stored.
+        # Resuming one byte later would guess at framing and could invent
+        # records (issue 134 audit PY_PCBLIB-015, PY_PCBLIB-016).
         while offset < len(data):
-            if offset >= len(data):
-                break
-
-            type_byte = data[offset]
-
             try:
-                if type_byte == PcbRecordType.PAD:
-                    pad = AltiumPcbPad()
-                    bytes_consumed = pad.parse_from_binary(data, offset)
-                    self.pads.append(pad)
-                    self._record_order.append(pad)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.TRACK:
-                    track = AltiumPcbTrack()
-                    bytes_consumed = track.parse_from_binary(data, offset)
-                    self.tracks.append(track)
-                    self._record_order.append(track)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.ARC:
-                    arc = AltiumPcbArc()
-                    bytes_consumed = arc.parse_from_binary(data, offset)
-                    self.arcs.append(arc)
-                    self._record_order.append(arc)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.VIA:
-                    via = AltiumPcbVia()
-                    bytes_consumed = via.parse_from_binary(data, offset)
-                    self.vias.append(via)
-                    self._record_order.append(via)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.TEXT:
-                    text = AltiumPcbText()
-                    bytes_consumed = text.parse_from_binary(data, offset)
-                    self.texts.append(text)
-                    self._record_order.append(text)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.FILL:
-                    fill = AltiumPcbFill()
-                    bytes_consumed = fill.parse_from_binary(data, offset)
-                    self.fills.append(fill)
-                    self._record_order.append(fill)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.REGION:
-                    if _region_record_has_extended_vertices(data, offset):
-                        region = AltiumPcbShapeBasedRegion()
-                    else:
-                        region = AltiumPcbRegion()
-                    bytes_consumed = region.parse_from_binary(data, offset)
-                    self.regions.append(region)
-                    self._record_order.append(region)
-                    offset += bytes_consumed
-
-                elif type_byte == PcbRecordType.COMPONENT_BODY:
-                    body = AltiumPcbComponentBody()
-                    bytes_consumed = body.parse_from_binary(data, offset)
-                    self.component_bodies.append(body)
-                    self._record_order.append(body)
-                    offset += bytes_consumed
-
-                else:
-                    # Unknown type - skip 1 byte
-                    if debug:
-                        log.warning(
-                            f"Unknown record type at offset {offset}: 0x{type_byte:02X}"
-                        )
-                    offset += 1
-
-            except Exception as e:
+                consumed = self._parse_primitive_record(data, offset)
+            except Exception as e:  # any record failure ends this typed view
                 log.warning(
-                    f"Error parsing footprint {self.name} at offset {offset}: {e}"
+                    f"Footprint {self.name}: record at offset {offset} was not "
+                    f"loaded, and the rest of its Data stream is kept as stored: {e}"
                 )
-                # Try to continue
-                offset += 1
+                return
+            if consumed is None:
+                log.warning(
+                    f"Footprint {self.name}: unknown record type "
+                    f"0x{data[offset]:02X} at offset {offset}; the rest of its "
+                    "Data stream is kept as stored"
+                )
+                return
+            offset += consumed
+
+    def _parse_primitive_record(self, data: bytes, offset: int) -> int | None:
+        """Parse the record at ``offset``; its size, or None for an unknown type."""
+        type_byte = data[offset]
+        if type_byte == PcbRecordType.PAD:
+            return self._add_parsed_record(self.pads, AltiumPcbPad(), data, offset)
+        if type_byte == PcbRecordType.TRACK:
+            return self._add_parsed_record(self.tracks, AltiumPcbTrack(), data, offset)
+        if type_byte == PcbRecordType.ARC:
+            return self._add_parsed_record(self.arcs, AltiumPcbArc(), data, offset)
+        if type_byte == PcbRecordType.VIA:
+            return self._add_parsed_record(self.vias, AltiumPcbVia(), data, offset)
+        if type_byte == PcbRecordType.TEXT:
+            return self._add_parsed_record(self.texts, AltiumPcbText(), data, offset)
+        if type_byte == PcbRecordType.FILL:
+            return self._add_parsed_record(self.fills, AltiumPcbFill(), data, offset)
+        if type_byte == PcbRecordType.COMPONENT_BODY:
+            body = AltiumPcbComponentBody()
+            return self._add_parsed_record(self.component_bodies, body, data, offset)
+        if type_byte == PcbRecordType.REGION:
+            # Altium reads every footprint region record with the ordinary
+            # 16-byte vertex layout, even one holding the 37-byte shape-based
+            # layout (probe run 20260928T184700-reader-probes-pcblib; issue
+            # 134 audit PY_PCBLIB-017).
+            region = AltiumPcbRegion()
+            consumed = self._add_parsed_record(self.regions, region, data, offset)
+            if region.has_shape_based_vertex_layout:
+                log.warning(
+                    f"Footprint {self.name}: region at offset {offset} holds the "
+                    "37-byte ShapeBasedRegion vertex layout, which Altium reads "
+                    "with the ordinary 16-byte layout; its outline loads as "
+                    "Altium loads it, not as written"
+                )
+            return consumed
+        return None
+
+    def _add_parsed_record(
+        self, target: list[_RecordT], record: _RecordT, data: bytes, offset: int
+    ) -> int:
+        consumed = record.parse_from_binary(data, offset)
+        target.append(record)
+        self._record_order.append(record)
+        return consumed
 
     def serialize_data_stream(self) -> bytes:
         """
@@ -1755,12 +1883,8 @@ class AltiumPcbFootprint:
         Returns:
             Native binary bytes for the footprint `Data` stream.
         """
-        # Build footprint name header: [uint32 pascal_len] [byte name_len] [name_bytes]
-        name_bytes = self.name.encode("ascii")
-        pascal_str = bytes([len(name_bytes)]) + name_bytes
-        header = struct.pack("<I", len(pascal_str)) + pascal_str
-
-        result = bytearray(header)
+        # Footprint name header: [uint32 block_len] [byte name_len] [ANSI name]
+        result = bytearray(encode_pcb_name_block(self.name))
         for prim in self._record_order:
             result.extend(prim.serialize_to_binary())
 
@@ -1828,7 +1952,7 @@ def _parse_pcblib_widestrings(data: bytes) -> dict[int, str]:
     PcbLib format differs from PcbDoc WideStrings6/Data:
     - uint32 length prefix
     - Pipe-delimited property string: |ENCODEDTEXT{N}=b1,b2,...|
-    - Each byte value is a decimal ASCII character code
+    - Each value is a decimal UTF-16 code unit
 
     Args:
         data: Raw bytes from [FootprintName]/WideStrings stream
@@ -1843,7 +1967,7 @@ def _parse_pcblib_widestrings(data: bytes) -> dict[int, str]:
     if length == 0 or 4 + length > len(data):
         return {}
 
-    props_str = data[4 : 4 + length].decode("ascii", errors="replace").rstrip("\x00")
+    props_str = decode_pcb_ansi(data[4 : 4 + length]).rstrip("\x00")
 
     strings = {}
     for pair in props_str.split("|"):
@@ -1855,14 +1979,26 @@ def _parse_pcblib_widestrings(data: bytes) -> dict[int, str]:
             index = int(key[len("ENCODEDTEXT") :])
         except ValueError:
             continue
-        # Decode CSV byte values to text
-        try:
-            byte_values = [int(b) for b in val.split(",") if b.strip()]
-            strings[index] = "".join(chr(b) for b in byte_values)
-        except (ValueError, OverflowError):
-            continue
+        # The value lists the text's UTF-16 code units; an empty list is
+        # empty text.
+        strings[index] = _pcblib_widestring_text(val)
 
     return strings
+
+
+def _pcblib_widestring_text(value: str) -> str:
+    """
+    The text of one ``ENCODEDTEXT<n>`` value, as Altium reads it.
+
+    Empty tokens are skipped (``72,,101`` is ``He``), a lone surrogate is kept,
+    and a value that is not a list of code units up to 0xFFFF is the literal
+    text (``70000`` is ``"70000"``): probe run
+    20260928T184700-reader-probes-pcblib, issue 134 audit PY_PCBLIB-025.
+    """
+    tokens = [token.strip() for token in value.split(",") if token.strip()]
+    if not tokens:
+        return ""
+    return decode_pcb_code_unit_list(",".join(tokens)) or value
 
 
 def _resolve_pcblib_widestrings(footprint: "AltiumPcbFootprint") -> None:
@@ -1883,6 +2019,36 @@ def _resolve_pcblib_widestrings(footprint: "AltiumPcbFootprint") -> None:
         text.resolve_text_content(string_table)
 
 
+def encode_pcblib_widestrings(strings: dict[int, str]) -> bytes:
+    """
+    The footprint `WideStrings` stream Altium writes for `strings`.
+
+    A length prefix, then `|ENCODEDTEXT<index>=<UTF-16 code units>` per text
+    in index order and a closing NUL (no trailing pipe).
+    """
+    parts = [
+        f"ENCODEDTEXT{index}={encode_pcb_code_unit_list(text)}"
+        for index, text in sorted(strings.items())
+    ]
+    body = encode_pcb_ansi(("|" + "|".join(parts) if parts else "") + "\x00")
+    return struct.pack("<I", len(body)) + body
+
+
+def _sync_footprint_widestrings(footprint: "AltiumPcbFootprint") -> None:
+    """Rewrite the footprint `WideStrings` when a text no longer matches it."""
+    table = _parse_pcblib_widestrings(footprint.raw_widestrings or b"")
+    stale = False
+    for text in footprint.texts:
+        if text.widestring_index is None:
+            text.widestring_index = max(table) + 1 if table else 0
+        content = text.text_content or ""
+        if table.get(int(text.widestring_index), "") != content:
+            table[int(text.widestring_index)] = content
+            stale = True
+    if stale:
+        footprint.raw_widestrings = encode_pcblib_widestrings(table)
+
+
 def _parse_length_prefixed_properties(data: bytes) -> dict[str, str]:
     """
     Parse a length-prefixed pipe-delimited property blob.
@@ -1897,22 +2063,25 @@ def _parse_length_prefixed_properties(data: bytes) -> dict[str, str]:
     if length <= 0 or 4 + length > len(data):
         return {}
 
-    body = decode_altium_ansi(data[4 : 4 + length]).rstrip("\x00")
-    result: dict[str, str] = {}
-    for pair in body.split("|"):
-        if "=" not in pair:
-            continue
-        key, value = pair.split("=", 1)
-        result[key] = value
-    return result
+    return {
+        key: value
+        for key, value in decode_pcb_record(data[4 : 4 + length]).items()
+        if not key.startswith("UNHANDLED")
+    }
 
 
-def _serialize_footprint_parameters(parameters: dict[str, str]) -> bytes:
-    """Serialize a PcbLib footprint `Parameters` stream."""
-    body = (
-        "|" + "|".join(f"{key}={value}" for key, value in parameters.items()) + "\x00"
-    )
-    return _build_length_prefixed_ascii(body)
+def _serialize_footprint_parameters(
+    parameters: dict[str, str], source: bytes | None = None
+) -> bytes:
+    """
+    Serialize a PcbLib footprint `Parameters` stream.
+
+    ``source`` is the stream the parameters were read from; unchanged values
+    keep its bytes.
+    """
+    payload = None if source is None or len(source) < 4 else source[4:]
+    body = encode_pcb_record(parameters, source=payload) + b"\x00"
+    return struct.pack("<I", len(body)) + body
 
 
 def _footprint_parameter_signature(
@@ -1946,21 +2115,13 @@ def _parse_pcblib_primitive_parameter_groups(
             param_payload, param_props = records[index]
             index += 1
             parameter_payloads.append(param_payload)
-            # Prefer the authoritative UNICODE__ code-unit sidebands over
-            # the code-page-dependent plain fields.
-            unicode_name = resolve_pcb_unicode_field(param_props, "NAME")
-            resolved_name = (
-                unicode_name
-                if unicode_name is not None
-                else param_props.get("NAME", "")
+            # The record reader already applied the UNICODE__ rule; the value
+            # then carries the DXP separators. A parameter with an empty name
+            # is kept: no Altium evidence drops it (issue 134 audit
+            # PY_PCBLIB-022), and dropping it would misalign the payloads.
+            parameters[param_props.get("NAME", "")] = decode_dxp_parameter_value(
+                param_props.get("VALUE", "")
             )
-            if resolved_name:
-                unicode_value = resolve_pcb_unicode_field(param_props, "VALUE")
-                parameters[resolved_name] = (
-                    unicode_value
-                    if unicode_value is not None
-                    else decode_dxp_parameter_value(param_props.get("VALUE", ""))
-                )
 
         groups.append(
             AltiumPcbLibPrimitiveParameterGroup(
@@ -2090,7 +2251,9 @@ def _sync_footprint_parameter_stream(footprint: "AltiumPcbFootprint") -> None:
         footprint._parameter_signature = signature
         return
 
-    footprint.raw_parameters = _serialize_footprint_parameters(footprint.parameters)
+    footprint.raw_parameters = _serialize_footprint_parameters(
+        footprint.parameters, footprint.raw_parameters
+    )
     footprint._parameter_signature = signature
 
 
@@ -2179,18 +2342,52 @@ def _referenced_model_entries(
     ]
 
 
+_ALTIUM_STORAGE_NAME_REPLACED = '!"*/:<>?\\|'
+
+# Altium renames a footprint storage whose name has this many characters or
+# more (Altium's V6 section override, 26.10.1.6; the PcbLib overview notes).
+_ALTIUM_STORAGE_NAME_LENGTH = 31
+
+
+def _open_library_container(
+    data: bytes, pcblib: "AltiumPcbLib"
+) -> AltiumOleFile | None:
+    """
+    Open a PcbLib's OLE container, or None when it cannot be read.
+
+    Altium's library loader opens a file whose binary load fails as a new
+    library (the reader tolerance notes, "PCB"), as it opens a missing
+    file, so a compound file whose sectors cannot be read (a sector chain
+    that cycles, as in a library whose sectors are all zero) opens
+    as a new blank library with a warning, its reason kept in
+    `unreadable_source`. Bytes that are not a compound file at all are still
+    refused: Altium reads those as an ASCII library, which Monkey does not.
+    """
+    try:
+        return AltiumOleFile(data)
+    except ValueError as exc:
+        if data[:8] != OLE_MAGIC:
+            raise
+        pcblib.unreadable_source = str(exc)
+        log.warning(
+            f"PcbLib container could not be read ({exc}); it opens as a new "
+            "blank library, as Altium opens it"
+        )
+        return None
+
+
 def _sanitize_ole_name(name: str) -> str:
     """
-    Replace OLE-illegal characters (``\\``, ``/``, ``:``, ``!``, ``*``) with
-    underscore.
+    Replace each character Altium cannot keep in a storage name with ``_``.
 
-        OLE/CFB directory entries cannot contain path separator characters, so
-        PcbLib model stream names replace these characters with '_'.
+    The set is ``! " * / : < > ? \\ |``: Altium replaces each of them before the
+    name becomes a storage name (the PcbLib overview notes, "Storage Names
+    Follow Altium's Save").
     """
-    result = name
-    for ch in ("\\", "/", ":", "!", "*"):
-        result = result.replace(ch, "_")
-    return result
+    return "".join(
+        "_" if character in _ALTIUM_STORAGE_NAME_REPLACED else character
+        for character in name
+    )
 
 
 def _unique_output_stem(candidate: str, existing_names: set[str]) -> str:
@@ -2220,16 +2417,18 @@ def _unique_combined_footprint_name(
     """
     Return a stable output footprint name, suffixing on collision.
     """
-    if name not in existing_names:
-        counters.setdefault(name, 1)
+    folded_name = name.casefold()
+    folded_existing = {candidate.casefold() for candidate in existing_names}
+    if folded_name not in folded_existing:
+        counters.setdefault(folded_name, 1)
         return name
 
-    counter = max(2, counters.get(name, 1) + 1)
+    counter = max(2, counters.get(folded_name, 1) + 1)
     candidate = f"{name}_{counter}"
-    while candidate in existing_names:
+    while candidate.casefold() in folded_existing:
         counter += 1
         candidate = f"{name}_{counter}"
-    counters[name] = counter
+    counters[folded_name] = counter
     return candidate
 
 
@@ -2275,16 +2474,144 @@ _PCBLIB_RESERVED_STORAGE_NAMES = frozenset(
 )
 
 
+_UNIQUEID_INFO_STORAGE = "UniqueIDPrimitiveInformation"
+
+# The footprint Altium's Save As writes into a new blank library.
+_ALTIUM_NEW_LIBRARY_FOOTPRINT_NAME = "PCBComponent_1"
+
+# Library-level streams the authoring builder writes as empty or default
+# placeholders; an edited library keeps its own.
+_BUILDER_UNAUTHORED_LIBRARY_STREAMS = (
+    "raw_embedded_fonts",
+    "raw_textures_header",
+    "raw_textures_data",
+    "raw_models_noembed_header",
+    "raw_models_noembed_data",
+    "raw_pad_via_library_header",
+    "raw_pad_via_library_data",
+    "raw_file_version_info_header",
+    "raw_file_version_info",
+)
+
+
+_CHILD_SPELLINGS: "weakref.WeakKeyDictionary[AltiumOleFile, dict[tuple[str, str], str]]" = weakref.WeakKeyDictionary()
+_MASK_COMPANION_PATHS: "weakref.WeakKeyDictionary[AltiumOleFile, dict[str, list[list[str]]]]" = weakref.WeakKeyDictionary()
+
+
+def _footprint_mask_companion_paths(
+    ole: AltiumOleFile, storage: str
+) -> list[list[str]]:
+    paths = _MASK_COMPANION_PATHS.get(ole)
+    if paths is None:
+        paths = {}
+        for path in ole.listdir(streams=True, storages=False):
+            if len(path) == 2 and path[1].casefold() in {
+                "sharedunion",
+                "custommaskshapes",
+            }:
+                paths.setdefault(path[0].casefold(), []).append(path)
+        _MASK_COMPANION_PATHS[ole] = paths
+    return paths.get(storage.casefold(), [])
+
+
+def _stored_child_name(ole: AltiumOleFile, parent: str, name: str) -> str:
+    """The spelling ``parent/name`` has in the file (names match without case).
+
+    ``exists`` also matches without case, so it cannot tell the stored
+    spelling; the directory listing can.
+    """
+    spellings = _CHILD_SPELLINGS.get(ole)
+    if spellings is None:
+        spellings = {
+            (entry[0].casefold(), entry[1].casefold()): entry[1]
+            for entry in ole.listdir(streams=True, storages=True)
+            if len(entry) >= 2
+        }
+        _CHILD_SPELLINGS[ole] = spellings
+    return spellings.get((parent.casefold(), name.casefold()), name)
+
+
+_DATA_STORAGE_SPELLINGS: "weakref.WeakKeyDictionary[AltiumOleFile, dict[str, str]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _stored_footprint_storage(ole: AltiumOleFile, name: str) -> str | None:
+    """
+    The spelling of the top-level storage ``name`` that holds a Data stream.
+
+    Compound-file names match without case (MS-CFB compares sibling names by
+    their upper case), so a catalog name finds its storage in any case (issue
+    134 audit PY_PCBLIB-012).
+    """
+    spellings = _DATA_STORAGE_SPELLINGS.get(ole)
+    if spellings is None:
+        spellings = {}
+        for entry in ole.listdir(streams=True, storages=False):
+            if len(entry) == 2 and entry[1].casefold() == "data":
+                spellings.setdefault(entry[0].casefold(), entry[0])
+        _DATA_STORAGE_SPELLINGS[ole] = spellings
+    exact = [name, "Data"]
+    if ole.exists(exact):
+        return name
+    return spellings.get(name.casefold())
+
+
+def _library_model_numbers(ole: AltiumOleFile) -> list[int]:
+    """The numbers of the ``Library/Models/<n>`` streams, in order."""
+    numbers = {
+        int(entry[2])
+        for entry in ole.listdir(streams=True, storages=False)
+        if len(entry) == 3
+        and entry[0].casefold() == "library"
+        and entry[1].casefold() == "models"
+        and entry[2].isdigit()
+    }
+    return sorted(numbers)
+
+
+def _footprint_data_name(ole: AltiumOleFile, storage: str) -> str:
+    """The name block at the start of a footprint's Data stream, else ``storage``."""
+    try:
+        data = ole.openstream([storage, _stored_child_name(ole, storage, "Data")])
+        name, _ = decode_pcb_name_block(data)
+    except ValueError:
+        return storage
+    return name or storage
+
+
+def _altium_drops_footprint_on_save(name: str) -> bool:
+    """
+    Whether Altium drops a footprint named `name` when it saves its library.
+
+    Altium loads a footprint whose name holds a pipe but drops it from every
+    save (capture run 20260928T212755-F), as a pipe splits the record.
+    """
+    return "|" in name
+
+
 def _validate_pcblib_footprint_name(name: str) -> None:
+    """
+    Accept a name the PcbLib name block stores without loss.
+
+    The block holds one ANSI byte per character (see the PCB text codec), so
+    raw bytes from any code page (such as GBK) read back as the same name.
+    """
     if not isinstance(name, str) or not name:
         raise ValueError("footprint name must be a non-empty string")
-    try:
-        encoded = name.encode("ascii")
-    except UnicodeEncodeError as exc:
-        raise ValueError("footprint name must contain printable ASCII only") from exc
-    if any(byte < 0x20 or byte > 0x7E for byte in encoded):
-        raise ValueError("footprint name must contain printable ASCII only")
-    if len(encoded) > 255:
+    if any(ord(char) < 0x20 or char == "\x7f" for char in name):
+        raise ValueError("footprint name must not contain control characters")
+    if _altium_drops_footprint_on_save(name):
+        raise ValueError(
+            "footprint name must not contain a pipe: Altium drops such a "
+            "footprint from every save"
+        )
+    if not is_pcb_ansi_text(name):
+        raise ValueError(
+            "footprint name must contain only characters the PcbLib name block "
+            "stores (one ANSI byte per character)"
+        )
+    if len(name) > 255:
         raise ValueError("footprint name exceeds the 255-byte PcbLib limit")
 
 
@@ -2303,7 +2630,10 @@ def _plan_pcblib_storage_names(
         logical_names.add(folded_name)
 
         sanitized = _sanitize_ole_name(name)
-        if len(sanitized) <= 31:
+        # A name of exactly 31 characters is renamed too, so it takes a
+        # numbered key when an earlier footprint's truncated name holds its
+        # spelling, as Altium saves it.
+        if len(sanitized) < _ALTIUM_STORAGE_NAME_LENGTH:
             storage_name = sanitized
             if storage_name.casefold() in assigned:
                 raise ValueError("sanitized footprint storage names collide")
@@ -2331,8 +2661,8 @@ def _plan_pcblib_storage_names(
 class _PcbLibReadLimits:
     max_container_bytes: int = 256 * 1024 * 1024
     max_stream_bytes: int = 64 * 1024 * 1024
-    max_streams: int = 4096
-    max_directory_entries: int = 8192
+    max_streams: int = 65536
+    max_directory_entries: int = 131072
     max_directory_depth: int = 16
 
 
@@ -2404,41 +2734,103 @@ class AltiumPcbLib:
         self.raw_file_version_info: bytes | None = None
         self.raw_section_keys: bytes | None = None
         self.combine_provenance: dict[str, object] | None = None
+        # Why the source container could not be read, when it opened as a new
+        # blank library the way Altium opens it.
+        self.unreadable_source: str | None = None
         self._authoring_builder: Any | None = None
         self._source_streams: dict[str, bytes] = {}
         self._source_storages: tuple[str, ...] = ()
         self._source_footprint_keys: tuple[str, ...] = ()
         self._read_limits = _PcbLibReadLimits()
+        # The library's one layer context, built on first use.
+        self._layer_context: "PcbLayerContext | None" = None
+        self._layer_context_key: tuple[object, ...] | None = None
 
         if self.filepath is not None:
             if self.filepath.is_dir():
                 raise IsADirectoryError(self.filepath)
-            if self.filepath.is_file():
+            # Altium opens a 0-byte PcbLib as a new blank library (X2
+            # open-verdict run 20260928T171434), so it reads as one here.
+            if self.filepath.is_file() and self.filepath.stat().st_size > 0:
                 self._parse_existing_file(debug)
 
-    def _sync_footprint_svg_layer_cache(self) -> None:
-        names_by_v7_id: dict[int, str] = {}
-        enabled_mechanical_v7_ids: tuple[int, ...] = ()
+    def layers(self) -> "PcbLayerContext":
+        """
+        Return this library's one layer context.
+
+        A library holds no board stack: the context is Altium's standard
+        two-layer stack plus every layer a footprint uses. It is built on first
+        use, cached, and rebuilt after the footprints or their primitives
+        change.
+
+        Returns:
+            The library's `PcbLayerContext`.
+        """
+        key = self._layer_context_fingerprint()
+        if self._layer_context is None or self._layer_context_key != key:
+            from .altium_pcb_layer_context import build_pcblib_layer_context
+
+            self._layer_context = build_pcblib_layer_context(self)
+            self._layer_context_key = key
+        return self._layer_context
+
+    def _layer_context_fingerprint(self) -> tuple[object, ...]:
+        return (
+            id(self._layer_kind_mapping_data),
+            tuple(
+                (
+                    id(footprint),
+                    len(footprint.pads),
+                    len(footprint.tracks),
+                    len(footprint.arcs),
+                    len(footprint.fills),
+                    len(footprint.texts),
+                    len(footprint.vias),
+                    len(footprint.regions),
+                    len(footprint.component_bodies),
+                )
+                for footprint in self.footprints
+            ),
+        )
+
+    def _library_layer_cache(self) -> tuple[dict[int, str], tuple[int, ...]]:
+        """The library layer table's names and enabled mechanical layers, by V7 id."""
+        profile = (
+            getattr(self._authoring_builder, "profile", None)
+            if self._authoring_builder is not None
+            else None
+        )
+        library_data = getattr(profile, "library_data", None)
+        if library_data is not None:
+            return _pcblib_svg_layer_cache_from_layer_table(library_data.layer_table)
         try:
             from .altium_pcblib_builder import PcbLibLibraryData
 
             library_data = PcbLibLibraryData.from_bytes(self._get_library_data_header())
-            names_by_v7_id, enabled_mechanical_v7_ids = (
-                _pcblib_svg_layer_cache_from_layer_table(library_data.layer_table)
-            )
+            return _pcblib_svg_layer_cache_from_layer_table(library_data.layer_table)
         except Exception as exc:
             log.debug("Failed to sync PcbLib SVG layer metadata: %s", exc)
+            return {}, ()
 
+    def _sync_footprint_svg_layer_cache(self) -> None:
+        names_by_v7_id, enabled_mechanical_v7_ids = self._library_layer_cache()
         for footprint in self.footprints:
             footprint._bind_pcblib_svg_layer_cache(
                 names_by_v7_id,
                 enabled_mechanical_v7_ids,
             )
+            footprint._bind_library(self)
 
     def _profile_for_authoring_builder(self) -> "PcbLibBuildProfile":
         from .altium_pcblib_builder import PcbLibBuildProfile
 
-        if self.filepath is not None and self.filepath.exists():
+        # A 0-byte source opens as a new blank library, which has no streams
+        # to build from (X2 open-verdict run 20260928T171434).
+        if (
+            self.filepath is not None
+            and self.filepath.is_file()
+            and self.filepath.stat().st_size > 0
+        ):
             return PcbLibBuildProfile.from_pcblib(self.filepath)
         return PcbLibBuildProfile.default()
 
@@ -2457,6 +2849,16 @@ class AltiumPcbLib:
             )
             seen_model_signatures: set[tuple] = set()
             for footprint in self.footprints:
+                if _altium_drops_footprint_on_save(footprint.name):
+                    # A rewritten library is saved as Altium saves it, which
+                    # leaves this footprint out.
+                    log.warning(
+                        "Footprint %r is dropped from the saved library: Altium "
+                        "drops a footprint whose name holds a pipe from every "
+                        "save (capture run 20260928T212755-F)",
+                        footprint.name,
+                    )
+                    continue
                 copy_footprint_with_models_into_builder(
                     builder,
                     footprint,
@@ -2535,6 +2937,13 @@ class AltiumPcbLib:
         name: str,
     ) -> AltiumPcbFootprint:
         """Rename one footprint owned by this library."""
+        if self._authoring_builder is None and any(
+            _altium_drops_footprint_on_save(candidate.name)
+            for candidate in self.footprints
+        ):
+            # The renamed library is rewritten, and a rewrite leaves out a
+            # footprint Altium drops on save.
+            self._ensure_authoring_builder()
         if self._authoring_builder is not None:
             return self._rename_authored_footprint(footprint_or_name, name)
 
@@ -2586,7 +2995,6 @@ class AltiumPcbLib:
         if footprint.name == name:
             return footprint
 
-        self._validate_source_component_params_toc()
         footprint_index = next(
             index
             for index, spec in enumerate(builder._footprints)
@@ -2623,6 +3031,7 @@ class AltiumPcbLib:
 
     def _apply_parsed_footprint_rename(self, footprint_index: int, name: str) -> None:
         footprint = self.footprints[footprint_index]
+        old_name = footprint.name
         footprint.name = name
         footprint.parameters["PATTERN"] = name
         names = [candidate.name for candidate in self.footprints]
@@ -2640,6 +3049,7 @@ class AltiumPcbLib:
         self.raw_library_data = library_data.build_stream(names)
         self.raw_component_params_toc_data = self._renamed_component_params_toc(
             footprint_index,
+            old_name,
             name,
         )
         self.raw_section_keys = self._section_keys_for_storage_plan(
@@ -2681,37 +3091,40 @@ class AltiumPcbLib:
     def _renamed_component_params_toc(
         self,
         footprint_index: int,
+        old_name: str,
         name: str,
     ) -> bytes | None:
-        if self.raw_component_params_toc_data is None:
-            if self.raw_component_params_toc_header is not None:
-                raise ValueError("PcbLib ComponentParamsTOC is missing its data stream")
-            return None
-        if self.raw_component_params_toc_header is None:
-            raise ValueError("PcbLib ComponentParamsTOC is missing its header stream")
-        toc = PcbLibComponentParamsToc.from_bytes(self.raw_component_params_toc_data)
-        if len(toc.entries) != len(self.footprints):
-            raise ValueError(
-                "PcbLib ComponentParamsTOC count does not match footprints"
-            )
-        entries = list(toc.entries)
-        entries[footprint_index] = replace(entries[footprint_index], name=name)
-        return PcbLibComponentParamsToc(entries=tuple(entries)).to_bytes()
+        """
+        The ComponentParamsTOC data with one footprint renamed.
 
-    def _validate_source_component_params_toc(self) -> None:
-        if not self._source_footprint_keys:
-            return
+        The TOC is a cache of the catalog, read as stored: a Data stream
+        without its Header (or the reverse) is renamed as it stands, and one
+        whose entry count differs from the footprints renames the entries
+        that carry the old name. Nothing here refuses the rename (Appz #739).
+        """
         if self.raw_component_params_toc_data is None:
-            if self.raw_component_params_toc_header is not None:
-                raise ValueError("PcbLib ComponentParamsTOC is missing its data stream")
-            return
-        if self.raw_component_params_toc_header is None:
-            raise ValueError("PcbLib ComponentParamsTOC is missing its header stream")
+            return None
         toc = PcbLibComponentParamsToc.from_bytes(self.raw_component_params_toc_data)
-        if len(toc.entries) != len(self._source_footprint_keys):
-            raise ValueError(
-                "PcbLib ComponentParamsTOC count does not match footprints"
+        entries = list(toc.entries)
+        if len(entries) == len(self.footprints):
+            indices = [footprint_index]
+        else:
+            log.warning(
+                "PcbLib ComponentParamsTOC holds %d entries for %d footprints; "
+                "the entries named %r are renamed",
+                len(entries),
+                len(self.footprints),
+                old_name,
             )
+            folded = old_name.casefold()
+            indices = [
+                index
+                for index, entry in enumerate(entries)
+                if entry.name.casefold() == folded
+            ]
+        for index in indices:
+            entries[index] = replace(entries[index], name=name)
+        return PcbLibComponentParamsToc(entries=tuple(entries)).to_bytes()
 
     @staticmethod
     def _section_keys_for_storage_plan(
@@ -2764,6 +3177,7 @@ class AltiumPcbLib:
         *,
         name: str | None = None,
         enabled: bool = True,
+        used_by_prims: bool | None = None,
     ) -> None:
         """
         Set a mechanical layer display name and enabled state.
@@ -2776,11 +3190,14 @@ class AltiumPcbLib:
             name: Optional display name. If omitted, the existing layer-table
                 label is preserved, falling back to `Mechanical N`.
             enabled: Whether the layer is enabled in the PcbLib layer registry.
+            used_by_prims: Optional explicit ``USEDBYPRIMS`` override for
+                ``V9_CACHE_LAYER`` and ``LAYER_V8_`` rows.
         """
         self._ensure_authoring_builder().set_mechanical_layer(
             layer,
             name=name,
             enabled=enabled,
+            used_by_prims=used_by_prims,
         )
 
     def set_mechanical_layer_pair(
@@ -2796,14 +3213,22 @@ class AltiumPcbLib:
         Args:
             layer_1: First mechanical layer endpoint.
             layer_2: Second mechanical layer endpoint.
-            pair_index: Optional native `MECHPAIR{N}` index. If omitted, the
-                first unused index is selected.
+            pair_index: Optional native `MECHPAIR{N}` index. If omitted, an
+                existing pair for the same two layers is reused (and duplicates
+                pruned), or the first unused index is selected.
         """
         self._ensure_authoring_builder().set_mechanical_layer_pair(
             layer_1,
             layer_2,
             pair_index=pair_index,
         )
+
+    def remove_mechanical_layer_pairs_for(
+        self,
+        layers: Collection[int | str | PcbLayer],
+    ) -> None:
+        """Remove all ``MECHPAIR*`` records referencing any layer in ``layers`` and compact indices."""
+        self._ensure_authoring_builder().remove_mechanical_layer_pairs_for(layers)
 
     def get_mechanical_layer_kind(
         self,
@@ -2992,18 +3417,79 @@ class AltiumPcbLib:
             )
         return tuple(summaries)
 
+    @property
+    def file_version_info(self) -> FileVersionInfo:
+        """
+        The `FileVersionInfo/Data` stream: the format changes the Altium that
+        saved this library knew (its `format_generation`), and the newer
+        features the library uses. Altium rebuilds it on every save and warns
+        on open when it differs from its own; it never refuses. A missing or
+        unreadable stream is reported in the result, never raised.
+        """
+        return decode_file_version_info(self.raw_file_version_info)
+
+    @property
+    def embedded_fonts(self) -> list[EmbeddedFont]:
+        """
+        The embedded TrueType fonts of `raw_embedded_fonts`.
+
+        `Library/EmbeddedFonts` stores a font count, then records framed as a
+        PcbDoc's `EmbeddedFonts6/Data` records. A record identical to an
+        earlier one is the same font; a record that runs past the stream or has
+        a corrupt zlib header ends the fonts. The aggregate inventories keep
+        the stream as one opaque asset, the bytes that save preserves.
+        """
+        return parse_pcblib_embedded_fonts(self.raw_embedded_fonts)
+
     def embedded_font_summaries(
         self, *, include_hashes: bool = False
     ) -> tuple[EmbeddedPcbFontSummary, ...]:
         """
-        Return typed embedded-font summaries.
-
-        PcbLib `Library/EmbeddedFonts` is currently represented through
-        aggregate `opaque_assets` until its raw stream shape is proven
-        compatible with the PcbDoc font parser.
+        Return typed summaries of `embedded_fonts`.
         """
-        _ = include_hashes
-        return ()
+        return tuple(
+            embedded_font_summary(
+                index=index,
+                source_kind="pcblib",
+                source_path=self.filepath,
+                font=font,
+                include_hashes=include_hashes,
+            )
+            for index, font in enumerate(self.embedded_fonts)
+        )
+
+    def add_embedded_font(
+        self,
+        *,
+        name: str,
+        font_data: bytes,
+        style: str = "",
+        data_is_compressed: bool = False,
+        face_name: str | None = None,
+        bold: bool | None = None,
+        italic: bool | None = None,
+    ) -> None:
+        """
+        Append one embedded TrueType font to `raw_embedded_fonts`.
+
+        The record is framed as a PcbDoc stores it and the font count is
+        raised by one; existing records are kept as they are.
+        """
+        compressed_data = (
+            bytes(font_data) if data_is_compressed else zlib.compress(bytes(font_data))
+        )
+        record = build_embedded_font_record(
+            name=str(name or "EmbeddedFont"),
+            style=str(style or ""),
+            compressed_data=compressed_data,
+            face_name=face_name,
+            bold=bold,
+            italic=italic,
+        )
+        existing = bytes(self.raw_embedded_fonts or b"")
+        count = int.from_bytes(existing[:4], "little") if len(existing) >= 4 else 0
+        records = existing[4:] if len(existing) >= 4 else b""
+        self.raw_embedded_fonts = (count + 1).to_bytes(4, "little") + records + record
 
     def get_embedded_model_payload(self, index: int) -> bytes:
         """
@@ -3223,10 +3709,7 @@ class AltiumPcbLib:
             except Exception:
                 payload = b""
             if not payload:
-                if verbose:
-                    log.warning(
-                        "Failed to decompress embedded model payload: %s", filename
-                    )
+                log.warning("Failed to decompress embedded model payload: %s", filename)
                 continue
             model_path.write_bytes(payload)
             written.append(model_path)
@@ -3291,19 +3774,26 @@ class AltiumPcbLib:
 
         pcblib._sync_layer_kind_mapping_from_raw()
 
-        model_num = 0
-        while ole.exists(["Library", "Models", str(model_num)]):
+        # Altium loads every numbered model stream, also after a gap in the
+        # numbering (probe run 20260928T184700-reader-probes-pcblib; issue 134
+        # audit PY_MISC-024).
+        for model_num in _library_model_numbers(ole):
             pcblib.raw_models[model_num] = ole.openstream(
                 ["Library", "Models", str(model_num)]
             )
-            model_num += 1
 
     def _sync_layer_kind_mapping_from_raw(self) -> None:
         data = self.raw_layer_kind_mapping
-        if data is None:
-            self._layer_kind_mapping_data = PcbLibLayerKindMapping.make_default()
-        else:
-            self._layer_kind_mapping_data = PcbLibLayerKindMapping.from_bytes(data)
+        self._layer_kind_mapping_data = PcbLibLayerKindMapping.make_default()
+        if data is not None:
+            # An unreadable optional mapping stream is reported and read as
+            # the default, as Altium's loader isolates a failing section
+            # (the reader tolerance notes; issue 134 audit PY_PCBLIB-031). The stream
+            # is kept for an unchanged save.
+            try:
+                self._layer_kind_mapping_data = PcbLibLayerKindMapping.from_bytes(data)
+            except ValueError as exc:
+                log.warning(f"Library/LayerKindMapping/Data was not loaded: {exc}")
         self.mechanical_layer_kinds = self._layer_kind_mapping_data.mapping
 
     @staticmethod
@@ -3341,10 +3831,8 @@ class AltiumPcbLib:
         if len(lib_data) < 4 + header_len:
             return 0
 
-        header_text = decode_altium_ansi(lib_data[4 : 4 + header_len])
-        for pair in header_text.split("|"):
-            if "=" in pair:
-                key, val = pair.split("=", 1)
+        for key, val in decode_pcb_record(lib_data[4 : 4 + header_len]).items():
+            if not key.startswith("UNHANDLED"):
                 pcblib.library_header[key] = val
         return 4 + header_len
 
@@ -3373,8 +3861,8 @@ class AltiumPcbLib:
             if subrecord_content:
                 string_len = subrecord_content[0]
                 if len(subrecord_content) >= 1 + string_len:
-                    footprint_name = subrecord_content[1 : 1 + string_len].decode(
-                        "utf-8", errors="replace"
+                    footprint_name = decode_pcb_ansi(
+                        subrecord_content[1 : 1 + string_len]
                     )
                     footprint_names.append(footprint_name)
             offset += subrecord_len
@@ -3391,7 +3879,14 @@ class AltiumPcbLib:
         Load Library/Data and return the declared footprint names.
         """
         if not ole.exists("Library/Data"):
-            raise ValueError("No Library/Data stream found")
+            # Altium reports the Library section and still loads every
+            # footprint from its storage (probe run
+            # 20260928T184700-reader-probes-pcblib; issue 134 audit
+            # PY_PCBLIB-007).
+            log.warning(
+                "PcbLib has no Library/Data stream; footprints load from storages"
+            )
+            return []
 
         lib_data = ole.openstream("Library/Data")
         pcblib.raw_library_data = lib_data
@@ -3407,25 +3902,28 @@ class AltiumPcbLib:
         """
         Resolve the OLE storage name for a footprint.
         """
-        ole_name = footprint_name
-        data_entry = [ole_name, "Data"]
-        stream_exists = data_entry in ole.listdir()
-
-        if not stream_exists:
-            sanitized = _sanitize_ole_name(footprint_name)
-            if sanitized != footprint_name:
-                ole_name = sanitized
-                data_entry = [ole_name, "Data"]
-                stream_exists = data_entry in ole.listdir()
-
-        if not stream_exists and len(footprint_name) > 31:
-            ole_name = section_key_map.get(
-                footprint_name, _sanitize_ole_name(footprint_name[:31])
+        # A SectionKeys entry names the storage first: an exactly
+        # 31-character name can sit under a numbered key while another
+        # footprint's truncated name holds its spelling.
+        candidates = [
+            *(
+                [section_key_map[footprint_name]]
+                if footprint_name in section_key_map
+                else []
+            ),
+            footprint_name,
+            _sanitize_ole_name(footprint_name),
+        ]
+        if len(footprint_name) >= _ALTIUM_STORAGE_NAME_LENGTH:
+            candidates.append(
+                _sanitize_ole_name(footprint_name[:_ALTIUM_STORAGE_NAME_LENGTH])
             )
-            data_entry = [ole_name, "Data"]
-            stream_exists = data_entry in ole.listdir()
-
-        return ole_name, data_entry, stream_exists
+        for candidate in candidates:
+            stored = _stored_footprint_storage(ole, candidate)
+            if stored is not None:
+                return stored, [stored, _stored_child_name(ole, stored, "Data")], True
+        ole_name = candidates[-1]
+        return ole_name, [ole_name, "Data"], False
 
     @classmethod
     def _load_footprint_side_streams(
@@ -3436,25 +3934,76 @@ class AltiumPcbLib:
     ) -> None:
         """
         Load auxiliary streams for a parsed footprint.
-        """
-        cls._load_optional_stream(ole, footprint, "raw_header", [ole_name, "Header"])
 
+        Each side stream loads on its own: one that cannot be read or parsed
+        is reported and the others still load, so every stream read is kept
+        for save. Altium keeps a footprint whose side streams are damaged
+        (probe run 20260928T184700-reader-probes-pcblib; issue 134 audit
+        PY_PCBLIB-013).
+        """
+        for step in (
+            cls._load_footprint_header_and_masks,
+            cls._load_footprint_parameters,
+            cls._load_footprint_primitive_parameters,
+            cls._load_footprint_widestrings,
+            cls._load_footprint_primitive_guids,
+            cls._load_footprint_extended_primitive_info,
+            cls._load_footprint_corner_radius,
+            cls._load_footprint_uniqueid_info,
+            cls._load_footprint_via_structures,
+        ):
+            try:
+                step(ole, footprint, ole_name)
+            except Exception as error:  # one side stream never stops the others
+                log.warning(
+                    "Footprint %s: side stream not loaded (%s): %s",
+                    footprint.name,
+                    step.__name__.removeprefix("_load_footprint_"),
+                    error,
+                )
+        footprint._ole_storage_name = ole_name
+        footprint._source_storage_name = ole_name
+
+    @classmethod
+    def _load_footprint_header_and_masks(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
+        cls._load_optional_stream(ole, footprint, "raw_header", [ole_name, "Header"])
+        for path in _footprint_mask_companion_paths(ole, ole_name):
+            footprint._mask_companion_streams["/".join(path[1:])] = ole.openstream(path)
+        footprint._mask_companion_primitives = tuple(footprint._record_order)
+
+    @classmethod
+    def _load_footprint_parameters(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         raw_parameters = cls._load_optional_stream(
             ole, footprint, "raw_parameters", [ole_name, "Parameters"]
         )
-        if raw_parameters is not None:
+        if raw_parameters is None:
+            return
+        try:
             footprint.parameters.update(
                 _parse_length_prefixed_properties(raw_parameters)
             )
+        finally:
+            # The stored stream is written back as read unless the parameters
+            # change, also when it could not be parsed.
             footprint._parameter_signature = _footprint_parameter_signature(footprint)
 
+    @classmethod
+    def _load_footprint_primitive_parameters(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         raw_primitive_parameters = cls._load_optional_stream(
             ole,
             footprint,
             "raw_primitive_parameters",
             [ole_name, "PrimitiveParameters"],
         )
-        if raw_primitive_parameters is not None:
+        if raw_primitive_parameters is None:
+            return
+        try:
             footprint.primitive_parameter_groups = (
                 _parse_pcblib_primitive_parameter_groups(raw_primitive_parameters)
             )
@@ -3462,16 +4011,27 @@ class AltiumPcbLib:
             for group in footprint.primitive_parameter_groups:
                 if _is_footprint_primitive_parameter_group(group):
                     footprint.footprint_primitive_parameters.update(group.parameters)
+        finally:
+            # The stored stream is written back as read unless the groups
+            # change, also when it could not be parsed.
             footprint._primitive_parameter_signature = _primitive_parameter_signature(
                 footprint
             )
 
+    @classmethod
+    def _load_footprint_widestrings(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         raw_widestrings = cls._load_optional_stream(
             ole, footprint, "raw_widestrings", [ole_name, "WideStrings"]
         )
         if raw_widestrings is not None:
             _resolve_pcblib_widestrings(footprint)
 
+    @classmethod
+    def _load_footprint_primitive_guids(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         cls._load_optional_stream(
             ole,
             footprint,
@@ -3482,23 +4042,31 @@ class AltiumPcbLib:
             ole, footprint, "raw_primitive_guids", [ole_name, "PrimitiveGuids", "Data"]
         )
 
-        raw_extended = cls._load_optional_stream(
-            ole,
-            footprint,
-            "raw_extended_primitive_info",
-            [ole_name, "ExtendedPrimitiveInformation", "Data"],
-        )
+    @classmethod
+    def _load_footprint_extended_primitive_info(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         cls._load_optional_stream(
             ole,
             footprint,
             "raw_extended_primitive_info_header",
             [ole_name, "ExtendedPrimitiveInformation", "Header"],
         )
+        raw_extended = cls._load_optional_stream(
+            ole,
+            footprint,
+            "raw_extended_primitive_info",
+            [ole_name, "ExtendedPrimitiveInformation", "Data"],
+        )
         if raw_extended is not None:
             footprint.extended_primitive_information = (
                 parse_extended_primitive_information_stream(raw_extended)
             )
 
+    @classmethod
+    def _load_footprint_corner_radius(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         raw_corner_radius = cls._load_optional_stream(
             ole,
             footprint,
@@ -3513,18 +4081,30 @@ class AltiumPcbLib:
                 footprint.corner_radius_chamfer, footprint._record_order
             )
 
+    @classmethod
+    def _load_footprint_uniqueid_info(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
+        footprint._uniqueid_info_storage = _stored_child_name(
+            ole, ole_name, _UNIQUEID_INFO_STORAGE
+        )
         cls._load_optional_stream(
             ole,
             footprint,
             "raw_uniqueid_info",
-            [ole_name, "UniqueIDPrimitiveInformation", "Data"],
+            [ole_name, footprint._uniqueid_info_storage, "Data"],
         )
         cls._load_optional_stream(
             ole,
             footprint,
             "raw_uniqueid_info_header",
-            [ole_name, "UniqueIDPrimitiveInformation", "Header"],
+            [ole_name, footprint._uniqueid_info_storage, "Header"],
         )
+
+    @classmethod
+    def _load_footprint_via_structures(
+        cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
+    ) -> None:
         raw_via_structure_manager = cls._load_optional_stream(
             ole,
             footprint,
@@ -3537,47 +4117,20 @@ class AltiumPcbLib:
             "raw_via_structures",
             [ole_name, "ViaStructures"],
         )
-        if raw_via_structure_manager is not None and raw_via_structures is not None:
-            try:
-                structure_count, _structure_records = (
-                    parse_pcb_count_prefixed_property_records(raw_via_structure_manager)
-                )
-                link_count, _link_records = parse_pcb_count_prefixed_property_records(
-                    raw_via_structures
-                )
-                structures = parse_via_structure_manager_stream(
-                    raw_via_structure_manager[4:]
-                )
-                links = parse_via_structure_links_stream(raw_via_structures[4:])
-                if structure_count != len(structures) or link_count != len(links):
-                    log.debug(
-                        "PcbLib %s via-structure count mismatch: "
-                        "manager %d/%d, links %d/%d",
-                        footprint.name,
-                        structure_count,
-                        len(structures),
-                        link_count,
-                        len(links),
-                    )
-                footprint.via_structures = list(structures)
-                footprint.via_structure_links = list(links)
-                attach_via_structures_to_vias(
-                    footprint.vias,
-                    structures,
-                    links,
-                    primitive_records=footprint._record_order,
-                )
-                footprint._via_structure_signature = _via_structure_signature(footprint)
-                footprint._via_structure_parse_failed = False
-            except Exception as exc:
-                footprint._via_structure_parse_failed = True
-                log.debug(
-                    "Failed to parse PcbLib via-structure streams for %s: %s",
-                    footprint.name,
-                    exc,
-                )
-        footprint._ole_storage_name = ole_name
-        footprint._source_storage_name = ole_name
+        if raw_via_structure_manager is None or raw_via_structures is None:
+            return
+        try:
+            _attach_footprint_via_structures(
+                footprint, raw_via_structure_manager, raw_via_structures
+            )
+            footprint._via_structure_parse_failed = False
+        except Exception as exc:
+            footprint._via_structure_parse_failed = True
+            log.debug(
+                "Failed to parse PcbLib via-structure streams for %s: %s",
+                footprint.name,
+                exc,
+            )
 
     @classmethod
     def _parse_footprints(
@@ -3599,40 +4152,81 @@ class AltiumPcbLib:
                 log.info(f"    {stream_path}")
             log.info("")
 
-        for footprint_name in footprint_names:
+        for footprint_name, ole_name in cls._footprint_storages(
+            ole, footprint_names, section_key_map
+        ):
             log.info(f"  Parsing footprint: {footprint_name}")
-            ole_name, data_entry, stream_exists = cls._resolve_footprint_storage_name(
+            footprint = cls._parse_one_footprint(ole, footprint_name, ole_name, debug)
+            if footprint is not None:
+                pcblib.footprints.append(footprint)
+
+    @classmethod
+    def _footprint_storages(
+        cls,
+        ole: AltiumOleFile,
+        footprint_names: list[str],
+        section_key_map: dict[str, str],
+    ) -> list[tuple[str, str]]:
+        """
+        Each footprint to load, as (name, storage), catalog entries first.
+
+        Altium loads a footprint from every top-level storage that holds a
+        Data stream, whatever the catalog says: a storage the catalog does not
+        name, or whose catalog record is damaged, loads under the name in its
+        Data stream, and a library without Library/Data still loads every
+        footprint (probe run 20260928T184700-reader-probes-pcblib; issue 134
+        audit PY_PCBLIB-007, PY_PCBLIB-010, PY_PCBLIB-011).
+        """
+        storages: list[tuple[str, str]] = []
+        claimed: set[str] = set()
+        for footprint_name in footprint_names:
+            ole_name, _entry, found = cls._resolve_footprint_storage_name(
                 ole, footprint_name, section_key_map
             )
-            if debug:
-                log.info(f"    Looking for: {data_entry}")
-                log.info(f"    Stream exists: {stream_exists}")
-            if not stream_exists:
+            if found and ole_name.casefold() not in claimed:
+                claimed.add(ole_name.casefold())
+                storages.append((footprint_name, ole_name))
+        for entry in ole.listdir(streams=True, storages=False):
+            if len(entry) != 2 or entry[1].casefold() != "data":
                 continue
+            storage = entry[0]
+            folded = storage.casefold()
+            if folded in claimed or folded in _PCBLIB_RESERVED_STORAGE_NAMES:
+                continue
+            claimed.add(folded)
+            storages.append((_footprint_data_name(ole, storage), storage))
+        return storages
 
-            try:
-                fp_data = ole.openstream(data_entry)
-                footprint = AltiumPcbFootprint.from_data_stream(
-                    footprint_name, fp_data, debug
-                )
-                cls._load_footprint_side_streams(ole, footprint, ole_name)
-                pcblib.footprints.append(footprint)
-                log.info(
-                    f"    Parsed: {len(footprint.pads)} pads, "
-                    f"{len(footprint.tracks)} tracks, "
-                    f"{len(footprint.arcs)} arcs, "
-                    f"{len(footprint.fills)} fills, "
-                    f"{len(footprint.texts)} texts, "
-                    f"{len(footprint.vias)} vias, "
-                    f"{len(footprint.regions)} regions, "
-                    f"{len(footprint.component_bodies)} bodies"
-                )
-            except Exception as e:
-                log.error(f"    Failed to parse footprint: {e}")
-                if debug:
-                    import traceback
-
-                    traceback.print_exc()
+    @classmethod
+    def _parse_one_footprint(
+        cls, ole: AltiumOleFile, footprint_name: str, ole_name: str, debug: bool
+    ) -> "AltiumPcbFootprint | None":
+        try:
+            fp_data = ole.openstream(
+                [ole_name, _stored_child_name(ole, ole_name, "Data")]
+            )
+            footprint = AltiumPcbFootprint.from_data_stream(
+                footprint_name, fp_data, debug
+            )
+        except Exception as e:  # a failure inside the footprint's own records
+            log.error(f"    Failed to parse footprint {footprint_name}: {e}")
+            return None
+        footprint._ole_storage_name = ole_name
+        footprint._source_storage_name = ole_name
+        # A side stream never drops the footprint, and one that fails never
+        # stops the others; each is reported.
+        cls._load_footprint_side_streams(ole, footprint, ole_name)
+        log.info(
+            f"    Parsed: {len(footprint.pads)} pads, "
+            f"{len(footprint.tracks)} tracks, "
+            f"{len(footprint.arcs)} arcs, "
+            f"{len(footprint.fills)} fills, "
+            f"{len(footprint.texts)} texts, "
+            f"{len(footprint.vias)} vias, "
+            f"{len(footprint.regions)} regions, "
+            f"{len(footprint.component_bodies)} bodies"
+        )
+        return footprint
 
     @staticmethod
     def _load_3d_models(ole: AltiumOleFile, pcblib: "AltiumPcbLib") -> None:
@@ -3642,11 +4236,9 @@ class AltiumPcbLib:
         if ole.exists("Library/Models/Data"):
             ole.openstream("Library/Models/Data")
 
-        model_num = 0
-        while ole.exists(f"Library/Models/{model_num}"):
+        for model_num in _library_model_numbers(ole):
             step_data = ole.openstream(f"Library/Models/{model_num}")
             pcblib.models_3d[f"model_{model_num}"] = step_data
-            model_num += 1
 
         if pcblib.models_3d:
             log.info(f"  Found {len(pcblib.models_3d)} 3D model(s)")
@@ -3690,24 +4282,42 @@ class AltiumPcbLib:
         """
         pcblib = cls()
         pcblib.filepath = Path(filename)
-        with AltiumOleFile(
-            bytes(data),
-            max_file_bytes=pcblib._read_limits.max_container_bytes,
-            max_directory_entries=pcblib._read_limits.max_directory_entries,
-        ) as ole:
-            cls._load_raw_library_streams(ole, pcblib)
+        if not data:
+            # Altium opens a 0-byte PcbLib as a new blank library.
+            return pcblib
+        # No Altium evidence caps a library's size or entry count (issue 134
+        # audit PY_PCBLIB-001..006), so the reader applies none.
+        ole = _open_library_container(bytes(data), pcblib)
+        if ole is None:
+            return pcblib
+        with ole:
+            cls._load_open_library(ole, pcblib, debug)
+
+        log.info(f"Parsed byte-backed PcbLib: {len(pcblib.footprints)} footprint(s)")
+        return pcblib
+
+    @classmethod
+    def _load_open_library(
+        cls, ole: AltiumOleFile, pcblib: "AltiumPcbLib", debug: bool
+    ) -> None:
+        """Load an opened library's streams, footprints, and models."""
+        cls._load_raw_library_streams(ole, pcblib)
+        if pcblib.raw_file_header is not None and file_header_cut_inside_field(
+            pcblib.raw_file_header
+        ):
+            # Altium opens such a library with no footprints; every stream
+            # is still kept for an unchanged save.
+            log.warning("PcbLib FileHeader is cut short; no footprint is loaded")
+        else:
             section_key_map = cls._load_section_key_map(ole, pcblib, debug)
             footprint_names = cls._load_library_data_and_footprint_names(ole, pcblib)
             cls._parse_footprints(ole, pcblib, footprint_names, section_key_map, debug)
             cls._load_3d_models(ole, pcblib)
-            pcblib._sync_footprint_svg_layer_cache()
-            pcblib._source_footprint_keys = tuple(
-                footprint._source_storage_name for footprint in pcblib.footprints
-            )
-            pcblib._snapshot_source_container(ole)
-
-        log.info(f"Parsed byte-backed PcbLib: {len(pcblib.footprints)} footprint(s)")
-        return pcblib
+        pcblib._sync_footprint_svg_layer_cache()
+        pcblib._source_footprint_keys = tuple(
+            footprint._source_storage_name for footprint in pcblib.footprints
+        )
+        pcblib._snapshot_source_container(ole)
 
     def _parse_existing_file(self, debug: bool) -> None:
         filepath = self.filepath
@@ -3716,21 +4326,11 @@ class AltiumPcbLib:
 
         log.info(f"Parsing PcbLib file: {filepath.name}")
         cls = type(self)
-        with AltiumOleFile(
-            str(filepath),
-            max_file_bytes=self._read_limits.max_container_bytes,
-            max_directory_entries=self._read_limits.max_directory_entries,
-        ) as ole:
-            cls._load_raw_library_streams(ole, self)
-            section_key_map = cls._load_section_key_map(ole, self, debug)
-            footprint_names = cls._load_library_data_and_footprint_names(ole, self)
-            cls._parse_footprints(ole, self, footprint_names, section_key_map, debug)
-            cls._load_3d_models(ole, self)
-            self._sync_footprint_svg_layer_cache()
-            self._source_footprint_keys = tuple(
-                footprint._source_storage_name for footprint in self.footprints
-            )
-            self._snapshot_source_container(ole)
+        ole = _open_library_container(filepath.read_bytes(), self)
+        if ole is None:
+            return
+        with ole:
+            cls._load_open_library(ole, self, debug)
 
         log.info(f"Parsed successfully: {len(self.footprints)} footprint(s)")
 
@@ -3738,7 +4338,6 @@ class AltiumPcbLib:
         source_keys = {name.casefold() for name in self._source_footprint_keys}
         stream_paths = ole.listdir(streams=True, storages=False)
         storage_paths = ole.listdir(streams=False, storages=True)
-        self._validate_source_inventory(ole, stream_paths, storage_paths)
         self._source_streams = {
             joined: ole.openstream(path)
             for path in stream_paths
@@ -3757,32 +4356,6 @@ class AltiumPcbLib:
                 storage=True,
             )
         )
-
-    def _validate_source_inventory(
-        self,
-        ole: AltiumOleFile,
-        stream_paths: Sequence[list[str]],
-        storage_paths: Sequence[list[str]],
-    ) -> None:
-        if len(stream_paths) > self._read_limits.max_streams:
-            raise ValueError("PcbLib stream count exceeds the configured limit")
-        if (
-            len(stream_paths) + len(storage_paths)
-            > self._read_limits.max_directory_entries
-        ):
-            raise ValueError(
-                "PcbLib directory entry count exceeds the configured limit"
-            )
-        if any(
-            len(path) > self._read_limits.max_directory_depth
-            for path in (*stream_paths, *storage_paths)
-        ):
-            raise ValueError("PcbLib directory depth exceeds the configured limit")
-        stream_sizes = [ole.get_size(path) for path in stream_paths]
-        if any(size > self._read_limits.max_stream_bytes for size in stream_sizes):
-            raise ValueError("PcbLib stream exceeds the configured byte limit")
-        if sum(stream_sizes) > self._read_limits.max_container_bytes:
-            raise ValueError("PcbLib aggregate streams exceed the configured limit")
 
     def filename(self) -> str:
         """
@@ -4031,6 +4604,8 @@ class AltiumPcbLib:
                 "cornerradiuschamfer",
                 "viastructuremanager",
                 "viastructures",
+                "sharedunion",
+                "custommaskshapes",
             }
             return relative in managed_relative
         return folded in managed_streams
@@ -4170,6 +4745,7 @@ class AltiumPcbLib:
         _sync_footprint_parameter_stream(footprint)
         _sync_footprint_primitive_parameter_stream(footprint)
         _sync_footprint_via_structure_streams(footprint)
+        _sync_footprint_widestrings(footprint)
 
         if footprint._record_order:
             writer.add_stream(f"{storage_name}/Data", footprint.serialize_data_stream())
@@ -4218,7 +4794,7 @@ class AltiumPcbLib:
         self._write_counted_footprint_stream(
             writer,
             storage_name=storage_name,
-            subdir="UniqueIDPrimitiveInformation",
+            subdir=footprint._uniqueid_info_storage,
             data=footprint.raw_uniqueid_info,
             header=footprint.raw_uniqueid_info_header,
             default_count=(
@@ -4245,6 +4821,13 @@ class AltiumPcbLib:
         self._add_optional_stream(
             writer, f"{storage_name}/ViaStructures", footprint.raw_via_structures
         )
+        companions = rebase_library_companions(
+            footprint._mask_companion_streams,
+            footprint._mask_companion_primitives,
+            footprint._record_order,
+        )
+        for path, payload in companions.items():
+            writer.add_stream(f"{storage_name}/{path}", payload)
 
     def _write_counted_footprint_stream(
         self,
@@ -4297,11 +4880,36 @@ class AltiumPcbLib:
             filepath: Destination `.PcbLib` path.
             debug: Enable serialization debug logging.
         """
-        if self._authoring_builder is not None:
-            authored = self._authoring_builder.build()
+        builder = self._authoring_builder
+        if builder is None and self.raw_library_data is None and not self.footprints:
+            # A blank library (new, or opened from a 0-byte file) has no
+            # streams of its own to write.
+            builder = self._ensure_authoring_builder()
+        if builder is not None:
+            if builder.footprint_count == 0:
+                # Altium keeps at least one footprint in a library: its Save As
+                # of a 0-byte PcbLib wrote one empty footprint named
+                # PCBComponent_1 (X2 open-verdict run 20260928T171434).
+                builder.add_footprint(_ALTIUM_NEW_LIBRARY_FOOTPRINT_NAME)
+            authored = builder.build()
+            self._keep_source_side_streams(authored)
             self._apply_authored_source_storage_plan(authored)
             self._sync_from_authored_library(authored)
         self._write_pcblib(output_path=Path(filepath), debug=debug)
+
+    def _keep_source_side_streams(self, authored: "AltiumPcbLib") -> None:
+        """
+        Keep the library-level streams the builder does not author.
+
+        The builder writes empty embedded fonts, textures, and ModelsNoEmbed
+        streams and default PadViaLibrary and FileVersionInfo streams; an
+        edited library keeps the ones it was read with, so its first edit and
+        save does not drop them.
+        """
+        for attribute in _BUILDER_UNAUTHORED_LIBRARY_STREAMS:
+            source = getattr(self, attribute)
+            if source is not None:
+                setattr(authored, attribute, source)
 
     def save_subset(
         self,

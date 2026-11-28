@@ -8,7 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .altium_ole import AltiumOleFile
-from .altium_record_types import PcbRecordType
+from .altium_pcb_text_codec import decode_pcb_ansi, decode_pcb_utf16
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbRecordType
+
+# C0 control characters (U+0000 to U+001F).
+_LEADING_DESIGNATOR_CONTROL_CHARACTERS = "".join(map(chr, range(0x20)))
 
 log = logging.getLogger(__name__)
 
@@ -77,7 +81,7 @@ def parse_widestrings_table(ole: AltiumOleFile) -> dict[int, str]:
 
             if offset + length * 2 <= len(data):
                 text_bytes = data[offset : offset + length * 2]
-                text = text_bytes.decode("utf-16le", errors="replace")
+                text = decode_pcb_utf16(text_bytes)
                 strings[index] = text
                 offset += length * 2
             else:
@@ -247,3 +251,99 @@ def parse_texts_from_pcbdoc(
         log.info(f"  Parsed {len(texts)} texts successfully")
 
     return texts
+
+
+_TEXT_RECORD_TYPE = 0x05
+_BOARD_TEXT_COMPONENT = PCB_UNLINKED_INDEX
+_DESIGNATOR_FLAG = 41
+_WIDESTRING_INDEX = 115
+_COMPONENT_INDEX_END = 9
+
+
+def parse_texts6_designators(
+    ole: AltiumOleFile, string_table: dict[int, str]
+) -> dict[int, str]:
+    """
+    Map each component index to its designator text from `Texts6/Data`.
+
+    Components6 holds base designators ("U6"); the designator text records in
+    Texts6 hold the displayed ones ("U6_CH1"). Text comes from WideStrings6
+    when the record's string index is there, else from the record's ANSI
+    string subrecord.
+    """
+    if not ole.exists(["Texts6", "Data"]):
+        return {}
+    data = ole.openstream(["Texts6", "Data"])
+    designators: dict[int, str] = {}
+    offset = 0
+    # Each record is a type byte, the main subrecord, and the string
+    # subrecord, each subrecord framed by its u32 length.
+    while offset + 5 <= len(data):
+        found = _texts6_designator_at(data, offset, string_table)
+        if found is None:
+            break
+        next_offset, component_index, text = found
+        # A component's designator is its designator text without leading
+        # control characters, as Altium reads it (L7_033a; text-record
+        # capture run 20260928T162147-F). The text primitive keeps them.
+        text = text.lstrip(_LEADING_DESIGNATOR_CONTROL_CHARACTERS)
+        if component_index is not None and text:
+            designators[component_index] = text
+        offset = next_offset
+    return designators
+
+
+def _texts6_subrecord_end(data: bytes, offset: int) -> int | None:
+    """The offset just past the u32-framed subrecord at ``offset``, if whole."""
+    if offset + 4 > len(data):
+        return None
+    end = offset + 4 + struct.unpack_from("<I", data, offset)[0]
+    return end if end <= len(data) else None
+
+
+def _texts6_designator_at(
+    data: bytes, offset: int, string_table: dict[int, str]
+) -> tuple[int, int | None, str] | None:
+    """The next offset, component index, and designator text of one record."""
+    main_end = _texts6_subrecord_end(data, offset + 1)
+    next_offset = None if main_end is None else _texts6_subrecord_end(data, main_end)
+    if main_end is None or next_offset is None:
+        return None
+    content = data[offset + 5 : main_end]
+    if data[offset] != _TEXT_RECORD_TYPE or len(content) < _COMPONENT_INDEX_END:
+        return next_offset, None, ""
+    component_index = struct.unpack_from("<H", content, 7)[0]
+    if component_index == _BOARD_TEXT_COMPONENT:
+        return next_offset, None, ""
+    # A main subrecord shorter than the designator flag has no flag, so the
+    # text is a free text; one that ends before the WideStrings index uses
+    # the inline string (probe run 20260928T190000-reader-probes-pcbdoc-b: a
+    # 122-byte main still shows its designator; issue 134 audit PY_PCBDOC-048).
+    if len(content) <= _DESIGNATOR_FLAG or content[_DESIGNATOR_FLAG] == 0:
+        return next_offset, None, ""
+    widestring_index = (
+        struct.unpack_from("<I", content, _WIDESTRING_INDEX)[0]
+        if len(content) >= _WIDESTRING_INDEX + 4
+        else None
+    )
+    text = _texts6_designator_text(data, main_end, widestring_index, string_table)
+    return next_offset, component_index, text
+
+
+def _texts6_designator_text(
+    data: bytes,
+    subrecord2_offset: int,
+    widestring_index: int | None,
+    table: dict[int, str],
+) -> str:
+    if widestring_index is not None and widestring_index in table:
+        return table[widestring_index]
+    # Altium writes the inline copy's u32 length as the byte count plus one,
+    # up to 256, so no upper bound is applied here.
+    length = struct.unpack_from("<I", data, subrecord2_offset)[0]
+    start = subrecord2_offset + 4
+    raw = data[start : start + length]
+    if raw and raw[0] == length - 1:
+        # A one-byte-length string.
+        raw = raw[1:]
+    return decode_pcb_ansi(raw).rstrip("\x00")

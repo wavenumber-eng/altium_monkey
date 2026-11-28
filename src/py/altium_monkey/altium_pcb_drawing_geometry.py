@@ -12,7 +12,7 @@ from .altium_pcb_enums import PadShape, PcbNetClassKind
 from .altium_pcb_mask_paste_rules import should_force_pad_copper_render
 from .altium_record_pcb__pad import AltiumPcbPad
 from .altium_record_pcb__via import AltiumPcbVia
-from .altium_record_types import PcbLayer
+from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
 from .altium_resolved_layer_stack import resolved_layer_stack_from_pcbdoc
 
 if TYPE_CHECKING:
@@ -994,7 +994,7 @@ def _primitive_net_name(
 
 def _normalized_net_index(value: object) -> int | None:
     index = _normalized_int(value)
-    if index is None or index in {-1, 0xFFFF, 65535}:
+    if index is None or index in {-1, PCB_UNLINKED_INDEX}:
         return None
     return index
 

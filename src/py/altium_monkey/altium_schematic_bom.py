@@ -66,6 +66,7 @@ class SchematicBomPayload:
 
     def to_json_text(self, *, limits: SchematicContractLimits | None = None) -> str:
         """Return canonical compact schematic BOM JSON text."""
+        # codec: JSON text is UTF-8
         return self.to_json_bytes(limits=limits).decode("utf-8")
 
     def to_json_bytes(self, *, limits: SchematicContractLimits | None = None) -> bytes:

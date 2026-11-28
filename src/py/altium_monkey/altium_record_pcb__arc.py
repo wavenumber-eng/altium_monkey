@@ -2,28 +2,35 @@
 Parse PCB arc primitive records.
 """
 
-import html
 import logging
-import math
 import struct
 from typing import TYPE_CHECKING
 
-from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
-from .altium_record_pcb__svg_support import (
-    svg_layer_ref,
-    svg_matches_requested_layer,
+from .altium_pcb_keepout import pcb_keepout_reader_default
+from .altium_pcb_subrecord import (
+    pcb_primitive_reader_template,
+    read_pcb_subrecord,
+    template_filled,
 )
-from .altium_record_types import PcbGraphicalObject, PcbLayer, PcbRecordType
-from .altium_svg_arc_helpers import choose_svg_sweep_flag_for_center
+from .altium_pcb_layer_ref import PcbLayerRef, resolve_pcb_primitive_layer_state
+from .altium_record_types import (
+    PCB_UNLINKED_INDEX,
+    PcbGraphicalObject,
+    PcbRecordType,
+)
 
 if TYPE_CHECKING:
     from .altium_pcb_layer_ref import (
         PcbLayerRegistry,
         PcbPrimitiveLayerState,
     )
-    from .altium_pcb_svg_renderer import PcbSvgRenderContext
 
 log = logging.getLogger(__name__)
+
+
+# An Arc main record through its width (offsets 0-44); an Arc SubPolyIndex
+# defaults to 0, unlike a Track.
+_ARC_READER_TEMPLATE = pcb_primitive_reader_template(45)
 
 
 class AltiumPcbArc(PcbGraphicalObject):
@@ -40,8 +47,8 @@ class AltiumPcbArc(PcbGraphicalObject):
         end_angle: End angle (degrees)
         width: Line width (internal units)
         layer: Layer number (1=TOP, 32=BOTTOM, etc.)
-        component_index: Links to component (uint16, 0xFFFF=unlinked)
-        net_index: Links to net (uint16, 0xFFFF=unlinked)
+        component_index: Links to component (uint16, PCB_UNLINKED_INDEX when unlinked)
+        net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
         polygon_index: Polygon index (uint16)
         subpoly_index: Sub-polygon index (uint16)
         union_index: Union membership (uint32, 0xFFFFFFFF=none)
@@ -128,28 +135,17 @@ class AltiumPcbArc(PcbGraphicalObject):
             )
         cursor += 1
 
-        # Parse SubRecord 1: Main data
-        if len(data) < cursor + 4:
-            raise ValueError("Data too short for SubRecord length")
-
-        subrecord_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
-        cursor += 4
-
-        if len(data) < cursor + subrecord_len:
-            raise ValueError(
-                f"SubRecord truncated: expected {subrecord_len} bytes, got {len(data) - cursor}"
-            )
-
-        content = data[cursor : cursor + subrecord_len]
-        cursor += subrecord_len
+        # Parse SubRecord 1: Main data. A subrecord shorter than 45 bytes, or
+        # one cut by the stream end, is read from the bytes present over
+        # Altium's reader template, as Altium loads it: an omitted link index
+        # is unlinked.
+        content, cursor, subrecord_len = read_pcb_subrecord(data, cursor)
         self._original_content_len = subrecord_len
+        content = template_filled(content, _ARC_READER_TEMPLATE)
 
-        # Parse SubRecord content
-        if len(content) < 47:
-            log.warning(
-                f"ARC SubRecord shorter than expected: {len(content)} bytes (expected >=47)"
-            )
-
+        # A 45-byte arc (an older generation) is complete: Altium loads it with the same
+        # geometry (AD25 pad-state capture); later fields keep their defaults when
+        # absent.
         pos = 0
 
         # Layer (offset 0)
@@ -171,7 +167,7 @@ class AltiumPcbArc(PcbGraphicalObject):
 
         # Net index (offset 3-4)
         self.net_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.net_index == 0xFFFF:
+        if self.net_index == PCB_UNLINKED_INDEX:
             self.net_index = None
         pos += 2
 
@@ -181,7 +177,7 @@ class AltiumPcbArc(PcbGraphicalObject):
 
         # Component index (offset 7-8)
         self.component_index = struct.unpack("<H", content[pos : pos + 2])[0]
-        if self.component_index == 0xFFFF:
+        if self.component_index == PCB_UNLINKED_INDEX:
             self.component_index = None
         pos += 2
 
@@ -240,6 +236,9 @@ class AltiumPcbArc(PcbGraphicalObject):
         if pos < len(content):
             self.keepout_restrictions = content[pos]
             pos += 1
+        else:
+            # Saved before the field existed: Altium reads its prefilled value.
+            self.keepout_restrictions = pcb_keepout_reader_default(self.is_keepout)
 
         # Reserved tail (offset 57-59, always 0)
         self._reserved_tail = (
@@ -270,8 +269,9 @@ class AltiumPcbArc(PcbGraphicalObject):
             int(self.center_x),
             int(self.center_y),
             int(self.radius),
-            float(self.start_angle),
-            float(self.end_angle),
+            # Numeric equality would hide signed-zero edits and NaN payload changes.
+            struct.pack("<d", self.start_angle),
+            struct.pack("<d", self.end_angle),
             int(self.width),
             int(self.subpoly_index),
             int(self.solder_mask_expansion),
@@ -319,14 +319,18 @@ class AltiumPcbArc(PcbGraphicalObject):
         content.append(flags2)
 
         # Net index (offset 3-4)
-        net_idx = self.net_index if self.net_index is not None else 0xFFFF
+        net_idx = self.net_index if self.net_index is not None else PCB_UNLINKED_INDEX
         content.extend(struct.pack("<H", net_idx))
 
         # Polygon index (offset 5-6)
         content.extend(struct.pack("<H", self.polygon_index))
 
         # Component index (offset 7-8)
-        comp_idx = self.component_index if self.component_index is not None else 0xFFFF
+        comp_idx = (
+            self.component_index
+            if self.component_index is not None
+            else PCB_UNLINKED_INDEX
+        )
         content.extend(struct.pack("<H", comp_idx))
 
         # Union index (offset 9-12)
@@ -402,6 +406,19 @@ class AltiumPcbArc(PcbGraphicalObject):
         return result
 
     @property
+    def signed_radius(self) -> int:
+        """The saved radius as Altium reads it: a signed 32-bit coordinate.
+
+        ``radius`` keeps the saved 32 bits unsigned (as Rust's ``radius``
+        does). Altium's reader keeps the bits as a signed coordinate and
+        places the ends at the centre plus this radius times (cos, sin), so a
+        negative radius draws the arc of its magnitude turned half a turn
+        (Rust ``PcbArc::signed_radius``).
+        """
+        bits = int(self.radius) & 0xFFFFFFFF
+        return bits - (1 << 32) if bits & 0x80000000 else bits
+
+    @property
     def center_x_mils(self) -> float:
         """
         Get center X in mils.
@@ -421,140 +438,6 @@ class AltiumPcbArc(PcbGraphicalObject):
         Get radius in mils.
         """
         return self._from_internal_units(self.radius)
-
-    def to_svg(
-        self,
-        ctx: "PcbSvgRenderContext | None" = None,
-        *,
-        stroke: str | None = None,
-        include_metadata: bool = True,
-        for_layer: PcbLayer | PcbLayerRef | None = None,
-    ) -> list[str]:
-        """
-        Render arc to SVG path using native elliptical arc commands.
-
-        Args:
-            ctx: PCB SVG render context.
-            stroke: Optional stroke color override.
-            include_metadata: Include data-* attributes for downstream tooling.
-
-        Returns:
-            List containing one SVG path element, or empty if no context.
-        """
-        if ctx is None:
-            return []
-        layer_ref = svg_layer_ref(self)
-        if not svg_matches_requested_layer(self, for_layer, layer_ref):
-            return []
-
-        radius_mils = self.radius_mils
-        if radius_mils <= 0:
-            return []
-
-        try:
-            layer_enum = PcbLayer(int(self.layer))
-        except ValueError:
-            layer_enum = None
-
-        stroke_color = stroke or (
-            ctx.layer_color(layer_enum) if layer_enum is not None else "#808080"
-        )
-        stroke_width = max(self.width_mils * 0.0254, 0.001)
-
-        start_deg = float(self.start_angle)
-        end_deg = float(self.end_angle)
-        sweep_ccw = (end_deg - start_deg) % 360.0
-        raw_delta = end_deg - start_deg
-
-        cx_mils = self.center_x_mils
-        cy_mils = self.center_y_mils
-
-        sx_mils = cx_mils + radius_mils * math.cos(math.radians(start_deg))
-        sy_mils = cy_mils + radius_mils * math.sin(math.radians(start_deg))
-        ex_mils = cx_mils + radius_mils * math.cos(math.radians(end_deg))
-        ey_mils = cy_mils + radius_mils * math.sin(math.radians(end_deg))
-
-        cx_svg = ctx.x_to_svg(cx_mils)
-        cy_svg = ctx.y_to_svg(cy_mils)
-        sx_svg = ctx.x_to_svg(sx_mils)
-        sy_svg = ctx.y_to_svg(sy_mils)
-        ex_svg = ctx.x_to_svg(ex_mils)
-        ey_svg = ctx.y_to_svg(ey_mils)
-
-        sx = ctx.fmt(sx_svg)
-        sy = ctx.fmt(sy_svg)
-        ex = ctx.fmt(ex_svg)
-        ey = ctx.fmt(ey_svg)
-        radius_mm = radius_mils * 0.0254
-        radius = ctx.fmt(radius_mm)
-
-        full_circle = math.isclose(sweep_ccw, 0.0, abs_tol=1e-9) and not math.isclose(
-            raw_delta, 0.0, abs_tol=1e-9
-        )
-
-        if full_circle:
-            mid_deg = start_deg + 180.0
-            mx_mils = cx_mils + radius_mils * math.cos(math.radians(mid_deg))
-            my_mils = cy_mils + radius_mils * math.sin(math.radians(mid_deg))
-            mx_svg = ctx.x_to_svg(mx_mils)
-            my_svg = ctx.y_to_svg(my_mils)
-            mx = ctx.fmt(mx_svg)
-            my = ctx.fmt(my_svg)
-            d = (
-                f"M {sx} {sy} "
-                f"A {radius} {radius} 0 1 1 {mx} {my} "
-                f"A {radius} {radius} 0 1 1 {sx} {sy}"
-            )
-        else:
-            large_arc_int = 1 if sweep_ccw > 180.0 else 0
-            large_arc = str(large_arc_int)
-            sweep_flag = str(
-                choose_svg_sweep_flag_for_center(
-                    sx_svg,
-                    sy_svg,
-                    ex_svg,
-                    ey_svg,
-                    radius_mm,
-                    large_arc_int,
-                    cx_svg,
-                    cy_svg,
-                    default_sweep_flag=1,
-                )
-            )
-            d = f"M {sx} {sy} A {radius} {radius} 0 {large_arc} {sweep_flag} {ex} {ey}"
-
-        attrs = [
-            f'd="{d}"',
-            f'stroke="{html.escape(stroke_color)}"',
-            f'stroke-width="{ctx.fmt(stroke_width)}"',
-            'stroke-linecap="round"',
-            'fill="none"',
-        ]
-
-        if include_metadata:
-            attrs.append('data-primitive="arc"')
-            if layer_ref is not None:
-                attrs.extend(ctx.layer_metadata_attrs_for_ref(layer_ref))
-                layer_identifier = ctx.layer_identifier_for_ref(layer_ref)
-            else:
-                attrs.extend(ctx.layer_metadata_attrs(int(self.layer)))
-                layer_identifier = int(self.layer)
-            attrs.extend(
-                ctx.relationship_metadata_attrs(
-                    net_index=self.net_index,
-                    component_index=self.component_index,
-                )
-            )
-            element_id_attr = ctx.primitive_id_attr(
-                "arc",
-                self,
-                layer_id=layer_identifier,
-                role="main",
-            )
-            if element_id_attr:
-                attrs.append(element_id_attr)
-
-        return [f"<path {' '.join(attrs)}/>"]
 
     def __repr__(self) -> str:
         return (

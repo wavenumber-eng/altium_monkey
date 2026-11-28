@@ -52,18 +52,18 @@ from .altium_record_sch__wire import AltiumSchWire
 from .altium_record_sch__text_frame import AltiumSchTextFrame
 from .altium_record_types import CoordPoint, LineShape, LineWidth
 from .altium_sch_enums import IeeeSymbol, ParameterSetStyle, Rotation90
-from .altium_sch_geometry_oracle import SchGeometryBounds
+from ._sch_native_bounds import _NativeSchBounds
 
 if TYPE_CHECKING:
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 
 def _portable_string_bounds(
-    ctx: SchSvgRenderContext,
+    ctx: _PaintSourceContext,
     location: tuple[int, int],
     text: str,
     font_id: int,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     """Use the Python portable metric oracle in unzoomed internal coordinates."""
     from .altium_text_metrics import measure_gdi_typographic_bounds
 
@@ -84,8 +84,8 @@ def _portable_string_bounds(
     )
 
 
-def _bounds(left: int, bottom: int, right: int, top: int) -> SchGeometryBounds:
-    return SchGeometryBounds(
+def _bounds(left: int, bottom: int, right: int, top: int) -> _NativeSchBounds:
+    return _NativeSchBounds(
         left=_unchecked_i32(left),
         bottom=_unchecked_i32(bottom),
         right=_unchecked_i32(right),
@@ -93,13 +93,13 @@ def _bounds(left: int, bottom: int, right: int, top: int) -> SchGeometryBounds:
     )
 
 
-def _corner_bounds(first: CoordPoint, second: CoordPoint) -> SchGeometryBounds:
+def _corner_bounds(first: CoordPoint, second: CoordPoint) -> _NativeSchBounds:
     x1, y1 = _harness_internal_location(first)
     x2, y2 = _harness_internal_location(second)
     return _bounds(x1, y1, x2, y2)
 
 
-def _inflate(bounds: SchGeometryBounds, amount: int) -> SchGeometryBounds:
+def _inflate(bounds: _NativeSchBounds, amount: int) -> _NativeSchBounds:
     return _bounds(
         bounds.left - amount,
         bounds.bottom - amount,
@@ -113,7 +113,7 @@ def _rectangle_bounds(
     | AltiumSchRoundedRectangle
     | AltiumSchImage
     | AltiumSchTextFrame,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     bounds = _corner_bounds(record.location, record.corner)
     collapsed = False
     if isinstance(record, AltiumSchNote):
@@ -126,7 +126,7 @@ def _rectangle_bounds(
     return _bounds(left, top - 1_000_000, left + 1_000_000, top)
 
 
-def _sheet_symbol_bounds(record: AltiumSchSheetSymbol) -> SchGeometryBounds:
+def _sheet_symbol_bounds(record: AltiumSchSheetSymbol) -> _NativeSchBounds:
     x, y = _harness_internal_location(record.location)
     width = _unchecked_i32(record.x_size * 100_000 + record.x_size_frac)
     height = _unchecked_i32(record.y_size * 100_000 + record.y_size_frac)
@@ -190,7 +190,7 @@ def _basic_entry_bounds_from_size(
     symbol_width: int,
     side: int,
     vertical: bool,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     """Use prepared engine location and unrotated internal-unit text metrics."""
     x, y = location
     width, height = measured_size
@@ -209,7 +209,7 @@ def _basic_entry_bounds_from_size(
 
 def _parameter_set_symbol_bounds(
     location: tuple[int, int], orientation: int, *, differential_pair: bool, style: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     x, y = location
     if not 0 <= orientation <= 3:
         return _bounds(0, 0, 0, 0)
@@ -237,7 +237,7 @@ def _parameter_set_symbol_bounds(
 
 
 def _parameter_set_text_location(
-    location: tuple[int, int], orientation: int, initial: SchGeometryBounds
+    location: tuple[int, int], orientation: int, initial: _NativeSchBounds
 ) -> tuple[int, int]:
     x, y = location
     width = _unchecked_i32(initial.right - initial.left)
@@ -262,9 +262,9 @@ def _parameter_set_bounds_from_state(
     has_effective_document: bool,
     differential_pair: bool,
     display_string: str = "",
-    measure: Callable[[tuple[int, int], str, int], SchGeometryBounds] | None = None,
+    measure: Callable[[tuple[int, int], str, int], _NativeSchBounds] | None = None,
     max_text_characters: int = 1_000_000,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     """Use captured effective-owner/classifier state and a prepared text provider.
 
     The owner flag must include managed original-owner fallback. The provider
@@ -304,9 +304,9 @@ def _measure_parameter_set_text_bounds(
     location: tuple[int, int],
     orientation: int,
     display_string: str,
-    measure: Callable[[tuple[int, int], str, int], SchGeometryBounds] | None,
+    measure: Callable[[tuple[int, int], str, int], _NativeSchBounds] | None,
     max_text_characters: int,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     if type(max_text_characters) is not int or max_text_characters < 0:
         raise ValueError(
             "parameter-set text character limit must be a nonnegative integer"
@@ -321,7 +321,7 @@ def _measure_parameter_set_text_bounds(
     )
 
 
-def _line_bounds(record: AltiumSchLine) -> SchGeometryBounds:
+def _line_bounds(record: AltiumSchLine) -> _NativeSchBounds:
     raw = _corner_bounds(record.location, record.corner)
     positive = _bounds(
         min(raw.left, raw.right),
@@ -333,8 +333,8 @@ def _line_bounds(record: AltiumSchLine) -> SchGeometryBounds:
 
 
 def _rotate_bounds_around_location(
-    bounds: SchGeometryBounds, location: tuple[int, int], orientation: int
-) -> SchGeometryBounds:
+    bounds: _NativeSchBounds, location: tuple[int, int], orientation: int
+) -> _NativeSchBounds:
     x, y = location
     left, bottom, right, top = bounds.left, bounds.bottom, bounds.right, bounds.top
     match orientation:
@@ -362,7 +362,7 @@ _NO_ERC_HALF_LENGTHS = {
 }
 
 
-def _no_erc_bounds(record: AltiumSchNoErc) -> SchGeometryBounds:
+def _no_erc_bounds(record: AltiumSchNoErc) -> _NativeSchBounds:
     x, y = _harness_internal_location(record.location)
     half = _NO_ERC_HALF_LENGTHS[record.symbol]
     offset_x = (
@@ -381,7 +381,7 @@ def _no_erc_bounds(record: AltiumSchNoErc) -> SchGeometryBounds:
 
 def _vertex_bounds(
     vertices: Sequence[CoordPoint], max_vertices: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     if len(vertices) > max_vertices:
         raise ValueError("component own-bounds vertex limit exceeded")
     # DefaultMaxMinRect is not empty, including for an empty vertex array.
@@ -396,7 +396,7 @@ def _vertex_bounds(
 
 def _polygon_bounds(
     record: AltiumSchPolygon | AltiumSchBezier, max_vertices: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     bounds = _vertex_bounds(record.vertices, max_vertices)
     if len(record.vertices) > 1:
         return _inflate(bounds, _SYMBOL_LINE_WIDTH_INTERNAL[record.line_width])
@@ -460,8 +460,8 @@ def _blanket_location_inside(
     return inside
 
 
-def _blanket_button_bounds(vertices: Sequence[CoordPoint]) -> SchGeometryBounds:
-    selected: SchGeometryBounds | None = None
+def _blanket_button_bounds(vertices: Sequence[CoordPoint]) -> _NativeSchBounds:
+    selected: _NativeSchBounds | None = None
     for vertex in vertices:
         x, y = _harness_internal_location(vertex)
         # The last two candidates are identical in the managed implementation.
@@ -492,7 +492,7 @@ def _blanket_button_bounds(vertices: Sequence[CoordPoint]) -> SchGeometryBounds:
 
 def _blanket_own_bounds(
     record: AltiumSchBlanket, *, max_vertices: int, max_edge_tests: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     if type(max_edge_tests) is not int or max_edge_tests < 0:
         raise ValueError("blanket edge-test limit must be a nonnegative integer")
     count = len(record.vertices)
@@ -572,12 +572,12 @@ def _line_shape_offsets(
 
 
 def _add_line_shape_bounds(
-    bounds: SchGeometryBounds,
+    bounds: _NativeSchBounds,
     location: tuple[int, int],
     angle: float,
     shape: LineShape,
     line_base: int,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     left, bottom, right, top = bounds.left, bounds.bottom, bounds.right, bounds.top
     for dx, dy in _line_shape_offsets(shape, line_base):
         rx, ry = _rotate_line_shape_point(dx, dy, angle)
@@ -595,7 +595,7 @@ _LINE_SHAPE_SIZE_COEFFICIENT = {
 }
 
 
-def _polyline_bounds(record: AltiumSchPolyline, max_vertices: int) -> SchGeometryBounds:
+def _polyline_bounds(record: AltiumSchPolyline, max_vertices: int) -> _NativeSchBounds:
     bounds = _vertex_bounds(record.vertices, max_vertices)
     count = len(record.vertices)
     if count < 2:
@@ -615,7 +615,7 @@ def _polyline_bounds(record: AltiumSchPolyline, max_vertices: int) -> SchGeometr
     previous, last = (_harness_internal_location(p) for p in record.vertices[-2:])
     location = last
     if previous == last:
-        # GetState_Vertex(0) returns this sentinel for a two-point duplicate.
+        # Altium's first-vertex lookup returns this sentinel for a two-point duplicate.
         previous = (
             _harness_internal_location(record.vertices[-3])
             if count > 2
@@ -631,7 +631,7 @@ def _polyline_bounds(record: AltiumSchPolyline, max_vertices: int) -> SchGeometr
     return _inflate(bounds, width)
 
 
-def _ellipse_bounds(record: AltiumSchEllipse) -> SchGeometryBounds:
+def _ellipse_bounds(record: AltiumSchEllipse) -> _NativeSchBounds:
     x, y = _harness_internal_location(record.location)
     radius_x = _unchecked_i32(record.radius * 100_000 + record.radius_frac)
     radius_y = _unchecked_i32(
@@ -640,7 +640,7 @@ def _ellipse_bounds(record: AltiumSchEllipse) -> SchGeometryBounds:
     return _bounds(x - radius_x, y - radius_y, x + radius_x, y + radius_y)
 
 
-def _wire_bounds(record: AltiumSchWire, max_vertices: int) -> SchGeometryBounds:
+def _wire_bounds(record: AltiumSchWire, max_vertices: int) -> _NativeSchBounds:
     bounds = _vertex_bounds(record.points, max_vertices)
     if len(record.points) < 2:
         return bounds
@@ -657,13 +657,13 @@ def _wire_bounds(record: AltiumSchWire, max_vertices: int) -> SchGeometryBounds:
 _JUNCTION_SIZE_INTERNAL = {0: 200_000, 1: 300_000, 2: 500_000, 3: 1_000_000}
 
 
-def _junction_bounds(record: AltiumSchJunction) -> SchGeometryBounds:
+def _junction_bounds(record: AltiumSchJunction) -> _NativeSchBounds:
     x, y = _harness_internal_location(record.location)
     size = _JUNCTION_SIZE_INTERNAL[record.size] + 3
     return _bounds(x - size, y - size, x + size, y + size)
 
 
-def _pin_bounds(record: AltiumSchPin) -> SchGeometryBounds:
+def _pin_bounds(record: AltiumSchPin) -> _NativeSchBounds:
     x, y = _harness_internal_location(record.location)
     length = _unchecked_i32(record.length * 100_000 + (record.pin_length_frac or 0))
     width = (
@@ -689,7 +689,7 @@ def _label_own_bounds_from_size(
     height: int,
     justification: int,
     orientation: int,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     """Apply managed label layout to cached signed internal xSize/ySize."""
     if not 0 <= justification <= 8:
         return _bounds(0, 0, 0, 0)
@@ -772,7 +772,7 @@ def _circular_arc_bounds(
     radius: int,
     angles: tuple[float, float],
     max_angle_steps: int,
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     return _circular_arc_bounds_with_work(location, radius, angles, max_angle_steps)[0]
 
 
@@ -781,7 +781,7 @@ def _circular_arc_bounds_with_work(
     radius: int,
     angles: tuple[float, float],
     max_angle_steps: int,
-) -> tuple[SchGeometryBounds, int]:
+) -> tuple[_NativeSchBounds, int]:
     try:
         start, remaining = _normalize_bounds_angle(angles[0], max_angle_steps)
         end, remaining = _normalize_bounds_angle(angles[1], remaining)
@@ -795,7 +795,7 @@ def _circular_arc_bounds_with_work(
 
 def _normalized_circular_arc_bounds(
     location: tuple[int, int], radius: int, start: float, end: float
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     x, y = location
     start_rad, end_rad = start * math.pi / 180.0, end * math.pi / 180.0
     sx, sy = math.cos(start_rad) * radius + x, math.sin(start_rad) * radius + y
@@ -835,7 +835,7 @@ def _elliptical_arc_bounds(
     radius: int,
     secondary_radius: int,
     angles: tuple[float, float],
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     first, second, third, fourth = _elliptical_arc_quadrants(*angles)
     x, y = location
     return _bounds(
@@ -851,7 +851,7 @@ def _arc_own_bounds(
     angles: tuple[float, float],
     *,
     max_angle_steps: int = 4096,
-) -> tuple[SchGeometryBounds, tuple[float, float]]:
+) -> tuple[_NativeSchBounds, tuple[float, float]]:
     """Return bounds and next render-local angles, without writing the record."""
     bounds, next_angles, _ = _arc_own_bounds_with_work(
         record, angles, max_angle_steps=max_angle_steps
@@ -864,7 +864,7 @@ def _arc_own_bounds_with_work(
     angles: tuple[float, float],
     *,
     max_angle_steps: int,
-) -> tuple[SchGeometryBounds, tuple[float, float], int]:
+) -> tuple[_NativeSchBounds, tuple[float, float], int]:
     if type(record) not in (AltiumSchArc, AltiumSchEllipticalArc, AltiumSchPieChart):
         raise NotImplementedError(
             f"component arc own bounds for {type(record).__name__}"
@@ -932,7 +932,7 @@ def _ieee_arc_angles(
 
 def _ieee_own_bounds(
     record: AltiumSchIeeeSymbol, max_vertices: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     location = _harness_internal_location(record.location)
     if record.symbol == IeeeSymbol.NONE:
         x, y = location
@@ -968,7 +968,7 @@ def _ieee_own_bounds(
 
 def _line_view_own_bounds(
     record: _AltiumSchLineView, max_vertices: int
-) -> SchGeometryBounds:
+) -> _NativeSchBounds:
     if len(record.lines) > max_vertices // 2:
         raise ValueError("component own-bounds vertex limit exceeded")
     bounds = record.own_bounds_internal()
@@ -1018,11 +1018,11 @@ def _primitive_own_bounds(
     *,
     max_vertices: int = 1_000_000,
     max_blanket_edge_tests: int = 1_000_000,
-) -> SchGeometryBounds | None:
+) -> _NativeSchBounds | None:
     """Return audited own bounds; reject classes whose adapter has not landed."""
     if max_vertices < 0:
         raise ValueError("component own-bounds vertex limit cannot be negative")
-    # Derived model classes can override managed bounds or HasOwn. Do not let
+    # Derived model classes can override bounds or own-bounds presence. Do not let
     # isinstance silently treat an unaudited subclass as its base primitive.
     if type(record) not in _BASIC_BOUNDS_TYPES:
         raise NotImplementedError(f"component own bounds for {type(record).__name__}")
@@ -1043,7 +1043,7 @@ def _primitive_own_bounds(
     return _non_vertex_own_bounds(record)
 
 
-def _non_vertex_own_bounds(record: object) -> SchGeometryBounds | None:
+def _non_vertex_own_bounds(record: object) -> _NativeSchBounds | None:
     if isinstance(record, AltiumSchComponent):
         return None
     if isinstance(record, AltiumSchSheetSymbol):
@@ -1071,7 +1071,7 @@ def _non_vertex_own_bounds(record: object) -> SchGeometryBounds | None:
     return _harness_non_vertex_own_bounds(record)
 
 
-def _harness_non_vertex_own_bounds(record: object) -> SchGeometryBounds:
+def _harness_non_vertex_own_bounds(record: object) -> _NativeSchBounds:
     if isinstance(record, AltiumSchHarnessConnector):
         x, y = _harness_internal_location(record.location)
         width = _unchecked_i32(record.xsize * 100_000 + record.xsize_frac)

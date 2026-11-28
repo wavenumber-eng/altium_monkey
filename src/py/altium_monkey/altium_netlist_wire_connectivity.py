@@ -11,6 +11,7 @@ from typing import Protocol
 from .altium_netlist_common import _points_connected
 from .altium_netlist_model import UnionFind
 from .altium_sch_enums import PinElectrical
+from ._sch_source_projection import _source_object_key
 
 
 Point = tuple[int, int]
@@ -76,7 +77,7 @@ def _signal_harness_intersects_location(
     signal_harness: object,
     internal_tolerance: int,
 ) -> bool:
-    """Mirror ``SpatialAnalyser.IntersectLineAtLocation`` for harness lines."""
+    """Mirror Altium's line-at-location intersection for harness lines."""
     location_point = _StoredPoint(location)
     points = tuple(
         _StoredPoint(_precise_point(point))
@@ -123,7 +124,7 @@ def analyser_net_item_kind(
     harness_connector_primary_points: Sequence[RootPoint] = (),
     internal_tolerance: int = 0,
 ) -> AnalyserNetItemKind:
-    """Classify a net item using AD26 ``ReaderSCH.GetNetItemKind`` order."""
+    """Classify a net item in AD26's net item kind order."""
     if ".." in identifier:
         return AnalyserNetItemKind.BUS
     if harness_type:
@@ -244,7 +245,7 @@ def point_on_segment_with_frac(
     seg_end: _PointLike,
     internal_tolerance: int = 0,
 ) -> bool:
-    """Mirror AD26 ``SpatialUtils.CheckPointOnLine`` on full coordinates."""
+    """Mirror AD26's point-on-line test on full coordinates."""
 
     px, py = _composed_point(point)
     x1, y1 = _composed_point(seg_start)
@@ -256,7 +257,13 @@ def point_on_segment_with_frac(
         return _point_on_horizontal_line(px, py, x1, x2, y1, width)
     if _point_outside_diagonal_bounds(px, py, x1, y1, x2, y2, width):
         return False
-    return _point_to_segment_distance(px, py, x1, y1, x2, y2) <= width
+    # Altium's PointToLineDist measures a diagonal with a binary64 slope, so an
+    # exactly collinear point can read about 1e-9 units off the wire and fail
+    # a zero width. Collinearity is decided exactly on the integer
+    # coordinates; the binary64 distance only grades a nonzero width.
+    if (px - x1) * (y2 - y1) == (py - y1) * (x2 - x1):
+        return True
+    return width > 0 and _point_to_segment_distance(px, py, x1, y1, x2, y2) <= width
 
 
 def _point_on_vertical_line(
@@ -305,7 +312,7 @@ def precise_points_connected(
     second: tuple[int, int, int, int],
     internal_tolerance: int,
 ) -> bool:
-    """Mirror AD26 ``SpatialUtils.LocationsEqual`` on full coordinates."""
+    """Mirror AD26's location equality on full coordinates."""
 
     return _full_points_connected(
         _StoredPoint(first),
@@ -812,7 +819,7 @@ def build_wire_graph(
         if not points:
             continue
         root = union_find.find(points[0])
-        wire_id = getattr(wire, "unique_id", None)
+        wire_id = _source_object_key(wire)
         if wire_id:
             wire_ids_by_root[root].append(wire_id)
     return union_find, wire_ids_by_root, wire_index

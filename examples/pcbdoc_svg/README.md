@@ -1,10 +1,10 @@
 ﻿# pcbdoc_svg
 
 Load the RT Super C1 project with `AltiumDesign`, open its PcbDoc, and render
-individual PCB SVG files for each visible layer plus a separate board-outline SVG.
-Each layer SVG keeps the board outline enabled by default.
+individual PCB SVG files for each layer of the board's Fab view plus a separate
+board-outline SVG (the view's `PROFILE` key).
 For review clarity, copper layers render as black geometry on a white/transparent
-SVG background, and drill holes render as green overlay geometry.
+SVG background, and the holes render green.
 
 This example is read-only. It demonstrates the core PcbDoc SVG API rather than
 variant-aware or web-view rendering.
@@ -13,27 +13,27 @@ variant-aware or web-view rendering.
 
 1. `AltiumDesign.from_prjpcb(...)`
 2. `AltiumDesign.load_pcbdoc(...)`
-3. Passing project parameters into PCB text substitution
-4. `PcbSvgRenderOptions(svg_display_scale=10.0)`
-5. `pcbdoc.to_layer_svgs(...)`
-6. `pcbdoc.to_board_outline_svg(...)`
-7. Resolving layer selectors from enum, legacy layer id, JSON token, or resolved
-   friendly layer name before passing `visible_layers={...}` to the SVG options
-8. Overriding copper layer colors with `layer_colors={...}`
-9. Rendering drill holes in overlay mode with a green review color
-10. Using `PcbLayer.to_display_name()` as the default fallback label when a
-    parsed board does not provide a stack-specific layer name
+3. Passing project parameters into PCB text substitution: `pcbdoc.fab(parameters=...)`
+4. `fab.to_layer_svgs(scale=10.0, layer_colours={...})`: one image per layer key
+   of the board's Fab view, the board outline as its `PROFILE` key and the holes
+   as `DRILLS`
+5. Colouring the copper layers black and the holes green with `layer_colours`,
+   keyed by layer key
+6. Resolving layer selectors from enum, legacy layer id, JSON token, or resolved
+   friendly layer name to a layer key for `layers=(...)`
+7. Using `PcbLayer.to_display_name()` as the default fallback label when a
+   parsed board does not provide a stack-specific layer name
 
 ## Layer Selection
 
-The core SVG option currently uses `PcbLayer` values:
+The SVG options select layers by the board's Fab view's layer keys:
 
 ```python
-options = PcbSvgRenderOptions(visible_layers={PcbLayer.TOP})
+images = pcbdoc.to_layer_svgs(layers=("TOP",))
 ```
 
-This example includes `resolve_pcb_svg_layer(...)` to show the intended public
-shape for friendlier callers. It accepts selectors such as:
+This example includes `resolve_pcb_svg_layer(...)` to show a friendlier shape
+for callers. It accepts selectors such as:
 
 ```python
 PcbLayer.TOP
@@ -43,19 +43,15 @@ PcbLayer.TOP
 "[8] Board Outline"
 ```
 
-The RT Super C1 board includes keepout-layer tracks, so the automatic per-layer
-output emits a `KEEPOUT` SVG. The resolver also resolves `"Keep-Out Layer"` to
-`PcbLayer.KEEPOUT` for explicit layer views.
+The RT Super C1 board includes keepout-layer tracks, so its view has a `KEEPOUT`
+key and the per-layer output emits a `KEEPOUT` SVG. The resolver also resolves
+`"Keep-Out Layer"` to `PcbLayer.KEEPOUT`.
 
 ## Scale
 
-`svg_display_scale` changes the SVG `width` and `height` attributes. The SVG
-`viewBox` and geometry remain in millimeters so downstream CAD or viewer code can
-continue to reason in physical units.
-
-`PcbSvgRenderOptions(include_view_box=False)` omits only the root `viewBox`
-attribute. Layer keys, filenames, geometry, and enrichment metadata remain
-token-based.
+`scale` sets the display size of one millimetre: it changes the SVG `width` and
+`height` attributes, while the `viewBox` and geometry stay in millimetres so
+downstream CAD or viewer code can continue to reason in physical units.
 
 ## Run
 

@@ -8,20 +8,25 @@ dynamic = ["version"]
 description = "A toolkit for manipulating Altium files"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "NOTICE.md", "licenses/freetype/FTL.TXT"]
 requires-python = ">=3.12,<3.15"
 authors = [
     { name = "Eli Hughes", email = "ehughes@wavenumber.net" },
 ]
 dependencies = [
-    "jsonschema-rs>=0.48.1,<0.49",
-    "msgspec==0.21.1",
-    "pillow==12.3.0",
+    "fonttools>=4.63.0",
     "freetype-py",
-    "uharfbuzz",
-    "wn-geometer==2026.9.19",
+    "jsonschema-rs>=0.48.1,<0.49",
     "lxml==6.0.2",
     "lz4>=4.4.5",
+    "msgspec==0.21.1",
+    "numpy",
+    "pillow==12.3.0",
+    "rfc8785==0.1.4",
+    "shapely==2.1.2",
+    "skia-python==144.0.post2",
+    "uharfbuzz",
+    "wn-geometer==2026.11.22",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -37,7 +42,6 @@ examples = [
     "casadi<3.8; sys_platform == 'win32' and python_version >= '3.14'",
 ]
 release = [
-    "certifi>=2026.10.19",
     "build>=1.2",
     "pytest>=8.0",
     "twine>=5.0",
@@ -49,13 +53,17 @@ test = [
 
 [project.urls]
 Homepage = "https://github.com/wavenumber-eng/altium_monkey"
+Documentation = "https://wavenumber-eng.github.io/altium_monkey/"
 Repository = "https://github.com/wavenumber-eng/altium_monkey"
+Issues = "https://github.com/wavenumber-eng/altium_monkey/issues"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "src/py/altium_monkey/**",
     "README.md",
     "LICENSE",
+    "NOTICE.md",
+    "licenses/freetype/FTL.TXT",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -63,9 +71,6 @@ packages = ["src/py/altium_monkey"]
 
 [tool.hatch.version]
 path = "src/py/altium_monkey/_version.py"
-
-[tool.uv]
-required-version = ">=0.13.4"
 
 [tool.pytest.ini_options]
 markers = [

@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import logging
 import base64
+import bisect
+import functools
+import inspect
 import json
 import math
 import os
@@ -29,12 +32,12 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from ._safe_artifact_name import (
     dedupe_artifact_basename,
+    safe_artifact_basename,
     safe_schlib_output_name,
 )
 from . import (
     AltiumSchDesignator,
     AltiumSchHarnessConnector,
-    AltiumSchHarnessEntry,
     AltiumSchImplementation,
     AltiumSchImplementationList,
     AltiumSchImplParams,
@@ -43,8 +46,6 @@ from . import (
     AltiumSchMapDefinerList,
     AltiumSchParameter,
     AltiumSchPin,
-    AltiumSchSheetEntry,
-    AltiumSchSheetSymbol,
     AltiumSchTextFrame,
 )
 from .altium_api_markers import public_api
@@ -60,10 +61,11 @@ from .altium_extractable_assets import (
 )
 from .altium_font_manager import FontIDManager
 from .altium_sch_auxiliary_codec import (
-    SchAuxiliaryReadLimits,
+    SchAuxiliaryEntry,
     SchAuxiliaryStreamError,
     _decode_managed_auxiliary_stream,
     _first_managed_storage_entries,
+    _try_parse_managed_i32,
 )
 from .altium_json_apply_helpers import (
     JsonBlobBudget,
@@ -74,8 +76,9 @@ from .altium_json_apply_helpers import (
     load_bounded_json_source,
 )
 from .altium_object_collection import ObjectCollection, ObjectCollectionView
-from .altium_ole import AltiumOleFile, AltiumOleWriter
+from .altium_ole import AltiumOleFile, AltiumOleWriter, _fold_entry_name
 from .altium_record_types import (
+    CaseInsensitiveDict,
     CoordPoint,
     LineWidth,
     SchPrimitive,
@@ -87,7 +90,6 @@ from .altium_record_types import (
     parse_bool,
 )
 from .altium_sch_binding import SchematicBindingContext
-from .altium_text_codec import decode_altium_ansi, encode_altium_ansi_lossy
 from .altium_sch_implementation_helpers import (
     build_footprint_implementation_payload,
     clean_implementation_child_record_fields,
@@ -100,31 +102,36 @@ from .altium_sch_json_object_types import (
 )
 from .altium_sch_image_payload import (
     SchEmbeddedImageEntry,
-    SchEmbeddedImagePayloadError,
     build_embedded_image_storage,
-    decode_sch_embedded_image_payload,
     resolve_embedded_image_group,
 )
 from .altium_sch_pin_vertical_margin_data import (
     _apply_pin_vertical_margins,
-    _decode_pin_vertical_margin_stream,
     _encode_pin_vertical_margin_stream,
+    _pin_vertical_margin_entries,
 )
 from .altium_sch_record_factory import (
     create_record_from_record,
     create_record_from_type,
 )
 from .altium_schlib_container import (
+    ALTIUM_OBJECT_CODES,
     SchLibContainerError,
-    _SchLibBudget,
-    _SchLibReadLimits,
+    _SchJsonLimits,
+    _SymbolStorage,
+    _first_header_record,
     _header_symbol_order,
     _parse_file_header,
     _parse_i32,
     _parse_instruction_stream,
+    _count_record_frames,
     _parse_section_keys,
+    _read_int,
+    _record_instruction,
+    _reuse_stored_records,
     _snapshot_container,
 )
+from .altium_sch_read_report import SchReadDiagnostic, describe_error
 from .altium_serializer import (
     AltiumSerializer,
     Fields,
@@ -134,27 +141,36 @@ from .altium_serializer import (
 from ._sch_managed_defaults import SHEET_AREA_COLOR
 from .altium_schdoc_symbol_extractor import _sanitize_filename
 from .altium_schlib_aux_streams import (
+    PIN_STREAM_ORDER,
+    PIN_TEXT_STREAMS,
+    PIN_VALUE_STREAMS,
+    apply_pin_extended_entry,
+    apply_pin_text_entry,
     build_pinfrac_stream_for_pins,
+    encode_pin_text_stream,
+    pin_text_stream_entries,
+    pin_value_stream_entries,
+    pins_hold_stream_values,
 )
 from .altium_utilities import (
     as_dynamic as _as_dynamic,
     create_storage_stream,
     create_stream_from_records,
-    get_records_in_section,
+    schematic_field_key,
+    schematic_read_values,
 )
 
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
+    from .sch_paint_ir._diagnostics import SchPaintDiagnostic
     from ._sch_source_admission import _SourceAdmission
+    from .altium_record_sch__image import AltiumSchImage
     from .altium_record_sch__parameter import AltiumSchImageParameter
     from .altium_record_sch__parameter_set import AltiumSchParameterSet
-    from .altium_sch_geometry_oracle import (
-        SchGeometryBounds,
-        SchGeometryDocument,
-        SchGeometryRecord,
-    )
-    from .altium_sch_svg_renderer import SchSvgRenderContext, SchSvgRenderOptions
+    from ._sch_native_bounds import _NativeSchBounds
+    from ._sch_paint_source_context import _PaintSourceContext
+    from .sch_paint_ir import SchPaintIR, SchPaintPngOptions, SchPaintSvgOptions
 
 _SchLibWeightPolicy = Literal["authored", "serialized_data_records"]
 _SchObjectT = TypeVar("_SchObjectT")
@@ -294,9 +310,31 @@ def _publish_schlib_svg_output(
         output_path.write_text(svg, encoding="utf-8")
 
 
+def _render_bulk_paint_symbol(
+    symbol_name: str,
+    part_id: int,
+    render: Callable[[], str],
+) -> str | None:
+    from .sch_paint_ir import SchPaintLimitError
+
+    try:
+        return render()
+    except SchPaintLimitError:
+        raise
+    except Exception as error:
+        log.warning(
+            "Failed to render Paint IR symbol '%s' part %s: %s",
+            symbol_name,
+            part_id,
+            error,
+        )
+        return None
+
+
 def _queue_schlib_svg_output(
     pending_output: list[tuple[Path, str]],
     destination: Path | None,
+    used: dict[str, int],
     symbol_name: str,
     part_id: int,
     part_count: int,
@@ -304,89 +342,224 @@ def _queue_schlib_svg_output(
 ) -> None:
     if destination is None:
         return
-    filename = (
+    requested = (
         f"{symbol_name}_part{part_id}_ir.svg"
         if part_count > 1
         else f"{symbol_name}_ir.svg"
     )
-    pending_output.append((destination / filename, svg))
+    safe = safe_artifact_basename(requested, fallback="symbol_ir.svg")
+    filename = dedupe_artifact_basename(safe, used)
+    output_path = destination / filename
+    if output_path.parent.resolve() != destination.resolve():
+        raise ValueError("SchLib SVG output escaped its destination")
+    pending_output.append((output_path, svg))
 
 
-def _parse_pinfunctiondata_from_ole(
-    ole: Any, symbol_storage: str
-) -> dict[str, Any] | None:
+def _existing_artifact_names(destination: Path | None) -> dict[str, int]:
+    if destination is None or not destination.exists():
+        return {}
+    return {child.name.casefold(): 2 for child in destination.iterdir()}
+
+
+def _public_schlib_svg_options(
+    bounds: tuple[float, float, float, float],
+    *,
+    width: int | None,
+    height: int | None,
+    padding: int,
+    background: str,
+    auto_fit: bool,
+    options: "SchPaintSvgOptions | None",
+) -> "SchPaintSvgOptions":
+    from .sch_paint_ir import SchPaintSvgOptions
+
+    if options is not None:
+        return _schlib_paint_svg_options(
+            bounds,
+            width=width,
+            height=height,
+            padding=padding,
+            background=background,
+            auto_fit=auto_fit,
+            svg_options=options,
+        )
+    if auto_fit:
+        # Public framing historically assigns one pixel to ten source mils.
+        width = max(int((bounds[2] - bounds[0]) / 10.0 + 2 * padding), 100)
+        height = max(int((bounds[3] - bounds[1]) / 10.0 + 2 * padding), 100)
+    render_width = 800 if width is None else width
+    render_height = 600 if height is None else height
+    center_x = (bounds[0] + bounds[2]) / 2.0
+    center_y = (bounds[1] + bounds[3]) / 2.0
+    viewport = (
+        center_x - render_width * 5.0,
+        center_y - render_height * 5.0,
+        center_x + render_width * 5.0,
+        center_y + render_height * 5.0,
+    )
+    return SchPaintSvgOptions(
+        width_px=float(render_width),
+        height_px=float(render_height),
+        viewport_mil=viewport,
+        background=None if background == "none" else background,
+    )
+
+
+def _schlib_paint_svg_options(
+    bounds: tuple[float, float, float, float],
+    *,
+    width: int | None,
+    height: int | None,
+    padding: int,
+    background: str,
+    auto_fit: bool,
+    svg_options: "SchPaintSvgOptions | None",
+) -> "SchPaintSvgOptions":
+    if svg_options is not None:
+        return _explicit_schlib_paint_svg_options(
+            bounds,
+            width,
+            height,
+            padding,
+            background,
+            auto_fit,
+            svg_options,
+        )
+    return _legacy_schlib_paint_svg_options(
+        bounds, width, height, padding, background, auto_fit
+    )
+
+
+def _explicit_schlib_paint_svg_options(
+    bounds: tuple[float, float, float, float],
+    width: int | None,
+    height: int | None,
+    padding: int,
+    background: str,
+    auto_fit: bool,
+    svg_options: "SchPaintSvgOptions",
+) -> "SchPaintSvgOptions":
+    if (
+        width is not None
+        or height is not None
+        or padding != 50
+        or background != "#FFFFFF"
+        or not auto_fit
+    ):
+        raise ValueError("svg_options conflicts with legacy viewport arguments")
+    if svg_options.viewport_mil is not None:
+        return svg_options
+    return replace(svg_options, viewport_mil=bounds)
+
+
+def _legacy_schlib_paint_svg_options(
+    bounds: tuple[float, float, float, float],
+    width: int | None,
+    height: int | None,
+    padding: int,
+    background: str,
+    auto_fit: bool,
+) -> "SchPaintSvgOptions":
+    from .sch_paint_ir import SchPaintSvgOptions
+
+    if auto_fit:
+        return SchPaintSvgOptions(
+            viewport_mil=bounds,
+            padding_mil=float(padding),
+            background=None if background == "none" else background,
+        )
+    render_width = 800 if width is None else width
+    render_height = 600 if height is None else height
+    center_x = (bounds[0] + bounds[2]) / 2.0
+    center_y = (bounds[1] + bounds[3]) / 2.0
+    viewport = (
+        center_x - render_width / 2.0,
+        center_y - render_height / 2.0,
+        center_x + render_width / 2.0,
+        center_y + render_height / 2.0,
+    )
+    return SchPaintSvgOptions(
+        width_px=float(render_width),
+        height_px=float(render_height),
+        viewport_mil=viewport,
+        background=None if background == "none" else background,
+    )
+
+
+def _validate_bulk_paint_svg_options(
+    width: int,
+    height: int,
+    padding: int,
+    background: str,
+    svg_options: "SchPaintSvgOptions | None",
+) -> None:
+    if svg_options is not None and (
+        width != 800 or height != 600 or padding != 50 or background != "#FFFFFF"
+    ):
+        raise ValueError("svg_options conflicts with legacy viewport arguments")
+
+
+def _symbol_part_views(
+    symbols: Iterable[AltiumSymbol],
+) -> Iterator[tuple[AltiumSymbol, int, int, int | None]]:
+    for symbol in symbols:
+        part_count = getattr(symbol, "part_count", 1) or 1
+        for part_id in range(1, part_count + 1):
+            yield symbol, part_id, part_count, part_id if part_count > 1 else None
+
+
+def _component_int(record: Mapping[str, Any], field: str, default: int) -> int:
     """
-    Parse PinFunctionData from OLE stream for a symbol.
-
-    PinFunctionData contains alternate function definitions for multi-functional
-    pins (e.g., GPIO/UART/SPI modes).
-
-    Note: migrated from the older altium_pin_parser.py implementation.
-    PinFunctionData is only used during SchLib parsing, so it belongs here.
-
-    Args:
-        ole: AltiumOleFile object
-        symbol_storage: Symbol storage name (truncated to 31 chars if longer!)
-
-    Returns:
-        Dict with 'functions' key containing list of alternate function names,
-        or None if no alternate functions defined
+    A component field read with Altium's integer read (int.TryParse,
+    else 0); ``default`` stands for a field the record does not hold.
     """
-    stream_path = f"{symbol_storage}/PinFunctionData"
+    folded = field.casefold()
+    for key, value in record.items():
+        if key.casefold() == folded:
+            return _read_int(value)
+    return default
 
-    # Check if PinFunctionData exists
-    if not ole.exists(stream_path):
-        return None
 
+def _component_byte(record: Mapping[str, Any], field: str, default: int) -> int:
+    """
+    A component field read with Altium's byte read: the integer read, then
+    Convert.ToByte, which throws outside 0..255 (Altium's component import).
+    """
+    value = _component_int(record, field, default)
+    if not 0 <= value <= 0xFF:
+        raise SchLibContainerError(
+            "malformed", f"Component {field} {value} is outside 0..255"
+        )
+    return value
+
+
+def _require_text_at_stream_end(records: list[dict[str, object]], stream: str) -> None:
+    """
+    Refuse a Data or Additional stream whose last record is binary and that has no
+    instruction 0 after it. Altium's record reader keeps binary mode at the stream end,
+    so its next instruction import of RECORD reads the spent binary buffer and
+    the binary field read's size check throws (its warehouse readers catch
+    nothing). Altium probe run
+    20260928T192143-reader-probes-sch refused a_data_ends_binary_pin and
+    v_data_ends_binary_pin and opened the same symbols with one text record after the
+    last pin.
+    """
+    if records and records[-1].get("__BINARY_RECORD__"):
+        raise SchLibContainerError(
+            "truncated",
+            f"record {len(records)} is read past the stream end in binary mode",
+            stream=stream,
+            record_index=len(records),
+        )
+
+
+def _typed_record_source(record_type: int) -> Any | None:
+    """A typed record object for ``record_type``, or None when Monkey has none."""
     try:
-        # Read OLE stream
-        records = get_records_in_section(ole, stream_path)
-
-        # Find binary record
-        binary_data = None
-        for rec in records:
-            if rec.get("__BINARY_RECORD__"):
-                binary_data = rec["__BINARY_DATA__"]
-                break
-
-        if binary_data is None:
-            return None
-
-        # Find zlib compressed data (starts with 0x78 0x9C)
-        compressed_offset = None
-        for i in range(len(binary_data) - 1):
-            if binary_data[i : i + 2] == b"\x78\x9c":
-                compressed_offset = i
-                break
-
-        if compressed_offset is None:
-            return None
-
-        # Decompress
-        decompressed = zlib.decompress(binary_data[compressed_offset:])
-
-        # Decode as UTF-16 LE (skip first 2 bytes - likely BOM or padding)
-        text = decompressed[2:].decode("utf-16-le", errors="replace")
-
-        # Parse pipe-delimited format
-        # Format: |PINDEFINEDFUNCTIONSCOUNT=N|PINDEFINEDFUNCTION1=name|PINDEFINEDFUNCTION2=name|...
-        parts = text.split("|")
-        functions = []
-        count = 0
-
-        for part in parts:
-            if "=" in part:
-                key, value = part.split("=", 1)
-                if key == "PINDEFINEDFUNCTIONSCOUNT":
-                    count = int(value)
-                elif key.startswith("PINDEFINEDFUNCTION"):
-                    functions.append(value)
-
-        return {"count": count, "functions": functions}
-
-    except Exception as e:
-        log.debug(f"Error parsing PinFunctionData: {e}")
+        typed_record = SchRecordType(record_type)
+    except ValueError:
         return None
+    return create_record_from_type(typed_record)
 
 
 def _create_record_object(record: dict[str, Any]) -> Any | None:
@@ -399,12 +572,9 @@ def _create_record_object(record: dict[str, Any]) -> Any | None:
     Returns:
         Parsed record object or None if type not supported
     """
-    if "RECORD" not in record:
-        return None
-
     try:
-        SchRecordType(int(record["RECORD"]))
-    except (ValueError, KeyError):
+        SchRecordType(_record_instruction(record, "Data"))
+    except ValueError:
         return None
 
     # Create record object using raw-record-aware factory
@@ -417,69 +587,59 @@ def _create_record_object(record: dict[str, Any]) -> Any | None:
     return record_obj
 
 
-def _cp1252_fallback(value: str) -> str:
-    """
-    Return a Windows-1252-safe fallback for an Altium text-record value.
-    """
-    return decode_altium_ansi(encode_altium_ansi_lossy(value))
-
-
-def _needs_utf8_field(value: str) -> bool:
-    """
-    Return True when the existing companion policy requires authoritative UTF-8.
-
-    This intentionally uses Python's strict cp1252 repertoire. The managed
-    writer can preserve the five C1 compatibility values in the ordinary field,
-    but current Monkey behavior still emits their UTF-8 companions.
-    """
-    try:
-        value.encode("cp1252")
-    except UnicodeEncodeError:
-        return True
-    return False
-
-
 def _set_header_text_field(
-    header: dict[str, str],
-    key: str,
-    value: str,
-    *,
-    fallback: str | None = None,
+    header: MutableMapping[str, object], key: str, value: str
 ) -> None:
     """
-    Set an Altium FileHeader field, adding a %UTF8% companion when required.
+    Set one text field in place and drop its stored %UTF8% companion.
+
+    The record writer adds the companion when the value needs one and writes
+    the Windows-1252 pair as Altium's parameter-list writer does.
     """
-    if _needs_utf8_field(value):
-        header[f"%UTF8%{key}"] = value
-        header[key] = _cp1252_fallback(fallback or value)
-        return
-    header[key] = value
+    folded = key.casefold()
+    sidecar = f"%UTF8%{key}".casefold()
+    for existing in tuple(header):
+        if existing.casefold() == sidecar:
+            header.pop(existing)
+    field = next(
+        (existing for existing in header if existing.casefold() == folded), key
+    )
+    header[field] = value
+
+
+class _HeaderFields:
+    """
+    A header's keys by casefold, in header order, for a loop of field writes:
+    each write finds its key without scanning the header.
+    """
+
+    def __init__(self, header: MutableMapping[str, object]) -> None:
+        self._header = header
+        self._keys: dict[str, list[str]] = {}
+        for key in header:
+            self._keys.setdefault(key.casefold(), []).append(key)
+
+    def set_text(self, key: str, value: str) -> None:
+        """``_set_header_text_field``: the same keys removed and written."""
+        for existing in self._keys.pop(f"%UTF8%{key}".casefold(), ()):
+            self._header.pop(existing)
+        same = self._keys.setdefault(key.casefold(), [])
+        if not same:
+            same.append(key)
+        self._header[same[0]] = value
+
+    def set(self, key: str, value: object) -> None:
+        """``header[key] = value``."""
+        if key not in self._header:
+            self._keys.setdefault(key.casefold(), []).append(key)
+        self._header[key] = value
 
 
 def _replace_dynamic_text_field(
     record: dict[str, object], key: str, value: str
 ) -> None:
     """Replace one case-insensitive text field and its UTF-8 sidecar."""
-    managed_keys = {key.casefold(), f"%UTF8%{key}".casefold()}
-    for existing in tuple(record):
-        if existing.casefold() in managed_keys:
-            record.pop(existing)
-    _set_header_text_field(cast(dict[str, str], record), key, value)
-
-
-def _header_symbol_fallback_name(symbol: "AltiumSymbol") -> str:
-    """
-    Return the cp1252 FileHeader LibRef fallback for a symbol.
-    """
-    component_record = symbol.component_record or {}
-    return str(
-        component_record.get("LibReference")
-        or component_record.get("LIBREFERENCE")
-        or component_record.get("DesignItemId")
-        or component_record.get("DESIGNITEMID")
-        or symbol.original_name
-        or symbol.name
-    )
+    _set_header_text_field(record, key, value)
 
 
 def _symbol_uses_implicit_storage_mapping(symbol: "AltiumSymbol") -> bool:
@@ -572,6 +732,7 @@ def _schlib_binary_json_object(
             object_type.value if object_type is not None else f"Unknown_{record_type}"
         ),
         "ObjectIndex": object_index,
+        # codec: base64 text is ASCII
         "BinaryData": base64.b64encode(zlib.compress(binary_data)).decode("ascii"),
         "_binary_record_type": record_type,
     }
@@ -653,6 +814,288 @@ def _schlib_json_symbol(symbol: AltiumSymbol) -> dict[str, object]:
     }
 
 
+_SECOND_DESIGNATOR = "a schematic symbol has one designator; another cannot be added"
+
+# The root streams a SchLib save writes, casefolded. A symbol storage of one of
+# these names would share their directory entry, and Altium could not open the
+# library.
+_LIBRARY_ROOTS = frozenset({"fileheader", "libadditional", "sectionkeys", "storage"})
+
+
+def _is_library_root(name: str) -> bool:
+    """Whether a name is a root stream's, casefolded or as the OLE directory
+    compares names."""
+    folded = _fold_entry_name(name)
+    return name.casefold() in _LIBRARY_ROOTS or any(
+        _fold_entry_name(root) == folded for root in _LIBRARY_ROOTS
+    )
+
+
+def _is_added_component_designator(obj: object) -> bool:
+    """An added Designator the component owns: it has no parent once prepared."""
+    return isinstance(obj, AltiumSchDesignator) and getattr(obj, "parent", None) is None
+
+
+def _no_schlib_index() -> None:
+    """What a pickled ``_SchLibIndex`` reads back as: no index."""
+    return None
+
+
+class _SchLibIndex:
+    """
+    One library's symbols, the identity-bearing records they own and their
+    embedded images, with the UniqueIDs, names and library references seen on
+    them, so adding a symbol or an object asks this instead of walking the
+    library.
+
+    An entry is a candidate: a lookup checks the owner's current value and that
+    it is still a member, so an owner later given another value is never found
+    under the old one. Every member points back here (``_schlib_index``) and a
+    new UniqueID, name or library reference is added as it is set (see
+    ``_ManagedUniqueIdOwner.unique_id`` and ``AltiumSymbol.name``). Any other
+    change to the library's symbols, their objects or their pin parameters
+    marks the index stale, and the library builds it again. A deep copy or a
+    pickle of the library or of a record holds no index.
+    """
+
+    def __init__(self, symbols: Iterable["AltiumSymbol"]) -> None:
+        self.stale = False
+        self._symbols: dict[int, AltiumSymbol] = {}
+        self._positions: dict[int, int] = {}
+        self._owners: dict[int, object] = {}
+        # Owners whose UniqueID is not reported when set: checked at each lookup.
+        self._unwatched: list[object] = []
+        self._object_symbols: dict[int, tuple[object, list[AltiumSymbol]]] = {}
+        self._by_unique_id: dict[object, list[object]] = {}
+        self._by_name: dict[str, list[AltiumSymbol]] = {}
+        self._by_reference: dict[str, list[AltiumSymbol]] = {}
+        # Symbols whose name is not text: each lookup checks them as the scan does.
+        self._unnamed: list[AltiumSymbol] = []
+        # Symbols holding image records, in library order, and their images.
+        self._image_symbols: list[AltiumSymbol] = []
+        self._image_positions: list[int] = []
+        self._images: dict[int, list[AltiumSchImage]] = {}
+        for symbol in symbols:
+            self.add_symbol(symbol)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> None:
+        return None
+
+    def __copy__(self) -> None:
+        return None
+
+    def __reduce__(self) -> tuple[Callable[[], None], tuple[()]]:
+        return (_no_schlib_index, ())
+
+    def add_symbol(self, symbol: "AltiumSymbol") -> None:
+        """Index a symbol appended to the library, with everything it owns."""
+        self._symbols[id(symbol)] = symbol
+        self._positions[id(symbol)] = len(self._positions)
+        symbol.__dict__["_schlib_index"] = self
+        self.saw_names(symbol)
+        for owner in symbol._owned_identity_records():
+            self._add_owner(owner)
+        for obj in symbol._objects:
+            self._add_object_member(symbol, obj)
+
+    def add_object(self, symbol: "AltiumSymbol", obj: object) -> None:
+        """Index an object appended to a member symbol's object list."""
+        if id(obj) not in self._owners:
+            self._add_owner(obj)
+        self._add_object_member(symbol, obj)
+
+    def _add_owner(self, owner: object) -> None:
+        self._owners[id(owner)] = owner
+        if _reports_unique_id(owner):
+            owner.__dict__["_schlib_index"] = self
+            self.saw_unique_id(owner)
+        else:
+            self._unwatched.append(owner)
+
+    def _add_object_member(self, symbol: "AltiumSymbol", obj: object) -> None:
+        from .altium_record_sch__image import AltiumSchImage
+
+        entry = self._object_symbols.get(id(obj))
+        if entry is None:
+            self._object_symbols[id(obj)] = (obj, [symbol])
+        else:
+            entry[1].append(symbol)
+        if isinstance(obj, AltiumSchImage):
+            images = self._images.get(id(symbol))
+            if images is None:
+                images = self._images[id(symbol)] = []
+                position = self._positions[id(symbol)]
+                at = bisect.bisect(self._image_positions, position)
+                self._image_positions.insert(at, position)
+                self._image_symbols.insert(at, symbol)
+            images.append(obj)
+
+    def saw_unique_id(self, owner: object) -> None:
+        """An owner now holds its current UniqueID."""
+        self._by_unique_id.setdefault(getattr(owner, "unique_id", ""), []).append(owner)
+
+    def saw_names(self, symbol: "AltiumSymbol") -> None:
+        """A symbol now holds its current name and library reference."""
+        name = symbol.__dict__.get("name")
+        if not isinstance(name, str):
+            self._unnamed.append(symbol)
+            return
+        self._by_name.setdefault(name.casefold(), []).append(symbol)
+        reference = str(symbol.__dict__.get("original_name") or name)
+        self._by_reference.setdefault(reference.casefold(), []).append(symbol)
+
+    def unique_id_in_use(self, unique_id: str, obj: object) -> bool:
+        """``AltiumSymbol._unique_id_is_in_use`` over the library's owners."""
+        return any(
+            candidate is not obj
+            and self._owners.get(id(candidate)) is candidate
+            and getattr(candidate, "unique_id", "") == unique_id
+            for candidate in self._by_unique_id.get(unique_id, ())
+        ) or any(
+            candidate is not obj and getattr(candidate, "unique_id", "") == unique_id
+            for candidate in self._unwatched
+        )
+
+    def name_in_use(self, name: str) -> bool:
+        """``AltiumSchLib._symbol_name_is_used``."""
+        folded = name.casefold()
+        return any(
+            self._symbols.get(id(symbol)) is symbol and symbol.name.casefold() == folded
+            for symbol in (*self._unnamed, *self._by_name.get(folded, ()))
+        )
+
+    def reference_in_use(self, original_name: str) -> bool:
+        """``AltiumSchLib._library_reference_is_used``."""
+        folded = original_name.casefold()
+        return any(
+            self._symbols.get(id(symbol)) is symbol
+            and str(symbol.original_name or symbol.name).casefold() == folded
+            for symbol in (*self._unnamed, *self._by_reference.get(folded, ()))
+        )
+
+    def attached_to_another_symbol(self, obj: object, symbol: "AltiumSymbol") -> bool:
+        """``AltiumSymbol._object_is_attached_to_another_symbol``."""
+        entry = self._object_symbols.get(id(obj))
+        return (
+            entry is not None
+            and entry[0] is obj
+            and any(other is not symbol for other in entry[1])
+        )
+
+    def images(self) -> Iterator[AltiumSchImage]:
+        """The library's image records in library and object order."""
+        for symbol in self._image_symbols:
+            yield from self._images[id(symbol)]
+
+
+def _forget_schlib_index(member: object) -> None:
+    """Drop a removed member's pointer to its library's index."""
+    state = getattr(member, "__dict__", None)
+    if state is not None:
+        state.pop("_schlib_index", None)
+
+
+def _reports_unique_id(owner: object) -> bool:
+    """Whether setting the owner's UniqueID tells its library's index."""
+    return _type_reports_unique_id(type(owner))
+
+
+@functools.cache
+def _type_reports_unique_id(kind: type) -> bool:
+    return inspect.getattr_static(kind, "unique_id", None) is inspect.getattr_static(
+        _ManagedUniqueIdOwner, "unique_id"
+    )
+
+
+class _LiveMembership:
+    """
+    What ``AltiumSymbol.add_object`` asks of the symbol and its library, read
+    from them as they are at each question.
+    """
+
+    def __init__(self, symbol: "AltiumSymbol") -> None:
+        self._symbol = symbol
+
+    def has(self, obj: object) -> bool:
+        return any(candidate is obj for candidate in self._symbol._objects)
+
+    def attached_elsewhere(self, obj: object, library: "AltiumSchLib") -> bool:
+        return self._symbol._object_is_attached_to_another_symbol(obj, library)
+
+    def identity_in_use(self, unique_id: str, obj: object) -> bool:
+        return self._symbol._unique_id_is_in_use(unique_id, obj)
+
+    def has_designator(self) -> bool:
+        return self._symbol._component_designator_count() > 0
+
+    def attached(self, obj: object) -> None:
+        """Nothing is kept: each question reads the symbol again."""
+
+
+class _BatchMembership:
+    """
+    The same questions for ``AltiumSymbol.add_objects``: the symbol's objects
+    are read once and kept current as each object of the batch is attached.
+    In a library, the other symbols' objects and the identities in use are
+    asked of the library's index (nothing else changes them during a batch),
+    with the batch's own identities beside it; outside one, the symbol's
+    identities are read once.
+    """
+
+    def __init__(self, symbol: "AltiumSymbol") -> None:
+        self._members = {id(candidate) for candidate in symbol._objects}
+        context = symbol._schematic_binding_context
+        library = context.owner if context is not None else None
+        self._index = library._index() if isinstance(library, AltiumSchLib) else None
+        self._identities: dict[str, set[int]] = {}
+        if self._index is None:
+            for owner in symbol._identity_owners():
+                self._owns(owner)
+        self._designators = symbol._component_designator_count()
+        self._symbol = symbol
+
+    def _owns(self, owner: object) -> None:
+        unique_id = getattr(owner, "unique_id", "")
+        self._identities.setdefault(unique_id, set()).add(id(owner))
+
+    def has(self, obj: object) -> bool:
+        return id(obj) in self._members
+
+    def attached_elsewhere(self, obj: object, library: "AltiumSchLib") -> bool:
+        if self._index is None:
+            return False
+        return self._index.attached_to_another_symbol(obj, self._symbol)
+
+    def identity_in_use(self, unique_id: str, obj: object) -> bool:
+        if self._index is not None and self._index.unique_id_in_use(unique_id, obj):
+            return True
+        return bool(self._identities.get(unique_id, set()) - {id(obj)})
+
+    def has_designator(self) -> bool:
+        return self._designators > 0
+
+    def attached(self, obj: object) -> None:
+        self._members.add(id(obj))
+        self._owns(obj)
+        self._designators += _is_added_component_designator(obj)
+
+
+_Membership = _LiveMembership | _BatchMembership
+
+
+def _embedded_image_entries(
+    images: Iterable[AltiumSchImage],
+) -> Iterator[SchEmbeddedImageEntry]:
+    """The storage entries of the embedded images that carry a payload."""
+    for image in images:
+        if image.embed_image and image.filename and image.image_data:
+            yield SchEmbeddedImageEntry(
+                filename=image.filename,
+                orientation=int(image.orientation),
+                data=image.image_data,
+            )
+
+
 class AltiumSymbol(_ManagedUniqueIdOwner):
     """
     Represents a single symbol in a SchLib.
@@ -672,6 +1115,46 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     # Graphics types used by the .graphic_primitives aggregate view
     _GRAPHICS_TYPES: tuple[type, ...] | None = None
 
+    @property
+    def name(self) -> str:
+        """
+        The storage key, kept in the instance dictionary as a plain attribute
+        is. Its library's index is told of each new value.
+        """
+        try:
+            return cast(str, self.__dict__["name"])
+        except KeyError:
+            raise AttributeError("name") from None
+
+    @name.setter
+    def name(self, value: str) -> None:
+        self.__dict__["name"] = value
+        self._names_changed()
+
+    @property
+    def original_name(self) -> str | None:
+        """The library reference, kept and reported as ``name`` is."""
+        try:
+            return cast(str | None, self.__dict__["original_name"])
+        except KeyError:
+            raise AttributeError("original_name") from None
+
+    @original_name.setter
+    def original_name(self, value: str | None) -> None:
+        self.__dict__["original_name"] = value
+        self._names_changed()
+
+    def _names_changed(self) -> None:
+        index = self.__dict__.get("_schlib_index")
+        if index is not None:
+            index.saw_names(self)
+
+    def _index_is_stale(self) -> None:
+        """Its library's index no longer follows this symbol's objects."""
+        index = self.__dict__.get("_schlib_index")
+        if index is not None:
+            index.stale = True
+
     def __init__(self, name: str, *, original_name: str | None = None) -> None:
         self.name = name
         self.original_name = original_name or name
@@ -682,6 +1165,14 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self.raw_records: list[dict[str, object]] = []
         self._additional_raw_records: list[dict[str, object]] = []
         self._additional_terminal_record: dict[str, object] = {"RECORD": "0"}
+        self._additional_tail: bytes = b""
+        # Data records after the instruction 0 that ended the symbol, as stored.
+        self._data_tail: bytes = b""
+        # The pins as loaded, in order.
+        self._pins_as_loaded: tuple[AltiumSchPin, ...] = ()
+        # Each binary pin record index with the pin's serialization right after
+        # loading and the record as stored.
+        self._pin_binary_as_loaded: dict[int, tuple[bytes, dict[str, object]]] = {}
         self._pin_parameters: dict[int, list[AltiumSchParameter]] = {}
         self._schematic_binding_context: SchematicBindingContext | None = None
 
@@ -737,20 +1228,26 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 yield record
 
     def _unique_id_is_in_use(self, unique_id: str, obj: object) -> bool:
+        context = self._schematic_binding_context
+        library = context.owner if context is not None else None
+        if isinstance(library, AltiumSchLib):
+            return library._index().unique_id_in_use(unique_id, obj)
         return any(
             owner is not obj and getattr(owner, "unique_id", "") == unique_id
             for owner in self._identity_owners()
         )
 
-    def _fix_object_unique_id_if_required(self, obj: object) -> None:
+    def _fix_object_unique_id_if_required(
+        self, obj: object, membership: _Membership
+    ) -> None:
         if not isinstance(obj, SchPrimitive):
             return
         unique_id = obj.unique_id or ""
-        if unique_id in {"", "$$$"} or self._unique_id_is_in_use(unique_id, obj):
+        if unique_id in {"", "$$$"} or membership.identity_in_use(unique_id, obj):
             obj._update_unique_id(
                 _generate_available_unique_id(
                     generate_sch_unique_id,
-                    lambda candidate: self._unique_id_is_in_use(candidate, self),
+                    lambda candidate: membership.identity_in_use(candidate, self),
                 )
             )
 
@@ -765,22 +1262,51 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             )
 
     def _append_object(
-        self, obj: _SchObjectT, *, preserve_raw_identity: bool
+        self,
+        obj: _SchObjectT,
+        *,
+        preserve_raw_identity: bool,
+        membership: _Membership,
     ) -> _SchObjectT:
-        self._validate_object_attachment(obj)
+        self._prepare_object(
+            obj, preserve_raw_identity=preserve_raw_identity, membership=membership
+        )
+        self._attach_prepared_object(obj, preserve_raw_identity=preserve_raw_identity)
+        return obj
+
+    def _prepare_object(
+        self, obj: object, *, preserve_raw_identity: bool, membership: _Membership
+    ) -> None:
+        """Ready an object to join this symbol: everything before attaching it."""
+        self._validate_object_attachment(obj, membership)
         if not preserve_raw_identity:
+            if (
+                self._joins_as_component_designator(obj, membership)
+                and membership.has_designator()
+            ):
+                raise ValueError(_SECOND_DESIGNATOR)
             self._clear_persisted_record_location(obj)
             _as_dynamic(obj)._managed_container_membership = "object_list"
             parent = getattr(obj, "parent", None)
-            if parent is not None and not self._is_live_container_parent(parent):
+            if parent is not None and not self._is_live_container_parent(
+                parent, membership
+            ):
                 _as_dynamic(obj).parent = None
-            if self._routes_new_object_to_additional(obj):
+            if self._routes_new_object_to_additional(obj, membership):
                 _as_dynamic(obj)._source_stream = "Additional"
         self._bind_object_to_context(obj)
         if not preserve_raw_identity:
-            self._fix_object_unique_id_if_required(obj)
+            self._fix_object_unique_id_if_required(obj, membership)
+        membership.attached(obj)
+
+    def _attach_prepared_object(
+        self, obj: object, *, preserve_raw_identity: bool
+    ) -> None:
         self._register_embedded_image_object(obj)
         self._objects.append(obj)
+        index = self.__dict__.get("_schlib_index")
+        if index is not None and not index.stale:
+            index.add_object(self, obj)
         if isinstance(obj, SchPrimitive):
             obj._set_unique_id_locked(True)
         if not preserve_raw_identity:
@@ -788,13 +1314,52 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 self._additional_membership_dirty = True
             elif self.raw_records:
                 self._data_membership_dirty = True
-        return obj
 
-    def _is_live_container_parent(self, parent: object) -> bool:
+    def _joins_as_component_designator(
+        self,
+        obj: object,
+        membership: _Membership,
+        earlier_in_batch: Collection[int] = (),
+    ) -> bool:
+        """
+        A Designator the component will own once added: its parent is neither
+        live in this symbol nor added before it in the same batch (and not an
+        ignored record, which never becomes live).
+        """
+        from ._sch_source_projection import _record_import_ignores_source
+
+        if not isinstance(obj, AltiumSchDesignator):
+            return False
+        parent = getattr(obj, "parent", None)
+        if parent is None:
+            return True
+        if id(parent) in earlier_in_batch:
+            return _record_import_ignores_source(parent)
+        return not self._is_live_container_parent(parent, membership)
+
+    def _component_designator_count(self) -> int:
+        """
+        Designators the component owns, by the parents the save uses; one a
+        save left out (unattached) is not counted.
+        """
+        if not any(isinstance(obj, AltiumSchDesignator) for obj in self._objects):
+            return 0
+        parents = AltiumSchLib._symbol_render_parent_map(self, self._objects)
+        return sum(
+            1
+            for obj in self._objects
+            if isinstance(obj, AltiumSchDesignator)
+            and parents[id(obj)] is None
+            and not getattr(obj, "_managed_unattached", False)
+        )
+
+    def _is_live_container_parent(
+        self, parent: object, membership: _Membership
+    ) -> bool:
         from ._sch_source_projection import _record_import_ignores_source
 
         return (
-            any(candidate is parent for candidate in self._objects)
+            membership.has(parent)
             and not _record_import_ignores_source(parent)
             and not bool(getattr(parent, "_managed_unattached", False))
         )
@@ -821,21 +1386,23 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         if hasattr(obj, "owner_index_additional_list"):
             _as_dynamic(obj).owner_index_additional_list = False
 
-    def _routes_new_object_to_additional(self, obj: object) -> bool:
+    def _routes_new_object_to_additional(
+        self, obj: object, membership: _Membership
+    ) -> bool:
         record_type = getattr(obj, "record_type", 0)
         record_id = int(getattr(record_type, "value", record_type))
         if record_id in _SCHLIB_MANAGED_ADDITIONAL_RECORD_IDS:
             return True
         parent = getattr(obj, "parent", None)
-        return parent is not None and any(
-            candidate is parent
-            and getattr(candidate, "_source_stream", "Data") == "Additional"
-            for candidate in self._objects
+        return (
+            parent is not None
+            and membership.has(parent)
+            and getattr(parent, "_source_stream", "Data") == "Additional"
         )
 
-    def _validate_object_attachment(self, obj: object) -> None:
+    def _validate_object_attachment(self, obj: object, membership: _Membership) -> None:
         """Validate exclusive symbol membership before changing object state."""
-        if any(candidate is obj for candidate in self._objects):
+        if membership.has(obj):
             raise ValueError("object is already attached to this schematic symbol")
 
         symbol_context = self._schematic_binding_context
@@ -849,7 +1416,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
 
         if not isinstance(symbol_library, AltiumSchLib):
             return
-        if self._object_is_attached_to_another_symbol(obj, symbol_library):
+        if membership.attached_elsewhere(obj, symbol_library):
             raise ValueError("object is already attached to another schematic symbol")
 
     def _object_is_attached_to_another_symbol(
@@ -857,6 +1424,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         obj: object,
         library: "AltiumSchLib",
     ) -> bool:
+        if isinstance(library, AltiumSchLib):
+            return library._index().attached_to_another_symbol(obj, self)
         return any(
             symbol is not self
             and any(candidate is obj for candidate in symbol._objects)
@@ -864,13 +1433,49 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         )
 
     def _append_parsed_object(self, obj: _SchObjectT) -> _SchObjectT:
-        return self._append_object(obj, preserve_raw_identity=True)
+        return self._append_object(
+            obj, preserve_raw_identity=True, membership=_LiveMembership(self)
+        )
 
     def add_object(self, obj: Any) -> Any:
         """
         Add an object to this symbol and bind document-scoped context if present.
         """
-        return self._append_object(obj, preserve_raw_identity=False)
+        return self._append_object(
+            obj, preserve_raw_identity=False, membership=_LiveMembership(self)
+        )
+
+    def add_objects(self, objects: Iterable[Any]) -> list[Any]:
+        """
+        Add objects to this symbol in order, as add_object would one at a time.
+
+        Every object is checked and prepared before any is attached, so an object
+        that cannot be added leaves none of them attached. As with add_object, an
+        object refused while it is prepared (a full font table) may already have
+        been bound to this library, and fonts resolved for the objects before it
+        stay in the font table. The symbol and library lookups add_object makes
+        for each object are made once for the batch.
+        """
+        pending = list(objects)
+        membership = _BatchMembership(self)
+        seen: set[int] = set()
+        designators = 0
+        for obj in pending:
+            if id(obj) in seen:
+                raise ValueError("object is already attached to this schematic symbol")
+            self._validate_object_attachment(obj, membership)
+            designators += self._joins_as_component_designator(obj, membership, seen)
+            seen.add(id(obj))
+        if designators > 1 or (designators and membership.has_designator()):
+            raise ValueError(_SECOND_DESIGNATOR)
+        self._check_embedded_images(pending)
+        for obj in pending:
+            self._prepare_object(
+                obj, preserve_raw_identity=False, membership=membership
+            )
+        for obj in pending:
+            self._attach_prepared_object(obj, preserve_raw_identity=False)
+        return pending
 
     def remove_object(self, obj: object) -> bool:
         """Remove an object subtree and release its managed identity locks."""
@@ -878,6 +1483,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             return False
         removed = self._removal_subtree(obj)
         removed_ids = {id(source) for source in removed}
+        self._index_is_stale()
         self._remove_additional_subtree_rows(removed)
         retained = [source for source in self._objects if id(source) not in removed_ids]
         for source in removed:
@@ -925,6 +1531,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             source._set_unique_id_locked(False)
         if hasattr(source, "_bound_schematic_context"):
             _as_dynamic(source)._bound_schematic_context = None
+        _forget_schlib_index(source)
 
     @staticmethod
     def _removed_data_indices(removed: Collection[object]) -> set[int]:
@@ -936,6 +1543,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         }
 
     def _retain_pin_parameters(self, removed_ids: set[int]) -> None:
+        self._index_is_stale()
         self._pin_parameters = {
             owner: [
                 parameter
@@ -1010,6 +1618,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     def _reindex_additional_objects(
         self, removed: set[int], old_to_new: Mapping[int, int]
     ) -> None:
+        self._index_is_stale()
         retained_objects = []
         retained_additional = []
         for source in self._objects:
@@ -1079,16 +1688,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         )
         if not isinstance(owner, AltiumSchLib):
             return
-        entries = (
-            SchEmbeddedImageEntry(
-                filename=image.filename,
-                orientation=int(image.orientation),
-                data=image.image_data,
-            )
-            for symbol in owner.symbols
-            for image in symbol.images
-            if image.embed_image and image.filename and image.image_data
-        )
+        entries = _embedded_image_entries(owner._index().images())
         candidate = SchEmbeddedImageEntry(
             filename=obj.filename,
             orientation=int(obj.orientation),
@@ -1097,12 +1697,52 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         synced_images = build_embedded_image_storage((*entries, candidate))
         owner.embedded_images = synced_images
 
+    def _check_embedded_images(self, objects: list[object]) -> None:
+        """
+        Raise as registering each embedded image of objects would. A payload
+        conflict is between two images, so a batch that builds without one
+        registers image by image without one; a batch with no embedded image
+        registers nothing, as add_object would not.
+        """
+        from .altium_record_sch__image import AltiumSchImage
+
+        context = self._schematic_binding_context
+        owner = context.owner if context is not None else None
+        added = [obj for obj in objects if isinstance(obj, AltiumSchImage)]
+        if not isinstance(owner, AltiumSchLib) or not any(
+            _embedded_image_entries(added)
+        ):
+            return
+        images = list(owner._index().images())
+        build_embedded_image_storage(_embedded_image_entries(images + added))
+
     def set_description(self, description: str) -> AltiumSymbol:
         """
         Set the symbol/component description.
         """
         self.description = description
         return self
+
+    def _sync_description_to_component_record(self) -> None:
+        """Write an edited description into the stored component record."""
+        record = self.component_record
+        if record is None:
+            return
+        view = CaseInsensitiveDict(dict(schematic_read_values(record)))
+        stored, _, _ = read_dynamic_string_field(
+            AltiumSerializer(), record, view, Fields.COMPONENT_DESCRIPTION, default=""
+        )
+        if stored == self.description:
+            return
+        if self.description:
+            _replace_dynamic_text_field(
+                record, "ComponentDescription", self.description
+            )
+            return
+        # Altium's text-mode string write writes no pair for an empty value.
+        for key in tuple(record):
+            if key.casefold() in {"componentdescription", "%utf8%componentdescription"}:
+                record.pop(key)
 
     def set_part_count(self, count: int) -> AltiumSymbol:
         """
@@ -1718,7 +2358,19 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             is_current=is_current,
             library_name=library_name,
         )
-        return self.add_implementation(impl_record, children)
+        implementation = self.add_implementation(impl_record, children)
+        # The payload is parsed as stored record text, where Altium's MBCS
+        # conversion turns U+008E and U+00A6 into pipes; the caller's
+        # text is set on the typed object so it is written as given.
+        implementation.model_name = model_name
+        implementation.description = description
+        entity = library_name or model_name
+        implementation.model_datafiles = [
+            (location, entity, kind)
+            for location, _stored, kind in implementation.model_datafiles
+        ]
+        implementation.datafile_entity = entity
+        return implementation
 
     @staticmethod
     def _is_implementation_related_object(obj: Any) -> bool:
@@ -1958,7 +2610,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         *,
         _eligible_source_ids: Collection[int] | None = None,
         _parent_by_source_id: Mapping[int, object | None] | None = None,
-        _geometry_ctx: SchSvgRenderContext | None = None,
+        _geometry_ctx: _PaintSourceContext | None = None,
     ) -> tuple[int, int, int, int] | None:
         """
         Calculate the bounding box for this symbol in internal units (10-mil).
@@ -2080,7 +2732,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self,
         bounds: dict[str, float],
         sources: Iterable[object],
-        geometry_ctx: SchSvgRenderContext | None,
+        geometry_ctx: _PaintSourceContext | None,
     ) -> None:
         from .altium_record_sch__parameter_set import AltiumSchParameterSet
 
@@ -2101,8 +2753,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     def _parameter_set_bounds_context(
         self,
         selected_sources: tuple[object, ...],
-        geometry_ctx: SchSvgRenderContext | None,
-    ) -> SchSvgRenderContext | None:
+        geometry_ctx: _PaintSourceContext | None,
+    ) -> _PaintSourceContext | None:
         if geometry_ctx is not None:
             return geometry_ctx
         from .altium_record_sch__parameter_set import AltiumSchParameterSet
@@ -2112,10 +2764,10 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         ):
             return None
         from ._sch_source_admission import _SourceAdmission
-        from .altium_sch_svg_renderer import SchSvgRenderContext
+        from ._sch_paint_source_context import _PaintSourceContext
 
         all_sources = tuple(self.objects)
-        geometry_ctx = SchSvgRenderContext(schlib_mode=True)
+        geometry_ctx = _PaintSourceContext(schlib_mode=True)
         geometry_ctx._source_admission = _SourceAdmission.from_projection(
             all_sources,
             {id(source) for source in selected_sources},
@@ -2127,8 +2779,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     @staticmethod
     def _parameter_set_source_bounds(
         source: AltiumSchParameterSet,
-        geometry_ctx: SchSvgRenderContext,
-    ) -> SchGeometryBounds:
+        geometry_ctx: _PaintSourceContext,
+    ) -> _NativeSchBounds:
         from ._altium_record_sch__harness_layout import _harness_internal_location
         from ._altium_sch_component_bounds import (
             _parameter_set_bounds_from_state,
@@ -2198,7 +2850,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self,
         bounds: dict[str, float],
         selected: Collection[tuple[AltiumSchImageParameter, object | None]],
-        geometry_ctx: SchSvgRenderContext | None,
+        geometry_ctx: _PaintSourceContext | None,
     ) -> None:
         from ._altium_record_sch__physical_model import (
             _AltiumSchHarnessCavityComponent,
@@ -2231,16 +2883,16 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     def _update_internal_model_bounds(
         self, bounds: dict[str, float], source: object
     ) -> None:
-        from .altium_sch_geometry_oracle import SchGeometryBounds
+        from ._sch_native_bounds import _NativeSchBounds
 
         own_bounds = getattr(source, "own_bounds_internal", None)
         raw = own_bounds() if callable(own_bounds) else None
-        if not isinstance(raw, SchGeometryBounds):
+        if not isinstance(raw, _NativeSchBounds):
             return
         self._update_internal_geometry_bounds(bounds, raw)
 
     def _update_internal_geometry_bounds(
-        self, bounds: dict[str, float], raw: SchGeometryBounds
+        self, bounds: dict[str, float], raw: _NativeSchBounds
     ) -> None:
         self._update_bounds_point(bounds, raw.left / 100_000, raw.bottom / 100_000)
         self._update_bounds_point(bounds, raw.right / 100_000, raw.top / 100_000)
@@ -2249,17 +2901,20 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self.component_record = record
         self.unique_id = record.get("UniqueID") or record.get("UNIQUEID")
         serializer = AltiumSerializer()
+        # The values Altium reads: %UTF8% text, or values trimmed in a record
+        # without it (Altium's wide field read).
+        view = CaseInsensitiveDict(dict(schematic_read_values(record)))
         libref, _, _ = read_dynamic_string_field(
             serializer,
             record,
-            record,
+            view,
             Fields.LIB_REFERENCE,
             default="",
         )
         design_item_id, _, _ = read_dynamic_string_field(
             serializer,
             record,
-            record,
+            view,
             Fields.DESIGN_ITEM_ID,
             default="",
         )
@@ -2267,17 +2922,15 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self.description, _, _ = read_dynamic_string_field(
             serializer,
             record,
-            record,
+            view,
             Fields.COMPONENT_DESCRIPTION,
             default="",
         )
         # Altium stores the part count field as actual_count + 1.
-        part_count_stored = int(record.get("PartCount", record.get("PARTCOUNT", 1)))
+        part_count_stored = _component_int(record, "PartCount", 1)
         self.part_count = part_count_stored - 1 if part_count_stored > 1 else 1
-        self.display_mode = int(record.get("DisplayMode", record.get("DISPLAYMODE", 0)))
-        self.display_mode_count = int(
-            record.get("DisplayModeCount", record.get("DISPLAYMODECOUNT", 1))
-        )
+        self.display_mode = _component_byte(record, "DisplayMode", 0)
+        self.display_mode_count = _component_byte(record, "DisplayModeCount", 1)
 
     def _set_component_identity(self, original_name: str) -> None:
         """Update the semantic component identity in every retained record view."""
@@ -2285,7 +2938,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         records = [self.component_record, *self.raw_records]
         seen: set[int] = set()
         for record in records:
-            if record is None or str(record.get("RECORD", "")) != "1":
+            if record is None or _record_instruction(record, "Data") != 1:
                 continue
             identity = id(record)
             if identity in seen:
@@ -2321,6 +2974,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         parameter: AltiumSchParameter,
     ) -> None:
         parameter._set_unique_id_locked(True)
+        self._index_is_stale()
         self._pin_parameters.setdefault(owner_index, []).append(parameter)
 
     def _add_parameter_record_object(self, parameter: AltiumSchParameter) -> None:
@@ -2350,7 +3004,11 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         record_index: int,
     ) -> None:
         if record_type_int == SchRecordType.COMPONENT:
-            self._apply_component_record(record)
+            # A component record after the root is read by Altium as another
+            # object (Altium's base warehouse reader); Monkey keeps
+            # it as a raw record.
+            if record_index == 0:
+                self._apply_component_record(record)
             return
         if record_type_int == SchRecordType.IMAGE:
             self._add_image_record(record, record_index)
@@ -2360,6 +3018,12 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         if record_obj is None:
             return
         _as_dynamic(record_obj)._record_index = record_index
+        if isinstance(record_obj, AltiumSchPin) and not record.get("__BINARY_RECORD__"):
+            # Altium reads a text-mode PIN through the same field imports as a
+            # binary one; a binary PIN is added by
+            # _add_binary_pin_record.
+            self._append_parsed_object(record_obj)
+            return
         self._add_text_record_object(record_obj)
 
     def _add_binary_pin_record(
@@ -2394,9 +3058,9 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         record_index = len(self.raw_records)
         self.raw_records.append(record)
 
-        record_type = record.get("RECORD")
+        record_type = _record_instruction(record, "Data")
         if record_type:
-            self._add_typed_record_object(int(record_type), record, record_index)
+            self._add_typed_record_object(record_type, record, record_index)
 
         self._add_binary_pin_record(record, record_index, font_manager)
 
@@ -2418,9 +3082,21 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             record_index = getattr(pin, "_record_index", None)
             if record_index is not None and record_index < len(self.raw_records):
                 raw_record = self.raw_records[record_index]
+                if not raw_record.get("__BINARY_RECORD__"):
+                    # A text-mode PIN is written back as a text record.
+                    self.raw_records[record_index] = pin.serialize_to_record()
+                    synced_count += 1
+                    continue
                 if raw_record.get("__BINARY_RECORD__"):
                     # Serialize OOP PIN to binary and update raw_record
                     new_binary = pin._serialize_binary()
+                    loaded = self._pin_binary_as_loaded.get(record_index)
+                    if loaded is not None and new_binary == loaded[0]:
+                        # An unchanged pin keeps its stored record: loading adds PinFrac
+                        # to the location (Altium's pin fractional coordinate update),
+                        # which a file may split differently from the writer.
+                        raw_record.update(loaded[1])
+                        continue
                     raw_record["__BINARY_DATA__"] = new_binary
                     # Update length bytes to match new data length
                     # Binary records use high byte 0x01 as mode indicator
@@ -2753,7 +3429,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
 
     @staticmethod
     def _managed_sibling_sort_key(source: object) -> tuple[bool, int]:
-        """Model SchDataObjectComparator's stable ordering for supported records."""
+        """Model Altium's object comparator's stable ordering for supported records."""
         record_type = getattr(source, "record_type", 0)
         binary_code = int(getattr(record_type, "value", record_type))
         return binary_code > 225, binary_code if binary_code > 225 else 0
@@ -2761,21 +3437,29 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     @staticmethod
     def _managed_component_sort_key(source: object) -> tuple[int, int]:
         """Model the component override's object, field, and implementation phases."""
-        from .altium_text_semantics import altium_name_key
-
         binary_high, binary_code = AltiumSymbol._managed_sibling_sort_key(source)
         if isinstance(source, AltiumSchImplementationList):
             return 3, 0
         if binary_high:
             return 2, binary_code
         if not AltiumSymbol._is_container_list_member_for_parent(source, None):
-            if isinstance(source, AltiumSchDesignator):
-                return 1, 0
-            if isinstance(source, AltiumSchParameter) and (
-                altium_name_key(source.name) == altium_name_key("Comment")
-            ):
-                return 1, 1
+            field = AltiumSymbol._component_field_phase(source)
+            if field is not None:
+                return field
         return 0, 0
+
+    @staticmethod
+    def _component_field_phase(source: object) -> tuple[int, int] | None:
+        """The phase of a component's Designator or Comment field, else None."""
+        from .altium_text_semantics import altium_name_key
+
+        if isinstance(source, AltiumSchDesignator):
+            return 1, 0
+        if isinstance(source, AltiumSchParameter) and (
+            altium_name_key(source.name) == altium_name_key("Comment")
+        ):
+            return 1, 1
+        return None
 
     @staticmethod
     def _serialized_data_record(source: object) -> dict[str, object]:
@@ -2953,6 +3637,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         old_objects: Mapping[int, object],
         new_indices: Mapping[int, int],
     ) -> None:
+        self._index_is_stale()
         self._pin_parameters = {
             new_indices[id(owner)]: parameters
             for old_owner, parameters in self._pin_parameters.items()
@@ -3538,6 +4223,20 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         records.extend(self.graphic_primitives)
         return records
 
+    @staticmethod
+    def _synthesis_phase(source: object) -> tuple[int, int]:
+        """
+        The managed component phase of a component-owned object in a symbol
+        with no source records. There is no parsed field to keep, so an
+        authored Designator and Comment are the component's fields, which
+        Altium saves after the other first-level records (every SchLib of the
+        shared corpus does).
+        """
+        if getattr(source, "parent", None) is not None:
+            return 0, 0
+        field = AltiumSymbol._component_field_phase(source)
+        return field or AltiumSymbol._managed_component_sort_key(source)
+
     def synthesize_raw_records(self) -> list[dict[str, object]]:
         """
         Generate raw_records from OOP objects in self.objects.
@@ -3577,8 +4276,11 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 comp_record["DisplayMode"] = str(self.display_mode)
         records.append(cast(dict[str, object], comp_record))
 
-        # Serialize non-implementation OOP objects in insertion order.
-        for obj in self.objects:
+        # Serialize non-implementation OOP objects in the component's managed
+        # phases, as _managed_component_sort_key orders them: ordinary records
+        # in insertion order, the Designator, the Comment, then records whose
+        # binary code is above 225.
+        for obj in sorted(self.objects, key=self._synthesis_phase):
             if getattr(obj, "_source_stream", "Data") == "Additional":
                 continue
             if self._is_implementation_related_object(obj):
@@ -3673,12 +4375,14 @@ class AltiumSchLib(JsonApplyMixin):
                               designators by default in the library editor.
         """
         self._symbols = ObjectCollection()
+        self._schlib_index: _SchLibIndex | None = None
         self.font_manager: FontIDManager | None = None
         self.file_header = None
         self.embedded_images = {}
         self._raw_storage_entries: dict[str, tuple[bytes, bytes]] = {}
         self._source_streams: dict[str, bytes] = {}
         self._source_stream_paths_by_fold: dict[str, str] = {}
+        self._read_diagnostics: list[SchReadDiagnostic] = []
         self._source_storages: tuple[str, ...] = ()
         self._source_symbol_keys: tuple[str, ...] = ()
         self._section_keys_raw: bytes | None = None
@@ -3687,7 +4391,14 @@ class AltiumSchLib(JsonApplyMixin):
         self._header_table_coherent = False
         self._parsed_symbol_signature: tuple[tuple[str, str, int, str], ...] = ()
         self._lib_additional_header: dict[str, object] | None = None
-        self._read_limits = _SchLibReadLimits()
+        # Header stream records after the one Altium reads, as stored.
+        self._file_header_tail = b""
+        self._lib_additional_tail = b""
+        self._source_additional_count: int | None = None
+        self._json_limits = _SchJsonLimits()
+        # Whether the record Altium's reader read last was binary
+        # (Altium's schematic reader's mode), carried across auxiliary streams.
+        self._reader_binary = False
         self.debug = debug
         self._show_comments_designators = bool(show_comments_designators)
         self._weight_policy: _SchLibWeightPolicy = "authored"
@@ -3805,27 +4516,24 @@ class AltiumSchLib(JsonApplyMixin):
         finally:
             ole.close()
 
-    def _load_file_header(
-        self,
-        streams: dict[str, bytes],
-        budget: _SchLibBudget,
-    ) -> dict[str, object]:
+    def _load_file_header(self, streams: dict[str, bytes]) -> dict[str, object]:
         """
         Load the library file header when present.
         """
-        data = streams.get("FileHeader")
+        # OpenMcdf finds a stream ignoring case (DirectoryEntry.CompareTo).
+        data = streams.get(
+            self._source_stream_paths_by_fold.get("fileheader", "FileHeader")
+        )
         if data is None:
             raise SchLibContainerError(
                 "missing",
                 "SchLib is missing the FileHeader stream",
                 stream="FileHeader",
             )
-        return _parse_file_header(data, budget)
+        return _parse_file_header(data)
 
     def _load_lib_additional_header(
-        self,
-        streams: Mapping[str, bytes],
-        budget: _SchLibBudget,
+        self, streams: Mapping[str, bytes]
     ) -> dict[str, object] | None:
         stream = next(
             (path for path in streams if path.casefold() == "libadditional"),
@@ -3833,35 +4541,19 @@ class AltiumSchLib(JsonApplyMixin):
         )
         if stream is None:
             return None
-        records = _parse_instruction_stream(streams[stream], stream, budget)
-        if (
-            len(records) != 1
-            or records[0].get("__BINARY_RECORD__")
-            or self._additional_record_type(records[0], stream) != 0
-        ):
-            raise SchLibContainerError(
-                "malformed",
-                "LibAdditional must contain exactly one RECORD=0 header",
-                stream=stream,
-            )
-        header = records[0]
-        expected_header = self._header_value(
-            cast(MutableMapping[str, object], self.file_header or {}), "HEADER"
-        )
-        if self._header_value(header, "HEADER") != expected_header:
-            raise SchLibContainerError(
-                "unsupported",
-                "LibAdditional is not the SchLib V5 profile",
-                stream=stream,
-            )
-        weight = _parse_i32(
-            self._header_value(header, "Weight"), "Weight", stream=stream
-        )
-        if weight < 0:
-            raise SchLibContainerError(
-                "malformed", "LibAdditional Weight is negative", stream=stream
-            )
-        return header
+        # Altium's additional warehouse reader reads RECORD, HEADER
+        # and Weight from the first record and checks none of them; Weight is
+        # progress only.
+        return _first_header_record(streams[stream], stream)
+
+    def _header_stream_tail(self, stream: str) -> bytes:
+        """The records after the first of a header stream, as stored."""
+        data = self._source_streams.get(stream)
+        if not data:
+            return b""
+        frames: list[bytes] = []
+        _parse_instruction_stream(data, stream, frames=frames)
+        return b"".join(frames[1:])
 
     def _iter_symbol_names(
         self,
@@ -3881,13 +4573,16 @@ class AltiumSchLib(JsonApplyMixin):
     def _canonicalize_data_stream_paths(
         storages: tuple[str, ...], streams: dict[str, bytes]
     ) -> None:
+        # Stream paths by casefold, in stream order, kept current as Data
+        # streams are renamed, so no storage scans every path.
+        by_fold: dict[str, list[str]] = {}
+        for path in streams:
+            by_fold.setdefault(path.casefold(), []).append(path)
         for storage in storages:
             if "/" in storage:
                 continue
             canonical = f"{storage}/Data"
-            matches = [
-                path for path in streams if path.casefold() == canonical.casefold()
-            ]
+            matches = by_fold.get(canonical.casefold(), [])
             if len(matches) > 1:
                 raise SchLibContainerError(
                     "duplicate",
@@ -3895,6 +4590,7 @@ class AltiumSchLib(JsonApplyMixin):
                 )
             if matches and matches[0] != canonical:
                 streams[canonical] = streams.pop(matches[0])
+                matches[0] = canonical
 
     def _attach_pin_parameters(self, symbol: AltiumSymbol) -> None:
         """
@@ -3913,19 +4609,6 @@ class AltiumSchLib(JsonApplyMixin):
             if not hasattr(pin, "pin_parameters"):
                 pin.pin_parameters = []
             pin.pin_parameters.extend(param_list)
-
-    def _apply_pin_functions(
-        self,
-        ole: AltiumOleFile,
-        symbol_name: str,
-        symbol: AltiumSymbol,
-    ) -> None:
-        """
-        Apply alternate pin functions from PinFunctionData when present.
-        """
-        pin_functions = _parse_pinfunctiondata_from_ole(ole, symbol_name)
-        if pin_functions and pin_functions["functions"] and symbol.pins:
-            _as_dynamic(symbol.pins[0]).alternate_names = pin_functions["functions"]
 
     def _apply_pin_position_settings(
         self,
@@ -3986,45 +4669,18 @@ class AltiumSchLib(JsonApplyMixin):
             pin.designator_settings.font_mode = pin.designator_settings.font_mode.CUSTOM
             pin.designator_settings.color = int(pin_text_data.designator_color)
 
-    def _apply_pintextdata(
-        self,
-        ole: AltiumOleFile,
-        symbol_name: str,
-        symbol: AltiumSymbol,
-        budget: _SchLibBudget | None = None,
+    def _apply_pintextdata_entries(
+        self, symbol: AltiumSymbol, entries: tuple[SchAuxiliaryEntry, ...]
     ) -> None:
         """
-        Apply PinTextData stream settings to parsed pin objects when present.
+        Apply PinTextData entries to the symbol's pins
+        (Altium's pins custom text display update).
         """
         from .altium_pintextdata_modifier import PinTextDataModifier
         from .altium_sch_enums import PinItemMode, PinTextAnchor, Rotation90
 
-        pintextdata_path = f"{symbol_name}/PinTextData"
-        pintextdata_stream = self._source_streams.get(pintextdata_path)
-        if pintextdata_stream is None:
-            if not ole.exists(pintextdata_path):
-                return
-            pintextdata_stream = ole.openstream(pintextdata_path)
-        active_budget = budget or _SchLibBudget(self._read_limits)
         modifier = PinTextDataModifier()
-        try:
-            modifier.parse(
-                pintextdata_stream,
-                limits=self._auxiliary_limits(active_budget),
-            )
-        except SchAuxiliaryStreamError as exc:
-            raise SchLibContainerError(
-                exc.kind,
-                exc.reason,
-                stream=pintextdata_path,
-                byte_offset=exc.offset,
-            ) from exc
-        active_budget.consume_stream(pintextdata_path, len(modifier.entries), 0)
-        active_budget.consume_decompressed(
-            pintextdata_path,
-            tuple(len(entry.raw_data) for _, entry in modifier.entries),
-        )
-
+        modifier._load_entries(entries)
         for index, pin_text_data in modifier._applicable_entries(len(symbol.pins)):
             pin = symbol.pins[index]
             pin.name_settings.position_mode = PinItemMode.DEFAULT
@@ -4053,38 +4709,97 @@ class AltiumSchLib(JsonApplyMixin):
             pin.designator_settings.font_mode = PinItemMode.DEFAULT
             self._apply_pin_font_settings(pin, pin_text_data)
 
-    def _apply_pin_vertical_margin_data(
+    def _apply_pins_extended_data(self, symbol_name: str, symbol: AltiumSymbol) -> None:
+        """
+        Apply a symbol's pin streams as
+        Altium's pins extended data reader does, in its
+        order (PIN_STREAM_ORDER). The values read before PinVerticalMarginData
+        are the pins' stored state.
+        """
+        pins = [cast(AltiumSchPin, pin) for pin in symbol.pins]
+        for stream_name in PIN_STREAM_ORDER:
+            if stream_name == "PinVerticalMarginData":
+                for pin in pins:
+                    # The values read from these streams are the pin's stored state.
+                    pin._capture_pin_text_source_state()
+            entries = self._read_pin_stream(symbol_name, stream_name)
+            try:
+                self._apply_pin_stream(symbol, pins, stream_name, entries)
+            except SchAuxiliaryStreamError as exc:
+                raise SchLibContainerError(
+                    exc.kind,
+                    exc.reason,
+                    stream=f"{symbol_name}/{stream_name}",
+                    byte_offset=exc.offset,
+                ) from exc
+        self._record_pins_as_loaded(symbol, pins)
+
+    def _apply_pin_stream(
         self,
-        symbol_name: str,
         symbol: AltiumSymbol,
-        budget: _SchLibBudget,
+        pins: list[AltiumSchPin],
+        stream_name: str,
+        entries: tuple[SchAuxiliaryEntry, ...],
     ) -> None:
-        canonical_path = f"{symbol_name}/PinVerticalMarginData"
-        stream_path = self._source_stream_paths_by_fold.get(canonical_path.casefold())
-        if stream_path is None:
+        if stream_name == "PinTextData":
+            self._apply_pintextdata_entries(symbol, entries)
             return
-        stream_data = self._source_streams[stream_path]
+        if stream_name == "PinVerticalMarginData":
+            _apply_pin_vertical_margins(pins, _pin_vertical_margin_entries(entries))
+            return
+        for entry in entries:
+            index = _try_parse_managed_i32(entry.name)
+            if index is None or not 0 <= index < len(pins):
+                continue
+            if stream_name in PIN_TEXT_STREAMS:
+                apply_pin_text_entry(pins[index], stream_name, entry.data)
+            else:
+                apply_pin_extended_entry(pins[index], stream_name, entry.data)
+
+    def _read_pin_stream(
+        self, symbol_name: str, stream_name: str
+    ) -> tuple[SchAuxiliaryEntry, ...]:
+        """
+        One pin stream's rows (Altium's pin extended data reader), none when the symbol
+        has no such stream. The reader's mode carries from the stream read before:
+        Altium reads Storage, then each component's pin streams in PIN_STREAM_ORDER, and
+        an empty stream read in binary mode throws. Monkey carries it in its own symbol
+        order.
+        """
+        path = self._source_stream_paths_by_fold.get(
+            f"{symbol_name}/{stream_name}".casefold()
+        )
+        if path is None:
+            return ()
         try:
-            entries = _decode_pin_vertical_margin_stream(
-                stream_data,
-                limits=self._auxiliary_limits(budget),
+            result = _decode_managed_auxiliary_stream(
+                self._source_streams[path],
+                expected_header=stream_name,
+                entry_binary=self._reader_binary,
             )
         except SchAuxiliaryStreamError as exc:
             raise SchLibContainerError(
-                exc.kind,
-                exc.reason,
-                stream=stream_path,
-                byte_offset=exc.offset,
+                exc.kind, exc.reason, stream=path, byte_offset=exc.offset
             ) from exc
-        budget.consume_stream(stream_path, len(entries), 0)
-        budget.consume_decompressed(
-            stream_path,
-            tuple(len(entry.payload) for entry in entries),
-        )
-        _apply_pin_vertical_margins(
-            [cast(AltiumSchPin, pin) for pin in symbol.pins],
-            entries,
-        )
+        self._reader_binary = result.exit_binary
+        return result.entries
+
+    @staticmethod
+    def _record_pins_as_loaded(symbol: AltiumSymbol, pins: list[AltiumSchPin]) -> None:
+        symbol._pins_as_loaded = tuple(pins)
+        symbol._pin_binary_as_loaded = {}
+        for pin in pins:
+            index = getattr(pin, "_record_index", None)
+            if isinstance(index, int) and symbol.raw_records[index].get(
+                "__BINARY_RECORD__"
+            ):
+                try:
+                    serialized = pin._serialize_binary()
+                except ValueError:
+                    # A value the binary record cannot hold; a save reports it.
+                    continue
+                stored = dict(symbol.raw_records[index])
+                symbol._pin_binary_as_loaded[index] = (serialized, stored)
 
     def _attach_embedded_images(self) -> None:
         """
@@ -4109,10 +4824,18 @@ class AltiumSchLib(JsonApplyMixin):
         self,
         symbol_name: str,
         symbol: AltiumSymbol,
+        storage_streams: Mapping[str, list[tuple[str, bytes]]] | None = None,
     ) -> None:
         """
         Preserve non-Data symbol streams for round-trip saves.
+
+        ``storage_streams`` holds each storage's direct streams, read once for
+        all symbols (see ``_direct_source_streams``).
         """
+        if storage_streams is not None and "/" not in symbol_name:
+            for stream_name, payload in storage_streams.get(symbol_name, ()):
+                symbol._original_streams[stream_name] = payload
+            return
         prefix = f"{symbol_name}/"
         for full_path, payload in self._source_streams.items():
             if not full_path.startswith(prefix):
@@ -4124,29 +4847,73 @@ class AltiumSchLib(JsonApplyMixin):
                 continue
             symbol._original_streams[stream_name] = payload
 
-    def _validate_symbol_data_records(
+    def _direct_source_streams(self) -> dict[str, list[tuple[str, bytes]]]:
+        """Each storage's direct streams other than Data, in source order."""
+        by_storage: dict[str, list[tuple[str, bytes]]] = {}
+        for full_path, payload in self._source_streams.items():
+            storage, separator, stream_name = full_path.partition("/")
+            if separator and "/" not in stream_name and stream_name != "Data":
+                by_storage.setdefault(storage, []).append((stream_name, payload))
+        return by_storage
+
+    def _symbol_record_count(
         self,
         records: list[dict[str, object]],
         stream: str,
+    ) -> int:
+        """
+        How many of a storage's Data records form its symbol.
+
+        Altium's base warehouse reader creates the first record's
+        object and skips the storage unless it is a component (an empty
+        stream reads instruction 0, which is no object). It then reads records
+        until instruction 0 (RECORD 0, a missing or non-integer RECORD, or a
+        zero-length record); later records are never read. Returns 0 when the
+        storage holds no symbol.
+        """
+        if not records:
+            return 0
+        root = records[0]
+        if _record_instruction(root, stream) != SchRecordType.COMPONENT.value:
+            return 0
+        if root.get("__BINARY_RECORD__"):
+            # Not implemented: Altium imports a binary component from binary fields and
+            # refuses only a read past the record (probe run
+            # 20260928T192143-reader-probes-sch refused 20-byte ones at Altium's
+            # graphical object import); Monkey has no binary field reader for it.
+            raise SchLibContainerError(
+                "unsupported",
+                "only compact binary PIN records are supported",
+                stream=stream,
+                record_index=0,
+            )
+        for index in range(1, len(records)):
+            instruction = _record_instruction(records[index], stream)
+            if instruction == 0:
+                return index
+            self._check_symbol_record(records[index], instruction, index, stream)
+        _require_text_at_stream_end(records, stream)
+        return len(records)
+
+    @staticmethod
+    def _validate_json_symbol_records(
+        records: list[dict[str, object]], stream: str
     ) -> None:
+        """
+        Check a JSON symbol's records against Monkey's JSON form: one component
+        root first, then typed records, with PINs in compact binary encoding.
+        """
         if not records:
             raise SchLibContainerError(
                 "malformed", "symbol Data stream is empty", stream=stream
             )
-        component_count = 0
         for index, record in enumerate(records):
-            component_count += self._validate_symbol_data_record(record, index, stream)
-        if component_count != 1:
-            raise SchLibContainerError(
-                "malformed",
-                "symbol Data must contain exactly one component root",
-                stream=stream,
-            )
+            AltiumSchLib._validate_json_symbol_record(record, index, stream)
 
     @staticmethod
-    def _validate_symbol_data_record(
+    def _validate_json_symbol_record(
         record: dict[str, object], index: int, stream: str
-    ) -> int:
+    ) -> None:
         if record.get("__BINARY_RECORD__"):
             if index == 0 or record.get("RECORD") != SchRecordType.PIN.value:
                 raise SchLibContainerError(
@@ -4155,7 +4922,7 @@ class AltiumSchLib(JsonApplyMixin):
                     stream=stream,
                     record_index=index,
                 )
-            return 0
+            return
         raw_type = next(
             (value for key, value in record.items() if key.casefold() == "record"),
             None,
@@ -4168,6 +4935,14 @@ class AltiumSchLib(JsonApplyMixin):
                 record_index=index,
             )
         record_type = _parse_i32(raw_type, "RECORD", stream=stream)
+        is_component = record_type == SchRecordType.COMPONENT.value
+        if is_component != (index == 0):
+            raise SchLibContainerError(
+                "malformed",
+                "first Data record must be the only component root",
+                stream=stream,
+                record_index=index,
+            )
         if record_type == SchRecordType.PIN.value:
             raise SchLibContainerError(
                 "unsupported",
@@ -4175,27 +4950,11 @@ class AltiumSchLib(JsonApplyMixin):
                 stream=stream,
                 record_index=index,
             )
-        if record_type == SchRecordType.COMPONENT.value:
-            if index != 0:
-                raise SchLibContainerError(
-                    "malformed",
-                    "component root must be the first Data record",
-                    stream=stream,
-                    record_index=index,
-                )
-            return 1
-        if index == 0:
-            raise SchLibContainerError(
-                "malformed",
-                "first Data record is not a component root",
-                stream=stream,
-                record_index=index,
-            )
-        AltiumSchLib._require_supported_record(record_type, index, stream)
-        return 0
+        if not is_component:
+            AltiumSchLib._require_typed_record(record_type, index, stream)
 
     @staticmethod
-    def _require_supported_record(record_type: int, index: int, stream: str) -> None:
+    def _require_typed_record(record_type: int, index: int, stream: str) -> None:
         try:
             typed_record = SchRecordType(record_type)
         except ValueError as exc:
@@ -4214,10 +4973,47 @@ class AltiumSchLib(JsonApplyMixin):
             )
 
     @staticmethod
+    def _check_symbol_record(
+        record: dict[str, object], instruction: int, index: int, stream: str
+    ) -> None:
+        if record.get("__BINARY_RECORD__") and instruction != SchRecordType.PIN.value:
+            # Not implemented: Altium imports a binary object other than a PIN
+            # from binary fields in Altium's per-record import order and
+            # refuses only a read past the record (probe run
+            # 20260928T192143-reader-probes-sch: a_data_binary_line opened,
+            # a_data_binary_line_short refused); Monkey has no binary field
+            # reader for those types.
+            raise SchLibContainerError(
+                "unsupported",
+                "only compact binary PIN records are supported",
+                stream=stream,
+                record_index=index,
+            )
+        AltiumSchLib._require_supported_record(instruction, index, stream)
+
+    @staticmethod
+    def _require_supported_record(record_type: int, index: int, stream: str) -> None:
+        """
+        Refuse a record code Altium creates no object for.
+
+        Altium's object by binary code creation returns null for it, and the
+        importer's ignore-on-load check on the null object throws. A code
+        Altium knows but Monkey does not model is kept as a raw record.
+        """
+        if record_type not in ALTIUM_OBJECT_CODES:
+            raise SchLibContainerError(
+                "unsupported",
+                f"unknown schematic record ID {record_type}",
+                stream=stream,
+                record_index=index,
+            )
+
+    @staticmethod
     def _raw_owner_index(record: dict[str, object], stream: str) -> int:
+        # Altium's integer read: int.TryParse, else 0.
         for key, value in record.items():
             if key.casefold() == "ownerindex":
-                return _parse_i32(value, "OwnerIndex", stream=stream)
+                return _read_int(value)
         return 0
 
     def _validate_symbol_owners(
@@ -4245,16 +5041,7 @@ class AltiumSchLib(JsonApplyMixin):
             # Binary source parsing follows AD's repair behavior, while strict
             # JSON must describe the ownership graph without source repair.
             owners[index] = owner if 0 <= owner < index else 0
-        depths = [0] * len(owners)
         for index in range(1, len(owners)):
-            depths[index] = depths[owners[index]] + 1
-            if depths[index] > self._read_limits.max_ownership_depth:
-                raise SchLibContainerError(
-                    "limit",
-                    "ownership depth exceeds the reviewed limit",
-                    stream=stream,
-                    record_index=index,
-                )
             if strict_json:
                 child = self._json_record_number(
                     symbol.raw_records[index].get("RECORD"), stream
@@ -4293,106 +5080,90 @@ class AltiumSchLib(JsonApplyMixin):
             SchRecordType.IMPL_PARAMS.value,
         }
 
-    @staticmethod
-    def _auxiliary_limits(budget: _SchLibBudget) -> SchAuxiliaryReadLimits:
-        limits = budget.limits
-        remaining_decompressed = budget.remaining_decompressed_bytes
-        return SchAuxiliaryReadLimits(
-            max_stream_bytes=limits.max_stream_bytes,
-            max_records_per_stream=min(
-                limits.max_records_per_stream,
-                budget.remaining_records,
-            ),
-            max_record_bytes=limits.max_record_bytes,
-            max_compressed_blob_bytes=limits.max_stream_bytes,
-            max_decompressed_blob_bytes=min(
-                limits.max_decompressed_blob_bytes,
-                remaining_decompressed,
-            ),
-            max_total_decompressed_blob_bytes=remaining_decompressed,
-        )
-
     def _parse_symbol(
         self,
         ole: AltiumOleFile,
         symbol_name: str,
         original_name: str,
-        budget: _SchLibBudget,
-    ) -> AltiumSymbol:
+        storage_streams: Mapping[str, list[tuple[str, bytes]]] | None = None,
+    ) -> AltiumSymbol | None:
         """
-        Parse a single symbol storage into an `AltiumSymbol`.
+        Parse a single symbol storage into an `AltiumSymbol`, or None when the
+        storage holds no symbol.
         """
         symbol = AltiumSymbol(symbol_name, original_name=original_name)
         stream = f"{symbol_name}/Data"
+        frames: list[bytes] = []
         records = _parse_instruction_stream(
-            self._source_streams[stream], stream, budget
+            self._source_streams[stream], stream, frames=frames
         )
-        self._validate_symbol_data_records(records, stream)
-        for record in records:
-            symbol.add_record(record, self.font_manager)
+        count = self._symbol_record_count(records, stream)
+        if count == 0:
+            return None
+        for index, record in enumerate(records[:count]):
+            # One record never stops the read: add_record keeps the stored
+            # record in raw_records before typing it, so a save writes it
+            # back; only its typed object is left out.
+            try:
+                symbol.add_record(record, self.font_manager)
+            except Exception as exc:  # noqa: BLE001 - one record never stops a read
+                self._read_diagnostics.append(
+                    SchReadDiagnostic(
+                        "error", "record_unreadable", stream, index, describe_error(exc)
+                    )
+                )
+        # Records after the instruction that ended the symbol are kept as
+        # stored so an unchanged save writes them back.
+        symbol._data_tail = b"".join(frames[count:])
 
         self._validate_symbol_identity(symbol)
         self._validate_symbol_owners(symbol, stream)
 
         self._attach_pin_parameters(symbol)
-        self._apply_pintextdata(ole, symbol_name, symbol, budget)
-        self._apply_pin_vertical_margin_data(symbol_name, symbol, budget)
-        self._preserve_symbol_streams(symbol_name, symbol)
+        self._apply_pins_extended_data(symbol_name, symbol)
+        self._preserve_symbol_streams(symbol_name, symbol, storage_streams)
         symbol._rebuild_implementation_structure()
-        self._parse_symbol_additional(symbol_name, symbol, budget)
+        self._parse_symbol_additional(symbol_name, symbol)
         symbol._set_unique_id_locked(True)
         return symbol
 
-    def _parse_symbol_additional(
-        self,
-        symbol_name: str,
-        symbol: AltiumSymbol,
-        budget: _SchLibBudget,
-    ) -> None:
+    def _parse_symbol_additional(self, symbol_name: str, symbol: AltiumSymbol) -> None:
         if self._lib_additional_header is None:
             return
         canonical = f"{symbol_name}/Additional"
         stream = self._source_stream_paths_by_fold.get(canonical.casefold())
         if stream is None:
             return
+        frames: list[bytes] = []
         records = _parse_instruction_stream(
-            self._source_streams[stream], stream, budget
+            self._source_streams[stream], stream, frames=frames
         )
-        data_records = self._additional_data_records(records, stream)
+        count = self._additional_record_count(records, stream)
+        data_records = records[:count]
         symbol._additional_raw_records = [dict(record) for record in data_records]
-        symbol._additional_terminal_record = dict(records[-1])
+        if count < len(records):
+            symbol._additional_terminal_record = dict(records[count])
+        # Records after the instruction 0 that ended the stream are kept as
+        # stored so a save that rewrites the stream writes them back.
+        symbol._additional_tail = b"".join(frames[count + 1 :])
         self._import_symbol_additional_records(symbol, data_records, stream)
 
     @staticmethod
-    def _additional_record_type(record: Mapping[str, object], stream: str) -> int:
-        value = next(
-            (value for key, value in record.items() if key.casefold() == "record"),
-            None,
-        )
-        if value is None:
-            raise SchLibContainerError(
-                "malformed", "Additional record is missing RECORD", stream=stream
-            )
-        return _parse_i32(value, "RECORD", stream=stream)
-
-    @staticmethod
-    def _additional_data_records(
-        records: list[dict[str, object]], stream: str
-    ) -> list[dict[str, object]]:
-        if not records:
-            raise SchLibContainerError(
-                "malformed", "SchLib Additional stream is empty", stream=stream
-            )
-        record_ids = [
-            AltiumSchLib._additional_record_type(record, stream) for record in records
-        ]
-        if record_ids[-1] != 0 or 0 in record_ids[:-1]:
-            raise SchLibContainerError(
-                "malformed",
-                "SchLib Additional must end with exactly one RECORD=0",
-                stream=stream,
-            )
-        return records[:-1]
+    def _additional_record_count(records: list[dict[str, object]], stream: str) -> int:
+        """
+        How many records Altium's additional warehouse reader reads from an Additional
+        stream: it reads until instruction 0 (RECORD 0, a missing RECORD, a
+        zero-length record, or the stream end) and skips 230 and 231; any
+        other code must create an object (see `_require_supported_record`).
+        """
+        for index, record in enumerate(records):
+            instruction = _record_instruction(record, stream)
+            if instruction == 0:
+                return index
+            if instruction not in _SCHLIB_SKIPPED_ADDITIONAL_RECORD_IDS:
+                AltiumSchLib._require_supported_record(instruction, index, stream)
+        _require_text_at_stream_end(records, stream)
+        return len(records)
 
     def _import_symbol_additional_records(
         self,
@@ -4405,18 +5176,20 @@ class AltiumSchLib(JsonApplyMixin):
         base_slots = self._symbol_base_warehouse_slots(symbol)
         additional_slots: list[object | None] = []
         for stream_index, record in enumerate(records):
-            record_type_id = self._additional_record_type(record, stream)
+            record_type_id = _record_instruction(record, stream)
             if record_type_id in _SCHLIB_SKIPPED_ADDITIONAL_RECORD_IDS:
                 continue
-            self._require_supported_record(record_type_id, stream_index, stream)
-            source = create_record_from_type(SchRecordType(record_type_id))
+            if record.get("__BINARY_RECORD__"):
+                # Unresolved: Altium's additional warehouse data writer
+                # writes every Additional object in text mode, and Monkey does
+                # not model how the reader imports a binary one, so the record
+                # is kept as stored in _additional_raw_records.
+                continue
+            source = _typed_record_source(record_type_id)
             if source is None:
-                raise SchLibContainerError(
-                    "unsupported",
-                    f"schematic record ID {record_type_id} has no typed implementation",
-                    stream=stream,
-                    record_index=stream_index,
-                )
+                # Altium creates an object Monkey does not model; the record
+                # is kept as stored in _additional_raw_records.
+                continue
             source.parse_from_record(record, font_manager=self.font_manager)
             slot_index = len(additional_slots)
             _as_dynamic(source)._source_stream = "Additional"
@@ -4537,20 +5310,50 @@ class AltiumSchLib(JsonApplyMixin):
         )
 
     def _validate_symbol_identity(self, symbol: AltiumSymbol) -> None:
+        """
+        Note whether a symbol's LibReference names its storage without SectionKeys.
+
+        Altium finds every symbol by its Data stream
+        (Altium's base warehouse reader, its first-stream lookup) and does
+        not check that the LibReference maps to that storage; older writers
+        cut long names to 31 characters where Altium's name fix cuts to 30. Such a
+        library opens, and the mapping only decides SectionKeys on save.
+        """
         libref = str(symbol.original_name or symbol.name)
-        explicit_storage_key = self._section_key_map.get(libref)
-        storage_key = explicit_storage_key or libref
-        if explicit_storage_key is None:
+        if libref not in self._section_key_map:
             implicit_storage_key = sanitize_stream_name(libref)
-            if implicit_storage_key.casefold() == symbol.name.casefold():
-                symbol._uses_implicit_storage_mapping = True
-                return
-        if storage_key.casefold() != symbol.name.casefold():
-            raise SchLibContainerError(
-                "malformed",
-                "component LibReference does not map to its symbol storage",
-                stream=f"{symbol.name}/Data",
+            symbol._uses_implicit_storage_mapping = (
+                implicit_storage_key.casefold() == symbol.name.casefold()
             )
+
+    def _parse_symbols(
+        self,
+        ole: AltiumOleFile,
+        entries: tuple[_SymbolStorage, ...],
+    ) -> None:
+        self._drop_index()
+        storage_streams = self._direct_source_streams()
+        for symbol_entry in entries:
+            try:
+                symbol = self._parse_symbol(
+                    ole, symbol_entry.storage_key, symbol_entry.libref, storage_streams
+                )
+            except Exception as exc:  # noqa: BLE001 - one symbol never stops a read
+                # Its storage keeps its streams as stored.
+                self._read_diagnostics.append(
+                    SchReadDiagnostic(
+                        "error",
+                        "symbol_unreadable",
+                        symbol_entry.storage_key,
+                        0,
+                        describe_error(exc),
+                    )
+                )
+                continue
+            if symbol is not None:
+                self._symbols.append(symbol)
+        # A storage that holds no symbol keeps its streams as stored.
+        self._source_symbol_keys = tuple(symbol.name for symbol in self._symbols)
 
     def _parse(self) -> None:
         """
@@ -4560,86 +5363,52 @@ class AltiumSchLib(JsonApplyMixin):
         if filepath is None:
             raise SchLibContainerError("missing", "SchLib path is unavailable")
         with AltiumOleFile(str(filepath)) as ole:
-            self._source_streams, self._source_storages = _snapshot_container(
-                ole,
-                filepath.stat().st_size,
-                self._read_limits,
-            )
+            self._source_streams, self._source_storages = _snapshot_container(ole)
             self._canonicalize_data_stream_paths(
                 self._source_storages, self._source_streams
             )
             self._index_source_stream_paths()
-            budget = _SchLibBudget(self._read_limits)
-            self.file_header = self._load_file_header(self._source_streams, budget)
+            self.file_header = self._load_file_header(self._source_streams)
             self._lib_additional_header = self._load_lib_additional_header(
-                self._source_streams, budget
+                self._source_streams
             )
-            self._section_keys_raw = self._source_streams.get("SectionKeys")
-            section_keys = _parse_section_keys(self._section_keys_raw, budget)
+            self._file_header_tail = self._header_stream_tail("FileHeader")
+            self._lib_additional_tail = self._header_stream_tail(
+                self._source_stream_paths_by_fold.get("libadditional", "")
+            )
+            self._section_keys_raw = self._source_streams.get(
+                self._source_stream_paths_by_fold.get("sectionkeys", "SectionKeys")
+            )
+            section_keys = _parse_section_keys(self._section_keys_raw)
             self._section_key_map = dict(section_keys.by_libref)
             discovered = self._iter_symbol_names(
                 self._source_storages, self._source_streams
             )
             self._source_symbol_keys = discovered
             symbol_plan = _header_symbol_order(
-                self.file_header,
-                section_keys,
-                discovered,
-                self._source_storages,
-                tuple(self._source_streams),
-                max_indexed_items=self._read_limits.max_indexed_items_per_record,
+                self.file_header, section_keys, discovered
             )
             self._header_table_coherent = symbol_plan.header_coherent
-            storage_data = self._source_streams.get("Storage")
-            try:
-                storage_result = (
-                    _decode_managed_auxiliary_stream(
-                        storage_data,
-                        expected_header="Icon storage",
-                        limits=self._auxiliary_limits(budget),
-                    )
-                    if storage_data is not None
-                    else None
+            self._load_storage_entries_reporting(
+                self._source_streams.get(
+                    self._source_stream_paths_by_fold.get("storage", "Storage")
                 )
-            except SchAuxiliaryStreamError as exc:
-                raise SchLibContainerError(
-                    exc.kind,
-                    exc.reason,
-                    stream="Storage",
-                    byte_offset=exc.offset,
-                ) from exc
-            storage_entries = storage_result.entries if storage_result else ()
-            budget.consume_stream("Storage", len(storage_entries), 0)
-            budget.consume_decompressed(
-                "Storage", tuple(len(entry.data) for entry in storage_entries)
             )
-            for index, entry in enumerate(storage_entries, start=1):
-                try:
-                    decode_sch_embedded_image_payload(entry.data)
-                except SchEmbeddedImagePayloadError as exc:
-                    raise SchLibContainerError(
-                        "malformed",
-                        str(exc),
-                        stream="Storage",
-                        record_index=index,
-                    ) from exc
-            storage_entries = _first_managed_storage_entries(storage_entries)
-            self.embedded_images = {entry.name: entry.data for entry in storage_entries}
-            self._raw_storage_entries = {
-                entry.name: (entry.binary_header, entry.compressed_data)
-                for entry in storage_entries
-            }
-            self.font_manager = FontIDManager.load_from_record(self.file_header)
-
-            for symbol_entry in symbol_plan.entries:
-                self._symbols.append(
-                    self._parse_symbol(
-                        ole,
-                        symbol_entry.storage_key,
-                        symbol_entry.libref,
-                        budget,
+            try:
+                self.font_manager = FontIDManager.load_from_record(self.file_header)
+            except ValueError as exc:
+                self._read_diagnostics.append(
+                    SchReadDiagnostic(
+                        "error",
+                        "font_table_unreadable",
+                        "FileHeader",
+                        0,
+                        describe_error(exc),
                     )
                 )
+                self.font_manager = FontIDManager.from_font_dict({})
+
+            self._parse_symbols(ole, symbol_plan.entries)
             self._header_table_coherent = (
                 self._header_table_coherent
                 and self._header_symbol_metadata_is_coherent()
@@ -4648,6 +5417,64 @@ class AltiumSchLib(JsonApplyMixin):
             self._bind_all_symbols_to_context()
             self._parsed_symbol_signature = self._symbol_table_signature()
             self._section_keys_symbol_signature = self._section_key_signature()
+            self._source_additional_count = self._modeled_additional_count()
+
+    def _load_storage_entries_reporting(self, storage_data: bytes | None) -> None:
+        """Load the Storage stream; one that cannot be read loads no images."""
+        try:
+            self._load_storage_entries(storage_data)
+        except SchLibContainerError as exc:
+            self._read_diagnostics.append(
+                SchReadDiagnostic(
+                    "error", "storage_unreadable", "Storage", 0, describe_error(exc)
+                )
+            )
+            self._reader_binary = False
+            self.embedded_images = {}
+            self._raw_storage_entries = {}
+
+    @property
+    def read_diagnostics(self) -> tuple[SchReadDiagnostic, ...]:
+        """Problems met while reading the library, in the order they were met.
+
+        A record that could not be read keeps its stored record (a save
+        writes it back) and loses only its typed object; a symbol that could
+        not be read keeps its storage as stored.
+        """
+        return tuple(self._read_diagnostics)
+
+    def _load_storage_entries(self, storage_data: bytes | None) -> None:
+        """
+        Load the Storage stream's embedded objects as
+        Altium's extended warehouse reader reads them.
+
+        No image content refuses the library: Altium's image cache
+        catches every decode failure and the IMAGE loads without a picture.
+        """
+        try:
+            result = (
+                _decode_managed_auxiliary_stream(
+                    storage_data, expected_header="Icon storage"
+                )
+                if storage_data is not None
+                else None
+            )
+        except SchAuxiliaryStreamError as exc:
+            raise SchLibContainerError(
+                exc.kind,
+                exc.reason,
+                stream="Storage",
+                byte_offset=exc.offset,
+            ) from exc
+        self._reader_binary = result.exit_binary if result is not None else False
+        storage_entries = _first_managed_storage_entries(
+            result.entries if result is not None else ()
+        )
+        self.embedded_images = {entry.name: entry.data for entry in storage_entries}
+        self._raw_storage_entries = {
+            entry.name: (entry.binary_header, entry.compressed_data)
+            for entry in storage_entries
+        }
 
     def _count_pin_synthetic_params(self, pins: ObjectCollection) -> int:
         count = 0
@@ -4767,20 +5594,12 @@ class AltiumSchLib(JsonApplyMixin):
             header["FontName1"] = "Times New Roman"
             header["Size1"] = "10"
 
+        fields = _HeaderFields(cast(MutableMapping[str, object], header))
         for i, symbol in enumerate(self.symbols):
-            _set_header_text_field(
-                header,
-                f"LibRef{i}",
-                symbol.name,
-                fallback=_header_symbol_fallback_name(symbol),
-            )
-            header[f"PartCount{i}"] = str(symbol.part_count + 1)
+            fields.set_text(f"LibRef{i}", symbol.name)
+            fields.set(f"PartCount{i}", str(symbol.part_count + 1))
             if symbol.description:
-                _set_header_text_field(
-                    header,
-                    f"CompDescr{i}",
-                    symbol.description,
-                )
+                fields.set_text(f"CompDescr{i}", symbol.description)
 
         return header
 
@@ -4841,13 +5660,16 @@ class AltiumSchLib(JsonApplyMixin):
 
     @staticmethod
     def _header_value(header: MutableMapping[str, object], field: str) -> object | None:
-        target = field.casefold()
-        matches = [value for key, value in header.items() if key.casefold() == target]
-        if len(matches) > 1:
-            raise SchLibContainerError(
-                "duplicate", f"FileHeader contains duplicate {field} fields"
-            )
-        return matches[0] if matches else None
+        # Altium's parameter store keeps the first value of a name.
+        target = schematic_field_key(field)
+        return next(
+            (
+                value
+                for key, value in header.items()
+                if schematic_field_key(key) == target
+            ),
+            None,
+        )
 
     @classmethod
     def _header_dynamic_value(
@@ -4862,7 +5684,9 @@ class AltiumSchLib(JsonApplyMixin):
     def _existing_aliases_by_libref(
         self, header: MutableMapping[str, object]
     ) -> dict[str, tuple[str, ...]]:
-        folded_header = {key.casefold(): value for key, value in header.items()}
+        folded_header = {
+            schematic_field_key(key): value for key, value in header.items()
+        }
         raw_count = folded_header.get("compcount")
         if raw_count is None:
             return {}
@@ -4872,12 +5696,10 @@ class AltiumSchLib(JsonApplyMixin):
             libref = self._folded_dynamic_value(folded_header, f"LibRef{symbol_index}")
             if not libref:
                 continue
-            folded = libref.casefold()
-            if folded in aliases:
-                raise SchLibContainerError(
-                    "duplicate", "FileHeader LibRefs collide case-insensitively"
-                )
-            aliases[folded] = self._folded_header_aliases(folded_header, symbol_index)
+            aliases.setdefault(
+                libref.casefold(),
+                self._folded_header_aliases(folded_header, symbol_index),
+            )
         return aliases
 
     def _folded_header_aliases(
@@ -4900,20 +5722,14 @@ class AltiumSchLib(JsonApplyMixin):
         )
 
     def _checked_header_index_count(self, raw_count: object, field: str) -> int:
-        count = _parse_i32(raw_count, field, stream="FileHeader")
-        if count < 0:
-            raise SchLibContainerError("malformed", f"FileHeader {field} is negative")
-        if count > self._read_limits.max_indexed_items_per_record:
-            raise SchLibContainerError(
-                "limit", f"FileHeader {field} exceeds the reviewed limit"
-            )
-        return count
+        # Altium's integer read; a negative count reads no items.
+        return max(_read_int(raw_count), 0)
 
     @staticmethod
     def _folded_dynamic_value(
         folded_record: dict[str, object], field: str
     ) -> str | None:
-        value = folded_record.get(f"%utf8%{field}".casefold())
+        value = folded_record.get(schematic_field_key(f"%UTF8%{field}"))
         if value is None:
             value = folded_record.get(field.casefold())
         return str(value) if value is not None else None
@@ -4951,7 +5767,9 @@ class AltiumSchLib(JsonApplyMixin):
         if not self.file_header:
             return False
         header = cast(MutableMapping[str, object], self.file_header)
-        folded_header = {key.casefold(): value for key, value in header.items()}
+        folded_header = {
+            schematic_field_key(key): value for key, value in header.items()
+        }
         return all(
             self._header_symbol_row_is_coherent(folded_header, index, symbol)
             for index, symbol in enumerate(self.symbols)
@@ -4966,11 +5784,7 @@ class AltiumSchLib(JsonApplyMixin):
         component = cast(MutableMapping[str, object], symbol.component_record or {})
         folded_component = {key.casefold(): value for key, value in component.items()}
         header_part_count = self._coherent_header_part_count(folded_header, index)
-        component_part_count = _parse_i32(
-            folded_component.get("partcount", "1"),
-            "PartCount",
-            stream=f"{symbol.name}/Data",
-        )
+        component_part_count = _read_int(folded_component.get("partcount", "1"))
         header_description = (
             self._folded_dynamic_value(folded_header, f"CompDescr{index}") or ""
         )
@@ -4996,10 +5810,7 @@ class AltiumSchLib(JsonApplyMixin):
         raw_count = folded_header.get(f"partcount{index}")
         if raw_count is None:
             return 0
-        try:
-            return _parse_i32(raw_count, f"PartCount{index}", stream="FileHeader")
-        except SchLibContainerError:
-            return None
+        return _read_int(raw_count)
 
     def _header_aliases(
         self, folded_header: dict[str, object], index: int
@@ -5018,11 +5829,6 @@ class AltiumSchLib(JsonApplyMixin):
         self, folded_component: dict[str, object]
     ) -> tuple[str, ...]:
         raw_aliases = self._folded_dynamic_value(folded_component, "AliasList") or ""
-        alias_count = raw_aliases.count(",") + 1 if raw_aliases else 0
-        if alias_count > self._read_limits.max_indexed_items_per_record:
-            raise SchLibContainerError(
-                "limit", "Component AliasList exceeds the reviewed limit"
-            )
         return tuple(alias for alias in raw_aliases.split(",") if alias)
 
     def _sync_file_header_symbol_table(self) -> None:
@@ -5034,6 +5840,7 @@ class AltiumSchLib(JsonApplyMixin):
         aliases_by_libref = self._header_aliases_for_rebuild(header)
         self._remove_header_symbol_fields(header)
         header["CompCount"] = str(len(self.symbols))
+        fields = _HeaderFields(header)
         seen_librefs: set[str] = set()
         for symbol_index, symbol in enumerate(self.symbols):
             libref = str(symbol.original_name or symbol.name)
@@ -5044,7 +5851,7 @@ class AltiumSchLib(JsonApplyMixin):
                 )
             seen_librefs.add(folded)
             self._write_header_symbol_row(
-                header,
+                fields,
                 symbol_index,
                 symbol,
                 aliases_by_libref.get(folded, ()),
@@ -5084,40 +5891,27 @@ class AltiumSchLib(JsonApplyMixin):
     @classmethod
     def _write_header_symbol_row(
         cls,
-        header: MutableMapping[str, object],
+        fields: _HeaderFields,
         symbol_index: int,
         symbol: AltiumSymbol,
         aliases: tuple[str, ...],
     ) -> None:
         libref = str(symbol._header_display_name or symbol.original_name or symbol.name)
-        _set_header_text_field(
-            cast(dict[str, str], header),
-            f"LibRef{symbol_index}",
-            libref,
-            fallback=_header_symbol_fallback_name(symbol),
-        )
+        fields.set_text(f"LibRef{symbol_index}", libref)
         component = cast(MutableMapping[str, object], symbol.component_record or {})
         stored_part_count = _parse_i32(
             cls._header_value(component, "PartCount") or str(symbol.part_count + 1),
             "PartCount",
             stream=f"{symbol.name}/Data",
         )
-        header[f"PartCount{symbol_index}"] = str(stored_part_count)
+        fields.set(f"PartCount{symbol_index}", str(stored_part_count))
         description = cls._component_dynamic_value(component, "ComponentDescription")
         if description:
-            _set_header_text_field(
-                cast(dict[str, str], header),
-                f"CompDescr{symbol_index}",
-                description,
-            )
+            fields.set_text(f"CompDescr{symbol_index}", description)
         if aliases:
-            header[f"AliasCount{symbol_index}"] = str(len(aliases))
+            fields.set(f"AliasCount{symbol_index}", str(len(aliases)))
         for alias_index, alias in enumerate(aliases):
-            _set_header_text_field(
-                cast(dict[str, str], header),
-                f"Comp{symbol_index}Alias{alias_index}",
-                alias,
-            )
+            fields.set_text(f"Comp{symbol_index}Alias{alias_index}", alias)
 
     def _build_pintextdata_stream_for_symbol(
         self,
@@ -5381,6 +6175,7 @@ class AltiumSchLib(JsonApplyMixin):
             symbol._reconcile_data_membership()
             pins_synced = symbol.sync_pins_to_raw_records()
             graphics_synced = symbol.sync_graphics_to_raw_records()
+            symbol._sync_description_to_component_record()
             if membership_rebuilt:
                 symbol._clear_data_additional_owner_flags()
             if debug and pins_synced > 0:
@@ -5499,6 +6294,63 @@ class AltiumSchLib(JsonApplyMixin):
         )
 
     @staticmethod
+    def _write_pin_text_streams(
+        ole_writer: AltiumOleWriter, symbol: AltiumSymbol
+    ) -> None:
+        """
+        Write PinDesc, PinMiscData, and PinWideText from the symbol's pins.
+
+        They carry pin text the binary pin records cannot hold (see
+        `pin_text_stream_entries`), so they follow every pin edit; a stored
+        stream that holds the same entries is written as stored.
+        """
+        entries = pin_text_stream_entries(
+            [cast(AltiumSchPin, pin) for pin in symbol.pins]
+        )
+        stored = {name.casefold(): name for name in symbol._original_streams}
+        for stream_name in PIN_TEXT_STREAMS:
+            stored_name = stored.get(stream_name.casefold(), stream_name)
+            original = symbol._original_streams.get(stored_name)
+            data = encode_pin_text_stream(stream_name, entries[stream_name], original)
+            path = f"{symbol.name}/{stored_name}"
+            if data is not None:
+                ole_writer.editEntry(path, data=data)
+            elif original is not None:
+                ole_writer._remove_stream(path)
+
+    @staticmethod
+    def _write_pin_value_streams(
+        ole_writer: AltiumOleWriter, symbol: AltiumSymbol, *, include_pinfrac: bool
+    ) -> None:
+        """
+        Write PinFrac, PinSymbolLineWidth, PinPackageLength,
+        PinPropagationDelay, and PinFunctionData from the symbol's pins as
+        Altium's pins extended data writer does (no stream when no
+        pin needs an entry). A stored stream is written as stored while the
+        symbol has the pins it loaded and each holds the values read from it.
+        """
+        pins = [cast(AltiumSchPin, pin) for pin in symbol.pins]
+        loaded = symbol._pins_as_loaded
+        same_pins = len(pins) == len(loaded) and all(
+            pin is loaded_pin for pin, loaded_pin in zip(pins, loaded, strict=True)
+        )
+        stored = {name.casefold(): name for name in symbol._original_streams}
+        for stream_name in PIN_VALUE_STREAMS:
+            if stream_name == "PinFrac" and not include_pinfrac:
+                continue
+            stored_name = stored.get(stream_name.casefold(), stream_name)
+            original = symbol._original_streams.get(stored_name)
+            if same_pins and pins_hold_stream_values(pins, stream_name):
+                continue
+            path = f"{symbol.name}/{stored_name}"
+            entries = pin_value_stream_entries(pins, stream_name)
+            data = encode_pin_text_stream(stream_name, entries, original)
+            if data is not None:
+                ole_writer.editEntry(path, data=data)
+            elif original is not None:
+                ole_writer._remove_stream(path)
+
+    @staticmethod
     def _write_preserved_symbol_streams(
         ole_writer: AltiumOleWriter,
         symbol: AltiumSymbol,
@@ -5528,7 +6380,10 @@ class AltiumSchLib(JsonApplyMixin):
             symbol,
             debug=debug,
         )
-        serialized = create_stream_from_records(records_to_write)
+        serialized = (
+            create_stream_from_records(records_to_write, utf8_sidecars=True)
+            + symbol._data_tail
+        )
         ole_writer.editEntry(stream_path, data=serialized)
         if debug:
             log.info(
@@ -5550,6 +6405,10 @@ class AltiumSchLib(JsonApplyMixin):
             symbol,
             skip_synced_pin_streams=sync_pin_text_data,
         )
+        self._write_pin_text_streams(ole_writer, symbol)
+        self._write_pin_value_streams(
+            ole_writer, symbol, include_pinfrac=not is_oop_built_symbol
+        )
         if symbol._sync_additional_to_raw_records():
             stream_name = next(
                 (
@@ -5566,10 +6425,12 @@ class AltiumSchLib(JsonApplyMixin):
                     [
                         *symbol._additional_raw_records,
                         symbol._additional_terminal_record,
-                    ]
-                ),
+                    ],
+                    utf8_sidecars=True,
+                )
+                + symbol._additional_tail,
             )
-        return len(records_to_write)
+        return len(records_to_write) + _count_record_frames(symbol._data_tail)
 
     def _write_file_header_to_ole(
         self,
@@ -5579,28 +6440,71 @@ class AltiumSchLib(JsonApplyMixin):
         minimal: bool,
         serialized_record_counts: list[int] | None,
     ) -> None:
+        self._prepare_file_header_for_save(minimal=minimal)
         if not self.file_header:
-            self.file_header = self._synthesize_file_header(minimal=minimal)
-        if not self.file_header:
+            # An empty stored FileHeader of an unchanged library stays as stored.
             return
         if sync_pin_text_data:
             self._sync_file_header_font_table()
-        if (
-            not self._header_table_coherent
-            or self._symbol_table_signature() != self._parsed_symbol_signature
-        ):
-            self._sync_file_header_symbol_table()
         file_header = self.file_header
-        from .altium_sch_stream_sync import _derive_schlib_weight
-
         if serialized_record_counts is None:
             raise ValueError("serialized SchLib Data counts are required at save time")
         weight_key = next(
             (key for key in file_header if key.casefold() == "weight"), "Weight"
         )
-        file_header[weight_key] = str(_derive_schlib_weight(serialized_record_counts))
-        serialized = create_stream_from_records([file_header])
+        file_header[weight_key] = self._file_header_weight(serialized_record_counts)
+        serialized = (
+            create_stream_from_records([file_header], utf8_sidecars=True)
+            + self._file_header_tail
+        )
         ole_writer.editEntry("FileHeader", data=serialized)
+
+    def _prepare_file_header_for_save(self, *, minimal: bool) -> None:
+        if not self.file_header and not self._source_streams:
+            self.file_header = self._synthesize_file_header(minimal=minimal)
+        if self._symbol_table_signature() != self._parsed_symbol_signature or (
+            not self._header_table_coherent and not self._source_streams
+        ):
+            # A loaded library keeps its stored table until its symbols change.
+            self._sync_file_header_symbol_table()
+
+    def _file_header_weight(self, serialized_record_counts: list[int]) -> str:
+        """
+        Return FileHeader Weight for the Data records being written.
+
+        Altium writes its object store's count, which also counts objects
+        that are not Data records, and reads it only for progress. A library
+        whose Data records are as many as stored keeps its stored Weight;
+        otherwise Weight counts the library and its Data records.
+        """
+        from .altium_sch_stream_sync import _derive_schlib_weight
+
+        derived = _derive_schlib_weight(serialized_record_counts)
+        stored = self._stored_file_header_weight()
+        if stored is None or derived != _derive_schlib_weight(
+            self._source_data_counts()
+        ):
+            return str(derived)
+        return stored
+
+    def _stored_file_header_weight(self) -> str | None:
+        """The stored Weight text, which Altium reads only for progress."""
+        source = self._source_streams.get("FileHeader")
+        if source is None:
+            return None
+        records = _parse_instruction_stream(source, "FileHeader")
+        value = self._header_value(records[0], "Weight") if records else None
+        return str(value) if value is not None else None
+
+    def _source_data_counts(self) -> list[int]:
+        symbol_storages = {name.casefold() for name in self._source_symbol_keys}
+        return [
+            _count_record_frames(payload)
+            for path, payload in self._source_streams.items()
+            if path.count("/") == 1
+            and path.rsplit("/", 1)[1].casefold() == "data"
+            and path.split("/", 1)[0].casefold() in symbol_storages
+        ]
 
     def _write_lib_additional_header_to_ole(self, ole_writer: AltiumOleWriter) -> None:
         modeled_count = self._modeled_additional_count()
@@ -5608,7 +6512,11 @@ class AltiumSchLib(JsonApplyMixin):
         if header is None:
             return
         stream = self._source_stream_paths_by_fold.get("libadditional", "LibAdditional")
-        ole_writer.editEntry(stream, data=create_stream_from_records([header]))
+        ole_writer.editEntry(
+            stream,
+            data=create_stream_from_records([header], utf8_sidecars=True)
+            + self._lib_additional_tail,
+        )
         self._lib_additional_header = header
 
     def _modeled_additional_count(self) -> int:
@@ -5616,7 +6524,7 @@ class AltiumSchLib(JsonApplyMixin):
             1
             for symbol in self.symbols
             for record in symbol._additional_raw_records
-            if self._additional_record_type(record, f"{symbol.name}/Additional")
+            if _record_instruction(record, f"{symbol.name}/Additional")
             not in _SCHLIB_SKIPPED_ADDITIONAL_RECORD_IDS
         )
 
@@ -5625,6 +6533,16 @@ class AltiumSchLib(JsonApplyMixin):
     ) -> dict[str, object] | None:
         if self._lib_additional_header is None and modeled_count == 0:
             return None
+        if (
+            self._lib_additional_header is not None
+            and modeled_count == self._source_additional_count
+        ):
+            # Altium reads none of these fields (Altium's additional warehouse reader),
+            # so an unchanged count keeps the stored header.
+            return dict(self._lib_additional_header)
+        return self._rebuilt_lib_additional_header(modeled_count)
+
+    def _rebuilt_lib_additional_header(self, modeled_count: int) -> dict[str, object]:
         header = dict(self._lib_additional_header or {})
         if self._header_value(header, "RECORD") is None:
             header["RECORD"] = "0"
@@ -5660,20 +6578,31 @@ class AltiumSchLib(JsonApplyMixin):
             for name in synced_images
             if name.lower() in raw_by_name
         }
-        if self.embedded_images:
-            storage_data = create_storage_stream(
-                self.embedded_images,
-                raw_entries=self._raw_storage_entries,
+        # Altium's extended warehouse data writer always writes the
+        # Storage stream; with no images it holds only |HEADER=Icon storage.
+        storage_data = self._unchanged_source_storage() or create_storage_stream(
+            self.embedded_images,
+            raw_entries=self._raw_storage_entries,
+        )
+        ole_writer.editEntry("Storage", data=storage_data)
+
+    def _unchanged_source_storage(self) -> bytes | None:
+        """The stored Storage stream when it holds exactly the images to write."""
+        source = self._source_streams.get("Storage")
+        if source is None:
+            return None
+        try:
+            stored = _decode_managed_auxiliary_stream(
+                source, expected_header="Icon storage"
             )
-            ole_writer.editEntry("Storage", data=storage_data)
-        else:
-            ole_writer._remove_stream("Storage")
+        except SchAuxiliaryStreamError:
+            return None
+        entries = _first_managed_storage_entries(stored.entries)
+        if {entry.name: entry.data for entry in entries} != self.embedded_images:
+            return None
+        return source
 
     def _validate_symbol_storage_plan(self) -> None:
-        if len(self.symbols) > self._read_limits.max_indexed_items_per_record:
-            raise SchLibContainerError(
-                "limit", "symbol count exceeds the reviewed indexed-item limit"
-            )
         seen: set[str] = set()
         librefs: set[str] = set()
         for symbol in self.symbols:
@@ -5696,6 +6625,7 @@ class AltiumSchLib(JsonApplyMixin):
             not storage_key
             or any(character in storage_key for character in "\\/:!")
             or "\x00" in storage_key
+            # codec: OLE storage name length in UTF-16 units (MS-CFB)
             or len(storage_key.encode("utf-16-le")) // 2 > 31
         ):
             raise SchLibContainerError(
@@ -5713,9 +6643,10 @@ class AltiumSchLib(JsonApplyMixin):
         }
 
     def _sync_section_keys_to_ole(self, ole_writer: AltiumOleWriter) -> None:
-        if (
-            self._section_keys_raw is not None
-            and self._section_key_signature() == self._section_keys_symbol_signature
+        # A loaded library keeps its stored SectionKeys, or their absence,
+        # until its symbols' names change.
+        if self._section_key_signature() == self._section_keys_symbol_signature and (
+            self._section_keys_raw is not None or self._source_streams
         ):
             return
         desired = self._desired_section_key_map()
@@ -5728,16 +6659,16 @@ class AltiumSchLib(JsonApplyMixin):
             return
 
         record: dict[str, str] = {"KeyCount": str(len(desired))}
+        fields = _HeaderFields(cast(MutableMapping[str, object], record))
         for index, (libref, storage_key) in enumerate(desired.items()):
-            _set_header_text_field(record, f"LibRef{index}", libref)
-            _set_header_text_field(record, f"SectionKey{index}", storage_key)
-        payload = create_stream_from_records([record])
+            fields.set_text(f"LibRef{index}", libref)
+            fields.set_text(f"SectionKey{index}", storage_key)
+        payload = create_stream_from_records([record], utf8_sidecars=True)
         ole_writer.editEntry("SectionKeys", data=payload)
         self._section_keys_raw = payload
         self._section_key_map = desired
 
     def _validate_staged_writer(self, ole_writer: AltiumOleWriter) -> None:
-        limits = self._read_limits.validate()
         streams = ole_writer._streams
         storages = ole_writer._storages
         self._build_stream_path_index(streams)
@@ -5753,34 +6684,13 @@ class AltiumSchLib(JsonApplyMixin):
                     "duplicate", "output stream and storage paths collide"
                 )
             entries_by_fold[folded] = "storage"
-        if len(streams) > limits.max_streams_per_container:
-            raise SchLibContainerError("limit", "output has too many streams")
-        directory_entries = 1 + len(streams) + len(storages)
-        if directory_entries > limits.max_ole_directory_entries:
-            raise SchLibContainerError("limit", "output has too many directory entries")
-        aggregate = 0
-        for path, payload in streams.items():
-            if len(payload) > limits.max_stream_bytes:
-                raise SchLibContainerError(
-                    "limit", "output stream exceeds stream limit", stream=path
-                )
-            aggregate += len(payload)
-            if aggregate > limits.max_container_bytes:
-                raise SchLibContainerError(
-                    "limit", "output aggregate stream bytes exceed container limit"
-                )
-        self._validate_staged_instruction_streams(streams, limits)
+        self._validate_staged_instruction_streams(streams)
 
-    def _validate_staged_instruction_streams(
-        self,
-        streams: dict[str, bytes],
-        limits: _SchLibReadLimits,
-    ) -> None:
-        """Apply read-side framing and field budgets to staged managed streams."""
-        budget = _SchLibBudget(limits)
-        self._load_file_header(streams, budget)
-        lib_additional = self._load_lib_additional_header(streams, budget)
-        _parse_section_keys(streams.get("SectionKeys"), budget)
+    def _validate_staged_instruction_streams(self, streams: dict[str, bytes]) -> None:
+        """Read the staged managed streams back as the library reader does."""
+        self._load_file_header(streams)
+        lib_additional = self._load_lib_additional_header(streams)
+        _parse_section_keys(streams.get("SectionKeys"))
         staged_paths_by_fold = {path.casefold(): path for path in streams}
         for symbol in self.symbols:
             stream = f"{symbol.name}/Data"
@@ -5789,7 +6699,7 @@ class AltiumSchLib(JsonApplyMixin):
                 raise SchLibContainerError(
                     "missing", "staged symbol Data stream is missing", stream=stream
                 )
-            _parse_instruction_stream(payload, stream, budget)
+            _parse_instruction_stream(payload, stream)
             if lib_additional is None:
                 continue
             additional_path = staged_paths_by_fold.get(
@@ -5797,9 +6707,9 @@ class AltiumSchLib(JsonApplyMixin):
             )
             if additional_path is not None:
                 additional = _parse_instruction_stream(
-                    streams[additional_path], additional_path, budget
+                    streams[additional_path], additional_path
                 )
-                self._additional_data_records(additional, additional_path)
+                self._additional_record_count(additional, additional_path)
 
     def _stage_schlib_writer(
         self,
@@ -5835,20 +6745,63 @@ class AltiumSchLib(JsonApplyMixin):
         )
         self._write_lib_additional_header_to_ole(ole_writer)
         self._write_embedded_images_to_ole(ole_writer)
+        self._reuse_stored_record_bytes(ole_writer)
         self._validate_staged_writer(ole_writer)
         self._refresh_staged_symbol_streams(ole_writer)
         return ole_writer
 
-    def _refresh_staged_symbol_streams(self, ole_writer: AltiumOleWriter) -> None:
+    def _reuse_stored_record_bytes(self, ole_writer: AltiumOleWriter) -> None:
+        """
+        Write each staged record that reads the same as its stored record with
+        the stored bytes (see `_StoredRecords`), so an unchanged library keeps
+        its bytes.
+        """
+        # Each storage key's source storage, the first symbol's as the lookup
+        # would find it.
+        source_storages: dict[str, str] = {}
         for symbol in self.symbols:
-            prefix = f"{symbol.name}/"
-            symbol._original_streams = {
-                relative: payload
-                for path, payload in ole_writer._streams.items()
-                if path.startswith(prefix)
-                and "/" not in (relative := path[len(prefix) :])
-                and relative != "Data"
-            }
+            source_storages.setdefault(symbol.name, symbol._source_storage_name)
+        for path, candidate in list(ole_writer._streams.items()):
+            source = self._source_stream_for_staged_path(path, source_storages)
+            if source is None or source == candidate:
+                continue
+            try:
+                reused = _reuse_stored_records(source, candidate, path)
+            except SchLibContainerError:
+                # A stream that is not in record framing is written as staged.
+                continue
+            if reused != candidate:
+                ole_writer.editEntry(path, data=reused)
+
+    def _source_stream_for_staged_path(
+        self, path: str, source_storages: Mapping[str, str]
+    ) -> bytes | None:
+        storage, separator, relative = path.partition("/")
+        if separator:
+            source_storage = source_storages.get(storage, storage)
+            path = f"{source_storage}/{relative}"
+        source_path = self._source_stream_paths_by_fold.get(path.casefold())
+        return self._source_streams.get(source_path) if source_path else None
+
+    def _refresh_staged_symbol_streams(self, ole_writer: AltiumOleWriter) -> None:
+        # Each storage's direct streams other than Data, read in one pass.
+        by_storage: dict[str, dict[str, bytes]] = {}
+        for path, payload in ole_writer._streams.items():
+            storage, separator, relative = path.partition("/")
+            if separator and "/" not in relative and relative != "Data":
+                by_storage.setdefault(storage, {})[relative] = payload
+        for symbol in self.symbols:
+            if "/" in symbol.name:
+                prefix = f"{symbol.name}/"
+                symbol._original_streams = {
+                    relative: payload
+                    for path, payload in ole_writer._streams.items()
+                    if path.startswith(prefix)
+                    and "/" not in (relative := path[len(prefix) :])
+                    and relative != "Data"
+                }
+                continue
+            symbol._original_streams = dict(by_storage.get(symbol.name, {}))
 
     def _write_staged_container(
         self,
@@ -5865,11 +6818,6 @@ class AltiumSchLib(JsonApplyMixin):
         temporary = Path(temporary_name)
         try:
             ole_writer.write(temporary)
-            size = temporary.stat().st_size
-            if size > self._read_limits.max_container_bytes:
-                raise SchLibContainerError(
-                    "limit", "output OLE container exceeds container byte limit"
-                )
             os.replace(temporary, filepath)
         finally:
             temporary.unlink(missing_ok=True)
@@ -5895,6 +6843,7 @@ class AltiumSchLib(JsonApplyMixin):
         self._section_keys_symbol_signature = self._section_key_signature()
         self._header_table_coherent = True
         self._parsed_symbol_signature = self._symbol_table_signature()
+        self._source_additional_count = staged._modeled_additional_count()
         for symbol, staged_symbol in zip(self.symbols, staged.symbols, strict=True):
             symbol._source_storage_name = symbol.name
             symbol.raw_records = staged_symbol.raw_records
@@ -5974,6 +6923,7 @@ class AltiumSchLib(JsonApplyMixin):
                 index if isinstance(index, int) else 0,
             ),
         )
+        symbol._index_is_stale()
         symbol._objects.clear()
         symbol._objects.extend(ordered)
 
@@ -5984,6 +6934,7 @@ class AltiumSchLib(JsonApplyMixin):
         remap = staged_symbol._data_record_index_remap
         if not remap:
             return
+        symbol._index_is_stale()
         symbol._pin_parameters = {
             remap[owner_index]: parameters
             for owner_index, parameters in symbol._pin_parameters.items()
@@ -6116,6 +7067,9 @@ class AltiumSchLib(JsonApplyMixin):
         symbol._fix_symbol_unique_id_if_required()
         symbol._set_unique_id_locked(True)
         self._symbols.append(symbol)
+        index = self._schlib_index
+        if index is not None and not index.stale:
+            index.add_symbol(symbol)
         return symbol
 
     def rename_symbol(
@@ -6153,18 +7107,11 @@ class AltiumSchLib(JsonApplyMixin):
             storage_name,
             resolved_original_name,
         )
-        candidate_writer = candidate._stage_schlib_writer(
+        candidate._stage_schlib_writer(
             debug=False,
             sync_pin_text_data=False,
             minimal=False,
         )
-        if (
-            len(candidate_writer._to_bytes())
-            > candidate._read_limits.max_container_bytes
-        ):
-            raise SchLibContainerError(
-                "limit", "output OLE container exceeds container byte limit"
-            )
         self._apply_symbol_rename(symbol, storage_name, resolved_original_name)
         return symbol
 
@@ -6212,14 +7159,13 @@ class AltiumSchLib(JsonApplyMixin):
 
     def _validate_symbol_storage_root_available(self, storage_name: str) -> None:
         folded_storage_name = storage_name.casefold()
-        managed_roots = {"fileheader", "libadditional", "sectionkeys", "storage"}
         source_symbol_roots = {name.casefold() for name in self._source_symbol_keys}
         source_roots = {
             path.split("/", 1)[0].casefold()
             for path in (*self._source_streams, *self._source_storages)
         }
-        unavailable_roots = managed_roots | (source_roots - source_symbol_roots)
-        if folded_storage_name in unavailable_roots:
+        unavailable_roots = _LIBRARY_ROOTS | (source_roots - source_symbol_roots)
+        if folded_storage_name in unavailable_roots or _is_library_root(storage_name):
             raise ValueError(
                 f"symbol storage name {storage_name!r} collides with a library root"
             )
@@ -6236,6 +7182,11 @@ class AltiumSchLib(JsonApplyMixin):
 
     def _validate_new_symbol_names(self, name: str, original_name: str) -> None:
         self._validate_new_storage_name(name)
+        # As rename_symbol refuses the same names.
+        if _is_library_root(name):
+            raise ValueError(
+                f"symbol storage name {name!r} collides with a library root"
+            )
         if not isinstance(original_name, str) or not original_name:
             raise ValueError("original_name must be a non-empty string")
         if self._symbol_name_is_used(name):
@@ -6249,20 +7200,37 @@ class AltiumSchLib(JsonApplyMixin):
     def _validate_new_storage_name(name: str) -> None:
         if not isinstance(name, str) or not name:
             raise ValueError("symbol name must be a non-empty string")
-        if any(character in name for character in "\\/:!") or "\x00" in name:
+        # Altium opens a symbol's storage through its storage-name fix,
+        # which writes these as "_": a storage named with one of them is not
+        # found, and the library does not load. Altium reads its key from a
+        # record field, where U+00A6 and a lone U+008E read as "|"
+        # (Altium's MBCS conversion), so neither can name a storage either.
+        if any(character in name for character in '\\/:*?"<>|!\u00a6\u008e') or (
+            "\x00" in name
+        ):
             raise ValueError("symbol name must be a top-level OLE storage key")
+        # codec: OLE storage name length in UTF-16 units (MS-CFB)
         if len(name.encode("utf-16-le")) // 2 > 31:
             raise ValueError("symbol name exceeds the 31-character OLE storage limit")
 
     def _symbol_name_is_used(self, name: str) -> bool:
-        return any(symbol.name.casefold() == name.casefold() for symbol in self.symbols)
+        return self._index().name_in_use(name)
 
     def _library_reference_is_used(self, original_name: str) -> bool:
-        return any(
-            str(symbol.original_name or symbol.name).casefold()
-            == original_name.casefold()
-            for symbol in self.symbols
-        )
+        return self._index().reference_in_use(original_name)
+
+    def _index(self) -> _SchLibIndex:
+        """The index of this library's symbols, built again if it is stale."""
+        index = self._schlib_index
+        if index is None or index.stale:
+            index = self._schlib_index = _SchLibIndex(self.symbols)
+        return index
+
+    def _drop_index(self) -> None:
+        """The symbols changed in a way the index does not follow."""
+        if self._schlib_index is not None:
+            self._schlib_index.stale = True
+        self._schlib_index = None
 
     def remove_symbol(self, symbol_or_name: AltiumSymbol | str) -> bool:
         """Remove one symbol and release its library binding and identity locks."""
@@ -6276,6 +7244,7 @@ class AltiumSchLib(JsonApplyMixin):
         ):
             return False
 
+        self._drop_index()
         self._symbols.remove(symbol)
         symbol._schematic_binding_context = None
         for record in symbol._owned_identity_records():
@@ -6284,6 +7253,7 @@ class AltiumSchLib(JsonApplyMixin):
                 unlock(False)
             if hasattr(record, "_bound_schematic_context"):
                 _as_dynamic(record)._bound_schematic_context = None
+            _forget_schlib_index(record)
         return True
 
     def get_symbol(self, name: str) -> AltiumSymbol | None:
@@ -6630,7 +7600,7 @@ class AltiumSchLib(JsonApplyMixin):
         eligible_source_ids: Collection[int] | None = None,
         parent_by_source_id: Mapping[int, object | None] | None = None,
         root_text_sources: Collection[AltiumSchParameter] = (),
-        geometry_ctx: SchSvgRenderContext | None = None,
+        geometry_ctx: _PaintSourceContext | None = None,
     ) -> tuple[int, int, float, float]:
         """
         Return (width, height, offset_x, offset_y) for symbol rendering.
@@ -6861,31 +7831,6 @@ class AltiumSchLib(JsonApplyMixin):
         for source in root_text:
             projected[id(source)] = None
         return root_text, projected, copied
-
-    @staticmethod
-    def _symbol_order_root_fields(
-        records: list[SchGeometryRecord],
-        root_text_sources: Collection[AltiumSchParameter],
-    ) -> list[SchGeometryRecord]:
-        from ._sch_source_projection import _component_bound_field_role
-
-        field_positions = {
-            id(source): index
-            for index, source in enumerate(root_text_sources)
-            if _component_bound_field_role(source) is not None
-        }
-        ordinary = [
-            record
-            for record in records
-            if record.render_source_id not in field_positions
-        ]
-        fields = [
-            record for record in records if record.render_source_id in field_positions
-        ]
-        fields.sort(
-            key=lambda record: field_positions[cast(int, record.render_source_id)]
-        )
-        return ordinary + fields
 
     @staticmethod
     def _symbol_render_eligible_source_ids(
@@ -7151,160 +8096,6 @@ class AltiumSchLib(JsonApplyMixin):
         required_owners = _SCHLIB_REQUIRED_OWNER_TYPES.get(record_type)
         return required_owners is None or owner_type in required_owners
 
-    def _append_symbol_geometry_records(
-        self,
-        records: list[Any],
-        objects: Any,
-        ctx: Any,
-        *,
-        document_id: str,
-        part_id: int | None,
-        display_mode: int | None,
-        source_positions: Mapping[int, int],
-        eligible_source_ids: Collection[int],
-        should_skip: Any | None = None,
-        copied_root_text: bool = False,
-    ) -> None:
-        """
-        Append symbol child records that expose a callable to_geometry surface.
-        """
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        eligible_ids = frozenset(eligible_source_ids)
-        for obj in objects:
-            if id(obj) not in eligible_ids:
-                continue
-            if isinstance(obj, (AltiumSchHarnessEntry, AltiumSchSheetEntry)):
-                continue
-            if not self._symbol_source_matches_view(
-                obj,
-                ctx._source_admission.parent_by_source_id or {},
-                part_id,
-                display_mode,
-            ):
-                continue
-            if should_skip is not None and should_skip(obj):
-                continue
-            geometry_record = self._symbol_source_geometry(
-                obj, ctx, document_id, copied_root_text
-            )
-            if isinstance(geometry_record, SchGeometryRecord):
-                records.append(
-                    replace(
-                        geometry_record,
-                        source_object_index=source_positions.get(id(obj)),
-                        render_group_id=ctx.render_group_id(obj) or None,
-                        render_group_identity=ctx.render_group_identity(obj),
-                        render_source_id=id(obj),
-                    )
-                )
-
-    @staticmethod
-    def _symbol_source_geometry(
-        source: object,
-        ctx: SchSvgRenderContext,
-        document_id: str,
-        copied_root_text: bool,
-    ) -> SchGeometryRecord | None:
-        from .altium_record_sch__parameter import AltiumSchImageParameter
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-
-        if copied_root_text and isinstance(source, AltiumSchImageParameter):
-            # The editor copies this field into a plain SchComponentComment;
-            # its image-model subtype and descendants are not transferred.
-            geometry = source._to_component_comment_geometry(
-                ctx, document_id=document_id, units_per_px=64
-            )
-        else:
-            method = getattr(source, "to_geometry", None)
-            geometry = (
-                method(ctx, document_id=document_id, units_per_px=64)
-                if callable(method)
-                else None
-            )
-        return geometry if isinstance(geometry, SchGeometryRecord) else None
-
-    def _append_symbol_parent_bound_geometry_records(
-        self,
-        records: list[Any],
-        source_objects: list[object],
-        ctx: Any,
-        *,
-        document_id: str,
-        eligible_source_ids: Collection[int],
-        source_positions: Mapping[int, int],
-        parent_by_source_id: Mapping[int, object | None],
-    ) -> None:
-        """Append entry records whose geometry is relative to an owner."""
-        eligible_ids = frozenset(eligible_source_ids)
-        for entry in source_objects:
-            if id(entry) not in eligible_ids:
-                continue
-            owner = parent_by_source_id.get(id(entry))
-            if id(owner) not in eligible_ids:
-                continue
-            if isinstance(owner, AltiumSchHarnessConnector):
-                parent_x, parent_y = ctx.transform_point(
-                    owner.location.x,
-                    owner.location.y,
-                )
-                parent_width = owner.xsize * ctx.scale
-                parent_height = owner.ysize * ctx.scale
-                connector_side = int(getattr(owner, "side", 1))
-                if not isinstance(entry, AltiumSchHarnessEntry):
-                    continue
-                brace_orientation = (
-                    connector_side
-                    if connector_side in (2, 3)
-                    else 1 - int(getattr(entry, "side", 0))
-                )
-                record = entry.to_geometry(
-                    ctx,
-                    document_id=document_id,
-                    parent_x=parent_x,
-                    parent_y=parent_y,
-                    parent_width=parent_width,
-                    parent_height=parent_height,
-                    parent_orientation=brace_orientation,
-                    units_per_px=64,
-                )
-                records.append(
-                    replace(
-                        record,
-                        source_object_index=source_positions.get(id(entry)),
-                        render_group_id=ctx.render_group_id(entry) or None,
-                        render_group_identity=ctx.render_group_identity(entry),
-                        render_source_id=id(entry),
-                    )
-                )
-            elif isinstance(owner, AltiumSchSheetSymbol):
-                if not isinstance(entry, AltiumSchSheetEntry):
-                    continue
-                parent_x, parent_y = ctx.transform_point(
-                    owner.location.x,
-                    owner.location.y,
-                )
-                parent_width = owner.x_size * ctx.scale
-                parent_height = owner.y_size * ctx.scale
-                record = entry.to_geometry(
-                    ctx,
-                    document_id=document_id,
-                    parent_x=parent_x,
-                    parent_y=parent_y,
-                    parent_width=parent_width,
-                    parent_height=parent_height,
-                    units_per_px=64,
-                )
-                records.append(
-                    replace(
-                        record,
-                        source_object_index=source_positions.get(id(entry)),
-                        render_group_id=ctx.render_group_id(entry) or None,
-                        render_group_identity=ctx.render_group_identity(entry),
-                        render_source_id=id(entry),
-                    )
-                )
-
     @staticmethod
     def _snapshot_symbol_harness_render_state(
         source_objects: Collection[object],
@@ -7336,491 +8127,50 @@ class AltiumSchLib(JsonApplyMixin):
         for source_object, attribute, value in snapshots:
             setattr(source_object, attribute, value)
 
-    def _append_symbol_image_geometry_records(
-        self,
-        records: list[Any],
-        symbol: AltiumSymbol,
-        ctx: Any,
-        *,
-        document_id: str,
-        part_id: int | None,
-        display_mode: int | None,
-        source_positions: Mapping[int, int],
-        eligible_source_ids: Collection[int],
-    ) -> dict[str, str]:
-        """
-        Append image geometry records and return runtime image hrefs.
-        """
-        import base64
-
-        from .altium_record_sch__parameter import AltiumSchImageParameter
-
-        runtime_image_hrefs: dict[str, str] = {}
-        eligible_ids = frozenset(eligible_source_ids)
-        image_parameter_owned_ids = ctx._source_admission.descendant_ids_of_type(
-            ctx._source_admission.source_objects,
-            AltiumSchImageParameter,
-        )
-        for image in symbol.images:
-            if id(image) not in eligible_ids:
-                continue
-            if not self._symbol_source_matches_view(
-                image,
-                ctx._source_admission.parent_by_source_id or {},
-                part_id,
-                display_mode,
-            ):
-                continue
-            geometry_record = image.to_geometry(
-                ctx,
-                document_id=document_id,
-                units_per_px=64,
-            )
-            if geometry_record is not None:
-                records.append(
-                    self._symbol_image_parameter_model_record(
-                        geometry_record,
-                        image,
-                        ctx,
-                        source_positions,
-                        suppress_svg=id(image) in image_parameter_owned_ids,
-                    )
-                )
-            if not getattr(image, "image_data", None):
-                continue
-            runtime_payload = image._runtime_image_payload(
-                document_path=str(self.filepath) if self.filepath else None,
-            )
-            if runtime_payload is None:
-                continue
-            mime_type, image_data = runtime_payload
-            runtime_key = (
-                image.runtime_image_key(document_id)
-                if hasattr(image, "runtime_image_key")
-                else str(getattr(image, "unique_id", "") or "")
-            )
-            runtime_image_hrefs[runtime_key] = (
-                f"data:{mime_type};base64,"
-                + base64.b64encode(image_data).decode("ascii")
-            )
-        return runtime_image_hrefs
-
-    @staticmethod
-    def _symbol_image_parameter_model_record(
-        record: "SchGeometryRecord",
-        image: object,
-        ctx: SchSvgRenderContext,
-        source_positions: Mapping[int, int],
-        *,
-        suppress_svg: bool,
-    ) -> "SchGeometryRecord":
-        extras = dict(record.extras)
-        if suppress_svg:
-            extras["skip_svg"] = True
-        return replace(
-            record,
-            extras=extras,
-            source_object_index=source_positions.get(id(image)),
-            render_group_id=ctx.render_group_id(image) or None,
-            render_group_identity=ctx.render_group_identity(image),
-            render_source_id=id(image),
-        )
-
-    def _append_symbol_image_parameter_model_target_records(
-        self,
-        records: list[Any],
-        source_objects: Collection[object],
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        source_positions: Mapping[int, int],
-        eligible_source_ids: Collection[int],
-    ) -> None:
-        from .altium_sch_geometry_oracle import SchGeometryRecord
-        from .altium_record_sch__parameter import AltiumSchImageParameter
-
-        model_types = {
-            SchRecordType.IMAGE,
-            SchRecordType.LINE_VIEW,
-            SchRecordType.HARNESS_CAVITY_COMPONENT,
-        }
-        emitted_ids = {
-            record.render_source_id
-            for record in records
-            if record.render_source_id is not None
-        }
-        eligible_ids = frozenset(eligible_source_ids)
-        image_parameter_owned_ids = ctx._source_admission.descendant_ids_of_type(
-            source_objects,
-            AltiumSchImageParameter,
-        )
-        for source in source_objects:
-            if id(source) not in eligible_ids or id(source) in emitted_ids:
-                continue
-            if (
-                not isinstance(source, AltiumSchImageParameter)
-                and getattr(source, "record_type", None) not in model_types
-            ):
-                continue
-            if id(source) not in image_parameter_owned_ids:
-                continue
-            raw_record = self._symbol_source_geometry(
-                source, ctx, document_id, copied_root_text=False
-            )
-            if not isinstance(raw_record, SchGeometryRecord):
-                continue
-            records.append(
-                self._symbol_image_parameter_model_record(
-                    raw_record,
-                    source,
-                    ctx,
-                    source_positions,
-                    suppress_svg=True,
-                )
-            )
-
     def _render_sheet_area_color(self) -> int:
         color, _ = AltiumSerializer().read_color(
             self.file_header or {}, Fields.AREA_COLOR, default=SHEET_AREA_COLOR
         )
         return SHEET_AREA_COLOR if color is None else color
 
-    def symbol_to_ir(
+    def symbol_to_paint_ir(
         self,
         symbol_name: str,
-        width: int | None = None,
-        height: int | None = None,
-        padding: int = 50,
-        background: str = "#FFFFFF",
-        auto_fit: bool = True,
+        part_id: int | None = None,
+        display_mode: int | None = None,
+    ) -> "SchPaintIR":
+        """Build source-coordinate Paint IR for one library symbol view."""
+        from .sch_paint_ir._producer_schlib import produce_symbol
+
+        return produce_symbol(self, symbol_name, part_id, display_mode).document
+
+    def symbol_to_paint_png(
+        self,
+        symbol_name: str,
         part_id: int | None = None,
         display_mode: int | None = None,
         *,
-        profile: str = "onscreen",
-        render_options: SchSvgRenderOptions | None = None,
-        pin_text_follows_orientation: bool = False,
-    ) -> SchGeometryDocument:
-        """
-        Build a symbol-scoped IR document for a standalone SchLib symbol render.
+        png_options: SchPaintPngOptions | None = None,
+    ) -> bytes:
+        """Render one library symbol view through Paint IR to PNG."""
+        from .sch_paint_ir import SchPaintPngRenderer
 
-        The symbol renderer now follows the same IR -> SVG pipeline as SchDoc.
-        """
-        from ._sch_source_admission import _SourceAdmission
-        from .altium_sch_geometry_oracle import (
-            SchGeometryDocument,
-            _render_group_ids_for_sources,
-            normalize_sch_ir_render_profile,
-        )
-        from .altium_sch_svg_renderer import (
-            SchSvgRenderContext,
-            SchSvgRenderOptions,
-            _BlanketRenderBudget,
-            _ParameterSetRenderBudget,
-        )
+        paint_ir = self.symbol_to_paint_ir(symbol_name, part_id, display_mode)
+        return SchPaintPngRenderer(png_options).render(paint_ir)
 
-        symbol = self._find_symbol(symbol_name)
-        (
-            source_objects,
-            source_positions,
-            eligible_source_objects,
-            eligible_source_ids,
-            parent_by_source_id,
-            semantic_admission,
-        ) = self._symbol_render_source_state(
-            symbol,
-            part_id=part_id,
-            display_mode=display_mode,
-        )
-        root_text_sources, parent_by_source_id, copied_field_ids = (
-            self._symbol_root_render_transfer(
-                source_objects, parent_by_source_id, semantic_admission
-            )
-        )
-        eligible_source_ids.update(id(source) for source in root_text_sources)
-        eligible_source_objects = [
-            source for source in source_objects if id(source) in eligible_source_ids
-        ]
-        resolved_profile = normalize_sch_ir_render_profile(profile)
-        if render_options is None:
-            render_options = (
-                SchSvgRenderOptions.onscreen()
-                if resolved_profile.value == "onscreen"
-                else SchSvgRenderOptions.native_altium()
-            )
-        render_admission = _SourceAdmission.from_projection(
-            source_objects,
-            eligible_source_ids,
-            parent_by_source_id,
-            unattached_ids=semantic_admission.unattached_ids - copied_field_ids,
-        )
-        active_parameter_set_budget = _SCHLIB_PARAMETER_SET_RENDER_BUDGET.get()
-        if active_parameter_set_budget is not None and not isinstance(
-            active_parameter_set_budget, _ParameterSetRenderBudget
-        ):
-            raise TypeError("invalid SchLib ParameterSet render budget")
-        bounds_ctx = SchSvgRenderContext(
-            scale=1.0,
-            stroke_scale=1.0,
-            font_manager=self.font_manager,
-            schlib_mode=True,
-            options=render_options,
-            _prepared_parameter_set_budget=active_parameter_set_budget,
-        )
-        bounds_ctx._source_admission = render_admission
-        bounds_ctx._blanket_metafile_line_patterns = resolved_profile.value == "oracle"
-        active_blanket_budget = _SCHLIB_BLANKET_RENDER_BUDGET.get()
-        if active_blanket_budget is not None:
-            if not isinstance(active_blanket_budget, _BlanketRenderBudget):
-                raise TypeError("invalid SchLib Blanket render budget")
-            bounds_ctx._blanket_work_budget = active_blanket_budget
-        bounds_ctx._capture_parameter_set_state()
-        render_width, render_height, offset_x, offset_y = self._build_symbol_viewport(
-            symbol,
-            width=width,
-            height=height,
-            padding=padding,
-            auto_fit=auto_fit,
-            part_id=part_id,
-            display_mode=display_mode,
-            eligible_source_ids=eligible_source_ids,
-            parent_by_source_id=parent_by_source_id,
-            root_text_sources=root_text_sources,
-            geometry_ctx=bounds_ctx,
-        )
-
-        ctx = SchSvgRenderContext(
-            scale=1.0,
-            stroke_scale=1.0,
-            offset_x=offset_x,
-            offset_y=offset_y,
-            flip_y=True,
-            sheet_height=render_height,
-            sheet_width=render_width,
-            show_pins=True,
-            show_pin_names=True,
-            show_pin_numbers=True,
-            font_manager=self.font_manager,
-            background_color=background,
-            document_path=str(self.filepath) if self.filepath else None,
-            schlib_mode=True,
-            pin_text_follows_orientation=pin_text_follows_orientation,
-            options=render_options,
-            _prepared_parameter_set_budget=bounds_ctx._parameter_set_work_budget,
-            sheet_area_color=self._render_sheet_area_color(),
-            render_group_ids=_render_group_ids_for_sources(source_objects),
-        )
-        ctx._blanket_metafile_line_patterns = resolved_profile.value == "oracle"
-        ctx._blanket_work_budget = bounds_ctx._blanket_work_budget
-        ctx._imported_parameter_set_ids = bounds_ctx._imported_parameter_set_ids
-        ctx._imported_parameter_ids = bounds_ctx._imported_parameter_ids
-        ctx._source_admission = render_admission
-
-        part_suffix = f"-part{part_id}" if part_id is not None else ""
-        doc_unique_id = f"symbol-{symbol.name}{part_suffix}"
-        records = []
-
-        self._append_symbol_geometry_records(
-            records,
-            root_text_sources,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=None,
-            display_mode=None,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-            copied_root_text=True,
-        )
-
-        from .altium_record_sch__parameter import AltiumSchImageParameter
-
-        root_image_parameters = [
-            source
-            for source in source_objects
-            if isinstance(source, AltiumSchImageParameter)
-            and parent_by_source_id.get(id(source)) is None
-            and id(source) not in copied_field_ids
-        ]
-        self._append_symbol_geometry_records(
-            records,
-            root_image_parameters,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-
-        from .altium_record_sch__parameter_set import AltiumSchParameterSet
-
-        parameter_sets = [
-            source for source in source_objects if type(source) is AltiumSchParameterSet
-        ]
-        self._append_symbol_geometry_records(
-            records,
-            parameter_sets,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-        self._append_symbol_geometry_records(
-            records,
-            (
-                source
-                for source in source_objects
-                if isinstance(
-                    ctx._source_admission.parent(source), AltiumSchParameterSet
+    def to_paint_ir(self) -> dict[str, dict[int, "SchPaintIR"]]:
+        """Build Paint IR for every symbol part in deterministic library order."""
+        results: dict[str, dict[int, SchPaintIR]] = {}
+        for symbol in self.symbols:
+            part_count = getattr(symbol, "part_count", 1) or 1
+            parts: dict[int, SchPaintIR] = {}
+            for part_id in range(1, part_count + 1):
+                selected_part = part_id if part_count > 1 else None
+                parts[part_id] = self.symbol_to_paint_ir(
+                    symbol.name, selected_part, None
                 )
-            ),
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-
-        self._append_symbol_geometry_records(
-            records,
-            symbol.graphic_primitives,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-            should_skip=lambda graphic: (
-                "Designator" in type(graphic).__name__
-                or "Parameter" in type(graphic).__name__
-                or "Pin" in type(graphic).__name__
-            ),
-        )
-        self._append_symbol_geometry_records(
-            records,
-            symbol.pins,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-        runtime_image_hrefs = self._append_symbol_image_geometry_records(
-            records,
-            symbol,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-        self._append_symbol_image_parameter_model_target_records(
-            records,
-            source_objects,
-            ctx,
-            document_id=doc_unique_id,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-        self._append_symbol_geometry_records(
-            records,
-            symbol.labels,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-        self._append_symbol_geometry_records(
-            records,
-            symbol.text_frames,
-            ctx,
-            document_id=doc_unique_id,
-            part_id=part_id,
-            display_mode=display_mode,
-            source_positions=source_positions,
-            eligible_source_ids=eligible_source_ids,
-        )
-
-        self._append_symbol_parent_bound_geometry_records(
-            records,
-            source_objects,
-            ctx,
-            document_id=doc_unique_id,
-            eligible_source_ids=eligible_source_ids,
-            source_positions=source_positions,
-            parent_by_source_id=parent_by_source_id,
-        )
-
-        from .altium_schdoc import AltiumSchDoc
-
-        harness_state = self._snapshot_symbol_harness_render_state(source_objects)
-        try:
-            AltiumSchDoc._append_harness_layout_geometry_records_for_source_objects(
-                records,
-                source_objects,
-                ctx,
-                document_id=doc_unique_id,
-                units_per_px=64,
-                eligible_source_ids=eligible_source_ids,
-                parent_by_source_id=parent_by_source_id,
-            )
-        finally:
-            self._restore_symbol_harness_render_state(harness_state)
-
-        from .altium_sch_paint_order import order_geometry_records_by_source
-
-        records = order_geometry_records_by_source(
-            records,
-            source_objects,
-            sort_root_transparency=True,
-            eligible_source_objects=eligible_source_objects,
-            parent_by_source_id=parent_by_source_id,
-        )
-        records = self._symbol_order_root_fields(records, root_text_sources)
-
-        from .altium_record_sch__blanket import _complete_blanket_record_bounds
-
-        records = _complete_blanket_record_bounds(
-            records,
-            ctx,
-            document_kind="library",
-        )
-
-        document = SchGeometryDocument(
-            records=records,
-            source_path=str(self.filepath) if self.filepath else None,
-            source_kind="SCHLIB",
-            include_kinds=["all"],
-            coordinate_space={
-                "kind": "screen_px_fixed",
-                "units_per_px": 64,
-                "y_axis_down": True,
-            },
-            canvas={
-                "width_px": render_width,
-                "height_px": render_height,
-            },
-            document_id=doc_unique_id,
-            workspace_background_color=background,
-            render_hints={
-                "ir_profile": normalize_sch_ir_render_profile(profile).value,
-                "schlib_mode": True,
-            },
-            extras={
-                "symbol_name": symbol.name,
-                "part_id": part_id,
-                "display_mode": display_mode,
-                "background_color": background,
-            },
-        )
-        object.__setattr__(document, "_runtime_image_hrefs", runtime_image_hrefs)
-        return document
+            results[symbol.name] = parts
+        return results
 
     def symbol_to_svg(
         self,
@@ -7833,117 +8183,43 @@ class AltiumSchLib(JsonApplyMixin):
         part_id: int | None = None,
         display_mode: int | None = None,
         *,
-        options: SchSvgRenderOptions | None = None,
-        pin_text_follows_orientation: bool = False,
+        options: "SchPaintSvgOptions | None" = None,
     ) -> str:
-        """
-        Render a single symbol from this library as a standalone SVG.
-
-        Uses the same IR -> SVG rendering path as SchDoc for consistency.
-
-        Args:
-            symbol_name: Name of the symbol to render
-            width: SVG width in pixels. If None and auto_fit=True, computed from bounds.
-            height: SVG height in pixels. If None and auto_fit=True, computed from bounds.
-            padding: Padding around symbol in pixels (used when auto_fit=True)
-            background: Background color
-            auto_fit: If True, derive viewport size from symbol bounding box + padding.
-                      If False, use width/height (defaults to 800x600 if not specified).
-            part_id: For multipart symbols, render only graphics/pins belonging to this part.
-                     If None, renders all parts (original behavior). Part IDs start at 1.
-            display_mode: For symbols with alternate display modes, render only
-                          graphics/pins for this display mode. If None, renders
-                          all display modes.
-            options: SchSvgRenderOptions for SVG compatibility/rendering controls.
-
-        Returns:
-            Complete SVG document as string
-
-        Raises:
-            ValueError: If symbol_name not found in library
-        """
-        from .altium_sch_geometry_renderer import (
-            SchGeometrySvgRenderer,
-            SchGeometrySvgRenderOptions,
+        """Render a selected source symbol through schematic Paint IR."""
+        from .sch_paint_ir import (
+            SchPaintSvgOptions,
+            SchPaintSvgRenderer,
         )
-        from .altium_sch_svg_renderer import (
-            SchSvgRenderOptions,
-            _BlanketRenderBudget,
-            _ParameterSetRenderBudget,
-        )
+        from .sch_paint_ir._producer_schlib import produce_symbol
+        from .sch_paint_ir._svg import _mark_svg_incomplete
 
-        render_options = options if options is not None else SchSvgRenderOptions()
-        active_blanket_budget = _SCHLIB_BLANKET_RENDER_BUDGET.get()
-        if active_blanket_budget is None:
-            active_blanket_budget = _BlanketRenderBudget.from_options(render_options)
-        if not isinstance(active_blanket_budget, _BlanketRenderBudget):
-            raise TypeError("invalid SchLib Blanket render budget")
-        active_parameter_set_budget = _SCHLIB_PARAMETER_SET_RENDER_BUDGET.get()
-        if active_parameter_set_budget is None:
-            active_parameter_set_budget = _ParameterSetRenderBudget.from_options(
-                render_options
-            )
-        if not isinstance(active_parameter_set_budget, _ParameterSetRenderBudget):
-            raise TypeError("invalid SchLib ParameterSet render budget")
-        blanket_token = (
-            _SCHLIB_BLANKET_RENDER_BUDGET.set(active_blanket_budget)
-            if _SCHLIB_BLANKET_RENDER_BUDGET.get() is None
-            else None
+        if options is not None and not isinstance(options, SchPaintSvgOptions):
+            raise TypeError("options must be a SchPaintSvgOptions")
+        diagnostics: list[SchPaintDiagnostic] = []
+        paint_ir = produce_symbol(
+            self,
+            symbol_name,
+            part_id,
+            display_mode,
+            _svg_diagnostics=diagnostics,
+            _svg_context=f"{self.filepath}:{symbol_name}",
+        ).document
+        bounds = paint_ir.geometry_bounds_mil or (-100.0, -100.0, 100.0, 100.0)
+        resolved = _public_schlib_svg_options(
+            bounds,
+            width=width,
+            height=height,
+            padding=padding,
+            background=background,
+            auto_fit=auto_fit,
+            options=options,
         )
-        parameter_set_token = (
-            _SCHLIB_PARAMETER_SET_RENDER_BUDGET.set(active_parameter_set_budget)
-            if _SCHLIB_PARAMETER_SET_RENDER_BUDGET.get() is None
-            else None
+        return _mark_svg_incomplete(
+            SchPaintSvgRenderer(resolved)._render(
+                paint_ir, _svg_diagnostics=diagnostics
+            ),
+            sum(1 for item in diagnostics if item.severity == "error"),
         )
-        try:
-            ir_profile = (
-                "oracle"
-                if render_options.truncate_font_size_for_baseline
-                else "onscreen"
-            )
-            ir_document = self.symbol_to_ir(
-                symbol_name,
-                width=width,
-                height=height,
-                padding=padding,
-                background=background,
-                auto_fit=auto_fit,
-                part_id=part_id,
-                display_mode=display_mode,
-                profile=ir_profile,
-                render_options=render_options,
-                pin_text_follows_orientation=pin_text_follows_orientation,
-            )
-            svg = SchGeometrySvgRenderer(
-                SchGeometrySvgRenderOptions(
-                    include_workspace_background=getattr(
-                        render_options, "include_workspace_background", True
-                    ),
-                    workspace_background_color=background,
-                    include_xml_declaration=getattr(
-                        render_options, "include_xml_declaration", True
-                    ),
-                    text_mode=(
-                        "native_svg_export"
-                        if render_options.truncate_font_size_for_baseline
-                        else "onscreen"
-                    ),
-                    compile_mask_render_mode=render_options.compile_mask_render_mode,
-                    text_as_polygons=render_options.text_as_polygons,
-                    polygon_text_tolerance=render_options.polygon_text_tolerance,
-                    include_view_box=render_options.include_view_box,
-                    embed_bundled_fallback_fonts=(
-                        render_options.embed_bundled_fallback_fonts
-                    ),
-                )
-            ).render(ir_document)
-            active_blanket_budget.reserve_output_bytes(len(svg.encode("utf-8")))
-            return svg
-        finally:
-            if parameter_set_token is not None:
-                _SCHLIB_PARAMETER_SET_RENDER_BUDGET.reset(parameter_set_token)
-            if blanket_token is not None:
-                _SCHLIB_BLANKET_RENDER_BUDGET.reset(blanket_token)
 
     def to_svg(
         self,
@@ -7952,105 +8228,70 @@ class AltiumSchLib(JsonApplyMixin):
         height: int = 600,
         padding: int = 50,
         background: str = "#FFFFFF",
-        options: SchSvgRenderOptions | None = None,
+        options: "SchPaintSvgOptions | None" = None,
     ) -> dict[str, dict[int, str]]:
-        """
-        Render all symbols in the library to SVG.
+        """Render selected parts and publish safe public SVG filenames."""
+        from .sch_paint_ir import SchPaintSvgOptions
 
-        Each symbol is rendered as a standalone SVG document.
-        For multipart symbols (part_count > 1), generates a separate SVG for each part.
-
-        Args:
-            output_dir: If provided, write SVG files to this directory.
-                        Naming convention:
-                        - Single-part: "{symbol_name}.svg"
-                        - Multipart: "{symbol_name}_part{n}.svg"
-            width: SVG width in pixels
-            height: SVG height in pixels
-            padding: Padding around symbol in pixels
-            background: Background color
-            options: SchSvgRenderOptions for SVG compatibility/rendering controls.
-
-        Returns:
-            Nested dict: {symbol_name: {part_id: svg_content}}
-            - symbol_name: Name of the symbol
-            - part_id: Part number (1-based), always present even for single-part
-            - svg_content: SVG document as string
-
-            Example structure:
-            {
-                "LED": {1: "<svg>...</svg>"},
-                "MCXA156VMP": {1: "<svg>...</svg>", 2: "<svg>...</svg>", ...}
-            }
-        """
-        from pathlib import Path
-
-        from .altium_sch_svg_renderer import (
-            SchSvgRenderOptions,
-            _BlanketRenderBudget,
-            _ParameterSetRenderBudget,
-        )
-
-        results: dict[str, dict[int, str]] = {}
-        pending_output: list[tuple[Path, str]] = []
+        if options is not None and not isinstance(options, SchPaintSvgOptions):
+            raise TypeError("options must be a SchPaintSvgOptions")
+        _validate_bulk_paint_svg_options(width, height, padding, background, options)
         destination = Path(output_dir) if output_dir is not None else None
-        render_options = options if options is not None else SchSvgRenderOptions()
-        blanket_budget = _BlanketRenderBudget.from_options(render_options)
-        parameter_set_budget = _ParameterSetRenderBudget.from_options(render_options)
-        blanket_token = _SCHLIB_BLANKET_RENDER_BUDGET.set(blanket_budget)
-        parameter_set_token = _SCHLIB_PARAMETER_SET_RENDER_BUDGET.set(
-            parameter_set_budget
-        )
-        try:
-            for symbol in self.symbols:
-                # Check if multipart symbol
-                part_count = getattr(symbol, "part_count", 1) or 1
-                results[symbol.name] = {}
-
-                for part_id in range(1, part_count + 1):
-                    try:
-                        svg = self.symbol_to_svg(
-                            symbol.name,
-                            width=width,
-                            height=height,
-                            padding=padding,
-                            background=background,
-                            options=render_options,
-                            part_id=part_id if part_count > 1 else None,
-                        )
-                        results[symbol.name][part_id] = svg
-
-                        _queue_schlib_svg_output(
-                            pending_output,
-                            destination,
-                            symbol.name,
-                            part_id,
-                            part_count,
-                            svg,
-                        )
-
-                    except Exception as error:
-                        if blanket_budget.failed or parameter_set_budget.failed:
-                            raise
-                        log.warning(
-                            "Failed to render symbol '%s' part %s: %s",
-                            symbol.name,
-                            part_id,
-                            error,
-                        )
-                        continue
-        finally:
-            _SCHLIB_PARAMETER_SET_RENDER_BUDGET.reset(parameter_set_token)
-            _SCHLIB_BLANKET_RENDER_BUDGET.reset(blanket_token)
-
-        _publish_schlib_svg_output(destination, pending_output)
+        used = _existing_artifact_names(destination)
+        pending: list[tuple[Path, str]] = []
+        results: dict[str, dict[int, str]] = {}
+        for symbol, part_id, part_count, selected_part in _symbol_part_views(
+            self.symbols
+        ):
+            results.setdefault(symbol.name, {})
+            svg = _render_bulk_paint_symbol(
+                symbol.name,
+                part_id,
+                lambda: self._render_symbol_svg_for_bulk(
+                    symbol.name,
+                    selected_part,
+                    width,
+                    height,
+                    padding,
+                    background,
+                    options,
+                ),
+            )
+            if svg is None:
+                continue
+            results[symbol.name][part_id] = svg
+            _queue_schlib_svg_output(
+                pending, destination, used, symbol.name, part_id, part_count, svg
+            )
+        _publish_schlib_svg_output(destination, pending)
         return results
+
+    def _render_symbol_svg_for_bulk(
+        self,
+        symbol_name: str,
+        part_id: int | None,
+        width: int,
+        height: int,
+        padding: int,
+        background: str,
+        options: "SchPaintSvgOptions | None",
+    ) -> str:
+        if options is not None:
+            return self.symbol_to_svg(symbol_name, part_id=part_id, options=options)
+        return self.symbol_to_svg(
+            symbol_name,
+            width=width,
+            height=height,
+            padding=padding,
+            background=background,
+            part_id=part_id,
+        )
 
     def to_json(self, filepath: Path | str | None = None) -> dict:
         """
         Export SchLib to JSON format for interoperability testing.
 
-        Creates a JSON structure compatible with native AltiumInterop.JsonTests.
+        Creates a JSON structure compatible with the Altium JSON comparison tests.
         Format:
             {
                 "Header": {...},
@@ -8149,7 +8390,7 @@ class AltiumSchLib(JsonApplyMixin):
         """
         from .altium_sch_interop_contract import _unwrap_schlib_interop_json
 
-        data = load_bounded_json_source(source, limits=_SchLibReadLimits())
+        data = load_bounded_json_source(source, limits=_SchJsonLimits())
         data = _unwrap_schlib_interop_json(data)
         unexpected = set(data).difference({"Header", "Symbols"})
         if unexpected:
@@ -8202,7 +8443,7 @@ class AltiumSchLib(JsonApplyMixin):
 
         self.font_manager = self._json_font_manager(header)
         blob_budget = JsonBlobBudget(
-            self._read_limits.max_total_decompressed_blob_bytes
+            self._json_limits.max_total_decompressed_blob_bytes
         )
         rebuilt: list[AltiumSymbol] = []
         for index, symbol_row in enumerate(symbol_rows):
@@ -8211,6 +8452,7 @@ class AltiumSchLib(JsonApplyMixin):
                 self._symbol_from_json(symbol_row, index, template, blob_budget)
             )
 
+        self._drop_index()
         self._symbols.clear()
         self._symbols.extend(rebuilt)
         self.filename = self._json_filename(header)
@@ -8228,12 +8470,12 @@ class AltiumSchLib(JsonApplyMixin):
             if not isinstance(rows, list):
                 raise ValueError(f"Symbols[{index}].Objects must be a list")
             count = len(rows)
-            if count > self._read_limits.max_records_per_stream:
+            if count > self._json_limits.max_records_per_stream:
                 raise ValueError(
                     f"Symbols[{index}].Objects exceeds the reviewed record limit"
                 )
             total += count
-            if total > self._read_limits.max_total_records_per_document:
+            if total > self._json_limits.max_total_records_per_document:
                 raise ValueError("SchLib JSON exceeds the aggregate record limit")
 
     @staticmethod
@@ -8388,7 +8630,7 @@ class AltiumSchLib(JsonApplyMixin):
         rows = json_object_rows(
             value,
             context=f"{context}.Objects",
-            max_rows=self._read_limits.max_records_per_stream,
+            max_rows=self._json_limits.max_records_per_stream,
         )
         if template is None:
             self._reject_unrepresentable_scratch_symbol_images(rows, context)
@@ -8398,7 +8640,7 @@ class AltiumSchLib(JsonApplyMixin):
             json_record_from_object(
                 row,
                 context=f"{context}.Objects[{row_index}]",
-                max_binary_bytes=self._read_limits.max_record_bytes,
+                max_binary_bytes=self._json_limits.max_record_bytes,
                 blob_budget=blob_budget,
             )
             for row_index, row in enumerate(rows)
@@ -8462,7 +8704,7 @@ class AltiumSchLib(JsonApplyMixin):
         context: str,
         template: AltiumSymbol | None,
     ) -> AltiumSymbol:
-        self._validate_symbol_data_records(records, f"{name}/Data")
+        self._validate_json_symbol_records(records, f"{name}/Data")
         original_name = (
             str(template.original_name or template.name)
             if template is not None
@@ -8602,8 +8844,9 @@ class AltiumSchLib(JsonApplyMixin):
                     unlock(False)
                 if hasattr(record, "_bound_schematic_context"):
                     _as_dynamic(record)._bound_schematic_context = None
+        self._drop_index()
         for name, value in staged.__dict__.items():
-            if name not in {"_symbols", "_schematic_binding_context"}:
+            if name not in {"_symbols", "_schematic_binding_context", "_schlib_index"}:
                 setattr(self, name, value)
         self._symbols.clear()
         self._symbols.extend(staged_symbols)

@@ -1,11 +1,71 @@
-# Schema Contracts
+# JSON Schemas & TypeSpec
 
-`altium-monkey` emits a few JSON-shaped public contracts. The schema string is
-the payload contract version. The Python package version is release metadata and
-is intentionally separate from these schema IDs.
+`altium-monkey` publishes versioned JSON wire contracts for compiled schematics,
+netlists, Paint IR display lists, multi-board system netlists, PCB SVG
+enrichment, and asset inventories. The `schema` string in each payload is the
+contract version; the Python package version is release metadata and is
+intentionally separate from these schema IDs.
 
 Any payload-shape change requires a new schema ID unless the existing schema
 already permits it without changing field meaning.
+
+## Why TypeSpec?
+
+Every new or revised wire contract is authored in **TypeSpec** (`.tsp`) and
+compiled to standard **JSON Schema Draft 2020-12** (`.schema.json`), instead of
+hand-writing verbose JSON Schema files.
+
+When a library emits structured JSON for downstream tools (viewers, BOM
+pipelines, DRC checkers, diff utilities, or web apps), maintaining raw JSON
+Schema alongside Python serializers and docs leads to drift: fields flip
+between optional and nullable, integer widths or tagged-union discriminators
+diverge, and raw `$defs`/`anyOf`/`unevaluatedProperties` boilerplate becomes
+hard to review. Authoring the wire shape once in TypeSpec avoids that drift.
+
+### Wire Shape vs. Adapter Boundary
+
+`altium-monkey` separates **wire shape** from **runtime behavior**:
+
+```text
+TypeSpec (.tsp): single source for wire shape
+  ├── generated JSON Schema (.schema.json, Draft 2020-12)
+  └── internal typed transport structs (strict decoding/encoding)
+          │
+          ▼
+Handwritten Python adapters
+  ├── JSON framing & safety limits (UTF-8/BOM, byte & nesting limits, duplicate keys)
+  ├── semantic validation & schema migrations
+  └── public Python APIs (AltiumDesign, AltiumCompilation, SchPaintIR, ...)
+```
+
+- **What TypeSpec owns**: exact JSON structure, field presence vs. nullability,
+  literal schema version strings (`altium_monkey.compilation.c0`,
+  `altium_monkey.sch_paint_ir.a0`, etc.), discriminated unions, integer ranges
+  (such as signed 64-bit bounds), and open vs. closed objects.
+- **What handwritten adapters own**: raw byte/UTF-8 framing, pre-materialization
+  resource limits (`SchematicContractLimits`), duplicate-key rejection,
+  cross-field semantic invariants, and query methods.
+- **What TypeSpec does not model**: raw Altium binary/OLE record structures,
+  mutable `SchDoc`/`SchLib`/`PcbDoc`/`PcbLib` object trees, compiler internals,
+  or live rendering state. Those stay handwritten Python models built for
+  interactive editing and queries.
+
+### Benefits for Downstream Consumers
+
+1. **Readable specs**: The published
+   [`.tsp` sources](altium_monkey/typespec/README.md) read like concise typed
+   interfaces instead of thousands of lines of raw JSON Schema boilerplate.
+2. **Standard JSON Schema for any language**: Every compiled `.schema.json`
+   works with standard Draft 2020-12 validators and code generators in Python,
+   TypeScript, Go, Java, or any other language — no TypeSpec compiler needed.
+3. **Immutable published contracts**: Once a schema ID (such as
+   `altium_monkey.design.b0` or `altium_monkey.netlist.a0`) is published, its
+   `.schema.json` file is frozen byte-for-byte. Breaking semantic changes get a
+   new schema ID (`a0` -> `b0` -> `c0`).
+4. **Stable public Python API**: Generated transport structs stay internal;
+   public Python callers work with handwritten classes (`AltiumDesign`,
+   `AltiumCompilation`, `AltiumCompiledView`, `SchPaintIR`, `MbsSystemNetlist`,
+   `FabView`).
 
 ## Revision Scheme
 
@@ -22,8 +82,13 @@ or compatibility range.
 3. Moving from `a2` to `b0` removes that duplicated projection and requires the
    source-neutral compiled schematic graph. Because this is breaking, the major
    revision advances from `a` to `b`.
-4. Current public contracts use `a0`, `a1`, `a2`, and `b0` depending on payload
-   family.
+4. The `c0` compilation family (`compilation.c0`, `compiled_view.c0`,
+   `structural_graph.c0`, and `paint_bindings.c0`) together with
+   `compiled_schematic_graph.b0` introduces the checked recursive Design/System
+   electrical and source-binding model alongside the existing `design.b0`
+   payload.
+5. Current public contracts use `a0`, `a1`, `a2`, `b0`, and `c0` depending on
+   payload family.
 
 ## Contract Files
 
@@ -34,27 +99,49 @@ Machine-readable entry points:
 
 1. [`design_b0.schema.json`](altium_monkey/design_b0.schema.json)
 2. [`compiled_schematic_graph_a0.schema.json`](altium_monkey/compiled_schematic_graph_a0.schema.json)
-3. [`schematic_hierarchy_a1.schema.json`](altium_monkey/schematic_hierarchy_a1.schema.json)
-4. [`netlist_b0.schema.json`](altium_monkey/netlist_b0.schema.json)
-5. [`schematic_bom_a0.schema.json`](altium_monkey/schematic_bom_a0.schema.json)
-6. [`schdoc_interop_a0.schema.json`](altium_monkey/schdoc_interop_a0.schema.json)
-7. [`schlib_interop_a0.schema.json`](altium_monkey/schlib_interop_a0.schema.json)
-8. [`compiled_design_model_b0.schema.json`](altium_monkey/compiled_design_model_b0.schema.json)
-9. [`netlist_a0.schema.json`](altium_monkey/netlist_a0.schema.json), frozen predecessor
-10. [`design_a2.schema.json`](altium_monkey/design_a2.schema.json), frozen predecessor
-11. [`design_a1.schema.json`](altium_monkey/design_a1.schema.json), frozen predecessor
-12. [`design_a0.schema.json`](altium_monkey/design_a0.schema.json), frozen predecessor
-13. [`pcb_svg_enrichment_a0.schema.json`](altium_monkey/pcb_svg_enrichment_a0.schema.json)
-14. [`embedded_assets_a0.schema.json`](altium_monkey/embedded_assets_a0.schema.json)
-15. [`extractable_assets_a0.schema.json`](altium_monkey/extractable_assets_a0.schema.json)
+3. [`compiled_schematic_graph_b0.schema.json`](altium_monkey/compiled_schematic_graph_b0.schema.json)
+4. [`compilation_c0.schema.json`](altium_monkey/compilation_c0.schema.json)
+5. [`compiled_view_c0.schema.json`](altium_monkey/compiled_view_c0.schema.json)
+6. [`structural_graph_c0.schema.json`](altium_monkey/structural_graph_c0.schema.json)
+7. [`source_selection_c0.schema.json`](altium_monkey/source_selection_c0.schema.json)
+8. [`realized_source_selection_c0.schema.json`](altium_monkey/realized_source_selection_c0.schema.json)
+9. [`net_explanation_c0.schema.json`](altium_monkey/net_explanation_c0.schema.json)
+10. [`net_sources_c0.schema.json`](altium_monkey/net_sources_c0.schema.json)
+11. [`realized_net_sources_c0.schema.json`](altium_monkey/realized_net_sources_c0.schema.json)
+12. [`paint_bindings_c0.schema.json`](altium_monkey/paint_bindings_c0.schema.json)
+13. [`paint_occurrence_selection_c0.schema.json`](altium_monkey/paint_occurrence_selection_c0.schema.json)
+14. [`paint_occurrences_for_net_c0.schema.json`](altium_monkey/paint_occurrences_for_net_c0.schema.json)
+15. [`schematic_hierarchy_a1.schema.json`](altium_monkey/schematic_hierarchy_a1.schema.json)
+16. [`netlist_b0.schema.json`](altium_monkey/netlist_b0.schema.json)
+17. [`schematic_bom_a0.schema.json`](altium_monkey/schematic_bom_a0.schema.json)
+18. [`schdoc_interop_a0.schema.json`](altium_monkey/schdoc_interop_a0.schema.json)
+19. [`schlib_interop_a0.schema.json`](altium_monkey/schlib_interop_a0.schema.json)
+20. [`compiled_design_model_b0.schema.json`](altium_monkey/compiled_design_model_b0.schema.json)
+21. [`netlist_a0.schema.json`](altium_monkey/netlist_a0.schema.json), frozen predecessor
+22. [`design_a2.schema.json`](altium_monkey/design_a2.schema.json), frozen predecessor
+23. [`design_a1.schema.json`](altium_monkey/design_a1.schema.json), frozen predecessor
+24. [`design_a0.schema.json`](altium_monkey/design_a0.schema.json), frozen predecessor
+25. [`pcb_svg_enrichment_a0.schema.json`](altium_monkey/pcb_svg_enrichment_a0.schema.json)
+26. [`embedded_assets_a0.schema.json`](altium_monkey/embedded_assets_a0.schema.json)
+27. [`extractable_assets_a0.schema.json`](altium_monkey/extractable_assets_a0.schema.json)
+28. [`sch_paint_ir_a0.schema.json`](altium_monkey/sch_paint_ir_a0.schema.json)
 
 The reviewed [TypeSpec sources](altium_monkey/typespec/main.tsp) are published
-with the schema bundle. They define six schematic transport roots: Design b0,
-compiled-graph a0, hierarchy a1, Netlist a0, Netlist b0, and schematic-BOM a0.
-Netlist b0 and schematic-BOM a0 are the current new generated transports.
-Previously published schema artifacts, including Design b0 and Netlist a0, are
-kept byte-for-byte stable even when a newer generator would format equivalent
-definitions differently. A semantic shape change requires a new schema ID.
+with the schema bundle (see [Why TypeSpec?](#why-typespec) above for the
+rationale behind authoring wire contracts in TypeSpec and how generated schemas
+sit alongside handwritten Python adapters). They define both the established
+schematic transport roots (Design b0, compiled-graph a0, hierarchy a1, Netlist
+a0, Netlist b0, and schematic-BOM a0) and the new checked C0 / B0 contract
+family (`structural-graph-c0.tsp`, `compiled-view-c0.tsp`, and
+`compilation-c0.tsp`). Previously published schema artifacts, including Design
+b0 and Netlist a0, are kept byte-for-byte stable even when a newer generator
+would format equivalent definitions differently. A semantic shape change
+requires a new schema ID.
+
+The separately versioned schematic Paint IR a0 sources are published under
+[`typespec/sch_paint_ir`](altium_monkey/typespec/sch_paint_ir/main.tsp). This
+source-faithful analytic display list preserves final paint order, styles,
+text, and self-contained image resources for portable adapters.
 
 The compiled-design diagnostic schema is handwritten and versioned because it
 describes the compiler-native model. Older Design and Netlist schemas remain
@@ -67,10 +154,9 @@ The standalone roots use markers
 `altium_monkey.schematic_hierarchy.a1`, `altium_monkey.netlist.b0`,
 `altium_monkey.schematic_bom.a0`, and
 `altium_monkey.sch.compiled_design_model.b0`. The diagnostic contract is a
-strict, lower-level `AltiumCompiledDesign.to_dict()` transport; it is distinct
-from the ADDevelop compile-oracle evidence schema and has no generated runtime
-DTO. `validate_compiled_design_payload(...)` validates this diagnostic payload
-against its strict handwritten contract.
+strict, lower-level `AltiumCompiledDesign.to_dict()` transport with no
+generated runtime DTO. `validate_compiled_design_payload(...)` validates this
+diagnostic payload against its strict handwritten contract.
 
 The low-level schematic document and library interchange contracts use
 `altium_monkey.schdoc.interop.a0` and `altium_monkey.schlib.interop.a0`.
@@ -290,13 +376,79 @@ logical/physical designator, and structured source-page identity together with
 metadata, string parameters, and inverse `fitted`/`dnp` flags. The established
 list-returning `AltiumDesign.to_bom()` API remains available.
 
-`SchematicContractLimits` lets callers lower reviewed JSON resource ceilings;
+`SchematicContractLimits` lets callers lower JSON resource ceilings (all count
+and byte ceilings default to uncapped `2^63 - 1`, matching Altium, while
+`max_recursion_depth` stays `128` for stack safety);
 `SchematicContractError` reports a stable `code`, JSON Pointer `path`, and
 detail when an input violates schema, type, resource, or semantic invariants.
 
+## `altium_monkey.compilation.c0`, `compiled_view.c0`, and `structural_graph.c0`
+
+Emitters: `AltiumCompilation` (`from_file`, `from_json`, `to_json`),
+`AltiumCompiledView` (`from_json`, `to_json`), and `AltiumStructuralGraph`.
+
+The C0 compilation contract family provides one shared checked electrical and
+source-evidence model across single-board projects (`.PrjPcb` / `.SchDoc`) and
+composed multiboard systems (`.PrjMbd`):
+
+1. `altium_monkey.structural_graph.c0` (`structural_graph_c0.schema.json`):
+   recursive electrical membership (`definitions`, `instances`, `terminals`,
+   `nets`, `net_bridges` for Altium Net Tie components of kinds 3 and 4,
+   transitive `bridged_groups`, and `gaps`). Net bridges record deliberate
+   shorts beside the nets without merging them.
+2. `altium_monkey.compiled_view.c0` (`compiled_view_c0.schema.json`): detached
+   checked electrical and source relationship view over the structural graph,
+   embedding `altium_monkey.compiled_schematic_graph.b0` for Design definitions
+   and supporting `select_source(...)` (`altium_monkey.source_selection.c0`),
+   `explain_net(...)` (`altium_monkey.net_explanation.c0`),
+   `sources_for_net(...)` (`altium_monkey.net_sources.c0`), and
+   `impacts_for_field(...)`.
+3. `altium_monkey.compiled_schematic_graph.b0`
+   (`compiled_schematic_graph_b0.schema.json`): the B0 schematic graph embedded
+   in `CompiledViewC0`'s `DesignSource.schematic_graph`. Unlike `a0`, it holds
+   realized `pages`, authored naming `fields` with physical contexts, exact
+   `source_bindings` keyed by persisted UID or file-slot ordinal
+   (`SchematicSourceKey`), `naming_gaps`, and `issues`, leaving Paint IR
+   drawing linkage to `paint_bindings.c0`.
+4. `altium_monkey.compilation.c0` (`compilation_c0.schema.json`): complete
+   checked Design or System compilation adding engineering component metadata,
+   variants, realized schematic pages/bodies/contacts/local islands/hierarchy
+   links, board placements, and realized-page queries
+   (`select_source` → `altium_monkey.realized_source_selection.c0`,
+   `realized_sources_for_net` → `altium_monkey.realized_net_sources.c0`).
+5. `altium_monkey.paint_bindings.c0` (`paint_bindings_c0.schema.json`): live
+   drawing-to-source proof produced by `AltiumCompilation.schematic_graphics`
+   and `schematic_graphics_with_options`, binding every Paint IR group
+   `occurrence_id` (verified by `paint_sha256`) to exact `source_keys` and
+   supporting `select_occurrence(...)`
+   (`altium_monkey.paint_occurrence_selection.c0`) and
+   `occurrences_for_net(...)` (`altium_monkey.paint_occurrences_for_net.c0`).
+
+### Why Both `compiled_schematic_graph.a0` And `b0` Exist
+
+Both schemas are actively generated from TypeSpec and emitted by two distinct
+surfaces — **`compiled_schematic_graph.b0` is not a drop-in v2 of `a0`**.
+`b0` is a narrower source-incidence sub-schema inside `CompiledViewC0` (while
+electrical topology lives in `structural_graph.c0`, realized pages/bodies/contacts
+live in `CompilationC0.definitions[].schematic`, and drawing links live in
+`paint_bindings.c0`):
+
+| Schema ID & TypeSpec | Emitted By | Role |
+| --- | --- | --- |
+| `altium_monkey.compiled_schematic_graph.a0` (`compiled-graph-a0.tsp`) | `AltiumDesign.to_json()` (embedded in `design.b0`) and `AltiumCompiledSchematicGraph.to_json()` | Legacy self-contained occurrence graph (`pages`, `components`, `local_nets`, `terminals`, `hierarchy_terminal_bindings`, `graphical_artifact_links`) kept schema-stable in `2026.11.26` for existing `design.b0` consumers. |
+| `altium_monkey.compiled_schematic_graph.b0` (`compiled-view-c0.tsp`) | `AltiumCompiledView` (`compiled_view.c0`) and `AltiumCompilation` (`compilation.c0`) for single-board and multi-board `AltiumSystem` designs | Checked C0 source-binding and authored-field sub-schema (`pages`, authored `fields` with `FieldContext`, `source_bindings`, `naming_gaps`, `issues`) pairing with `structural_graph.c0` and `paint_bindings.c0`. |
+
+> **Removal Warning (`2026.12.25` / "santy claws"):** `altium_monkey.design.b0`
+> (`AltiumDesign.to_json()`) and `altium_monkey.compiled_schematic_graph.a0`
+> (`AltiumCompiledSchematicGraph`) are kept as a compatibility surface in
+> `2026.11.26` and **will be removed in the next release (targeting `2026.12.25`,
+> codename "santy claws")**. New and migrating consumers should target
+> `AltiumCompilation` (`altium_monkey.compilation.c0`) and `AltiumCompiledView`
+> (`altium_monkey.compiled_view.c0`).
+
 ## `altium_monkey.pcb.svg.enrichment.a0`
 
-Emitter: PCB SVG rendering when `PcbSvgRenderOptions(include_metadata=True)`.
+Emitter: Altium Cruncher's `pcb-svg` and `toon`, with `global.include_metadata`.
 
 This is document-level PCB SVG enrichment metadata. It exists so downstream
 tools can inspect layer, net, net-class, component, board-outline, and drill

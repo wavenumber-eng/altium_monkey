@@ -26,6 +26,7 @@ from .altium_pcb_drawing_geometry import (
     PcbDrawingUni,
 )
 from .altium_record_types import PcbLayer
+from .altium_text_helpers import xml_boolean
 
 if TYPE_CHECKING:
     from .altium_board import AltiumBoardOutline
@@ -500,11 +501,11 @@ def view_component_display_settings_xml(
         "PastaColor",
         paste_color or DraftsmanColor.rgb(128, 128, 128),
     )
-    _append_text(element, "ShowMaska", _bool_text(show_mask))
-    _append_text(element, "ShowPasta", _bool_text(show_paste))
-    _append_text(element, "ShowSmdPads", _bool_text(show_smd_pads))
-    _append_text(element, "ShowThroughHolePads", _bool_text(show_through_hole_pads))
-    _append_text(element, "ShowTopology", _bool_text(show_topology))
+    _append_text(element, "ShowMaska", xml_boolean(show_mask))
+    _append_text(element, "ShowPasta", xml_boolean(show_paste))
+    _append_text(element, "ShowSmdPads", xml_boolean(show_smd_pads))
+    _append_text(element, "ShowThroughHolePads", xml_boolean(show_through_hole_pads))
+    _append_text(element, "ShowTopology", xml_boolean(show_topology))
     _append_wpf_color(
         element,
         "SmdPadsColor",
@@ -584,14 +585,14 @@ def _board_layer_xml(layer: DraftsmanPcbCacheLayer) -> etree._Element:
         "Color",
         layer.color or draftsman_color_from_hex_rgb(layer.layer.default_color),
     )
-    _append_text(element, "IsElectrical", _bool_text(layer.layer.is_copper()))
-    _append_text(element, "IsMechanical", _bool_text(layer.layer.is_mechanical()))
-    _append_text(element, "IsOverlay", _bool_text(_is_overlay_layer(layer.layer)))
-    _append_text(element, "IsPasteMask", _bool_text(_is_paste_mask_layer(layer.layer)))
+    _append_text(element, "IsElectrical", xml_boolean(layer.layer.is_copper()))
+    _append_text(element, "IsMechanical", xml_boolean(layer.layer.is_mechanical()))
+    _append_text(element, "IsOverlay", xml_boolean(_is_overlay_layer(layer.layer)))
+    _append_text(element, "IsPasteMask", xml_boolean(_is_paste_mask_layer(layer.layer)))
     _append_text(
         element,
         "IsSolderMask",
-        _bool_text(_is_solder_mask_layer(layer.layer)),
+        xml_boolean(_is_solder_mask_layer(layer.layer)),
     )
     _append_text(element, "MaskInverted", "false")
     _append_text(element, "Name", layer.name or layer.layer.to_display_name())
@@ -900,7 +901,7 @@ def _append_layer_display_data(
     element = _append(parent, "BoardLayerDisplayData")
     _append_color(element, "Color", color)
     _append_text(element, "V7LayerId", str(layer.value))
-    _append_text(element, "Visible", _bool_text(visible))
+    _append_text(element, "Visible", xml_boolean(visible))
     return element
 
 
@@ -1004,10 +1005,6 @@ def _is_paste_mask_layer(layer: PcbLayer) -> bool:
 
 def _is_solder_mask_layer(layer: PcbLayer) -> bool:
     return layer in {PcbLayer.TOP_SOLDER, PcbLayer.BOTTOM_SOLDER}
-
-
-def _bool_text(value: bool) -> str:
-    return "true" if value else "false"
 
 
 def _format_float(value: float) -> str:

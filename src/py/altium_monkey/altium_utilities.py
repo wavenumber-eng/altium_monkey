@@ -3,6 +3,7 @@ Internal helpers for low-level Altium OLE stream parsing and serialization.
 """
 
 import logging
+import re
 import struct
 from collections.abc import Mapping
 from typing import Any
@@ -13,7 +14,11 @@ from .altium_sch_auxiliary_codec import (
     decode_auxiliary_stream,
     encode_auxiliary_stream,
 )
-from .altium_text_codec import decode_altium_ansi, encode_altium_ansi_lossy
+from .altium_text_codec import (
+    AltiumAnsiTranslation,
+    altium_ansi_best_fit_bytes,
+    decode_altium_ansi,
+)
 
 log = logging.getLogger(__name__)
 
@@ -21,45 +26,6 @@ log = logging.getLogger(__name__)
 def as_dynamic(value: Any) -> Any:
     """Pass a value through `Any` for runtime-only metadata assignments."""
     return value
-
-
-def _validated_record_header(
-    data: bytes, pos: int, section: str | list[str]
-) -> tuple[bytes, int, bool]:
-    if pos + 4 > len(data):
-        raise ValueError(
-            f"truncated record-length prefix in section {section!r} at offset {pos}"
-        )
-    length_bytes = data[pos : pos + 4]
-    actual_length = int.from_bytes(length_bytes[:3], byteorder="little")
-    is_binary = length_bytes[3] != 0
-    if actual_length == 0 and not is_binary:
-        raise ValueError(
-            f"zero-length text record in section {section!r} at offset {pos}"
-        )
-    return length_bytes, actual_length, is_binary
-
-
-def _validated_record_end(
-    data: bytes, payload_pos: int, actual_length: int, section: str | list[str]
-) -> int:
-    record_end = payload_pos + actual_length
-    if record_end > len(data):
-        raise ValueError(
-            f"truncated record payload in section {section!r} at "
-            f"offset {payload_pos - 4}: expected {actual_length} bytes, "
-            f"found {len(data) - payload_pos}"
-        )
-    return record_end
-
-
-def _require_text_record_terminator(
-    data: bytes, record_end: int, record_offset: int, section: str | list[str]
-) -> None:
-    if data[record_end - 1] != 0:
-        raise ValueError(
-            f"unterminated text record in section {section!r} at offset {record_offset}"
-        )
 
 
 # =============================================================================
@@ -73,13 +39,12 @@ def get_records_in_section(
     parse_binary_subrecords: bool = False,
 ) -> list[dict[str, Any]]:
     """
-    Parse one OLE stream section into text-record or binary-record dictionaries.
+    Parse one schematic OLE stream into text-record or binary-record dictionaries.
 
     Args:
         ole: Open OLE file object.
         section: Section or stream path to read.
-        parse_binary_subrecords: Whether to decode binary SubRecords for PCB
-            binary streams.
+        parse_binary_subrecords: Whether to decode binary SubRecords.
 
     Returns:
         Parsed record dictionaries. Text records produce key/value mappings.
@@ -88,133 +53,359 @@ def get_records_in_section(
 
     Raises:
         IOError: If the section cannot be opened or read.
-        ValueError: If record framing is truncated, a text record is
-            zero-length, or a required text-record terminator is missing.
 
     Note:
-        - Records are length-prefixed with 4-byte little-endian integers
-        - Binary records are identified by non-zero highest byte in length prefix
-        - Text records are null-terminated and parsed as key=value pairs
-        - Invalid UTF-8 sequences and malformed pairs are logged but processing continues
+        - Records are read as Altium's record reader reads them
+          (see `altium_schlib_container._LineReader`): a length word's high
+          byte is the mode, mode 1 is binary and any other mode is text, and
+          reading never fails on framing
+        - A text record's last byte is its terminator; pairs read as Altium's pair
+          reader reads them
+        - Pairs decode as Altium reads them (see decode_byte_array)
         - SubRecord parsing adds overhead - only enable when needed
     """
+    # altium_schlib_container imports this module, so its reader is imported
+    # here rather than at module load.
+    from .altium_schlib_container import _LineReader
 
-    data = ole.openstream(section)
-
-    # Process records using length prefixes
-    pos = 0
+    reader = _LineReader(
+        ole.openstream(section),
+        "/".join(section) if isinstance(section, list) else section,
+    )
     records = []
-
-    while pos < len(data):
-        record_offset = pos
-        length_bytes, actual_length, is_binary = _validated_record_header(
-            data, pos, section
-        )
-        pos += 4
-        record_end = _validated_record_end(data, pos, actual_length, section)
-
-        if is_binary:
-            # Store binary record as-is with metadata
-            binary_data = data[pos : pos + actual_length]
-
-            # Extract record type (first byte)
-            record_type = binary_data[0] if len(binary_data) > 0 else 0
-
-            result = {
-                "RECORD": record_type,
-                "__BINARY_RECORD__": True,
-                "__BINARY_DATA__": binary_data,
-                "__ORIGINAL_LENGTH_BYTES__": length_bytes,
-            }
-
-            # Optionally parse SubRecords (for PCB files)
-            if parse_binary_subrecords and len(binary_data) > 1:
-                try:
-                    from .altium_binary_utils import parse_subrecords
-
-                    subrecords = parse_subrecords(binary_data, start_offset=1)
-                    result["__SUBRECORDS__"] = subrecords
-                except Exception as e:
-                    # If SubRecord parsing fails, just skip it (file still readable)
-                    log.warning(f"SubRecord parsing failed: {e}")
-
-            records.append(result)
-            pos += actual_length
+    while (line := reader.next_line()) is not None:
+        mode, payload, encoded_length, _ = line
+        if mode == 1:
+            records.append(
+                _binary_record(
+                    payload,
+                    encoded_length.to_bytes(4, "little"),
+                    parse_binary_subrecords,
+                )
+            )
         else:
-            # Process text record as before
-            _require_text_record_terminator(data, record_end, record_offset, section)
-            record = data[pos : record_end - 1]
-
-            pos += actual_length
-
-            try:
-                # Create dictionary using dictionary comprehension
-                result = {}
-                empty_pair_cnt = 0
-
-                for pair_index, raw_pair in enumerate(parse_byte_record(record)):
-                    field_name = raw_pair.partition(b"=")[0].decode(
-                        "ascii", errors="replace"
-                    )
-                    context = (
-                        f"section {section!r}, record {len(records)}, "
-                        f"pair {pair_index}, field {field_name!r}"
-                    )
-                    pair = decode_byte_array(raw_pair, context=context)
-
-                    try:
-                        if "=" in pair:
-                            key, value = pair.split("=", 1)
-                            if not key:
-                                log.error(f"Empty key in: {pair}")
-                                continue
-                            result[key] = value
-
-                        else:
-                            # in this case, we don't have a key/value.  Save it as "UNHANDLED" so we can serialize it back
-                            result["UNHANDLED" + str(empty_pair_cnt)] = pair
-                            empty_pair_cnt = empty_pair_cnt + 1
-                    # log.warning(f"Skipping malformed pair: {pair}")
-                    except ValueError as e:
-                        log.error(f"Error processing pair {pair}: {e}")
-                        continue
-
-                records.append(result)
-
-            except UnicodeDecodeError as e:
-                log.error("Decode error" + str(e))
-                continue
-
+            # Altium's pair reader stops at dataLength - 1: the last payload byte
+            # is the terminator whatever its value.
+            records.append(_text_record_fields(payload[:-1]))
     return records
 
 
+def _binary_record(
+    binary_data: bytes, length_bytes: bytes, parse_binary_subrecords: bool
+) -> dict[str, Any]:
+    """A binary record kept as stored, with its first byte as RECORD."""
+    result: dict[str, Any] = {
+        "RECORD": binary_data[0] if binary_data else 0,
+        "__BINARY_RECORD__": True,
+        "__BINARY_DATA__": binary_data,
+        "__ORIGINAL_LENGTH_BYTES__": length_bytes,
+    }
+    if parse_binary_subrecords and len(binary_data) > 1:
+        try:
+            from .altium_binary_utils import parse_subrecords
+
+            result["__SUBRECORDS__"] = parse_subrecords(binary_data, start_offset=1)
+        except Exception as e:
+            # If SubRecord parsing fails, just skip it (file still readable)
+            log.warning(f"SubRecord parsing failed: {e}")
+    return result
+
+
+def _text_record_fields(record: bytes) -> dict[str, Any]:
+    """Decode one text record body's pairs as Altium's parameter list reads them."""
+    result: dict[str, Any] = {}
+    folded: dict[str, object] = {}
+    empty_pair_cnt = 0
+    raw_pairs = read_till_pairs(record)
+    named = [pair for pair in raw_pairs if pair is not None]
+    shadowed = sidecar_field_names(named) if b"%UTF8%" in record else frozenset()
+    for raw_pair in raw_pairs:
+        if raw_pair is None:
+            # Keep the empty pair so the writer can put it back.
+            result[f"UNHANDLED{empty_pair_cnt}"] = ""
+            empty_pair_cnt += 1
+            continue
+        raw_key, _, raw_value = raw_pair.partition(b"=")
+        pair = decode_byte_array(
+            raw_key + b"=" + raw_value,
+            shadowed=bool(shadowed) and _pair_field_name(raw_pair) in shadowed,
+        )
+        key, _, value = pair.partition("=")
+        add_schematic_record_field(result, folded, key, value)
+    return result
+
+
+def read_till_pairs(body: bytes) -> list[bytes | None]:
+    """
+    Split a text record body into pairs as Altium's pair reader reads them.
+
+    Leading '|' bytes are skipped (canSkipLeading); a name runs to the next
+    '=', so a pair without '=' becomes part of the next name, and a value
+    runs to the next '|'. An empty name is skipped without reading its value,
+    which then starts the next name. Each '|' skipped after the first of a
+    run is kept as an empty pair (None) so the writer can put it back.
+    A returned pair is ``name=value``, or ``name`` when no '=' follows it.
+    """
+    pairs: list[bytes | None] = []
+    index = 0
+    end = len(body)
+    while index < end:
+        run_start = index
+        while index < end and body[index] == 0x7C:
+            index += 1
+        pairs.extend([None] * max(index - run_start - 1, 0))
+        if index >= end:
+            break
+        equals = body.find(b"=", index)
+        if equals < 0:
+            pairs.append(body[index:])
+            break
+        if equals == index:
+            index += 1
+            continue
+        bar = body.find(b"|", equals + 1)
+        value_end = end if bar < 0 else bar
+        pairs.append(body[index:value_end])
+        index = value_end
+    return pairs
+
+
+def schematic_field_key(key: str) -> str:
+    """
+    The key a schematic field is looked up by: its name with case ignored, as
+    Altium's parameter dictionaries compare names, except that a %UTF8%
+    marker keeps its case. Altium's %UTF8% field read recognizes the marker
+    only as the exact text "%UTF8%" (``text.Contains("%UTF8%")``), so
+    "%utf8%Text" is an ordinary field and not the %UTF8% pair of Text.
+    """
+    if key.startswith(_UTF8_FIELD_PREFIX):
+        return _UTF8_FIELD_PREFIX + key[len(_UTF8_FIELD_PREFIX) :].casefold()
+    return key.casefold()
+
+
+def add_schematic_record_field(
+    result: dict[str, Any], folded: dict[str, object], key: str, value: str
+) -> None:
+    """Add one read field to a record as Altium's parameter list keeps it."""
+    normalized = schematic_field_key(key)
+    if normalized in folded:
+        # Altium keeps the first value of a repeated key
+        # (Altium's parameter store and wide field reads) but lets
+        # each %UTF8% pair replace the value before it (the %UTF8% field read); an
+        # unchanged record writes the repeat back from its stored bytes.
+        if key.startswith(_UTF8_FIELD_PREFIX):
+            first = next(k for k in result if schematic_field_key(k) == normalized)
+            result[first] = value
+            folded[normalized] = value
+        return
+    folded[normalized] = value
+    result[key] = value
+
+
+def _pair_field_name(raw_pair: bytes) -> bytes:
+    return raw_pair.partition(b"=")[0].upper()
+
+
+def sidecar_field_names(raw_pairs: list[bytes]) -> frozenset[bytes]:
+    """Field names, upper-cased, that carry a %UTF8% pair in one record."""
+    prefix = len(_UTF8_FIELD_PREFIX)
+    return frozenset(
+        _pair_field_name(raw_pair)[prefix:]
+        for raw_pair in raw_pairs
+        if raw_pair.startswith(b"%UTF8%") and b"=" in raw_pair
+    )
+
+
+class SchematicRecord(dict[str, object]):
+    """
+    A schematic text record as read, with its read patch worked out once.
+
+    ``read_patch`` holds the fields whose value Altium reads differently from
+    the stored one (see `schematic_read_patch`), or None when Altium reads
+    every value as stored. The record reader fills it in the pass that
+    decodes the pairs, so typed readers pay nothing for the common record.
+    """
+
+    __slots__ = ("read_patch",)
+
+    read_patch: dict[str, str] | None
+
+
+def schematic_read_patch(record: Mapping[str, Any]) -> Mapping[str, str] | None:
+    """
+    Return the fields whose value Altium's schematic reader loads differently.
+
+    Altium's wide field read reads a record that holds "%UTF8%" text with
+    the %UTF8% field read: values are kept as read, and a %UTF8% value replaces the
+    value of its field whatever their order. Every string field is read
+    through Altium's parameter lookup, which applies
+    Altium's MBCS conversion, so each field with a %UTF8% pair reads as that
+    pair's processed text; the %UTF8% keys stay as stored. A record with no
+    "%UTF8%" text is read with the plain wide field read, which trims every value
+    with .NET String.Trim. Returns None when every value reads as stored.
+    """
+    if type(record) is SchematicRecord:
+        return record.read_patch
+    sidecars = _sidecar_texts(record)
+    if sidecars:
+        return _sidecar_patch(record, sidecars)
+    if _holds_utf8_text(record):
+        return None
+    return _trim_patch(record)
+
+
+# A value that starts or ends with a byte Windows-1252 decodes to a .NET
+# White_Space character (a record with no %UTF8% text trims it).
+_EDGE_WHITESPACE = re.compile(rb"=[\t\n\x0b\x0c\r \xa0]|[\t\n\x0b\x0c\r \xa0](?:\||\Z)")
+
+
+def set_schematic_read_patch(record: SchematicRecord, body: bytes) -> None:
+    """Fill in ``record.read_patch`` from the record's decoded pairs and bytes."""
+    if b"%UTF8%" in body:
+        sidecars = _sidecar_texts(record)
+        record.read_patch = _sidecar_patch(record, sidecars) if sidecars else None
+    elif _EDGE_WHITESPACE.search(body):
+        record.read_patch = _trim_patch(record)
+    else:
+        record.read_patch = None
+
+
+def schematic_read_values(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    """
+    Return the field values Altium's schematic reader loads for one record.
+
+    The record reader keeps values as stored so a record writes back
+    unchanged; typed schematic readers read through this view, which applies
+    `schematic_read_patch`. Returns ``record`` itself when Altium loads every
+    value as stored.
+    """
+    patch = schematic_read_patch(record)
+    return record if not patch else {**record, **patch}
+
+
+def _sidecar_texts(record: Mapping[str, Any]) -> dict[str, str]:
+    """Each %UTF8% field's processed text, by upper-case field name."""
+    from .altium_serializer import process_mbcs_string
+
+    prefix = len(_UTF8_FIELD_PREFIX)
+    return {
+        key[prefix:].upper(): process_mbcs_string(str(value))
+        for key, value in record.items()
+        if key.startswith(_UTF8_FIELD_PREFIX)
+    }
+
+
+def _sidecar_patch(
+    record: Mapping[str, Any], sidecars: dict[str, str]
+) -> dict[str, str]:
+    patch: dict[str, str] = {}
+    missing = dict(sidecars)
+    for key in record:
+        folded = key.upper()
+        if folded in sidecars and not key.startswith(_UTF8_FIELD_PREFIX):
+            patch[key] = sidecars[folded]
+            missing.pop(folded, None)
+    prefix = len(_UTF8_FIELD_PREFIX)
+    for key in record:
+        folded = key[prefix:].upper()
+        if key.startswith(_UTF8_FIELD_PREFIX) and folded in missing:
+            # A %UTF8% pair without its ordinary pair still defines the field.
+            patch[key[prefix:]] = missing.pop(folded)
+    return patch
+
+
+def _trim_patch(record: Mapping[str, Any]) -> dict[str, str] | None:
+    patch = {
+        key: value.strip(_DOTNET_WHITESPACE)
+        for key, value in record.items()
+        if isinstance(value, str) and value != value.strip(_DOTNET_WHITESPACE)
+    }
+    return patch or None
+
+
+def _holds_utf8_text(record: Mapping[str, Any]) -> bool:
+    return any(
+        _UTF8_FIELD_PREFIX in key
+        or (isinstance(value, str) and _UTF8_FIELD_PREFIX in value)
+        for key, value in record.items()
+    )
+
+
+def schematic_parameter_list(record: Mapping[str, Any]) -> dict[str, str]:
+    """
+    Return the parameter list Altium builds from one schematic text record.
+
+    Keys are upper-cased (Altium's lists ignore case), a key keeps its first
+    value (Altium's parameter store), and each value is what
+    `schematic_read_values` gives: the %UTF8% text of a field that has one,
+    trimmed values in a record without "%UTF8%" text. Empty pairs
+    (UNHANDLED<n>) are skipped, as Altium's pair reader skips them. Two records
+    that give the same list read the same in Altium.
+    """
+    parameters: dict[str, str] = {}
+    for key, value in schematic_read_values(record).items():
+        if (
+            _is_private_key(key)
+            or key.startswith("UNHANDLED")
+            or key.startswith(_UTF8_FIELD_PREFIX)
+        ):
+            continue
+        parameters.setdefault(key.upper(), str(value))
+    return parameters
+
+
+def _is_private_key(key: str) -> bool:
+    return key.startswith("__") and key.endswith("__")
+
+
+def source_spelling(source: Mapping[str, Any], key: str, value: str) -> str:
+    """
+    Return the stored spelling of ``value`` for ``key`` when it reads the same.
+
+    A typed reader sees a trimmed value in a record Altium trims (see
+    `schematic_read_values`). Writing the stored value back keeps the record's
+    bytes, and Altium still reads it as ``value``.
+    """
+    stored = source.get(key)
+    if (
+        isinstance(stored, str)
+        and stored != value
+        and stored.strip(_DOTNET_WHITESPACE) == value
+        and not _holds_utf8_text(source)
+    ):
+        return stored
+    return value
+
+
 def create_stream_from_records(
-    records: list[dict[str, Any]], *, utf8_sidecars: bool = True
+    records: list[dict[str, Any]], *, utf8_sidecars: bool
 ) -> bytes:
     """
     Serialize parsed record dictionaries back into Altium stream bytes.
 
     Args:
         records: Parsed text or binary record dictionaries.
-        utf8_sidecars: When True (schematic convention), non-ASCII values
-            receive an auto-synthesized "%UTF8%<KEY>" sidecar pair. PCB
-            streams use "UNICODE__<FIELD>" sidebands instead and must pass
-            False so no schematic-style sidecars leak into PCB records.
+        utf8_sidecars: Must be True, the schematic framing of Altium's
+            managed writer (a "%UTF8%<KEY>" sidecar for non-ANSI values,
+            pipe escapes, best-fit Windows-1252 pairs) that every SchDoc and
+            SchLib stream uses. It has no default so every writer states the
+            framing. PCB records use `altium_pcb_text_codec` instead.
 
     Returns:
         Length-prefixed Altium stream data.
+
+    Raises:
+        ValueError: utf8_sidecars is False.
 
     Note:
         - Text records are serialized as "|key=value|key=value..." format
         - Binary records with '__BINARY_DATA__' preserve original data exactly
         - Binary records with '__SUBRECORDS__' are re-serialized from parsed SubRecords
-        - Non-ASCII values receive a UTF-8 sidecar plus a cp1252-safe fallback
         - UNHANDLED keys (malformed pairs) are serialized without key=value format
         - Each record is prefixed with a 4-byte little-endian length field
         - Text records are null-terminated; binary records use original format
     """
-    import struct
-
+    _require_schematic_framing(utf8_sidecars)
     stream_data = bytearray()
 
     for record in records:
@@ -256,14 +447,8 @@ def create_stream_from_records(
                 stream_data.extend(binary_data)
 
         else:
-            # Handle text record. Altium emits a UTF-8 sidecar followed by an
-            # ACP-safe fallback whenever a value contains non-ASCII text.
             record_bytes = b"".join(
-                _encode_altium_text_pairs(
-                    record,
-                    skip_private_keys=False,
-                    utf8_sidecars=utf8_sidecars,
-                )
+                _encode_altium_text_pairs(record, skip_private_keys=False)
             )
 
             # Encode to UTF-8
@@ -417,162 +602,167 @@ def parse_byte_record(record: bytes) -> list[bytes]:
     return result
 
 
-def decode_byte_array(byte_array: bytes, *, context: str | None = None) -> str:
+def decode_byte_array(byte_array: bytes, *, shadowed: bool = False) -> str:
     """
-    Decode byte array as UTF-8 if it starts with %UTF8%, otherwise as cp1252.
+    Decode one raw record pair the way Altium reads it.
 
-    Altium is a Windows application and uses Windows-1252 (cp1252) encoding,
-    NOT ISO-8859-1. The key difference is bytes 0x80-0x9F:
-    - ISO-8859-1: 0x80-0x9F are C1 control characters (not printable)
-    - CP1252: 0x80-0x9F are printable chars (smart quotes, dashes, etc.)
+    A pair starting with %UTF8% is UTF-8, with U+FFFD for malformed bytes.
+    Any other pair has its pipe escapes resolved at the byte level first (see
+    `_process_pipe_escapes_bytes`), then decodes as Windows-1252 with the five
+    bytes that code page leaves undefined read as the matching C1 code points,
+    so every byte decodes and encodes back to itself.
 
-    For example, byte 0x96:
-    - ISO-8859-1: U+0096 (Start of Guarded Area - control char)
-    - CP1252: U+2013 (EN DASH - the correct interpretation)
-
-    Also handles Altium's pipe escape sequences (processed at byte level
-    BEFORE character decoding, matching native StrUtils.ProcessMBCSString):
-    - 0xA6 (broken bar) -> | (pipe)
-    - 0x8E alone -> | (pipe)
-    - 0x8E 0x8E -> 0x8E (literal, un-doubled)
-
-    Legacy unmarked UTF-8 is recovered only when strict cp1252 fails. ``context``
-    is included in the recovery warning when supplied.
-
-    See native StrUtils.ProcessMBCSString() for authoritative behavior.
+    ``shadowed`` marks an ordinary pair whose field also has a %UTF8% pair in
+    the same record. Altium discards that pair's value (the %UTF8% value
+    replaces it in Altium's %UTF8% field read), so Monkey keeps it only to
+    write it back and reads it without the designator rule: a doubled 0x8E
+    stays one literal 0x8E, which the writer doubles again.
     """
     if not byte_array:
         return ""
-
-    # Check if it starts with %UTF8%
-    utf8_prefix = b"%UTF8%"
-
-    if byte_array.startswith(utf8_prefix):
-        decoded = byte_array.decode("utf-8", errors="replace")
-    else:
-        # Process MBCS pipe escape sequences at BYTE level before decoding.
-        # native StrUtils.ProcessMBCSString() operates on AnsiString (raw bytes),
-        # not Unicode. We must do the same to correctly handle byte 0x8E which
-        # maps to U+017D (Z with caron) in cp1252 but U+008E in ISO-8859-1.
-        processed = _process_pipe_escapes_bytes(byte_array)
-
-        # Decode as cp1252 (Windows-1252) - Altium is a Windows application.
-        # Older Monkey writers could put raw UTF-8 beneath an unmarked key. Only
-        # recover that legacy defect when strict cp1252 fails and the original
-        # bytes form valid UTF-8; valid cp1252 remains authoritative.
-        try:
-            decoded = processed.decode("cp1252")
-        except UnicodeDecodeError:
-            try:
-                decoded = byte_array.decode("utf-8")
-            except UnicodeDecodeError:
-                decoded = decode_altium_ansi(processed)
-            else:
-                location = f" ({context})" if context else ""
-                log.warning(
-                    "Recovered unmarked UTF-8 in Altium text record%s; "
-                    "rewrite the file to add a %%UTF8%% sidecar",
-                    location,
-                )
-
-    return decoded
+    if byte_array.startswith(b"%UTF8%"):
+        return byte_array.decode("utf-8", errors="replace")
+    processed = _process_pipe_escapes_bytes(byte_array, designator_rule=not shadowed)
+    try:
+        # Strict Windows-1252 is the fast path; it fails only on the five
+        # undefined bytes, which decode_altium_ansi reads as Altium does.
+        return processed.decode("cp1252")
+    except UnicodeDecodeError:
+        return decode_altium_ansi(processed)
 
 
-def _process_pipe_escapes_bytes(data: bytes) -> bytes:
+# Altium's designator-text test: a range holding either text reads a doubled
+# 0x8E as two pipes instead of one literal 0x8E.
+_DESIGNATOR_TEXTS = (b"@DESIGNATOR", b'@"DESIGNATOR')
+_PIPE_ESCAPE_BYTES = re.compile(rb"\x8e\x8e|\x8e|\xa6")
+
+
+def _process_pipe_escapes_bytes(data: bytes, *, designator_rule: bool = True) -> bytes:
     """
-    Process Altium MBCS pipe escape sequences on raw bytes.
+    Resolve Altium's pipe escapes in one raw `KEY=VALUE` pair.
 
-    This operates at the byte level BEFORE character decoding, matching the
-    native StrUtils.ProcessMBCSString() which works on AnsiString (raw bytes).
-
-    Escape rules:
-    - 0x8E 0x8E (doubled) -> single 0x8E byte (literal)
-    - 0x8E (single) -> 0x7C byte (pipe |)
-    - 0xA6 (broken bar) -> 0x7C byte (pipe |)
-
-    Args:
-        data: Raw byte array (before character decoding)
-
-    Returns:
-        Processed byte array with escape sequences resolved
+    Altium reads the key (up to the first '=') and the value as separate
+    ranges (Altium's pair reader) and resolves each with
+    Altium's delimiter escape: a single 0x8E is a pipe, and a
+    doubled 0x8E is one literal 0x8E, or two pipes when the range holds
+    "@DESIGNATOR" or '@"DESIGNATOR'. Byte 0xA6 decodes to U+00A6, which
+    Altium's MBCS conversion turns into a pipe, so it is resolved here too.
     """
-    # Fast path: no special bytes present
     if b"\x8e" not in data and b"\xa6" not in data:
         return data
-
-    result = bytearray()
-    i = 0
-    while i < len(data):
-        b = data[i]
-        if b == 0x8E:
-            # Check for doubled 0x8E (escape for literal 0x8E byte)
-            if i + 1 < len(data) and data[i + 1] == 0x8E:
-                result.append(0x8E)  # Keep single 0x8E
-                i += 2  # Skip both
-            else:
-                result.append(0x7C)  # Single 0x8E -> pipe |
-                i += 1
-        elif b == 0xA6:  # Broken bar
-            result.append(0x7C)  # -> pipe |
-            i += 1
-        else:
-            result.append(b)
-            i += 1
-
-    return bytes(result)
+    key, separator, value = data.partition(b"=")
+    return (
+        _replace_delimiter_bytes(key, designator_rule)
+        + separator
+        + _replace_delimiter_bytes(value, designator_rule)
+    )
 
 
-def _escape_pipe_for_altium(value: str) -> str:
-    """
-    Escape pipe characters for Altium text record format.
-
-    Escape rules:
-    - | (pipe) -> broken bar (U+00A6)
-    - U+017D (cp1252 byte 0x8E) -> doubled U+017D (encodes to 0x8E 0x8E)
-
-    The U+017D character is what cp1252 decoding produces for byte 0x8E.
-    When encoding back to cp1252, U+017D encodes to byte 0x8E, and two U+017D
-    bytes 0x8E 0x8E (the doubled escape for literal 0x8E).
-
-    Args:
-        value: String value to escape
-
-    Returns:
-        Escaped string safe for pipe-delimited format
-    """
-    # U+017D (Z with caron) is the cp1252 decoded form of byte 0x8E
-    _CP1252_0x8E = "\u017d"
-
-    if "|" not in value and _CP1252_0x8E not in value:
-        return value
-
-    result = []
-    for char in value:
-        if char == "|":
-            result.append("\xa6")  # Broken bar
-        elif char == _CP1252_0x8E:
-            result.append(_CP1252_0x8E + _CP1252_0x8E)  # Double it
-        else:
-            result.append(char)
-
-    return "".join(result)
+def _replace_delimiter_bytes(part: bytes, designator_rule: bool) -> bytes:
+    designator = designator_rule and any(text in part for text in _DESIGNATOR_TEXTS)
+    doubled = b"||" if designator else b"\x8e"
+    return _PIPE_ESCAPE_BYTES.sub(
+        lambda match: doubled if len(match.group()) == 2 else b"|", part
+    )
 
 
 _UTF8_FIELD_PREFIX = "%UTF8%"
+_EMPTY_PAIR = b"|"
+# Empty pairs Altium's writer leaves after a %UTF8% pair (its "||" before the
+# next pair's "|") and after a pair that ends in a pipe escape.
+_SIDECAR_EMPTY_PAIRS = 2
+_PIPE_ESCAPE_EMPTY_PAIRS = 1
+# Altium's in-memory pipe escapes: U+00A6 is what it stores for "|", and
+# U+008E is the legacy character #142.
+_PIPE_ESCAPE_CHARS = ("\x8e", "\xa6")
+# The characters .NET String.Trim removes (Char.IsWhiteSpace, the Unicode
+# White_Space set); str.strip() would also remove U+001C to U+001F.
+_DOTNET_WHITESPACE = (
+    "\t\n\x0b\x0c\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+_PIPE_ESCAPE_CODEPOINTS = frozenset({0x8E, 0xA6})
 
 
-def _needs_utf8_sidecar(value: str) -> bool:
-    """Match Altium's dynamic-string sidecar decision for text parameters."""
+def _ansi_pair_char_bytes(codepoint: int) -> bytes:
+    """
+    Port of Altium's escaped string writer(doubleEscape=True).
+
+    U+008E and U+00A6 are the escape byte 0x8E and a pipe is itself; any other
+    character is its best-fit ANSI bytes with 0x8E doubled and 0x7C (a
+    character whose best fit is a pipe, such as U+FF5C) written as 0x8E.
+    """
+    if codepoint in _PIPE_ESCAPE_CODEPOINTS:
+        return b"\x8e"
+    if codepoint == 0x7C:
+        return b"|"
+    encoded = altium_ansi_best_fit_bytes(codepoint)
+    return encoded.replace(b"\x8e", b"\x8e\x8e").replace(b"|", b"\x8e")
+
+
+_ANSI_PAIR_TRANSLATION = AltiumAnsiTranslation(_ansi_pair_char_bytes)
+
+
+def _altium_safe_param_value(value: str) -> str:
+    """
+    Return the value Altium stores when it writes a schematic field.
+
+    As Altium's parameter-value writer stores it (unchanged values not
+    kept): a pipe becomes U+00A6 and U+008E is doubled. Altium places each edit at
+    the character's index in the original value, so after an inserted U+008E
+    later edits land one position early; the port keeps that.
+    """
+    if "|" not in value and "\x8e" not in value:
+        return value
+    chars = list(value)
+    for index, char in enumerate(value):
+        if char == "|":
+            chars[index] = "\xa6"
+        elif char == "\x8e":
+            chars.insert(index, "\x8e")
+    return "".join(chars)
+
+
+def _has_non_ansi_symbols(value: str) -> bool:
+    """Altium's non-ANSI test, which decides its %UTF8% sidecar."""
 
     return any(ord(char) > 0x7E and char != "\x8e" for char in value)
 
 
-def _encode_altium_pair(key: str, value: str, *, utf8: bool) -> bytes:
-    escaped_value = _escape_pipe_for_altium(value)
-    pair = f"|{key}={escaped_value}"
-    if utf8:
-        return pair.encode("utf-8")
-    return encode_altium_ansi_lossy(pair)
+def altium_sidecar_text(value: str) -> str:
+    """
+    The %UTF8% text Altium's writer stores for ``value``.
+
+    Altium's parameter-value writer stores a pipe as U+00A6 and doubles
+    U+008E, and Altium's parameter-list writer trims the %UTF8% value.
+    """
+    return _altium_safe_param_value(value).strip(_DOTNET_WHITESPACE)
+
+
+def _encode_altium_sidecar_pair(key: str, safe_value: str) -> bytes:
+    """Altium's parameter-list writer's %UTF8% pair: the trimmed value, then "||"."""
+
+    trimmed = safe_value.strip(_DOTNET_WHITESPACE)
+    return f"|{_UTF8_FIELD_PREFIX}{key}={trimmed}||".encode("utf-8")
+
+
+def _encode_altium_ansi_pair(key: str, safe_value: str) -> tuple[bytes, int]:
+    """Altium's parameter-list writer's Windows-1252 pair and its trailing empty
+    pairs."""
+
+    pair = f"|{key}={safe_value}"
+    empty_pairs = 0
+    if pair.endswith(_PIPE_ESCAPE_CHARS):
+        pair += "|"
+        empty_pairs = _PIPE_ESCAPE_EMPTY_PAIRS
+    return pair.translate(_ANSI_PAIR_TRANSLATION).encode("latin-1"), empty_pairs
+
+
+def _encode_explicit_sidecar_pair(key: str, value: str) -> bytes:
+    # An explicit %UTF8% field holds stored sidecar text, which the reader
+    # keeps as written, so it is written as given; only a pipe a caller set
+    # is stored as U+00A6 so the pair cannot split.
+    return f"|{key}={value.replace('|', chr(0xA6))}||".encode("utf-8")
 
 
 def _skip_altium_text_key(key: str, *, skip_private_keys: bool) -> bool:
@@ -581,38 +771,46 @@ def _skip_altium_text_key(key: str, *, skip_private_keys: bool) -> bool:
     return key.startswith("__") and key.endswith("__")
 
 
+def _is_empty_unhandled_pair(key: str, raw_value: object) -> bool:
+    return "UNHANDLED" in key and str(raw_value) == ""
+
+
+def _require_schematic_framing(utf8_sidecars: bool) -> None:
+    if not utf8_sidecars:
+        raise ValueError(
+            "Only the schematic framing (utf8_sidecars=True) is written here; "
+            "PCB records use altium_pcb_text_codec"
+        )
+
+
 def _encode_altium_field_pairs(
     key: str,
     raw_value: object,
     explicit_keys: set[str],
-    *,
-    utf8_sidecars: bool = True,
-) -> list[bytes]:
-    if "UNHANDLED" in key:
-        return [b"|"]
+) -> tuple[list[bytes], int]:
+    """
+    Encode one field as Altium's parameter-list writer writes it.
 
+    Returns the encoded pairs and how many empty pairs they end with.
+    """
+    if "UNHANDLED" in key:
+        return [_EMPTY_PAIR], 0
     value = str(raw_value)
-    is_utf8 = key.startswith(_UTF8_FIELD_PREFIX)
-    pairs: list[bytes] = []
-    sibling_key = f"{_UTF8_FIELD_PREFIX}{key}".casefold()
-    if (
-        utf8_sidecars
-        and not is_utf8
-        and _needs_utf8_sidecar(value)
-        and sibling_key not in explicit_keys
-    ):
-        pairs.append(
-            _encode_altium_pair(f"{_UTF8_FIELD_PREFIX}{key}", value, utf8=True)
-        )
-    pairs.append(_encode_altium_pair(key, value, utf8=is_utf8))
-    return pairs
+    if key.startswith(_UTF8_FIELD_PREFIX):
+        return [_encode_explicit_sidecar_pair(key, value)], _SIDECAR_EMPTY_PAIRS
+
+    safe_value = _altium_safe_param_value(value)
+    ansi_pair, empty_pairs = _encode_altium_ansi_pair(key, safe_value)
+    sidecar_key = f"{_UTF8_FIELD_PREFIX}{key}".casefold()
+    if _has_non_ansi_symbols(safe_value) and sidecar_key not in explicit_keys:
+        return [_encode_altium_sidecar_pair(key, safe_value), ansi_pair], empty_pairs
+    return [ansi_pair], empty_pairs
 
 
 def _encode_altium_text_pairs(
     record: Mapping[str, object],
     *,
     skip_private_keys: bool,
-    utf8_sidecars: bool = True,
 ) -> list[bytes]:
     """Encode Altium parameter pairs with UTF-8 sidecars and safe fallbacks."""
 
@@ -622,36 +820,43 @@ def _encode_altium_text_pairs(
         if isinstance(key, str) and key.startswith(_UTF8_FIELD_PREFIX)
     }
     pairs: list[bytes] = []
+    written_empty_pairs = 0
     for key, raw_value in record.items():
         if _skip_altium_text_key(key, skip_private_keys=skip_private_keys):
             continue
-        pairs.extend(
-            _encode_altium_field_pairs(
-                key, raw_value, explicit_keys, utf8_sidecars=utf8_sidecars
-            )
+        if written_empty_pairs and _is_empty_unhandled_pair(key, raw_value):
+            # The reader keeps each empty pair as an UNHANDLED field, and this
+            # one is framing already written with the field before it.
+            written_empty_pairs -= 1
+            continue
+        field_pairs, written_empty_pairs = _encode_altium_field_pairs(
+            key, raw_value, explicit_keys
         )
+        pairs.extend(field_pairs)
     return pairs
 
 
-def encode_altium_record(record: dict, *, utf8_sidecars: bool = True) -> bytes:
+def encode_altium_record(record: dict, *, utf8_sidecars: bool) -> bytes:
     """
     Encode a record dictionary back to Altium format (round-trip support).
 
     Handles both text records (key-value pairs) and binary records (PIN, etc.).
-    Text records have pipe characters escaped per native
-    StrUtils.ReplaceSpecialParameterChars. Non-ASCII values use Altium's
-    UTF-8-sidecar plus ACP-safe-fallback representation.
 
     Args:
         record: Dictionary of key-value pairs, or binary record with special keys
-        utf8_sidecars: When True (schematic convention), non-ASCII values
-            receive an auto-synthesized "%UTF8%<KEY>" sidecar pair. PCB
-            property records use "UNICODE__<FIELD>" sidebands instead and
-            must pass False.
+        utf8_sidecars: Must be True, the schematic framing of Altium's
+            managed writer (a "%UTF8%<KEY>" sidecar for non-ANSI values,
+            pipe escapes, best-fit Windows-1252 pairs) that every SchDoc and
+            SchLib record uses. It has no default so every writer states the
+            framing. PCB records use `altium_pcb_text_codec` instead.
 
     Returns:
         Bytes for length-prefixed record (text or binary)
+
+    Raises:
+        ValueError: utf8_sidecars is False, or a binary record has no data.
     """
+    _require_schematic_framing(utf8_sidecars)
     # Check for binary record (e.g., PIN records)
     if record.get("__BINARY_RECORD__", False):
         binary_data = record.get("__BINARY_DATA__")
@@ -675,9 +880,7 @@ def encode_altium_record(record: dict, *, utf8_sidecars: bool = True) -> bytes:
             )
         return length_bytes + binary_data
 
-    encoded_pairs = _encode_altium_text_pairs(
-        record, skip_private_keys=True, utf8_sidecars=utf8_sidecars
-    )
+    encoded_pairs = _encode_altium_text_pairs(record, skip_private_keys=True)
 
     # Join all encoded pairs
     record_bytes = b"".join(encoded_pairs)
@@ -690,343 +893,3 @@ def encode_altium_record(record: dict, *, utf8_sidecars: bool = True) -> bytes:
     length_bytes = length.to_bytes(4, byteorder="little")
 
     return length_bytes + record_bytes
-
-
-# =============================================================================
-# PcbDoc Parsing (WideStrings6 / Texts6)
-# =============================================================================
-
-
-def parse_widestrings6(ole: AltiumOleFile, verbose: bool = False) -> dict[int, str]:
-    """
-    Parse WideStrings6/Data stream to build string lookup table.
-
-    This table is used by Texts6 to retrieve Unicode text content (designators, comments, etc.).
-
-    Binary format (from record format binary header):
-        - 4 bytes: index (uint32) - string table index
-        - 4 bytes: length (uint32) - byte count (NOT character count!)
-        - length bytes: UTF-16LE string data (includes 2-byte null terminator)
-
-    For empty strings (length <= 2), no string bytes are present.
-
-    Args:
-        ole: Open AltiumOleFile object
-        verbose: If True, emit diagnostic output for debugging
-
-    Returns:
-        Dict mapping widestring_index -> text string
-    """
-    if not ole.exists(["WideStrings6", "Data"]):
-        if verbose:
-            log.warning("WideStrings6/Data stream not found")
-        return {}
-
-    data = ole.openstream(["WideStrings6", "Data"])
-    strings = {}
-    offset = 0
-    record_num = 0
-
-    if verbose:
-        log.info(f"[WideStrings6] Total data size: {len(data)} bytes")
-
-    while offset + 8 <= len(data):
-        record_start = offset
-
-        # Read index and length
-        index = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-
-        length = struct.unpack("<I", data[offset : offset + 4])[0]
-        offset += 4
-
-        # Empty strings (length <= 2) have no bytes to read
-        # (length <= 2 means just null terminator or less)
-        if length <= 2:
-            strings[index] = ""
-            if verbose:
-                log.info(
-                    f"[WideStrings6] Record {record_num}: index={index}, length={length} (empty)"
-                )
-            record_num += 1
-            continue
-
-        # Length is already in BYTES (not character count!)
-        # The string data includes a 2-byte null terminator, so decode length-2 bytes
-        byte_count = length
-        if offset + byte_count > len(data):
-            if verbose:
-                log.warning(
-                    f"[WideStrings6] Record {record_num}: index={index}, length={length}, "
-                    f"exceeds remaining data (offset={offset}, data_len={len(data)})"
-                )
-            break
-
-        # Decode length-2 bytes as UTF-16LE (exclude null terminator)
-        text_bytes = data[offset : offset + length - 2]
-
-        if verbose:
-            # Show raw bytes for debugging
-            hex_preview = " ".join(
-                f"{b:02x}" for b in data[offset : offset + min(32, length)]
-            )
-            log.info(
-                f"[WideStrings6] Record {record_num}: index={index}, length={length}, "
-                f"offset={record_start}"
-            )
-            log.info(f"[WideStrings6]   Raw bytes (first 32): {hex_preview}")
-
-        try:
-            text = text_bytes.decode("utf-16le", errors="replace")
-        except Exception as e:
-            if verbose:
-                log.warning(f"[WideStrings6]   Decode error: {e}")
-            text = ""
-
-        # Check for control characters (potential corruption)
-        has_control_chars = any(ord(c) < 32 and c not in "\t\n\r" for c in text)
-        if verbose:
-            log.info(f"[WideStrings6]   Decoded text: {repr(text)}")
-            if has_control_chars:
-                log.warning(
-                    "[WideStrings6]   WARNING: Text contains control characters!"
-                )
-
-        strings[index] = text
-        offset += length  # Advance by length bytes (not length*2!)
-        record_num += 1
-
-    if verbose:
-        log.info(
-            f"[WideStrings6] Parsed {record_num} records, {len(strings)} strings total"
-        )
-
-    return strings
-
-
-def parse_texts6_designators(
-    ole: AltiumOleFile, string_table: dict[int, str], verbose: bool = False
-) -> dict[int, str]:
-    """
-    Parse Texts6/Data to extract component designators.
-
-    This is the CORRECT way to get multi-channel designators.
-    Components6 only has base designators (e.g., "U6"), but Texts6 has the
-    actual displayed designators (e.g., "U6_CH1", "U6_CH2").
-
-    Args:
-        ole: Open AltiumOleFile object
-        string_table: WideStrings6 lookup table (from parse_widestrings6)
-        verbose: If True, emit diagnostic output for debugging
-
-    Returns:
-        Dict mapping component_index -> actual_designator
-    """
-    if not ole.exists(["Texts6", "Data"]):
-        if verbose:
-            log.warning("Texts6/Data stream not found")
-        return {}
-
-    data = ole.openstream(["Texts6", "Data"])
-    designator_map = {}
-    offset = 0
-    record_num = 0
-    designator_count = 0
-
-    if verbose:
-        log.info(f"[Texts6] Total data size: {len(data)} bytes")
-        log.info(f"[Texts6] WideStrings6 table has {len(string_table)} entries")
-
-    while offset < len(data) - 10:
-        # Find Text record (type byte = 0x05)
-        if data[offset] != 0x05:
-            offset += 1
-            continue
-
-        try:
-            record_start = offset
-
-            # Read SubRecord 1 length
-            subrecord_len = struct.unpack("<I", data[offset + 1 : offset + 5])[0]
-
-            # Sanity check
-            if subrecord_len < 40 or subrecord_len > 500:
-                offset += 1
-                continue
-
-            # Parse SubRecord 1 content
-            content = data[offset + 5 : offset + 5 + subrecord_len]
-
-            if len(content) < subrecord_len:
-                offset += 1
-                continue
-
-            component_index = _parse_texts6_component_index(content)
-            next_offset = offset + 5 + subrecord_len
-
-            # Check if this is a component text (not board text)
-            if component_index == 0xFFFF:
-                offset = next_offset
-                record_num += 1
-                continue
-
-            widestring_index = _parse_texts6_designator_widestring_index(
-                content, subrecord_len
-            )
-            if widestring_index is not None:
-                designator_count += 1
-                _log_texts6_designator_record(
-                    record_num,
-                    record_start,
-                    component_index,
-                    widestring_index,
-                    subrecord_len,
-                    content,
-                    verbose,
-                )
-                text_content = _resolve_texts6_designator_text(
-                    data,
-                    next_offset,
-                    widestring_index,
-                    string_table,
-                    verbose,
-                )
-                if text_content:
-                    designator_map[component_index] = text_content
-
-            # Move to next record
-            offset = next_offset
-            record_num += 1
-
-        except Exception as e:
-            if verbose:
-                log.error(f"[Texts6] Exception at offset {offset}: {e}")
-            offset += 1
-            continue
-
-    if verbose:
-        log.info(
-            f"[Texts6] Parsed {record_num} records, found {designator_count} designators"
-        )
-        log.info(f"[Texts6] Final designator_map has {len(designator_map)} entries:")
-        for comp_idx, des in sorted(designator_map.items()):
-            has_ctrl = any(ord(c) < 32 for c in des)
-            flag = " [CORRUPTED]" if has_ctrl else ""
-            log.info(f"[Texts6]   Component {comp_idx} -> {repr(des)}{flag}")
-
-    return designator_map
-
-
-def _parse_texts6_component_index(content: bytes) -> int:
-    return struct.unpack("<H", content[7:9])[0]
-
-
-def _parse_texts6_designator_widestring_index(
-    content: bytes,
-    subrecord_len: int,
-) -> int | None:
-    if subrecord_len < 123 or len(content) < 119:
-        return None
-    if content[41] == 0:
-        return None
-    return struct.unpack("<I", content[115:119])[0]
-
-
-def _log_texts6_designator_record(
-    record_num: int,
-    record_start: int,
-    component_index: int,
-    widestring_index: int,
-    subrecord_len: int,
-    content: bytes,
-    verbose: bool,
-) -> None:
-    if not verbose:
-        return
-    log.info(
-        f"[Texts6] Record {record_num} @ offset {record_start}: "
-        f"component_index={component_index}, is_designator=True, "
-        f"widestring_index={widestring_index}, subrecord_len={subrecord_len}"
-    )
-    hex_around_115 = " ".join(f"{b:02x}" for b in content[110:125])
-    log.info(f"[Texts6]   Bytes [110:125]: {hex_around_115}")
-
-
-def _resolve_texts6_designator_text(
-    data: bytes,
-    subrecord2_offset: int,
-    widestring_index: int,
-    string_table: dict[int, str],
-    verbose: bool,
-) -> str:
-    text_content, text_source = _read_texts6_designator_text_source(
-        data,
-        subrecord2_offset,
-        widestring_index,
-        string_table,
-        verbose,
-    )
-
-    text_before_strip = text_content
-    if text_content:
-        text_content = _strip_texts6_control_prefix(text_content)
-
-    if verbose:
-        log.info(f"[Texts6]   Text source: {text_source}")
-        log.info(f"[Texts6]   Text before strip: {repr(text_before_strip)}")
-        log.info(f"[Texts6]   Text after strip: {repr(text_content)}")
-        if _texts6_has_control_chars(text_content):
-            log.warning("[Texts6]   WARNING: Designator contains control characters!")
-
-    return text_content
-
-
-def _read_texts6_designator_text_source(
-    data: bytes,
-    subrecord2_offset: int,
-    widestring_index: int,
-    string_table: dict[int, str],
-    verbose: bool,
-) -> tuple[str, str]:
-    if widestring_index in string_table:
-        return string_table[widestring_index], "WideStrings6"
-
-    if subrecord2_offset + 4 >= len(data):
-        return "", ""
-
-    subrecord2_len = struct.unpack(
-        "<I", data[subrecord2_offset : subrecord2_offset + 4]
-    )[0]
-    if verbose:
-        log.info(
-            f"[Texts6]   WideStrings6 index {widestring_index} not found, "
-            f"trying SubRecord2 (len={subrecord2_len})"
-        )
-    if not 0 < subrecord2_len < 256:
-        return "", ""
-
-    text_bytes = data[subrecord2_offset + 4 : subrecord2_offset + 4 + subrecord2_len]
-    if verbose:
-        hex_preview = " ".join(f"{b:02x}" for b in text_bytes[:32])
-        log.info(f"[Texts6]   SubRecord2 raw bytes: {hex_preview}")
-    try:
-        return text_bytes.decode("utf-8", errors="replace").rstrip(
-            "\x00"
-        ), "SubRecord2-UTF8"
-    except Exception:
-        return text_bytes.decode("latin1", errors="replace").rstrip(
-            "\x00"
-        ), "SubRecord2-Latin1"
-
-
-def _strip_texts6_control_prefix(text_content: str) -> str:
-    return text_content.lstrip(
-        "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f"
-        "\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f"
-    )
-
-
-def _texts6_has_control_chars(text_content: str) -> bool:
-    if not text_content:
-        return False
-    return any(ord(c) < 32 and c not in "\t\n\r" for c in text_content)

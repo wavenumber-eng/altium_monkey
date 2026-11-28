@@ -1,25 +1,22 @@
 """Schematic record model for SchRecordType.COMPONENT."""
 
-import copy
-
 from collections.abc import Iterable
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
     from .altium_schdoc import AltiumSchDoc
 
-    from .altium_sch_svg_renderer import SchSvgRenderContext
+    from ._sch_paint_source_context import _PaintSourceContext
 
 from ._sch_managed_defaults import RECT_BORDER_COLOR, RECT_FILL_COLOR
 from ._sch_source_admission import _SourceAdmission
 
-from .altium_common_enums import ComponentKind
+from .altium_common_enums import ComponentKind, _named_byte_enum_value
 from .altium_component_kind import parse_component_kind
 from .altium_sch_enums import PinElectrical, PinItemMode, Rotation90
 from .altium_record_types import (
+    saved_byte_enum,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
@@ -51,6 +48,21 @@ def _validate_unsigned_byte(value: int, field: str) -> None:
 def _validate_signed_short(value: int, field: str) -> None:
     if not -(2**15) <= value < 2**15:
         raise ValueError(f"{field} must fit a signed short")
+
+
+def _saved_signed_short(value: int) -> int:
+    """Altium's short-integer read's unchecked short cast of a parsed int."""
+    return ((value + 0x8000) & 0xFFFF) - 0x8000
+
+
+def _stored_short_reads_as(
+    raw: dict[str, Any] | None, field: object, value: int
+) -> bool:
+    """Whether a stored value outside a short wraps to ``value`` (kept as stored)."""
+    if raw is None:
+        return False
+    stored, present = AltiumSerializer().read_int(raw, field, default=0)
+    return present and stored != value and _saved_signed_short(stored) == value
 
 
 def _ascii_upper(value: str) -> str:
@@ -134,8 +146,8 @@ class AltiumSchComponent(SchGraphicalObject):
         self.pin_color: int = 0x000000  # Pins color (Win32 BGR)
 
         # Component classification
-        self.component_kind: ComponentKind = ComponentKind.STANDARD
-        self._source_component_kind: ComponentKind = ComponentKind.STANDARD
+        self.component_kind: ComponentKind | int = ComponentKind.STANDARD
+        self._source_component_kind: ComponentKind | int = ComponentKind.STANDARD
         self.component_kind_version2: int | None = None
 
         # Database and design item references
@@ -327,8 +339,11 @@ class AltiumSchComponent(SchGraphicalObject):
         self.source_library_name, self._has_source_library_name = (
             self._read_dynamic_field(s, record, Fields.SOURCE_LIBRARY_NAME, "")
         )
-        self.component_description, self._has_component_description = s.read_str(
-            r, Fields.COMPONENT_DESCRIPTION, default=""
+        # Altium reads every string field through one parameter list in which
+        # a %UTF8% pair replaces the ordinary pair (Altium's %UTF8% field read),
+        # so ComponentDescription prefers its sidecar like the dynamic fields.
+        self.component_description, self._has_component_description = (
+            self._read_dynamic_field(s, record, Fields.COMPONENT_DESCRIPTION, "")
         )
         self._library_path_at_parse = self.library_path
         self.utf8_component_description = ""
@@ -337,7 +352,7 @@ class AltiumSchComponent(SchGraphicalObject):
         self.part_count, self._has_part_count = s.read_int(
             r, Fields.PART_COUNT, default=0
         )
-        _validate_signed_short(self.part_count, "PartCount")
+        self.part_count = _saved_signed_short(self.part_count)
         self.current_part_id, self._has_current_part_id = s.read_int(
             r,
             Fields.CURRENT_PART_ID,
@@ -349,7 +364,7 @@ class AltiumSchComponent(SchGraphicalObject):
                 "CurrentPartID",
                 default=0,
             )
-        _validate_signed_short(self.current_part_id, "CurrentPartId")
+        self.current_part_id = _saved_signed_short(self.current_part_id)
         self.display_mode, self._has_display_mode = s.read_int(
             r, Fields.DISPLAY_MODE, default=0
         )
@@ -364,7 +379,9 @@ class AltiumSchComponent(SchGraphicalObject):
 
         # Orientation
         orient_val, self._has_orientation = s.read_int(r, Fields.ORIENTATION, default=0)
-        self.orientation = Rotation90(orient_val)
+        self.orientation = saved_byte_enum(
+            Rotation90, orient_val, "Orientation", Rotation90.DEG_0
+        )
         self.is_mirrored, self._has_is_mirrored = s.read_bool(
             r, Fields.IS_MIRRORED, default=False
         )
@@ -534,7 +551,7 @@ class AltiumSchComponent(SchGraphicalObject):
         self.all_pin_count, self._has_all_pin_count = s.read_int(
             r, Fields.ALL_PIN_COUNT, default=0
         )
-        _validate_signed_short(self.all_pin_count, "AllPinCount")
+        self.all_pin_count = _saved_signed_short(self.all_pin_count)
 
         # Footprint
         self.footprint, self._has_footprint = s.read_str(
@@ -656,20 +673,31 @@ class AltiumSchComponent(SchGraphicalObject):
                 was_present=self._has_source_library_name,
                 force=self.source_library_name != self._source_library_name_at_parse,
             )
-        if (
-            self._has_component_description
-            or self.component_description
-            or self._component_changed("component_description")
-        ):
-            serializer.write_str(
+        self._serialize_component_description(record, serializer, raw)
+
+    def _serialize_component_description(
+        self,
+        record: dict[str, Any],
+        serializer: AltiumSerializer,
+        raw: dict[str, Any] | None,
+    ) -> None:
+        """Write ComponentDescription, keeping the %UTF8% sidecar it was read from."""
+        changed = self._component_changed("component_description")
+        if self.component_description:
+            self._write_dynamic_field(
+                serializer,
                 record,
                 Fields.COMPONENT_DESCRIPTION,
                 self.component_description,
-                raw,
-                force=self._component_changed("component_description"),
+                was_present=self._has_component_description,
+                force=changed,
             )
-        record.pop("%UTF8%ComponentDescription", None)
-        record.pop("%UTF8%COMPONENTDESCRIPTION", None)
+            return
+        if self._has_component_description or changed:
+            serializer.write_str(
+                record, Fields.COMPONENT_DESCRIPTION, "", raw, force=changed
+            )
+        self._remove_fields_case_insensitively(record, ["%UTF8%ComponentDescription"])
 
     def _serialize_multipart_fields(
         self,
@@ -685,7 +713,7 @@ class AltiumSchComponent(SchGraphicalObject):
             raw is None
             or self._has_part_count
             or self.part_count != self._part_count_at_parse
-        ):
+        ) and not _stored_short_reads_as(raw, Fields.PART_COUNT, self.part_count):
             serializer.write_int(
                 record,
                 Fields.PART_COUNT,
@@ -693,14 +721,7 @@ class AltiumSchComponent(SchGraphicalObject):
                 raw,
                 force=self._component_changed("part_count"),
             )
-        record.pop("CurrentPartID", None)
-        record.pop("CURRENTPARTID", None)
-        if (
-            raw is None
-            or self._has_current_part_id
-            or self.current_part_id != self._current_part_id_at_parse
-        ):
-            record[keys["current_part_id"]] = str(self.current_part_id)
+        self._serialize_current_part_id(record, raw, keys)
         if self._has_display_mode or self.display_mode != 0:
             serializer.write_int(
                 record,
@@ -722,6 +743,29 @@ class AltiumSchComponent(SchGraphicalObject):
                 force=self._component_changed("display_mode_count"),
             )
 
+    def _serialize_current_part_id(
+        self,
+        record: dict[str, Any],
+        raw: dict[str, Any] | None,
+        keys: dict[str, str],
+    ) -> None:
+        """
+        Write CurrentPartId, keeping a stored field's spelling and position.
+
+        The reader accepts any key case, so an unchanged stored field is left
+        exactly as read and a changed one is updated in place.
+        """
+        changed = self.current_part_id != self._current_part_id_at_parse
+        if raw is not None and not changed:
+            return
+        existing = next(
+            (key for key in record if key.casefold() == "currentpartid"), None
+        )
+        if existing is not None:
+            record[existing] = str(self.current_part_id)
+        elif raw is None or self._has_current_part_id or changed:
+            record[keys["current_part_id"]] = str(self.current_part_id)
+
     def _serialize_visibility_and_locking(
         self,
         record: dict[str, Any],
@@ -735,7 +779,9 @@ class AltiumSchComponent(SchGraphicalObject):
             serializer.write_int(
                 record,
                 Fields.ORIENTATION,
-                self.orientation.value,
+                self._saved_enum_code(
+                    Fields.ORIENTATION, self.orientation, Rotation90.DEG_0
+                ),
                 raw,
                 force=self._component_changed("orientation"),
             )
@@ -884,19 +930,23 @@ class AltiumSchComponent(SchGraphicalObject):
         """
         Serialize ComponentKind with versioned fallback fields.
         """
-        if (
+        source_backed = (
             self._raw_record is not None
             and self.component_kind == self._source_component_kind
-        ):
+        )
+        if source_backed:
             return
-        if self.component_kind == ComponentKind.STANDARD:
+        component_kind = ComponentKind(
+            _named_byte_enum_value(ComponentKind, self.component_kind, "ComponentKind")
+        )
+        if component_kind == ComponentKind.STANDARD:
             return
 
         record.pop("ComponentKindVersion2", None)
         record.pop("COMPONENTKINDVERSION2", None)
         record.pop("ComponentKindVersion3", None)
         record.pop("COMPONENTKINDVERSION3", None)
-        if self.component_kind == ComponentKind.JUMPER:
+        if component_kind == ComponentKind.JUMPER:
             serializer.write_int(
                 record,
                 Fields.COMPONENT_KIND,
@@ -907,7 +957,7 @@ class AltiumSchComponent(SchGraphicalObject):
             record[keys["component_kind_v2"]] = str(ComponentKind.STANDARD.value)
             record[keys["component_kind_v3"]] = str(ComponentKind.JUMPER.value)
             return
-        if self.component_kind == ComponentKind.STANDARD_NO_BOM:
+        if component_kind == ComponentKind.STANDARD_NO_BOM:
             serializer.write_int(
                 record,
                 Fields.COMPONENT_KIND,
@@ -920,7 +970,7 @@ class AltiumSchComponent(SchGraphicalObject):
         serializer.write_int(
             record,
             Fields.COMPONENT_KIND,
-            self.component_kind.value,
+            int(component_kind),
             raw,
             force=True,
         )
@@ -1234,7 +1284,7 @@ class AltiumSchComponent(SchGraphicalObject):
             self._has_all_pin_count
             or self.all_pin_count != 0
             or self._component_changed("all_pin_count")
-        ):
+        ) and not _stored_short_reads_as(raw, Fields.ALL_PIN_COUNT, self.all_pin_count):
             s.write_int(
                 record,
                 Fields.ALL_PIN_COUNT,
@@ -2476,73 +2526,6 @@ class AltiumSchComponent(SchGraphicalObject):
                 saw_uppercase = True
         return CaseMode.UPPERCASE if saw_uppercase else CaseMode.PASCALCASE
 
-    @staticmethod
-    def _native_export_component_junction_ops(
-        pin: object,
-        child_geometry: list["SchGeometryOp"],
-        ctx: object,
-        *,
-        units_per_px: int,
-    ) -> list["SchGeometryOp"]:
-        """
-        Extract the pin-hotspot junction pair used by native multipart exports.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryOpKind,
-            svg_coord_to_geometry,
-        )
-
-        if len(child_geometry) < 2:
-            return []
-
-        get_hot_spot = getattr(pin, "get_hot_spot", None)
-        transform_coord_precise = getattr(ctx, "transform_coord_precise", None)
-        if not callable(get_hot_spot) or not callable(transform_coord_precise):
-            return []
-        hot_spot = get_hot_spot()
-        hot_spot_px = transform_coord_precise(hot_spot)
-        if not isinstance(hot_spot_px, tuple | list) or len(hot_spot_px) < 2:
-            return []
-        hot_spot_x, hot_spot_y = svg_coord_to_geometry(
-            hot_spot_px[0],
-            hot_spot_px[1],
-            sheet_height_px=float(getattr(ctx, "sheet_height", 0.0) or 0.0),
-            units_per_px=units_per_px,
-        )
-
-        bounds_keys = ("x1", "y1", "x2", "y2", "corner_x_radius", "corner_y_radius")
-        for index in range(len(child_geometry) - 1):
-            fill_op = child_geometry[index]
-            stroke_op = child_geometry[index + 1]
-            if fill_op.kind_str() != SchGeometryOpKind.ROUNDED_RECTANGLE.value:
-                continue
-            if stroke_op.kind_str() != SchGeometryOpKind.ROUNDED_RECTANGLE.value:
-                continue
-
-            fill_payload = fill_op.payload
-            stroke_payload = stroke_op.payload
-            if any(
-                fill_payload.get(key) != stroke_payload.get(key) for key in bounds_keys
-            ):
-                continue
-            if "brush" not in fill_payload or "pen" in fill_payload:
-                continue
-            if "pen" not in stroke_payload or "brush" in stroke_payload:
-                continue
-
-            center_x = (float(fill_payload["x1"]) + float(fill_payload["x2"])) / 2.0
-            center_y = (float(fill_payload["y1"]) + float(fill_payload["y2"])) / 2.0
-            if abs(center_x - hot_spot_x) > 1e-6 or abs(center_y - hot_spot_y) > 1e-6:
-                continue
-
-            return [
-                SchGeometryOp(kind=op.kind, payload=copy.deepcopy(op.payload))
-                for op in (fill_op, stroke_op)
-            ]
-
-        return []
-
     def _geometry_child_is_eligible(
         self,
         child_kind: str,
@@ -2557,12 +2540,7 @@ class AltiumSchComponent(SchGraphicalObject):
             # The managed ImageParameter iterator filter only checks visibility;
             # its model is exported explicitly by the parameter painter.
             return not getattr(child, "is_hidden", False)
-        owner_part = getattr(child, "owner_part_id", None)
-        if (
-            owner_part is not None
-            and owner_part > 0
-            and owner_part != self.current_part_id
-        ):
+        if self._child_outside_drawn_part(child_kind, child):
             return False
         if not self._display_mode_matches(child, resolved_display_mode):
             return False
@@ -2572,9 +2550,29 @@ class AltiumSchComponent(SchGraphicalObject):
             and not self.show_hidden_pins
         )
 
+    def _child_outside_drawn_part(self, child_kind: str, child: object) -> bool:
+        """Altium's current-part primitive filter.
+
+        A pin that stores an OwnerPartId outside the current part and part 0
+        (for example -1) is drawn only when the current part is -1. An Altium
+        capture draws a pin that stores no OwnerPartId field.
+        """
+        owner_part = getattr(child, "owner_part_id", None)
+        if owner_part is None:
+            return False
+        if owner_part > 0 and owner_part != self.current_part_id:
+            return True
+        if child_kind != "pin" or not getattr(child, "_owner_part_id_stored", True):
+            return False
+        return (
+            owner_part not in (0, self.current_part_id) and self.current_part_id != -1
+        )
+
     def _parameter_child_is_visible(self, child: object) -> bool:
+        from .altium_record_sch__parameter import AltiumSchImageParameter
+
         hidden = getattr(child, "is_hidden", False)
-        if hasattr(child, "_to_component_comment_geometry"):
+        if isinstance(child, AltiumSchImageParameter):
             return not hidden
         return self.show_hidden_fields or not hidden
 
@@ -2724,52 +2722,9 @@ class AltiumSchComponent(SchGraphicalObject):
         )
         return [(child_kinds[id(child)], child) for child in ordered_children]
 
-    @staticmethod
-    def _child_geometry_operations(
-        child_kind: str,
-        child: object,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int,
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            SchGeometryRecord,
-            unwrap_record_operations,
-        )
-
-        to_geometry = getattr(child, "to_geometry", None)
-        if child_kind == "param":
-            to_geometry = getattr(child, "_to_component_comment_geometry", to_geometry)
-        if not callable(to_geometry):
-            return []
-        if child_kind == "graphic":
-            graphic_record = to_geometry(
-                ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if not isinstance(graphic_record, SchGeometryRecord):
-                return []
-            return unwrap_record_operations(
-                graphic_record,
-                unique_id=getattr(child, "unique_id", ""),
-            )
-
-        raw_child_geometry = to_geometry(
-            ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-            wrap_record=False,
-        )
-        if not isinstance(raw_child_geometry, list):
-            return []
-        return [op for op in raw_child_geometry if isinstance(op, SchGeometryOp)]
-
     def _geometry_child_context(
-        self, ctx: "SchSvgRenderContext", children: list[tuple[str, object]]
-    ) -> "SchSvgRenderContext":
+        self, ctx: "_PaintSourceContext", children: list[tuple[str, object]]
+    ) -> "_PaintSourceContext":
         if not self.show_hidden_fields:
             return ctx
         copied = ctx.copy()
@@ -2777,139 +2732,6 @@ class AltiumSchComponent(SchGraphicalObject):
             id(child) for kind, child in children if kind == "param"
         )
         return copied
-
-    def _render_child_geometry_operations(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int,
-        children: list[tuple[str, object]] | None = None,
-        include_component_junctions: bool = True,
-    ) -> tuple[list["SchGeometryOp"], list["SchGeometryOp"]]:
-        from .altium_sch_geometry_oracle import SchGeometryOp
-
-        child_operations: list[SchGeometryOp] = []
-        component_operations: list[SchGeometryOp] = []
-        native_multipart_junction_wrappers = self.part_count > 1 and getattr(
-            ctx, "native_svg_export", False
-        )
-        if children is None:
-            children = self._ordered_geometry_children(
-                source_admission=ctx._source_admission
-            )
-        children = [
-            (kind, child)
-            for kind, child in children
-            if ctx._source_admission.admits(child)
-        ]
-        ctx = self._geometry_child_context(ctx, children)
-        for child_kind, child in children:
-            child_geometry = self._child_geometry_operations(
-                child_kind,
-                child,
-                ctx,
-                document_id=document_id,
-                units_per_px=units_per_px,
-            )
-            if not child_geometry:
-                continue
-            if (
-                include_component_junctions
-                and child_kind == "pin"
-                and native_multipart_junction_wrappers
-            ):
-                component_operations.extend(
-                    self._native_export_component_junction_ops(
-                        child,
-                        child_geometry,
-                        ctx,
-                        units_per_px=units_per_px,
-                    )
-                )
-            child_operations.append(
-                SchGeometryOp.begin_group(
-                    getattr(child, "unique_id", ""),
-                    render_group_id=ctx.render_group_id(child) or None,
-                    render_group_identity=ctx.render_group_identity(child),
-                    render_source_id=id(child),
-                )
-            )
-            child_operations.extend(child_geometry)
-            child_operations.append(SchGeometryOp.end_group())
-        return component_operations, child_operations
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        from ._altium_sch_component_overlay import (
-            _component_overlay_group_operations,
-            _component_paint_contexts,
-        )
-        from ._altium_sch_component_variant import (
-            _component_variant_geometry_operations,
-            _component_variant_junction_operations,
-        )
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryRecord,
-            wrap_record_operations,
-        )
-
-        overlay = ctx._component_overlay_capture
-        variant = ctx._component_variant_capture
-        primitive_ctx, ctx = _component_paint_contexts(ctx, self)
-        if variant is not None:
-            component_level_operations, child_operations = (
-                _component_variant_geometry_operations(
-                    self,
-                    primitive_ctx,
-                    variant,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-            )
-        else:
-            component_level_operations, child_operations = (
-                self._render_child_geometry_operations(
-                    primitive_ctx,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-            )
-        if overlay is not None:
-            child_operations.extend(
-                _component_overlay_group_operations(
-                    ctx, overlay, units_per_px=units_per_px
-                )
-            )
-        if variant is not None:
-            component_level_operations.extend(
-                _component_variant_junction_operations(
-                    self,
-                    ctx,
-                    variant,
-                    document_id=document_id,
-                    units_per_px=units_per_px,
-                )
-            )
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="component",
-            object_id="eSchComponent",
-            bounds=SchGeometryBounds(left=0, top=0, right=0, bottom=0),
-            operations=wrap_record_operations(
-                self.unique_id,
-                [*component_level_operations, *child_operations],
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         return (
@@ -2925,21 +2747,3 @@ class AltiumSchHarnessComponent(AltiumSchComponent):
     @property
     def record_type(self) -> SchRecordType:
         return SchRecordType.HARNESS_COMPONENT
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        geometry = super().to_geometry(
-            ctx,
-            document_id=document_id,
-            units_per_px=units_per_px,
-        )
-        return replace(
-            geometry,
-            kind="harness_component",
-            object_id="eHarnessComponent",
-        )

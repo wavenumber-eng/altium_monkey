@@ -10,7 +10,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from typing import Protocol, TypeGuard, TypeVar, cast
 
-from .altium_record_types import CoordPoint
+from .altium_record_types import CoordPoint, SchRecordType
 
 T = TypeVar("T")
 
@@ -304,6 +304,228 @@ def transform_point_to_schematic_space(
     return x, y
 
 
+def _normalize_arc_angle(angle: float) -> float:
+    """Altium's normalize angle: into [0, 360], keeping exactly 360."""
+    while angle > 360.0:
+        angle -= 360.0
+    while angle < 0.0:
+        angle += 360.0
+    return angle
+
+
+def _mirror_arc_angles(start: float, end: float) -> tuple[float, float]:
+    """Altium's mirror angle: reflect both angles across the y axis and swap
+    them, so the arc keeps its counter-clockwise traversal."""
+
+    def reflect(angle: float) -> float:
+        return 180.0 - angle if angle <= 180.0 else 540.0 - angle
+
+    return reflect(end), reflect(start)
+
+
+def _is_full_arc(start: float, end: float) -> bool:
+    return start == end or abs(end - start) == 360.0
+
+
+def transform_arc_angles_to_symbol_space(
+    start: float, end: float, orientation: int, is_mirrored: bool
+) -> tuple[float, float]:
+    """Undo a component placement on an arc's start and end angles.
+
+    Altium places a child arc by Altium's arc quarter turn (Altium's rotate angle
+    on both angles) and then Altium's arc mirror (Altium's mirror angle); this
+    undoes the mirror, then the rotation, as transform_point_to_symbol_space
+    does for points. A full circle is left as stored.
+    """
+    if _is_full_arc(start, end):
+        return start, end
+    if is_mirrored:
+        start, end = _mirror_arc_angles(start, end)
+    turn = 90.0 * orientation
+    return _normalize_arc_angle(start - turn), _normalize_arc_angle(end - turn)
+
+
+def transform_arc_angles_to_schematic_space(
+    start: float, end: float, orientation: int, is_mirrored: bool
+) -> tuple[float, float]:
+    """Place an arc's start and end angles as Altium places a child arc: Altium's arc
+    quarter turn, then Altium's arc mirror. A full circle is left as stored."""
+    if _is_full_arc(start, end):
+        return start, end
+    turn = 90.0 * orientation
+    start, end = _normalize_arc_angle(start + turn), _normalize_arc_angle(end + turn)
+    if is_mirrored:
+        start, end = _mirror_arc_angles(start, end)
+    return start, end
+
+
+def transform_arc_like_geometry(
+    obj: object,
+    orientation: int,
+    is_mirrored: bool,
+    *,
+    to_symbol: bool,
+) -> None:
+    """Place or unplace an arc, pie, elliptical arc or ellipse in place.
+
+    The angles follow transform_arc_angles_*; an elliptical arc's or ellipse's
+    radii swap at 90 and 270 degrees (Altium's elliptical arc quarter turn,
+    Altium's ellipse quarter turn).
+    """
+    if hasattr(obj, "start_angle") and hasattr(obj, "end_angle"):
+        transform = (
+            transform_arc_angles_to_symbol_space
+            if to_symbol
+            else transform_arc_angles_to_schematic_space
+        )
+        start, end = transform(
+            float(getattr(obj, "start_angle")),
+            float(getattr(obj, "end_angle")),
+            orientation,
+            is_mirrored,
+        )
+        setattr(obj, "start_angle", start)
+        setattr(obj, "end_angle", end)
+    if orientation % 2 == 1 and hasattr(obj, "secondary_radius"):
+        _swap_attributes(obj, "radius", "secondary_radius")
+        _swap_attributes(obj, "radius_frac", "secondary_radius_frac")
+
+
+def _swap_attributes(obj: object, first: str, second: str) -> None:
+    if hasattr(obj, first) and hasattr(obj, second):
+        value = getattr(obj, first)
+        setattr(obj, first, getattr(obj, second))
+        setattr(obj, second, value)
+
+
+# The horizontal anchors (None, Both, Left, Right) and the vertical ones
+# (None, Both, Top, Bottom) share their values: Left/Top <-> Right/Bottom,
+# None and Both kept.
+_ANCHOR_FLIP = {0: 0, 1: 1, 2: 3, 3: 2}
+
+
+def mirror_text_justification(justification: int, orientation: int) -> int:
+    """A text's justification mirrored at `orientation`, as Altium mirrors it.
+
+    Left and right swap at 0 and 180 degrees, top and bottom at 90 and 270;
+    a value outside the nine justifications is kept, as Altium keeps it.
+    """
+    if not 0 <= justification <= 8:
+        return justification
+    row, column = divmod(justification, 3)
+    if orientation % 2 == 0:
+        column = 2 - column
+    else:
+        row = 2 - row
+    return row * 3 + column
+
+
+def rotate_text_anchors(
+    horizontal: int, vertical: int, rotate_by: int
+) -> tuple[int, int]:
+    """A parameter's text anchors turned by quarter turns, as Altium turns them.
+
+    An anchor value Altium does not name leaves the other anchor as it was.
+    """
+    turn = rotate_by % 4
+    if turn == 1:
+        return (
+            vertical if vertical in _ANCHOR_FLIP else horizontal,
+            _ANCHOR_FLIP.get(horizontal, vertical),
+        )
+    if turn == 2:
+        return (
+            _ANCHOR_FLIP.get(horizontal, horizontal),
+            _ANCHOR_FLIP.get(vertical, vertical),
+        )
+    if turn == 3:
+        return (
+            _ANCHOR_FLIP.get(vertical, horizontal),
+            horizontal if horizontal in _ANCHOR_FLIP else vertical,
+        )
+    return horizontal, vertical
+
+
+def _turns_with_component(obj: object) -> bool:
+    """A label or parameter turns with its component, except an autopositioned parameter
+    (Altium's component should param be moved), which Altium lays out again."""
+    from .altium_record_sch__label import AltiumSchLabel
+    from .altium_record_sch__parameter import AltiumSchParameter
+
+    if isinstance(obj, AltiumSchParameter):
+        return not obj.auto_position
+    return isinstance(obj, AltiumSchLabel)
+
+
+def _rotate_text(obj: object, rotate_by: int) -> None:
+    """Altium's label quarter turn, and Altium's complex text quarter turn for a
+    parameter."""
+    from .altium_record_sch__parameter import AltiumSchParameter
+    from .altium_sch_enums import TextOrientation
+
+    if rotate_by % 4 == 0:
+        return
+    orientation = int(getattr(obj, "orientation"))
+    setattr(obj, "orientation", TextOrientation((orientation + rotate_by) % 4))
+    if isinstance(obj, AltiumSchParameter):
+        obj.text_horz_anchor, obj.text_vert_anchor = rotate_text_anchors(
+            obj.text_horz_anchor, obj.text_vert_anchor, rotate_by
+        )
+
+
+def _mirror_text(obj: object) -> None:
+    """Altium's label mirror, and Altium's complex text mirror for a parameter."""
+    from .altium_record_sch__parameter import AltiumSchParameter
+    from .altium_sch_enums import TextJustification
+
+    setattr(obj, "is_mirrored", not bool(getattr(obj, "is_mirrored")))
+    justification = mirror_text_justification(
+        int(getattr(obj, "justification")), int(getattr(obj, "orientation"))
+    )
+    setattr(obj, "justification", TextJustification(justification))
+    if isinstance(obj, AltiumSchParameter) and obj.text_horz_anchor in (2, 3):
+        obj.text_horz_anchor = _ANCHOR_FLIP[obj.text_horz_anchor]
+
+
+def transform_text_like_attributes(
+    obj: object,
+    orientation: int,
+    is_mirrored: bool,
+    *,
+    to_symbol: bool,
+) -> None:
+    """Place or unplace a component's label, parameter or designator in place.
+
+    Altium places a part's children by RotateBy90DontMoveAutoposParams and
+    then MirrorDontMoveAutoposParams, and unplaces them by mirroring first and
+    then turning by 4 - orientation (Altium's part graphical elements update).
+    A text turns its orientation and anchors; a mirror toggles its mirror flag
+    and mirrors its justification for its orientation at that moment.
+    Autopositioned parameters keep their text attributes.
+    """
+    if not _turns_with_component(obj):
+        return
+    if to_symbol:
+        if is_mirrored:
+            _mirror_text(obj)
+        _rotate_text(obj, -orientation)
+        return
+    _rotate_text(obj, orientation)
+    if is_mirrored:
+        _mirror_text(obj)
+
+
+def normalize_rectangle_family_coords(obj: object) -> None:
+    """positive-slope normalization for a rectangle, round rectangle or text frame,
+    as Altium's rectangle quarter turn and Altium's rectangle mirror apply it."""
+    if getattr(obj, "record_type", None) in (
+        SchRecordType.RECTANGLE,
+        SchRecordType.ROUND_RECTANGLE,
+        SchRecordType.TEXT_FRAME,
+    ):
+        normalize_rectangle_coords(obj)
+
+
 def transform_pin_orientation(
     pin_orient: int, comp_orient: int, is_mirrored: bool
 ) -> int:
@@ -409,12 +631,15 @@ def to_symbol_space(obj: T, component: _TransformComponent) -> T:
         )
 
     _transform_pin_like_orientation(result, orient, mirror, transform_pin_orientation)
+    transform_arc_like_geometry(result, orient, mirror, to_symbol=True)
+    transform_text_like_attributes(result, orient, mirror, to_symbol=True)
+    normalize_rectangle_family_coords(result)
     return cast(T, result)
 
 
 def normalize_rectangle_coords(rect: object) -> None:
     """
-    Normalize rectangle coordinates (ConvertToPositiveSlope convention).
+    Normalize rectangle coordinates (positive-slope normalization convention).
 
     Altium convention: Location.X <= Corner.X and Location.Y <= Corner.Y
     After un-mirror transformation, coordinates may be swapped.
@@ -527,4 +752,7 @@ def to_schematic_space(
     _transform_pin_like_orientation(
         result, orient, mirror, transform_pin_orientation_to_schematic
     )
+    transform_arc_like_geometry(result, orient, mirror, to_symbol=False)
+    transform_text_like_attributes(result, orient, mirror, to_symbol=False)
+    normalize_rectangle_family_coords(result)
     return cast(T, result)

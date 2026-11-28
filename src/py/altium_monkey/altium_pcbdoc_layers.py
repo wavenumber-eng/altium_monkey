@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -129,7 +130,12 @@ def _flip_layer(layer: int, layer_flip_map: dict[int, int] | None = None) -> int
 
 
 def _clamp_i32(value: int | float) -> int:
-    return max(min(int(value), 0x7FFFFFFF), -0x80000000)
+    """
+    The nearest internal unit, half away from zero as Altium rounds a
+    coordinate it computes, clamped to Int32 (Appz #739).
+    """
+    rounded = math.copysign(math.floor(abs(value) + 0.5), value)
+    return max(min(int(rounded), 0x7FFFFFFF), -0x80000000)
 
 
 def _clear_raw_cache(prim: object) -> None:

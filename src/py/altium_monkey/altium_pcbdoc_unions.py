@@ -5,8 +5,11 @@ from __future__ import annotations
 import struct
 from collections import defaultdict
 from dataclasses import dataclass, field
+from enum import IntEnum
 from types import MappingProxyType
 from typing import Mapping
+
+from .altium_pcb_text_codec import decode_pcb_ansi, decode_pcb_utf16, encode_pcb_utf16
 
 SMART_UNION_TYPE_NAMES: Mapping[int, str] = MappingProxyType(
     {
@@ -19,6 +22,26 @@ SMART_UNION_TYPE_NAMES: Mapping[int, str] = MappingProxyType(
         9: "rectangle",
     }
 )
+
+PcbSmartUnionItem = tuple[str, str]
+"""One `KEY=VALUE` property of a SmartUnions/Data record, in saved order."""
+
+
+class PcbSmartUnionKind(IntEnum):
+    """Altium's SmartUnion object type, the record's UNIONTYPE."""
+
+    UNKNOWN = 0
+    DRILL_TABLE = 1
+    VIA_STITCHING = 2
+    LAYER_STACK_TABLE = 3
+    ACCORDION = 4
+    METADATA = 5
+    VIA_SHIELDING = 6
+    MULTILINE_TEXT = 7
+    ACCORDION_DIFFERENTIAL_PAIR = 8
+    RECTANGLE = 9
+    REUSE_BLOCK = 10
+
 
 PCB_USER_UNION_MEMBER_COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("components", "union_index"),
@@ -53,6 +76,15 @@ class PcbSmartUnionRecord:
     byte_count: int
     properties: Mapping[str, str]
     raw_text: str
+    items: tuple[PcbSmartUnionItem, ...] = ()
+    """Every property in saved order, repeated keys included.
+
+    `properties` keeps the first value of a repeated key, as Altium's
+    record lookup does; a via pattern's template via repeats the header's
+    keys, so its typed view reads `items` by section.
+    """
+    payload: bytes = b""
+    """The exact saved payload, written back unchanged."""
 
     @property
     def union_index(self) -> int:
@@ -113,70 +145,68 @@ class PcbUserUnion:
         }
 
 
-def _read_u32(data: bytes, offset: int, stream_name: str) -> tuple[int, int]:
+def _read_u32(data: bytes, offset: int) -> int | None:
+    """The u32 at ``offset``, or None when the stream ends before it."""
     if offset + 4 > len(data):
-        raise ValueError(f"{stream_name} ended before a uint32 at offset {offset}")
-    return struct.unpack_from("<I", data, offset)[0], offset + 4
+        return None
+    return int(struct.unpack_from("<I", data, offset)[0])
 
 
 def decode_pcb_union_name_records(data: bytes) -> tuple[PcbUnionNameRecord, ...]:
-    """Decode Altium `UnionNames/Data` bytes."""
+    """
+    Decode Altium `UnionNames/Data` bytes.
 
-    if not data:
-        return ()
-
-    pos = 0
-    record_count, pos = _read_u32(data, pos, "UnionNames/Data")
+    Altium reads as far as the stream goes: a count past the records stops
+    at the stream end, a name whose byte count runs past the stream reads
+    the bytes present, and bytes after the declared records are ignored
+    (probe run 20260928T190000-reader-probes-pcbdoc-b; issue 134 audit
+    PY_PCBDOC-038..041). A name without its NUL terminator reads as the text
+    it holds.
+    """
+    record_count = _read_u32(data, 0)
     records: list[PcbUnionNameRecord] = []
-
-    for record_index in range(record_count):
-        union_index, pos = _read_u32(data, pos, "UnionNames/Data")
-        byte_count, pos = _read_u32(data, pos, "UnionNames/Data")
-        end = pos + byte_count
-        if end > len(data):
-            raise ValueError(
-                f"UnionNames/Data record {record_index} extends past stream length"
-            )
-        raw_name = data[pos:end]
-        pos = end
-        if not raw_name.endswith(b"\x00\x00"):
-            raise ValueError(
-                f"UnionNames/Data record {record_index} is not null-terminated"
-            )
+    pos = 4
+    for _ in range(record_count or 0):
+        union_index = _read_u32(data, pos)
+        byte_count = _read_u32(data, pos + 4)
+        if union_index is None or byte_count is None:
+            break
+        raw_name = data[pos + 8 : pos + 8 + byte_count]
+        pos += 8 + byte_count
         records.append(
             PcbUnionNameRecord(
                 union_index=union_index,
-                name=raw_name.decode("utf-16le").rstrip("\x00"),
+                name=decode_pcb_utf16(raw_name).rstrip("\x00"),
                 byte_count=byte_count,
             )
         )
-
-    if pos != len(data):
-        raise ValueError(f"UnionNames/Data has {len(data) - pos} trailing byte(s)")
     return tuple(records)
 
 
 def decode_pcb_smart_union_records(data: bytes) -> tuple[PcbSmartUnionRecord, ...]:
-    """Decode Altium `SmartUnions/Data` length-prefixed property records."""
+    """
+    Decode Altium `SmartUnions/Data` length-prefixed property records.
 
+    A last record cut short keeps the fields present, and fewer than 4
+    bytes after the last record are ignored (probe run
+    20260928T190000-reader-probes-pcbdoc-b; issue 134 audit PY_PCBDOC-042).
+    """
     records: list[PcbSmartUnionRecord] = []
     pos = 0
-    while pos < len(data):
-        byte_count, pos = _read_u32(data, pos, "SmartUnions/Data")
-        end = pos + byte_count
-        if end > len(data):
-            raise ValueError(
-                f"SmartUnions/Data record {len(records)} extends past stream length"
-            )
-        raw_record = data[pos:end]
-        pos = end
-        raw_text = raw_record.decode("ascii")
+    while (byte_count := _read_u32(data, pos)) is not None:
+        raw_record = data[pos + 4 : pos + 4 + byte_count]
+        pos += 4 + byte_count
+        raw_text = decode_pcb_ansi(raw_record)
         properties: dict[str, str] = {}
+        items: list[PcbSmartUnionItem] = []
         for item in raw_text.split("|"):
-            if "=" not in item:
-                continue
-            key, value = item.split("=", 1)
-            if key:
+            key, separator, value = item.partition("=")
+            if separator and key:
+                items.append((key, value.rstrip("\x00")))
+            # The first value of a repeated key wins, as in every PCB
+            # property record (probe run
+            # 20260928T185144-reader-probes-pcbdoc-priority).
+            if separator and key and key.upper() not in {k.upper() for k in properties}:
                 properties[key] = value
         records.append(
             PcbSmartUnionRecord(
@@ -184,9 +214,23 @@ def decode_pcb_smart_union_records(data: bytes) -> tuple[PcbSmartUnionRecord, ..
                 byte_count=byte_count,
                 properties=MappingProxyType(dict(properties)),
                 raw_text=raw_text,
+                items=tuple(items),
+                payload=bytes(raw_record),
             )
         )
     return tuple(records)
+
+
+def encode_pcb_smart_union_records(
+    records: tuple[PcbSmartUnionRecord, ...],
+) -> bytes:
+    """Encode `SmartUnions/Data`: each record's length and payload."""
+
+    data = bytearray()
+    for record in records:
+        data.extend(struct.pack("<I", len(record.payload)))
+        data.extend(record.payload)
+    return bytes(data)
 
 
 def encode_pcb_union_name_records(
@@ -196,7 +240,7 @@ def encode_pcb_union_name_records(
 
     data = bytearray(struct.pack("<I", len(records)))
     for record in records:
-        raw_name = record.name.encode("utf-16le") + b"\x00\x00"
+        raw_name = encode_pcb_utf16(record.name) + b"\x00\x00"
         data.extend(struct.pack("<II", int(record.union_index), len(raw_name)))
         data.extend(raw_name)
     return bytes(data)
@@ -205,7 +249,7 @@ def encode_pcb_union_name_records(
 def pcb_union_name_byte_count(name: str) -> int:
     """Return the stored UTF-16LE byte count for a union name."""
 
-    return len(name.encode("utf-16le")) + 2
+    return len(encode_pcb_utf16(name)) + 2
 
 
 def decode_pcb_union_name_records_from_streams(
@@ -282,20 +326,14 @@ def pcb_primitive_user_union_index(
         return pcb_packed_mask_user_union_index(primitive)
     if collection_name == "pads":
         return pcb_pad_user_union_index(primitive)
+    if collection_name == "vias":
+        # A Via stores the complete id in its native UnionIndex dword (+70),
+        # so a via-stitching or via-shielding child (0x100002, ...) never
+        # reads as the user union sharing its low byte.
+        native = getattr(primitive, "native_union_index", None)
+        if native is not None:
+            return _coerce_union_index(native)
     return _coerce_union_index(getattr(primitive, union_attr, None))
-
-
-def _typed_via_child_collision_ids(
-    smart_unions: tuple[PcbSmartUnionRecord, ...],
-) -> set[int]:
-    collision_ids: set[int] = set()
-    for record in smart_unions:
-        if record.union_type not in {2, 6}:
-            continue
-        low_byte_index = record.union_index & 0xFF
-        if low_byte_index:
-            collision_ids.add(low_byte_index)
-    return collision_ids
 
 
 def _member_refs_by_union_index(
@@ -333,10 +371,9 @@ def build_pcb_user_unions(pcbdoc: object) -> tuple[PcbUserUnion, ...]:
     name_records = tuple(getattr(pcbdoc, "union_name_records", ()))
     smart_unions = tuple(getattr(pcbdoc, "smart_unions", ()))
     typed_union_ids = {record.union_index for record in smart_unions}
-    typed_via_child_ids = _typed_via_child_collision_ids(smart_unions)
     members_by_index = _member_refs_by_union_index(
         pcbdoc,
-        excluded_via_union_indexes=typed_via_child_ids,
+        excluded_via_union_indexes=typed_union_ids,
     )
 
     user_unions: list[PcbUserUnion] = []

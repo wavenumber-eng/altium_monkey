@@ -624,6 +624,7 @@ def _decode_font_name_record(
 
     for encoding in encodings:
         try:
+            # codec: TrueType name-table string in its platform encoding
             decoded = raw.decode(encoding).replace("\x00", "").strip()
         except UnicodeDecodeError:
             continue
@@ -632,18 +633,26 @@ def _decode_font_name_record(
     return None
 
 
-def _font_name_table_names(path: Path) -> tuple[str, ...]:
-    try:
-        data = path.read_bytes()
-    except OSError:
+def _font_face_offsets(data: bytes) -> tuple[int, ...]:
+    if len(data) < 12:
         return ()
-    if len(data) < 12 or data[:4] == b"ttcf":
+    if data[:4] != b"ttcf":
+        return (0,)
+    count = struct.unpack(">I", data[8:12])[0]
+    if count > 256 or 12 + 4 * count > len(data):
         return ()
+    return tuple(
+        struct.unpack_from(">I", data, 12 + 4 * index)[0] for index in range(count)
+    )
 
-    num_tables = struct.unpack(">H", data[4:6])[0]
+
+def _font_face_names(data: bytes, face_offset: int) -> tuple[str, ...]:
+    if face_offset + 12 > len(data):
+        return ()
+    num_tables = struct.unpack_from(">H", data, face_offset + 4)[0]
     name_table_offset: int | None = None
     name_table_length: int | None = None
-    directory_offset = 12
+    directory_offset = face_offset + 12
     for _ in range(num_tables):
         if directory_offset + 16 > len(data):
             return ()
@@ -691,6 +700,46 @@ def _font_name_table_names(path: Path) -> tuple[str, ...]:
     return tuple(dict.fromkeys(names))
 
 
+def _font_name_table_names(path: Path) -> tuple[str, ...]:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return ()
+    return tuple(
+        dict.fromkeys(
+            name
+            for offset in _font_face_offsets(data)
+            for name in _font_face_names(data, offset)
+        )
+    )
+
+
+def font_collection_face_offset(data: bytes, family: str) -> int:
+    """Locate a named face in an OpenType collection's raw bytes."""
+    offsets = _font_face_offsets(data)
+    if not offsets:
+        raise ValueError("invalid font face directory")
+    if len(offsets) == 1 or not family:
+        return offsets[0]
+    key = _normalize_family_key(family)
+    for offset in offsets:
+        if any(
+            _normalize_family_key(name) == key
+            for name in _font_face_names(data, offset)
+        ):
+            return offset
+    # Explicit paths and aliases may name a collection without naming a face.
+    return offsets[0]
+
+
+@lru_cache(maxsize=128)
+def font_collection_face_index(path: str, family: str) -> int:
+    """Return the face number required by fontTools for a named collection font."""
+    data = Path(path).read_bytes()
+    offset = font_collection_face_offset(data, family)
+    return _font_face_offsets(data).index(offset)
+
+
 def _iter_font_files(search_dir: Path) -> tuple[Path, ...]:
     root = search_dir.expanduser()
     if not root.exists():
@@ -698,7 +747,7 @@ def _iter_font_files(search_dir: Path) -> tuple[Path, ...]:
     font_paths: list[Path] = []
     for dirpath, _dirnames, filenames in os.walk(root):
         for filename in filenames:
-            if Path(filename).suffix.lower() not in {".ttf", ".otf"}:
+            if Path(filename).suffix.lower() not in {".ttf", ".otf", ".ttc"}:
                 continue
             font_paths.append(Path(dirpath) / filename)
     return tuple(font_paths)

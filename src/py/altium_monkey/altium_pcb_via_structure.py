@@ -16,6 +16,7 @@ from .altium_pcb_property_helpers import (
     parse_pcb_property_payload,
     serialize_pcb_length_prefixed_property_records,
 )
+from .altium_pcb_text_codec import decode_pcb_ansi, encode_pcb_record
 
 if TYPE_CHECKING:
     from .altium_record_pcb__via import AltiumPcbVia
@@ -103,16 +104,19 @@ def _coerce_feature_side(value: int) -> PcbViaStructureFeatureSideValue:
         return int(value)
 
 
-def _required_int(props: dict[str, str], key: str) -> int:
+def _int_or(props: dict[str, str], key: str, default: int) -> int:
+    # A missing or non-numeric field reads as `default` and stays in the
+    # record's properties: no evidence Altium drops the table for it.
     value = parse_pcb_int_token(props.get(key, ""))
-    if value is None:
-        raise ValueError(f"Missing integer property {key}")
-    return int(value)
+    return default if value is None else int(value)
+
+
+def _has_feature_row(props: dict[str, str], index: int) -> bool:
+    return any(f"{key}{index}" in props for key in ("TYPE", "SIDE", "MATERIAL"))
 
 
 def _property_payload(items: Sequence[tuple[str, object]]) -> bytes:
-    text = "".join(f"|{key}={value}" for key, value in items)
-    return text.encode("ascii") + b"\x00"
+    return encode_pcb_record({key: str(value) for key, value in items}) + b"\x00"
 
 
 @dataclass(frozen=True)
@@ -139,7 +143,7 @@ class AltiumPcbViaStructure:
 
     @property
     def metadata(self) -> str:
-        return self.raw_payload.rstrip(b"\x00").decode("ascii", errors="replace")
+        return decode_pcb_ansi(self.raw_payload.rstrip(b"\x00"))
 
     def get_feature(
         self,
@@ -511,16 +515,20 @@ def parse_via_structure_manager_stream(
     """Parse `ViaStructureManager/Data` records."""
     structures: list[AltiumPcbViaStructure] = []
     for payload, props in iter_pcb_length_prefixed_property_records(data):
-        structure_type = _coerce_ipc4761_via_type(_required_int(props, "STRUCTURETYPE"))
-        feature_count = _required_int(props, "FEATURESCOUNT")
+        structure_type = _coerce_ipc4761_via_type(_int_or(props, "STRUCTURETYPE", 0))
+        # FEATURESCOUNT bounds the rows; a counted row the record lacks is
+        # skipped, and the rows present are read.
+        feature_count = _int_or(props, "FEATURESCOUNT", 0)
         features: list[AltiumPcbViaStructureFeature] = []
-        for index in range(feature_count):
+        for index in range(max(feature_count, 0)):
+            if not _has_feature_row(props, index):
+                continue
             features.append(
                 AltiumPcbViaStructureFeature(
                     feature_type=_coerce_feature_type(
-                        _required_int(props, f"TYPE{index}")
+                        _int_or(props, f"TYPE{index}", 0)
                     ),
-                    side=_coerce_feature_side(_required_int(props, f"SIDE{index}")),
+                    side=_coerce_feature_side(_int_or(props, f"SIDE{index}", 0)),
                     material=props.get(f"MATERIAL{index}", ""),
                 )
             )
@@ -541,10 +549,12 @@ def parse_via_structure_links_stream(
     """Parse `ViaStructures/Data` primitive-to-structure links."""
     links: list[AltiumPcbViaStructureLink] = []
     for payload, props in iter_pcb_length_prefixed_property_records(data):
+        # A link without a usable index attaches to nothing (-1 is out of
+        # range in attach_via_structures_to_vias) and is kept for save.
         links.append(
             AltiumPcbViaStructureLink(
-                primitive_index=_required_int(props, "PRIMITIVEINDEX"),
-                via_structure_index=_required_int(props, "VIASTRUCTUREINDEX"),
+                primitive_index=_int_or(props, "PRIMITIVEINDEX", -1),
+                via_structure_index=_int_or(props, "VIASTRUCTUREINDEX", -1),
                 properties=dict(props),
                 raw_payload=payload,
             )
@@ -553,10 +563,16 @@ def parse_via_structure_links_stream(
 
 
 def via_structure_header_count(data: bytes) -> int:
-    """Parse a 4-byte via-structure stream header count."""
-    if len(data) != 4:
-        raise ValueError(f"Expected 4-byte via-structure header, got {len(data)} bytes")
-    return int.from_bytes(data, byteorder="little")
+    """
+    Parse a via-structure stream header count.
+
+    Data frames its own records, so a header of another size does not stop
+    the table from loading: its first four bytes are the count, and a
+    shorter header reads as 0.
+    """
+    if len(data) < 4:
+        return 0
+    return int.from_bytes(data[:4], byteorder="little")
 
 
 def attach_via_structures_to_vias(

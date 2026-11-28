@@ -4,8 +4,6 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryRecord
-    from .altium_sch_svg_renderer import SchSvgRenderContext
 
 from .altium_record_sch__rectangle import AltiumSchRectangle
 from ._sch_managed_defaults import (
@@ -13,19 +11,14 @@ from ._sch_managed_defaults import (
     COMPILE_MASK_FILL_COLOR,
 )
 from .altium_record_types import (
-    LineWidth,
     SchRecordType,
-    color_to_hex,
-    hex_to_win32_color,
 )
 from .altium_serializer import AltiumSerializer, Fields
 from .altium_sch_record_helpers import (
     derive_triangle_indicator_colors,
     detect_case_mode_from_uppercase_fields,
     fill_indicator_color_from_area_color,
-    geometry_coord_list,
 )
-from .altium_sch_svg_renderer import LINE_WIDTH_MILS
 
 
 class AltiumSchCompileMask(AltiumSchRectangle):
@@ -263,136 +256,6 @@ class AltiumSchCompileMask(AltiumSchRectangle):
 
     def _get_fill_indicator_color(self) -> str:
         return fill_indicator_color_from_area_color(self.area_color)
-
-    def to_geometry(
-        self,
-        ctx: "SchSvgRenderContext",
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord":
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryOp,
-            SchGeometryRecord,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-            wrap_record_operations,
-        )
-
-        x1, y1 = ctx.transform_coord_precise(self.location)
-        x2, y2 = ctx.transform_coord_precise(self.corner)
-        min_x = min(float(x1), float(x2))
-        max_x = max(float(x1), float(x2))
-        min_y = min(float(y1), float(y2))
-        max_y = max(float(y1), float(y2))
-        sheet_height_px = float(ctx.sheet_height or 0.0)
-
-        def coord(px: float, py: float) -> list[float]:
-            point = geometry_coord_list(
-                px,
-                py,
-                sheet_height_px=sheet_height_px,
-                units_per_px=units_per_px,
-            )
-            return point
-
-        if self.is_collapsed:
-            border_points_svg = [
-                (min_x, min_y + 10.0),
-                (min_x, min_y),
-                (min_x + 10.0, min_y),
-                (min_x + 10.0, min_y + 10.0),
-            ]
-        else:
-            border_points_svg = [
-                (min_x, max_y),
-                (min_x, min_y),
-                (max_x, min_y),
-                (max_x, max_y),
-            ]
-
-        stroke_hex = color_to_hex(self.color) if self.color else "#000000"
-        stroke_raw = (
-            int(self.color)
-            if self.color is not None
-            else hex_to_win32_color(stroke_hex)
-        )
-        pen_width = (
-            0
-            if self.line_width == LineWidth.SMALLEST
-            else _geometry_item_length(
-                LINE_WIDTH_MILS.get(self.line_width, 1.0),
-                units_per_px=units_per_px,
-            )
-        )
-        border_pen = make_pen(stroke_raw, width=pen_width)
-        fill_raw = int(self.area_color) if self.area_color is not None else 0xFFFFFF
-        fill_brush = make_solid_brush(fill_raw, alpha=0x7D)
-        triangle_stroke_hex, triangle_fill_hex = self._derive_triangle_colors(
-            stroke_hex
-        )
-        triangle_pen = make_pen(hex_to_win32_color(triangle_stroke_hex), width=0)
-        triangle_brush = make_solid_brush(hex_to_win32_color(triangle_fill_hex))
-
-        operations = [
-            SchGeometryOp.polygons(
-                [[coord(point_x, point_y) for point_x, point_y in border_points_svg]],
-                pen=border_pen,
-            ),
-            SchGeometryOp.polygons(
-                [[coord(point_x, point_y) for point_x, point_y in border_points_svg]],
-                brush=fill_brush,
-            ),
-        ]
-
-        base_x = min_x + 1.0
-        base_y = min_y + 9.0
-        if self.is_collapsed:
-            triangle_points_svg = [
-                (base_x, base_y - 8.0),
-                (base_x + 8.0, base_y - 8.0),
-                (base_x + 4.0, base_y - 1.0),
-            ]
-        else:
-            triangle_points_svg = [
-                (base_x, base_y),
-                (base_x + 8.0, base_y),
-                (base_x + 4.0, base_y - 7.0),
-            ]
-        triangle_points = [
-            [coord(point_x, point_y) for point_x, point_y in triangle_points_svg]
-        ]
-        operations.extend(
-            [
-                SchGeometryOp.polygons(triangle_points, pen=triangle_pen),
-                SchGeometryOp.polygons(triangle_points, brush=triangle_brush),
-            ]
-        )
-
-        left = min(float(self.location.x), float(self.corner.x))
-        right = max(float(self.location.x), float(self.corner.x))
-        bottom = min(float(self.location.y), float(self.corner.y))
-        top = max(float(self.location.y), float(self.corner.y))
-
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=self.unique_id,
-            kind="compilemask",
-            object_id="eCompileMask",
-            bounds=SchGeometryBounds(
-                left=int(round(left * 100000)),
-                top=int(round(top * 100000)),
-                right=int(round(right * 100000)),
-                bottom=int(round(bottom * 100000)),
-            ),
-            operations=wrap_record_operations(
-                self.unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
 
     def __repr__(self) -> str:
         return f"<AltiumSchCompileMask ({self.location.x},{self.location.y})->({self.corner.x},{self.corner.y})>"

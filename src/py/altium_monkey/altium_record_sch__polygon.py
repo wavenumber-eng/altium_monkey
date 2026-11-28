@@ -1,12 +1,12 @@
 """Schematic record model for SchRecordType.POLYGON."""
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
-    from .altium_sch_geometry_oracle import SchGeometryOp, SchGeometryRecord
 
 from .altium_record_types import (
+    saved_line_width,
     CoordPoint,
     LineWidth,
     SchGraphicalObject,
@@ -22,11 +22,6 @@ from .altium_sch_record_helpers import (
     indexed_coord_has_invalid_wire_value,
     read_indexed_coord,
     validate_indexed_coord,
-)
-from .altium_sch_svg_renderer import (
-    LINE_WIDTH_MILS,
-    SEMI_TRANSPARENT_ALPHA,
-    SchSvgRenderContext,
 )
 
 
@@ -104,7 +99,7 @@ class AltiumSchPolygon(SchGraphicalObject):
         line_width_val, self._has_line_width = s.read_int(
             r, Fields.LINE_WIDTH, default=0
         )
-        self.line_width = LineWidth(line_width_val)
+        self.line_width = saved_line_width(line_width_val)
         # Note: Polygon does NOT support LineStyle - ignore if present in file
 
         # Parse boolean fields using the native V5 import defaults.
@@ -226,8 +221,8 @@ class AltiumSchPolygon(SchGraphicalObject):
 
         # LineWidth - skip if default (0 = SMALLEST)
         # Altium's Library Splitter omits LineWidth=0
-        self._serialize_managed_family_int(
-            record, s, Fields.LINE_WIDTH.canonical, self.line_width.value
+        self._serialize_saved_line_width(
+            record, s, Fields.LINE_WIDTH.canonical, self.line_width
         )
         # Blanket owns the same spellings in its family serializer.
         if self.record_type is not SchRecordType.BLANKET:
@@ -331,119 +326,6 @@ class AltiumSchPolygon(SchGraphicalObject):
         )
 
     _detect_case_mode = detect_case_mode_method_from_dotted_uppercase_fields
-
-    def to_geometry(
-        self,
-        ctx: SchSvgRenderContext,
-        *,
-        document_id: str,
-        units_per_px: int = 64,
-    ) -> "SchGeometryRecord | None":
-        """
-        Build an oracle-aligned geometry record for this polygon.
-        """
-        from .altium_sch_geometry_oracle import (
-            SchGeometryBounds,
-            SchGeometryRecord,
-            svg_coord_to_geometry,
-            wrap_record_operations,
-        )
-
-        if len(self.vertices) < 2:
-            return None
-
-        svg_points = [ctx.transform_coord_precise(vertex) for vertex in self.vertices]
-        geometry_points = [
-            svg_coord_to_geometry(
-                x_px,
-                y_px,
-                sheet_height_px=float(ctx.sheet_height or 0.0),
-                units_per_px=units_per_px,
-            )
-            for x_px, y_px in svg_points
-        ]
-
-        stroke_width_mils = LINE_WIDTH_MILS.get(self.line_width, 1.0)
-        operations = self._geometry_operations(ctx, geometry_points, units_per_px)
-
-        xs = [float(vertex.x) for vertex in self.vertices]
-        ys = [float(vertex.y) for vertex in self.vertices]
-        inflate = stroke_width_mils + 2.0
-
-        unique_id = cast(str, self.unique_id)
-        return SchGeometryRecord(
-            handle=f"{document_id}\\{self.unique_id}",
-            unique_id=unique_id,
-            kind="polygon",
-            object_id="ePolygon",
-            bounds=SchGeometryBounds(
-                left=int(round((min(xs) - inflate) * 100000)),
-                top=int(round((max(ys) + inflate) * 100000)),
-                right=int(round((max(xs) + inflate) * 100000)),
-                bottom=int(round((min(ys) - inflate) * 100000)),
-            ),
-            operations=wrap_record_operations(
-                unique_id,
-                operations,
-                units_per_px=units_per_px,
-            ),
-        )
-
-    def _geometry_operations(
-        self,
-        ctx: SchSvgRenderContext,
-        geometry_points: list[tuple[float, float]],
-        units_per_px: int,
-    ) -> list["SchGeometryOp"]:
-        from .altium_sch_geometry_oracle import (
-            SchGeometryOp,
-            _geometry_item_length,
-            make_pen,
-            make_solid_brush,
-        )
-
-        pen_width = _geometry_item_length(
-            (
-                0
-                if self.line_width == LineWidth.SMALLEST
-                else LINE_WIDTH_MILS.get(self.line_width, 1.0)
-            )
-            * ctx.get_stroke_scale(),
-            units_per_px=units_per_px,
-        )
-        pen_color_raw = (
-            int(ctx.line_color_override)
-            if ctx.line_color_override is not None
-            else int(self.color)
-            if self.color is not None
-            else 0
-        )
-        fill_color_raw = (
-            int(ctx.area_color_override)
-            if ctx.area_color_override is not None
-            else int(self.area_color)
-            if self.area_color is not None
-            else pen_color_raw
-        )
-
-        operations: list[SchGeometryOp] = []
-        if self.is_solid and len(geometry_points) > 2:
-            operations.append(
-                SchGeometryOp.polygons(
-                    [geometry_points],
-                    brush=make_solid_brush(
-                        fill_color_raw,
-                        alpha=SEMI_TRANSPARENT_ALPHA if self.transparent else 0xFF,
-                    ),
-                )
-            )
-
-        pen = make_pen(pen_color_raw, width=pen_width, line_join="pljRound")
-        if len(geometry_points) == 2:
-            operations.append(SchGeometryOp.lines(geometry_points, pen=pen))
-        else:
-            operations.append(SchGeometryOp.polygons([geometry_points], pen=pen))
-        return operations
 
 
 # =============================================================================

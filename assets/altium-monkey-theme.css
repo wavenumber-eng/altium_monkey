@@ -16,3 +16,22 @@
   --mk-text-dim: #b9954e;
   --mk-warning: #ffc857;
 }
+
+:root[data-theme="light"], [data-theme="light"] {
+  --mk-accent: #8f4b10;
+  --mk-accent-bright: #753c0c;
+  --mk-accent-dim: #b07338;
+  --mk-bg: #ebe6dc;
+  --mk-border: #c9c0b0;
+  --mk-error: #a63737;
+  --mk-glow: none;
+  --mk-grid: #d8d0c2;
+  --mk-input: #f6f3ec;
+  --mk-panel: #e2dcd0;
+  --mk-panel-raised: #f4f0e8;
+  --mk-selection: #2a2621;
+  --mk-success: #2b6e44;
+  --mk-text: #38342e;
+  --mk-text-dim: #665f55;
+  --mk-warning: #8f5b10;
+}

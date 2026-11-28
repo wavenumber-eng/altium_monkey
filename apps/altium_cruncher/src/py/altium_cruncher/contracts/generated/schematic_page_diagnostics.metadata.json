@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "schematic_page_diagnostics",
+    "source": "../outputs/design-review-manifest",
+    "title": "Schematic page diagnostics",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.schematic_page_diagnostics.a0"
+}

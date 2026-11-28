@@ -16,7 +16,29 @@ from .altium_pcb_property_helpers import (
     PcbPropertyRecordMixin,
     set_pcb_text_property,
 )
-from .altium_utilities import encode_altium_record
+from .altium_pcb_text_codec import (
+    decode_pcb_code_unit_list,
+    decode_pcb_pair,
+    encode_pcb_text_record,
+    split_pcb_record_pairs,
+)
+
+_STORED_UNICODE_KEYS = frozenset(
+    {"UNICODE", "UNICODE__TEXTPREFIX", "UNICODE__TEXTSUFFIX"}
+)
+
+
+def _stored_unicode_tokens(payload: bytes) -> dict[str, str]:
+    """The stored UNICODE marker and prefix/suffix sidebands, first occurrence."""
+    tokens: dict[str, str] = {}
+    for raw_pair in split_pcb_record_pairs(payload):
+        key, _, value = decode_pcb_pair(raw_pair).partition("=")
+        if key.upper() in _STORED_UNICODE_KEYS:
+            tokens.setdefault(key.upper(), value)
+    if b"|UNICODE=EXISTS" in payload:
+        # split_pcb_record_pairs drops a leading marker.
+        tokens.setdefault("UNICODE", "EXISTS")
+    return tokens
 
 
 def _parse_bool_token(value: object) -> bool | None:
@@ -47,21 +69,11 @@ def _parse_float_token(value: object) -> float | None:
 
 
 def _decode_univ_chars(raw_value: object) -> str:
-    text = _clean_text(raw_value)
-    if not text:
-        return ""
-    chars: list[str] = []
-    for token in text.split(","):
-        token = token.strip()
-        if not token:
-            continue
-        try:
-            code = int(token)
-        except (TypeError, ValueError):
-            continue
-        if 0 <= code <= 0x10FFFF:
-            chars.append(chr(code))
-    return "".join(chars)
+    # The UNIV fields are decimal UTF-16 code units, so a
+    # surrogate pair joins into one character. A list that is not plain
+    # decimal units stays raw in the record and reads as no UNIV text,
+    # rather than losing some of its tokens.
+    return decode_pcb_code_unit_list(_clean_text(raw_value)) or ""
 
 
 @dataclass
@@ -338,8 +350,24 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
         return None
 
     def measured_value_mm(self) -> float | None:
+        """The measured length in millimetres for linear and radial kinds.
+
+        A linear dimension measures along its ``ANGLE`` (absent is 0), not
+        the straight line between its points: Altium's Gerber shows 15.24 mm
+        for a dimension whose references are (4200, 1700) and (4800, 2100) mil
+        at angle 0.
+        """
         kind = self.kind_name
         if kind == "linear":
+            radians = math.radians(self.angle_deg or 0.0)
+
+            def along(dx: float, dy: float) -> float:
+                return (
+                    abs(dx * math.cos(radians) + dy * math.sin(radians))
+                    / 10000.0
+                    * 0.0254
+                )
+
             if len(self.references) >= 2:
                 x0 = self.references[0].point_x
                 y0 = self.references[0].point_y
@@ -351,13 +379,13 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
                     and x1 is not None
                     and y1 is not None
                 ):
-                    return math.hypot(float(x1 - x0), float(y1 - y0)) / 10000.0 * 0.0254
+                    return along(float(x1 - x0), float(y1 - y0))
             x1 = self.x1
             y1 = self.y1
             x2 = self.x2
             y2 = self.y2
             if x1 is not None and y1 is not None and x2 is not None and y2 is not None:
-                return math.hypot(float(x2 - x1), float(y2 - y1)) / 10000.0 * 0.0254
+                return along(float(x2 - x1), float(y2 - y1))
             return None
         if kind in {"radial", "radial_diameter"}:
             if self.references:
@@ -400,8 +428,6 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
                 else max(0, min(6, int(self.text_precision)))
             )
             return f"{self.decoded_text_prefix}{measured:.{precision}f}{self.decoded_text_suffix}"
-        if self.text_format:
-            return self.text_format
         return f"{self.decoded_text_prefix}{self.decoded_text_suffix}".strip()
 
     def can_passthrough_raw_payload(self) -> bool:
@@ -416,7 +442,9 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
             self._sync_typed_fields_to_properties()
         if self.can_passthrough_raw_payload() and self.raw_record_payload is not None:
             return bytes(self.raw_record_payload)
-        encoded = encode_altium_record(self.properties)
+        encoded = encode_pcb_text_record(
+            self.properties, source=self.raw_record_payload
+        )
         return encoded[4:]
 
     def _load_typed_fields_from_properties(self) -> None:
@@ -480,17 +508,20 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
         self.use_ttf_fonts = _parse_bool_token(props.get("USETTFONTS", ""))
         self.bold = _parse_bool_token(props.get("BOLD", ""))
         self.italic = _parse_bool_token(props.get("ITALIC", ""))
-        self.unicode_marker = _clean_text(props.get("UNICODE", ""))
+        # The record reader consumes the UNICODE marker and sidebands (the
+        # writer regenerates them); these attributes report the stored tokens.
+        stored = _stored_unicode_tokens(self.raw_record_payload or b"")
+        self.unicode_marker = _clean_text(stored.get("UNICODE", ""))
         self.text_prefix_token = _clean_text(props.get("TEXTPREFIX", ""))
         self.text_prefix_univ_token = _clean_text(
-            props.get("TEXTPREFIXUNIV", "") or props.get("UNICODE__TEXTPREFIX", "")
+            props.get("TEXTPREFIXUNIV", "") or stored.get("UNICODE__TEXTPREFIX", "")
         )
         self.text_suffix_token = _clean_text(props.get("TEXTSUFFIX", ""))
         self.text_suffix_univ_token = _clean_text(
-            props.get("TEXTSUFFIXUNIV", "") or props.get("UNICODE__TEXTSUFFIX", "")
+            props.get("TEXTSUFFIXUNIV", "") or stored.get("UNICODE__TEXTSUFFIX", "")
         )
-        self.unicode_text_prefix = _clean_text(props.get("UNICODE__TEXTPREFIX", ""))
-        self.unicode_text_suffix = _clean_text(props.get("UNICODE__TEXTSUFFIX", ""))
+        self.unicode_text_prefix = _clean_text(stored.get("UNICODE__TEXTPREFIX", ""))
+        self.unicode_text_suffix = _clean_text(stored.get("UNICODE__TEXTSUFFIX", ""))
 
         self.references = []
         count = max(0, int(_parse_int_token(props.get("REFERENCES_COUNT", "0")) or 0))
@@ -508,21 +539,7 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
                 )
             )
 
-        self.text_points = []
-        for index in range(1, 64):
-            x_key = f"TEXT{index}X"
-            y_key = f"TEXT{index}Y"
-            if x_key not in props and y_key not in props:
-                break
-            self.text_points.append(
-                AltiumPcbDimensionTextPoint(
-                    index=index,
-                    x_token=_clean_text(props.get(x_key, "")),
-                    y_token=_clean_text(props.get(y_key, "")),
-                    angle_token=_clean_text(props.get(f"TEXT{index}ANGLE", "")),
-                    mirror_token=_clean_text(props.get(f"TEXT{index}MIRROR", "")),
-                )
-            )
+        self.text_points = _dimension_text_points(props)
 
     def _sync_typed_fields_to_properties(self) -> None:
         props = dict(self.properties or {})
@@ -746,6 +763,30 @@ class AltiumPcbDimension(PcbPropertyRecordMixin):
         return self._properties_field_signature()
 
 
+def _dimension_text_points(
+    props: dict[str, str],
+) -> list[AltiumPcbDimensionTextPoint]:
+    """
+    Text points from TEXT1 on, while a TEXT<n>X or TEXT<n>Y key exists.
+
+    No evidence of a ceiling on n, so every consecutive point is read.
+    """
+    points: list[AltiumPcbDimensionTextPoint] = []
+    index = 1
+    while f"TEXT{index}X" in props or f"TEXT{index}Y" in props:
+        points.append(
+            AltiumPcbDimensionTextPoint(
+                index=index,
+                x_token=_clean_text(props.get(f"TEXT{index}X", "")),
+                y_token=_clean_text(props.get(f"TEXT{index}Y", "")),
+                angle_token=_clean_text(props.get(f"TEXT{index}ANGLE", "")),
+                mirror_token=_clean_text(props.get(f"TEXT{index}MIRROR", "")),
+            )
+        )
+        index += 1
+    return points
+
+
 def iter_dimensions6_records(raw: bytes) -> Iterable[tuple[int, int, bytes]]:
     """
     Yield `(record_type, leader, payload)` tuples from a Dimensions6/Data stream.
@@ -757,7 +798,10 @@ def iter_dimensions6_records(raw: bytes) -> Iterable[tuple[int, int, bytes]]:
         leader = int(raw[pos + 1])
         record_len = int.from_bytes(raw[pos + 2 : pos + 6], "little")
         pos += 6
-        if record_len <= 0 or pos + record_len > total:
+        # A zero-length record is framed (its 6-byte header is read) and is
+        # kept as a record with no fields; only a length past the stream end
+        # stops the walk.
+        if pos + record_len > total:
             break
         payload = raw[pos : pos + record_len]
         pos += record_len

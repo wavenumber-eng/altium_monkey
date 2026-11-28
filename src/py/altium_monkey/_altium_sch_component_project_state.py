@@ -189,7 +189,6 @@ def _component_from_variant_symbol(
         symbol,
         alternate,
         designator=_source_designator(source),
-        part_id=source.current_part_id,
         font_id_map=font_map,
     )
     document.add_object(alternate)

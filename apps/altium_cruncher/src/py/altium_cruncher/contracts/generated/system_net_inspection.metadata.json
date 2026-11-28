@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "system_net_inspection",
+    "source": "../outputs/system-net-inspection",
+    "title": "Grouped System net inspection",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.system_net_inspection.a0"
+}

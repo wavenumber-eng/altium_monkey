@@ -150,9 +150,6 @@ def main() -> None:
     stale_variant_bundle = OUTPUT_DIR / "variant_boms.json"
     if stale_variant_bundle.exists():
         stale_variant_bundle.unlink()
-    stale_wirelist = OUTPUT_DIR / "wirelist.txt"
-    if stale_wirelist.exists():
-        stale_wirelist.unlink()
 
     design = AltiumDesign.from_prjpcb(PROJECT_FILE)
     design_json = design.to_json(include_indexes=True)

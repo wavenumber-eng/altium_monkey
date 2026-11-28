@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/schematic_svg_manifest.c0.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.schematic_svg_manifest.c0"
+    },
+    "status": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "incomplete"
+        },
+        {
+          "type": "string",
+          "const": "complete"
+        }
+      ]
+    },
+    "input": {
+      "type": "string",
+      "minLength": 1
+    },
+    "compilation": {
+      "type": "string",
+      "description": "The C0 compilation the rows' identities belong to."
+    },
+    "report": {
+      "type": "string",
+      "description": "One row per page with its diagnostic counts."
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/SchematicSvgArtifactC0"
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Nonempty human-readable omissions or run failures; not model identities."
+    }
+  },
+  "required": [
+    "schema",
+    "status",
+    "input",
+    "artifacts",
+    "issues"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Complete means the bundle was written. A page that could not be drawn is an\nunavailable row with its diagnostics; it does not stop the run. The rows\nfollow the compilation's page order and name its identities.",
+  "title": "Altium Cruncher Schematic SVG Manifest c0",
+  "$defs": {
+    "SchematicSvgArtifactC0": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/WrittenSchematicSvgPageC0"
+        },
+        {
+          "$ref": "#/$defs/UnavailableSchematicSvgPageC0"
+        }
+      ]
+    },
+    "WrittenSchematicSvgPageC0": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schematic_graphics"
+        },
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "[] is the root occurrence."
+        },
+        "realized_page_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "document_path": {
+          "type": "string",
+          "description": "Native CAD source path of the page, never a bundle output path.",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "const": "written"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diagnostics": {
+          "type": "string",
+          "description": "The page's drawing diagnostics, beside its SVG.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "definition_ref",
+        "instance_path",
+        "realized_page_ref",
+        "document_path",
+        "status",
+        "file",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "UnavailableSchematicSvgPageC0": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "schematic_graphics"
+        },
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "[] is the root occurrence."
+        },
+        "realized_page_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "document_path": {
+          "type": "string",
+          "description": "Native CAD source path of the page, never a bundle output path.",
+          "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diagnostics": {
+          "type": "string",
+          "description": "The page's drawing diagnostics, with its reason.",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "definition_ref",
+        "instance_path",
+        "realized_page_ref",
+        "document_path",
+        "status",
+        "reason",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/schematic-svg-manifest.tsp. Do not edit."
+}

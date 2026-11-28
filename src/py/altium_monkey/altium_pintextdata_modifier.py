@@ -5,11 +5,12 @@ Parse and modify schematic PinTextData streams.
 import io
 import math
 import struct
+from collections.abc import Sequence
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 
 from .altium_sch_auxiliary_codec import (
-    SchAuxiliaryReadLimits,
+    SchAuxiliaryEntry,
     _ManagedAuxiliaryReadResult,
     _decode_managed_auxiliary_stream,
     _error as _codec_error,
@@ -19,13 +20,11 @@ from .altium_sch_auxiliary_codec import (
 from .altium_sch_enums import PinTextOrientation
 
 
-_KNOWN_RECORD_FLAGS = 0x1F
 _I16_MIN = -(1 << 15)
 _I16_MAX = (1 << 15) - 1
 _I32_MIN = -(1 << 31)
 _I32_MAX = (1 << 31) - 1
 _U32_MAX = (1 << 32) - 1
-_MAX_PIN_TEXT_PAYLOAD_BYTES = 22
 _FORMAT_BY_LAYOUT: dict[tuple[bool, bool, bool, bool], str] = {
     (False, False, False, False): "POSITION_ONLY",
     (False, False, False, True): "DESIGNATOR_ONLY",
@@ -44,18 +43,6 @@ _FORMAT_BY_LAYOUT: dict[tuple[bool, bool, bool, bool], str] = {
     (True, True, True, False): "BOTH_POSITION",
     (True, True, True, True): "BOTH_POSITION",
 }
-
-
-def _read_exact(stream: io.BytesIO, size: int, field: str) -> bytes:
-    offset = stream.tell()
-    value = stream.read(size)
-    if len(value) != size:
-        raise _codec_error(
-            "truncated",
-            offset,
-            f"{field} requires {size} bytes but only {len(value)} remain",
-        )
-    return value
 
 
 def _checked_integer(value: int, minimum: int, maximum: int, field: str) -> int:
@@ -86,22 +73,10 @@ def _margin_to_dxp(value: float, field: str) -> int:
     return scaled
 
 
-def _decode_pintext_stream(
-    data: bytes, limits: SchAuxiliaryReadLimits | None = None
-) -> _ManagedAuxiliaryReadResult:
-    active_limits = limits or SchAuxiliaryReadLimits()
-    pin_limits = replace(
-        active_limits,
-        max_decompressed_blob_bytes=min(
-            active_limits.max_decompressed_blob_bytes,
-            _MAX_PIN_TEXT_PAYLOAD_BYTES,
-        ),
-    )
-    return _decode_managed_auxiliary_stream(
-        data,
-        expected_header="PinTextData",
-        limits=pin_limits,
-    )
+def _decode_pintext_stream(data: bytes) -> _ManagedAuxiliaryReadResult:
+    # Altium's pin custom text display update reads the leading bytes it needs from each
+    # entry (ReadPinTextDataFromStream) and ignores the rest.
+    return _decode_managed_auxiliary_stream(data, expected_header="PinTextData")
 
 
 def _validate_pin_index_name(name: str, offset: int) -> None:
@@ -217,35 +192,32 @@ def _coerce_pin_text_orientation(value: PinTextOrientation | int) -> PinTextOrie
     raise ValueError(f"Invalid PinTextOrientation value: {value}")
 
 
+def _read_padded(stream: io.BytesIO, size: int) -> bytes:
+    """Stream.Read into a new array: bytes past the end of the entry stay zero."""
+    return stream.read(size).ljust(size, bytes(1))
+
+
 def _read_record(
     stream: io.BytesIO,
 ) -> tuple[PinTextPosition | None, int | None, int | None]:
     """
-    Read one self-describing pin text record from a stream.
+    Read one pin text record as Altium's library importer reads pin text
+    data.
+
+    Stream.ReadByte returns -1 at the end of the entry, which reads as flag
+    byte 0xFF; each field is read into a new array, so bytes past the end are
+    zero; flag bits other than 0x1F are not used, and the anchor and rotation
+    bits count only with a custom position.
     """
-    record_offset = stream.tell()
-    flags_byte = _read_exact(stream, 1, "pin text flags")
-    flags = flags_byte[0]
-    unknown_flags = flags & ~_KNOWN_RECORD_FLAGS
-    if unknown_flags:
-        raise _codec_error(
-            "malformed",
-            record_offset,
-            f"pin text flags contain unknown bits 0x{unknown_flags:02X}",
-        )
-    if not flags & 0x01 and flags & 0x0E:
-        raise _codec_error(
-            "malformed",
-            record_offset,
-            "pin text anchor or rotation bits require a custom position",
-        )
+    flag = stream.read(1)
+    flags = flag[0] if flag else 0xFF
 
     position = None
     font_id = None
     color = None
 
     if flags & 0x01:  # Custom position
-        margin_dxp = struct.unpack("<i", _read_exact(stream, 4, "pin text margin"))[0]
+        margin_dxp = struct.unpack("<i", _read_padded(stream, 4))[0]
         margin_mils = margin_dxp / 10000.0
         rotation = PinTextOrientation(((flags & 0x0C) >> 2) * 90)
         ref_to_comp = bool(flags & 0x02)
@@ -258,8 +230,8 @@ def _read_record(
         )
 
     if flags & 0x10:  # Custom font
-        font_id = struct.unpack("<h", _read_exact(stream, 2, "pin text font id"))[0]
-        color = struct.unpack("<I", _read_exact(stream, 4, "pin text color"))[0]
+        font_id = struct.unpack("<h", _read_padded(stream, 2))[0]
+        color = struct.unpack("<I", _read_padded(stream, 4))[0]
 
     return position, font_id, color
 
@@ -469,12 +441,7 @@ class PinTextData:
         stream = io.BytesIO(raw_data)
         name_pos, name_fid, name_color = _read_record(stream)
         desig_pos, desig_fid, desig_color = _read_record(stream)
-        if stream.tell() != len(raw_data):
-            raise _codec_error(
-                "malformed",
-                stream.tell(),
-                "trailing bytes after the name and designator records",
-            )
+        # Bytes after the two records are not read.
 
         layout = (
             name_pos is not None,
@@ -583,12 +550,7 @@ class PinTextDataModifier:
         self._compatibility_diagnostics: tuple[str, ...] = ()
         self._unread_suffix = b""
 
-    def parse(
-        self,
-        data: bytes,
-        *,
-        limits: SchAuxiliaryReadLimits | None = None,
-    ) -> bool:
+    def parse(self, data: bytes) -> bool:
         """
         Parse PinTextData stream.
 
@@ -598,23 +560,26 @@ class PinTextDataModifier:
         Returns:
             True if successfully parsed
         """
-        result = _decode_pintext_stream(data, limits)
-        parsed_entries: list[tuple[str, PinTextData]] = []
-        raw_compressed: dict[str, bytes] = {}
-        for entry in result.entries:
-            parsed_entries.append((entry.name, PinTextData.parse(entry.data)))
-            raw_compressed[entry.name] = entry.compressed_data
-        self.entries = parsed_entries
-        self._raw_compressed = raw_compressed
+        result = _decode_pintext_stream(data)
+        self._load_entries(result.entries)
         self._compatibility_diagnostics = result.diagnostics
         self._unread_suffix = result.unread_suffix
         return True
 
+    def _load_entries(self, entries: Sequence[SchAuxiliaryEntry]) -> None:
+        """Take the entries of decoded PinTextData rows, in order."""
+        self.entries = [
+            (entry.name, PinTextData.parse(entry.data)) for entry in entries
+        ]
+        self._raw_compressed = {entry.name: entry.compressed_data for entry in entries}
+
     def _applicable_entries(self, pin_count: int) -> list[tuple[int, PinTextData]]:
         applicable: list[tuple[int, PinTextData]] = []
         for name, pin_data in self.entries:
+            # Altium's pin custom text display update skips a name that is not a pin
+            # index (int.TryParse) and an entry with no data.
             index = _try_parse_managed_i32(name)
-            if index is not None and 0 <= index < pin_count:
+            if index is not None and 0 <= index < pin_count and pin_data.raw_data:
                 applicable.append((index, pin_data))
         return applicable
 

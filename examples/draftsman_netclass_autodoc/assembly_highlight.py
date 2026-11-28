@@ -16,6 +16,7 @@ from altium_monkey import (
     DraftsmanRect,
     DraftsmanVerticalAlignment,
     PcbLayer,
+    PcbLayerRef,
 )
 from altium_monkey.altium_draftsman import draftsman_points_from_mm
 from altium_monkey.altium_draftsman_pcb_geometry_xml import (
@@ -42,7 +43,7 @@ from altium_monkey.altium_pcb_drawing_geometry import (
     PcbDrawingUni,
     build_pcb_drawing_geometry,
 )
-from altium_monkey.altium_resolved_layer_stack import ResolvedLayerStack
+from altium_monkey.altium_pcb_layer_context import PcbLayerContext
 
 from autodoc_config import AutodocConfig, AutodocGroup
 
@@ -149,7 +150,7 @@ def build_group_output(
     config: AutodocConfig,
     group: AutodocGroup,
     pcbdoc: object,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     output_dir: Path,
 ) -> GroupOutput:
     drawing = build_pcb_drawing_geometry(pcbdoc)
@@ -221,7 +222,7 @@ def _layer_view_plans(
     config: AutodocConfig,
     group: AutodocGroup,
     drawing: PcbDrawingDocument,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
 ) -> tuple[LayerViewPlan, ...]:
     minimum_routing_length_mils = _minimum_routing_length_mils(
         config=config,
@@ -299,7 +300,7 @@ def _layer_view_plan(
     primitives: tuple[PcbDrawingPrimitive, ...],
     minimum_routing_length_mils: float,
     connected_highlight_filter: bool,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     allocator: MechanicalBucketAllocator,
 ) -> LayerViewPlan | None:
     selected_artwork = _highlighted_route_artwork(
@@ -584,7 +585,7 @@ def _write_draftsman_document(
     output_dir: Path,
     output_stem: str,
     pcbdoc: object,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     cache_layers: tuple[DraftsmanPcbCacheLayer, ...],
     placements: tuple[LayerPlacement, ...],
     effective_scale: float,
@@ -1554,7 +1555,7 @@ def _layer_view_summary(
     *,
     plan: LayerViewPlan,
     placement: LayerPlacement,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
 ) -> dict[str, object]:
     return {
         **_layer_entry(plan.layer, stack),
@@ -1589,7 +1590,7 @@ def _primitive_counts(
     return dict(sorted(counts.items()))
 
 
-def _layer_entry(layer: PcbLayer, stack: ResolvedLayerStack) -> dict[str, object]:
+def _layer_entry(layer: PcbLayer, stack: PcbLayerContext) -> dict[str, object]:
     return {
         "legacy_id": layer.value,
         "key": layer.to_json_name(),
@@ -1597,20 +1598,27 @@ def _layer_entry(layer: PcbLayer, stack: ResolvedLayerStack) -> dict[str, object
     }
 
 
-def _layer_display_name(layer: PcbLayer, stack: ResolvedLayerStack) -> str:
-    resolved = stack.layer_by_legacy_id(layer.value)
-    return resolved.display_name if resolved is not None else layer.to_display_name()
+def _layer_display_name(layer: PcbLayer, stack: PcbLayerContext) -> str:
+    layer_id = stack.resolve(PcbLayerRef.from_legacy(layer.value)).found
+    return (
+        stack.layer(layer_id).name if layer_id is not None else layer.to_display_name()
+    )
 
 
-def _layer_thickness_mils(layer: PcbLayer, stack: ResolvedLayerStack) -> float:
-    resolved = stack.layer_by_legacy_id(layer.value)
-    if resolved is None:
+def _layer_thickness_mils(layer: PcbLayer, stack: PcbLayerContext) -> float:
+    layer_id = stack.resolve(PcbLayerRef.from_legacy(layer.value)).found
+    if layer_id is None:
         return 0.0
-    return float(resolved.thickness_mils or 0.0)
+    for row in stack.physical_rows:
+        if row.layer == layer_id and row.thickness_nm is not None:
+            return row.thickness_nm / 25_400.0
+    return 0.0
 
 
-def _board_thickness_mils(stack: ResolvedLayerStack) -> float:
-    return sum(float(layer.thickness_mils or 0.0) for layer in stack.layers)
+def _board_thickness_mils(stack: PcbLayerContext) -> float:
+    if stack.primary is not None:
+        return stack.envelope(stack.primary).thickness_nm / 25_400.0
+    return sum((row.thickness_nm or 0) for row in stack.physical_rows) / 25_400.0
 
 
 def _safe_filename(value: str) -> str:

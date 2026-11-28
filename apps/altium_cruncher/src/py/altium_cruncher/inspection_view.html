@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>System net names</title>
+<style>
+body{margin:0;background:#101827;color:#e1e9f4;font:14px Segoe UI,system-ui,sans-serif}header{padding:22px 26px;border-bottom:1px solid #35435a}h1{font-size:23px;margin:0 0 6px}h2{font-size:16px}p{color:#a9b9ce;margin:6px 0}main{padding:20px 26px}.toolbar{display:flex;gap:20px;align-items:center;margin-bottom:16px;flex-wrap:wrap}input[type=search]{min-width:280px;padding:10px;background:#1b293e;color:inherit;border:1px solid #49617d;border-radius:6px}label{cursor:pointer}.scroll{overflow:auto;max-height:75vh;border:1px solid #35435a;border-radius:8px}table{border-collapse:collapse;font-size:12px;min-width:100%;text-align:left}th{position:sticky;top:0;background:#26364e;padding:12px;white-space:nowrap}td{padding:10px 12px;border-top:1px solid #2c3b50;min-width:130px;max-width:300px;overflow-wrap:anywhere}tbody tr:nth-child(even){background:#172337}tr[data-different=true] td:last-child{color:#f2ca7f}.warnings{margin-top:20px;padding:14px 20px;background:#302a20;border:1px solid #62553c;border-radius:8px;color:#e8cf9d}.warnings li{margin:8px 0}summary{cursor:pointer}small{color:#a9b9ce}#count{margin-left:auto}
+</style></head>
+<body>
+<header><h1>System net names</h1><p><!-- PROJECT --></p><small><!-- SUMMARY --> · Read-only</small></header>
+<main>
+<div class="toolbar"><input id="filter" type="search" placeholder="Filter net names" aria-label="Filter names"><label><input id="different" type="checkbox"> Only differing names</label><span id="count"></span></div>
+<div class="scroll"><table><thead><tr><!-- HEADERS --></tr></thead><tbody><!-- ROWS --></tbody></table></div>
+<!-- WARNINGS -->
+</main>
+<script>
+const rows=[...document.querySelectorAll('tbody tr')],search=document.getElementById('filter'),different=document.getElementById('different'),count=document.getElementById('count');
+function filter(){const text=search.value.toLocaleLowerCase();let visible=0;for(const row of rows){row.hidden=(!row.textContent.toLocaleLowerCase().includes(text))||(different.checked&&row.dataset.different!=='true');if(!row.hidden)visible++}count.textContent=`${visible} of ${rows.length} nets`}
+search.addEventListener('input',filter);different.addEventListener('change',filter);filter();
+</script>
+</body></html>

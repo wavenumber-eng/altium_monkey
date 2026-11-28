@@ -5,11 +5,8 @@ import re
 import shutil
 from pathlib import Path
 
-from altium_monkey import AltiumDesign, PcbLayer, PcbSvgRenderOptions
-from altium_monkey.altium_resolved_layer_stack import (
-    ResolvedLayerStack,
-    resolved_layer_stack_from_pcbdoc,
-)
+from altium_monkey import AltiumDesign, PcbLayer, PcbLayerRef
+from altium_monkey.altium_pcb_layer_context import PcbLayerContext
 
 
 SCALE_FACTOR = 10.0
@@ -26,10 +23,13 @@ OUTPUT_MANIFEST = OUTPUT_DIR / "pcbdoc_svg_manifest.json"
 OUTPUT_BOARD_OUTLINE = OUTPUT_DIR / "board_outline.svg"
 
 DRILLS_LAYER_KEY = "DRILLS"
+OUTLINE_KEY = "PROFILE"
 
 
-def _copper_layer_colors() -> dict[PcbLayer, str]:
-    return {layer: COPPER_LAYER_COLOR for layer in PcbLayer if layer.is_copper()}
+def _layer_colours(copper_keys: list[str]) -> dict[str, str]:
+    colours = {key: COPPER_LAYER_COLOR for key in copper_keys}
+    colours[DRILLS_LAYER_KEY] = DRILL_HOLE_COLOR
+    return colours
 
 
 def _examples_relative(path: Path) -> str:
@@ -45,16 +45,16 @@ def _safe_filename(value: str) -> str:
     return token.strip("_").lower() or "layer"
 
 
-def _display_name_for_layer(layer: PcbLayer, stack: ResolvedLayerStack) -> str:
-    resolved = stack.layer_by_legacy_id(layer.value)
-    if resolved is not None:
-        return resolved.display_name
+def _display_name_for_layer(layer: PcbLayer, layers_ctx: PcbLayerContext) -> str:
+    layer_id = layers_ctx.resolve(PcbLayerRef.from_legacy(layer.value)).found
+    if layer_id is not None:
+        return layers_ctx.layer(layer_id).name
     return layer.to_display_name()
 
 
 def resolve_pcb_svg_layer(
     selector: PcbLayer | int | str,
-    stack: ResolvedLayerStack,
+    layers_ctx: PcbLayerContext,
 ) -> PcbLayer:
     """
     Resolve common user-facing layer selectors to the PcbLayer enum used by SVG options.
@@ -77,10 +77,13 @@ def resolve_pcb_svg_layer(
         except ValueError:
             pass
 
-    resolved = stack.layer_by_name(raw) or stack.layer_by_token(raw)
-    if resolved is None or resolved.legacy_id is None:
+    layer_id = layers_ctx.by_token(raw).found
+    if layer_id is None:
         raise ValueError(f"Unknown PCB layer selector: {selector!r}")
-    return PcbLayer(int(resolved.legacy_id))
+    legacy_id = layers_ctx.layer(layer_id).ref.legacy_layer_id
+    if legacy_id is None:
+        raise ValueError(f"Unknown PCB layer selector: {selector!r}")
+    return PcbLayer(int(legacy_id))
 
 
 def _layer_sort_key(layer_key: str) -> tuple[int, str]:
@@ -107,7 +110,7 @@ def _layer_output_path(layer_key: str) -> Path:
 def _layer_manifest_entry(
     layer_key: str,
     output_path: Path,
-    stack: ResolvedLayerStack,
+    layers_ctx: PcbLayerContext,
 ) -> dict[str, object]:
     if layer_key == DRILLS_LAYER_KEY:
         return {
@@ -125,8 +128,10 @@ def _layer_manifest_entry(
     except ValueError:
         # V7-only layers carry their identity in the V7 token; there is no
         # legacy enum value or id to report.
-        resolved = stack.layer_by_token(layer_key)
-        display_name = resolved.display_name if resolved is not None else layer_key
+        layer_id = layers_ctx.by_token(layer_key).found
+        display_name = (
+            layers_ctx.layer(layer_id).name if layer_id is not None else layer_key
+        )
         return {
             "key": layer_key,
             "display_name": display_name,
@@ -137,7 +142,7 @@ def _layer_manifest_entry(
             "byte_count": output_path.stat().st_size,
         }
 
-    display_name = _display_name_for_layer(layer, stack)
+    display_name = _display_name_for_layer(layer, layers_ctx)
     return {
         "key": layer_key,
         "display_name": display_name,
@@ -159,46 +164,70 @@ def _write_svg(path: Path, svg: str) -> None:
     path.write_text(svg, encoding="utf-8")
 
 
+def _as_stroked_outline_svg(
+    svg: str,
+    *,
+    stroke: str = "#000000",
+    stroke_width_mm: float = 0.25,
+    pad_mm: float = 0.5,
+) -> str:
+    """Convert a filled PROFILE SVG into a stroked board-perimeter drawing."""
+    import xml.etree.ElementTree as ET
+
+    ET.register_namespace("", "http://www.w3.org/2000/svg")
+    root = ET.fromstring(svg)
+    view_box = root.get("viewBox")
+    if view_box:
+        parts = [float(v) for v in view_box.split()]
+        if len(parts) == 4:
+            x, y, w, h = parts
+            root.set(
+                "viewBox",
+                f"{x - pad_mm:.6g} {y - pad_mm:.6g} {w + 2 * pad_mm:.6g} {h + 2 * pad_mm:.6g}",
+            )
+    for elem in root.iter():
+        if elem.tag.endswith("path"):
+            elem.set("fill", "none")
+            elem.set("stroke", stroke)
+            elem.set("stroke-width", f"{stroke_width_mm:g}")
+            elem.set("stroke-linejoin", "round")
+    return ET.tostring(root, encoding="unicode") + "\n"
+
+
 def main() -> None:
     design = AltiumDesign.from_prjpcb(PROJECT_FILE)
     pcbdoc = design.load_pcbdoc()
-    stack = resolved_layer_stack_from_pcbdoc(pcbdoc)
+    layers_ctx = pcbdoc.layers()
     project_parameters = design.get_pcb_project_parameters()
 
     if OUTPUT_DIR.exists():
         shutil.rmtree(OUTPUT_DIR)
     OUTPUT_LAYERS_DIR.mkdir(parents=True, exist_ok=True)
 
-    layer_options = PcbSvgRenderOptions(
-        svg_display_scale=SCALE_FACTOR,
-        layer_colors=_copper_layer_colors(),
-        drill_hole_mode="overlay",
-        drill_hole_overlay_plated_color=DRILL_HOLE_COLOR,
-        drill_hole_overlay_non_plated_color=DRILL_HOLE_COLOR,
-        drill_hole_overlay_opacity=1.0,
-    )
-    outline_options = PcbSvgRenderOptions(svg_display_scale=SCALE_FACTOR)
-
-    layer_svgs = pcbdoc.to_layer_svgs(
-        options=layer_options,
-        project_parameters=project_parameters,
-    )
-    _write_svg(
-        OUTPUT_BOARD_OUTLINE,
-        pcbdoc.to_board_outline_svg(
-            options=outline_options,
-            project_parameters=project_parameters,
-        ),
+    # One Fab for the board: its images share one draw of the board.
+    fab = pcbdoc.fab(parameters=project_parameters)
+    copper_keys = [
+        layer.key for layer in fab.view().layers() if layer.role == "conductor"
+    ]
+    layer_svgs = fab.to_layer_svgs(
+        scale=SCALE_FACTOR, layer_colours=_layer_colours(copper_keys)
     )
 
     layers: list[dict[str, object]] = []
-    for layer_key in sorted(layer_svgs, key=_layer_sort_key):
+    # Each image is named by its layer key (`<key>.svg`, the holes `DRILLS.svg`).
+    images = {Path(name).stem: image.text for name, image in layer_svgs.items()}
+    for layer_key in sorted(images, key=_layer_sort_key):
+        if layer_key == OUTLINE_KEY:
+            # The board outline is the view's PROFILE key; render as a stroked
+            # perimeter rather than a solid filled slab.
+            _write_svg(OUTPUT_BOARD_OUTLINE, _as_stroked_outline_svg(images[layer_key]))
+            continue
         output_path = _layer_output_path(layer_key)
-        _write_svg(output_path, layer_svgs[layer_key])
-        layers.append(_layer_manifest_entry(layer_key, output_path, stack))
+        _write_svg(output_path, images[layer_key])
+        layers.append(_layer_manifest_entry(layer_key, output_path, layers_ctx))
 
-    selector_demo_layer = resolve_pcb_svg_layer("Top Layer", stack)
-    keepout_layer = resolve_pcb_svg_layer("Keep-Out Layer", stack)
+    selector_demo_layer = resolve_pcb_svg_layer("Top Layer", layers_ctx)
+    keepout_layer = resolve_pcb_svg_layer("Keep-Out Layer", layers_ctx)
 
     manifest = {
         "project": _examples_relative(PROJECT_FILE),
@@ -209,7 +238,6 @@ def main() -> None:
         "render_style": {
             "copper_layer_color": COPPER_LAYER_COLOR,
             "drill_hole_color": DRILL_HOLE_COLOR,
-            "drill_hole_mode": "overlay",
         },
         "layer_count": len(layers),
         "layers": layers,
@@ -217,7 +245,7 @@ def main() -> None:
             "input": "Top Layer",
             "resolved_key": selector_demo_layer.to_json_name(),
             "resolved_legacy_id": selector_demo_layer.value,
-            "visible_layers_option": "PcbSvgRenderOptions(visible_layers={PcbLayer.TOP})",
+            "layers_option": "pcbdoc.to_layer_svgs(layers=('TOP',))",
         },
         "keepout": {
             "selector_resolves_to": keepout_layer.to_json_name(),

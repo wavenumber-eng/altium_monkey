@@ -133,5 +133,6 @@ def intlib_name_sort_key(value: str) -> tuple[bytes, bytes, bytes, bytes, bytes,
         _trim_default_weights(tertiary),
         _trim_default_weights(quaternary),
         bytes(special),
+        # codec: sort-key tie-break bytes, not file text
         folded.encode("utf-8"),
     )

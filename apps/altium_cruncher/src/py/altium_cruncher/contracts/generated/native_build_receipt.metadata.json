@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "native_build_receipt",
+    "title": "Native executable build receipt",
+    "source": "../outputs/native-build",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.native_build_receipt.a0"
+}
