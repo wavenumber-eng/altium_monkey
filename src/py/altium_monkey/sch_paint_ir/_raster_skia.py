@@ -8,10 +8,9 @@ import importlib
 import math
 from pathlib import Path
 import struct
-from typing import Literal, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 import zlib
 
-import skia
 from fontTools.ttLib import TTFont, TTLibError
 
 from ..altium_font_resolver import font_collection_face_index, resolve_font_with_style
@@ -22,6 +21,24 @@ from ..altium_windows_gdiplus import (
     RasterPen,
 )
 from ._svg_stroke import SvgStrokeBudget, _painted_intervals
+
+if TYPE_CHECKING:
+    import skia
+
+
+def _ensure_skia() -> Any:
+    loaded = globals().get("skia")
+    if loaded is None:
+        try:
+            import skia as _skia_module
+        except ImportError as exc:
+            raise RuntimeError(
+                "skia-python could not be loaded (on headless Linux, install "
+                "system libraries such as libegl1 and libgl1)"
+            ) from exc
+        globals()["skia"] = _skia_module
+        loaded = _skia_module
+    return loaded
 
 
 type _Rect = tuple[float, float, float, float]
@@ -81,7 +98,8 @@ class SkiaRasterSurface:
         *,
         text_mode: Literal["text", "paths"] = "text",
     ) -> None:
-        surface = skia.Surface(width_px, height_px)
+        skia_mod = _ensure_skia()
+        surface = skia_mod.Surface(width_px, height_px)
         if surface is None:
             raise RuntimeError("Skia could not allocate the raster surface")
         self._surface = surface

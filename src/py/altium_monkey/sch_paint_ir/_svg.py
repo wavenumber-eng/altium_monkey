@@ -11,10 +11,12 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 import rfc8785
-import skia
+
+if TYPE_CHECKING:
+    import skia
 
 from ..altium_windows_gdiplus import get_gdiplus_text_outline
 from ._adornments import is_editor_hotspot, is_sheet_editor_grid
@@ -24,6 +26,7 @@ from ._model import SchPaintCommand, SchPaintIR, SchPaintSourceLink
 from ._raster_skia import SkiaRasterSurface
 from ._svg_stroke import (
     SvgStrokeBudget,
+    _derived_radius,
     stroke_arc,
     stroke_ellipse,
     stroke_lines,
@@ -816,6 +819,8 @@ def _text_paths_harfbuzz(
 
 
 def _skia_svg_path_data(path: skia.Path, offset_x: float, offset_y: float) -> str:
+    import skia
+
     iterator = skia.Path.Iter(path, False)
     parts: list[str] = []
     while True:
@@ -1165,7 +1170,6 @@ def _finite_size(value: tuple[float, float]) -> tuple[float, float]:
     return value
 
 
-from ._svg_stroke import _derived_radius
 
 
 def _color(value: str) -> tuple[str, str]:
