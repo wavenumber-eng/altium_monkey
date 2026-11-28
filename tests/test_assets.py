@@ -4863,9 +4863,11 @@ def test_embedded_asset_inventory_to_dict_matches_public_schema() -> None:
 
     bad_pcblib_font = deepcopy(pcblib_payload)
     font_entry = deepcopy(pcbdoc_payload["fonts"][0])  # type: ignore[index]
-    font_entry["source_kind"] = "pcblib"
+    font_entry["source_kind"] = "pcbdoc"
     bad_pcblib_font["fonts"].append(font_entry)  # type: ignore[union-attr]
-    _assert_schema_invalid(validator, bad_pcblib_font, "pcblib typed font")
+    _assert_schema_invalid(
+        validator, bad_pcblib_font, "pcblib font with mismatched source_kind"
+    )
 
     bad_pcbdoc_opaque = deepcopy(pcbdoc_payload)
     opaque_entry = deepcopy(pcblib_payload["opaque_assets"][0])  # type: ignore[index]
