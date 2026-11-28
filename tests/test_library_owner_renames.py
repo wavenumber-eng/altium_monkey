@@ -22,8 +22,10 @@ def test_pcblib_owner_rename_roundtrip_and_validation(tmp_path: Path) -> None:
     library = AltiumPcbLib()
     footprint = library.add_footprint("OLD")
 
-    with pytest.raises(ValueError, match="printable ASCII"):
-        library.rename_footprint(footprint, "P\N{LATIN SMALL LETTER A WITH DIAERESIS}D")
+    with pytest.raises(ValueError, match="control characters"):
+        library.rename_footprint(footprint, "BAD\x01NAME")
+    with pytest.raises(ValueError, match="ANSI byte"):
+        library.rename_footprint(footprint, "P\N{SNOWMAN}D")
     assert library.rename_footprint(footprint, "NEW") is footprint
     output = tmp_path / "renamed.PcbLib"
     library.save(output)

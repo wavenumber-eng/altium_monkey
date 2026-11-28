@@ -100,7 +100,16 @@
             }
           },
           "fonts": {
-            "maxItems": 0
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/fontSummary"
+                },
+                {
+                  "$ref": "#/$defs/pcblibSource"
+                }
+              ]
+            }
           },
           "opaque_assets": {
             "items": {

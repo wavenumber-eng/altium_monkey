@@ -88,6 +88,8 @@ def test_build_docs_site_theme_aod_and_api_controls(tmp_path: Path) -> None:
     home_html = (built / "index.html").read_text(encoding="utf-8")
     for token in (
         'data-theme="amber"',
+        'data-set-theme="amber"',
+        'data-set-theme="light"',
         'data-font="stroke"',
         'data-set-font="stroke-sans"',
         'data-set-font="stroke-serif"',
@@ -96,7 +98,6 @@ def test_build_docs_site_theme_aod_and_api_controls(tmp_path: Path) -> None:
     ):
         assert token in home_html
     assert 'data-set-font="system"' not in home_html
-    assert "data-set-theme=" not in home_html
 
     aod_html = (built / "aod.html").read_text(encoding="utf-8")
     for token in (

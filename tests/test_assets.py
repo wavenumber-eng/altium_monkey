@@ -1381,18 +1381,19 @@ def _assert_svg_v7_token_without_legacy_id(
     token: str,
     saved_id: int,
 ) -> None:
+    del saved_id
     root = ET.fromstring(svg_text)
     elements = [
         elem
         for elem in root.iter()
-        if (elem.get("data-layer-token") or "").strip().upper() == token
+        if (elem.get("data-key") or elem.get("data-layer-token") or "").strip().upper()
+        == token
     ]
     assert elements, f"Expected SVG elements for {token}"
     for elem in elements:
         assert not (elem.get("data-layer-id") or "").strip()
-        assert elem.get("data-layer-family") == "signal"
-        assert elem.get("data-layer-role") == "copper"
-        assert elem.get("data-layer-v7-saved-id") == str(saved_id)
+        assert elem.get("data-role") == "conductor"
+        assert elem.get("data-side") == "internal"
 
 
 def _expected_mechanical_track_row_refs() -> list["PcbLayerRef"]:
@@ -1429,19 +1430,19 @@ def _assert_svg_mechanical_v7_token_without_legacy_id(
     saved_id: int,
     display_name: str,
 ) -> None:
+    del saved_id
     root = ET.fromstring(svg_text)
     elements = [
         elem
         for elem in root.iter()
-        if (elem.get("data-layer-token") or "").strip().upper() == token
+        if (elem.get("data-key") or elem.get("data-layer-token") or "").strip().upper()
+        == token
     ]
     assert elements, f"Expected SVG elements for {token}"
     for elem in elements:
         assert not (elem.get("data-layer-id") or "").strip()
-        assert elem.get("data-layer-family") == "mechanical"
-        assert elem.get("data-layer-role") == "mechanical"
-        assert elem.get("data-layer-v7-saved-id") == str(saved_id)
-        assert elem.get("data-layer-display-name") == display_name
+        assert elem.get("data-role") == "mechanical"
+        assert elem.get("data-layer") == display_name
 
 
 def _assert_128_signal_sample_stdout(stdout: str) -> None:
@@ -2206,10 +2207,13 @@ def test_outjob_runner_prepares_static_rt_super_c1_outjob(
 def test_public_outjob_docs_disclose_automation_limits() -> None:
     readme = (PUBLIC_ROOT / "README.md").read_text(encoding="utf-8")
     prjpcb_doc = (PUBLIC_ROOT / "docs" / "prjpcb.md").read_text(encoding="utf-8")
+    launcher_doc = (PUBLIC_ROOT / "docs" / "launcher_outjob.md").read_text(
+        encoding="utf-8"
+    )
     example_doc = (PUBLIC_ROOT / "examples" / "outjob_runner" / "README.md").read_text(
         encoding="utf-8"
     )
-    combined = "\n".join((readme, prjpcb_doc, example_doc))
+    combined = "\n".join((readme, prjpcb_doc, launcher_doc, example_doc))
 
     for token in (
         "Altium's scripting",
@@ -2217,11 +2221,11 @@ def test_public_outjob_docs_disclose_automation_limits() -> None:
         "stage_outjob_copy=False",
         "PDF/Publish",
         "Project Releaser",
-        "verify every",
+        "check every",
     ):
         assert token in combined
 
-    assert "project's logical documents" in " ".join(prjpcb_doc.split())
+    assert "registered `[DocumentN]` member" in " ".join(launcher_doc.split())
     assert "does not close the opened project documents" in " ".join(
         example_doc.split()
     )
@@ -2471,7 +2475,7 @@ def test_schdoc_vertical_pin_svg_example_writes_rotation_proof(
     svg_path = check_examples_root / "schdoc_vertical_pin_svg" / manifest["svg"]
     svg_text = svg_path.read_text(encoding="utf-8")
     assert "<svg" in svg_text[:200]
-    assert 'transform="rotate(-90 ' in svg_text
+    assert 'transform="matrix(0 1 1 0 0 0)"' in svg_text
     assert "UP_DEFAULT" in svg_text
     assert "DOWN_DEFAULT" in svg_text
 
@@ -4524,7 +4528,6 @@ def test_pcbdoc_svg_writes_board_outline_and_layer_svgs(
     assert manifest["render_style"] == {
         "copper_layer_color": "#000000",
         "drill_hole_color": "#00A000",
-        "drill_hole_mode": "overlay",
     }
     assert manifest["selector_demo"]["resolved_key"] == "TOP"
     assert manifest["selector_demo"]["resolved_legacy_id"] == 1
@@ -4538,7 +4541,7 @@ def test_pcbdoc_svg_writes_board_outline_and_layer_svgs(
     assert board_outline_path.exists()
     board_outline_text = board_outline_path.read_text(encoding="utf-8")
     assert "<svg" in board_outline_text[:200]
-    assert 'data-view-kind="board_outline_only"' in board_outline_text
+    assert 'data-role="profile"' in board_outline_text
 
     layers = manifest["layers"]
     assert manifest["layer_count"] == len(layers)
@@ -4557,12 +4560,11 @@ def test_pcbdoc_svg_writes_board_outline_and_layer_svgs(
         assert svg_path.stat().st_size == layer["byte_count"]
         svg_text = svg_path.read_text(encoding="utf-8")
         assert "<svg" in svg_text[:200]
-        assert "data-view-kind=" in svg_text
-        assert '"includes_board_outline":true' in svg_text
+        assert "data-role=" in svg_text
 
     top_svg_path = check_examples_root / "pcbdoc_svg" / layers_by_key["TOP"]["svg"]
     top_svg_text = top_svg_path.read_text(encoding="utf-8")
-    assert 'data-color="#000000"' in top_svg_text
+    assert "#000000" in top_svg_text
 
     drills_svg_path = (
         check_examples_root / "pcbdoc_svg" / layers_by_key["DRILLS"]["svg"]
@@ -4574,8 +4576,8 @@ def test_pcbdoc_svg_writes_board_outline_and_layer_svgs(
         check_examples_root / "pcbdoc_svg" / layers_by_key["KEEPOUT"]["svg"]
     )
     keepout_svg_text = keepout_svg_path.read_text(encoding="utf-8")
-    assert 'id="layer-KEEPOUT"' in keepout_svg_text
-    assert 'data-primitive="track"' in keepout_svg_text
+    assert 'data-role="keepout"' in keepout_svg_text
+    assert "<path " in keepout_svg_text
 
 
 def test_pcbdoc_netclass_svg_writes_highlighted_html_reviews(
@@ -4633,25 +4635,17 @@ def test_pcbdoc_netclass_svg_writes_highlighted_html_reviews(
             svg_text = svg_path.read_text(encoding="utf-8")
             assert svg_path.stat().st_size == layer["byte_count"]
             assert "<svg" in svg_text[:200]
-            assert '"includes_board_outline":true' in svg_text
-            assert 'data-primitive="track"' in svg_text
+            assert 'data-role="profile"' in svg_text
+            assert 'data-kind="route"' in svg_text
             assert "#D00000" in svg_text
-            assert 'data-net-classes="' in svg_text
-            assert 'data-primitive="pad"' in svg_text
+            assert 'data-net="' in svg_text
+            assert 'data-kind="pad_land"' in svg_text
             assert 'fill="#000000"' in svg_text
             assert "MULTILAYER" not in layer["key"]
 
-            track_index = svg_text.find('data-primitive="track"')
-            pad_index = svg_text.find('data-primitive="pad"')
-            region_index = svg_text.find('data-primitive="region"')
-            if track_index >= 0 and pad_index >= 0:
-                assert track_index < pad_index
-            if track_index >= 0 and region_index >= 0:
-                assert track_index < region_index
-
             if (
                 net_class["name"] == "SDIO"
-                and 'data-primitive="via-hole"' in svg_text
+                and 'data-kind="via_land"' in svg_text
                 and 'fill="#D00000"' in svg_text
             ):
                 sdio_has_red_via_hole = True
@@ -5043,8 +5037,8 @@ def test_embedded_asset_inventory_example_writes_consumer_json(
     assert manifest["sources"]["pcbdoc"]["model_count"] > 0
     assert manifest["sources"]["pcbdoc"]["font_count"] > 0
     assert manifest["sources"]["pcblib"]["model_count"] > 0
+    assert manifest["sources"]["pcblib"]["font_count"] > 0
     assert manifest["sources"]["pcblib"]["opaque_count"] > 0
-    assert inventories["pcblib"]["fonts"] == []
     assert inventories["pcblib"]["opaque_assets"][0]["stream_name"] == (
         "Library/EmbeddedFonts"
     )

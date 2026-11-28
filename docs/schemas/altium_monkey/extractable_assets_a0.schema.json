@@ -269,6 +269,9 @@
           "$ref": "#/$defs/embeddedModelAssetSummary"
         },
         {
+          "$ref": "#/$defs/embeddedFontAssetSummary"
+        },
+        {
           "$ref": "#/$defs/opaqueEmbeddedAssetSummary"
         },
         {
