@@ -343,6 +343,7 @@ class AltiumSchTextFrame(
                 serializer.remove_field(record, Fields.TEXT)
                 serializer.remove_field(record, "%UTF8%Text")
             elif self._used_utf8_text:
+                serializer.remove_field(record, Fields.TEXT)
                 serializer.remove_field(record, "%UTF8%Text")
                 record["%UTF8%Text"] = encoded_text
             else:

@@ -4557,7 +4557,7 @@ def _direct_contact_local_nets(
     direct: list[tuple[RootPoint, object]] = []
     for net in local_nets:
         for endpoint in cast(Sequence[NetEndpoint], getattr(net, "endpoints", ())):
-            if endpoint.role not in {"pin", "power_port", "port", "sheet_entry"}:
+            if endpoint.role not in {"pin", "power_port", "port", "sheet_entry", "net_label"}:
                 continue
             precise: RootPoint | None = None
             if endpoint.role == "pin":
@@ -4647,6 +4647,121 @@ def _direct_contact_power_port_local_net(
     return None
 
 
+def _direct_contact_net_label_local_net(
+    connection_point: tuple[int, int, int, int],
+    *,
+    schdoc: "AltiumSchDoc",
+    local_netlist: object,
+    local_nets: list[object],
+    direct_contact_nets: list[tuple[RootPoint, object]],
+    internal_tolerance: int,
+    compile_masks: Sequence[tuple[int, int, int, int]],
+    options: NetlistOptions | None,
+) -> object | None:
+    represented_ids = {
+        str(getattr(endpoint, "element_id", "") or "")
+        for net in getattr(local_netlist, "nets", ())
+        for endpoint in getattr(net, "endpoints", ())
+        if getattr(endpoint, "role", "") == "net_label"
+    }
+    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    connector_primary_points = tuple(
+        _harness_connector_master_entry_point(connector.record)
+        for connector in schdoc.get_harness_connectors()
+    )
+    source_sheet = schdoc.filepath.name if getattr(schdoc, "filepath", None) else ""
+    for label in schdoc.get_net_labels():
+        label_id = _source_object_key(label)
+        label_name = str(getattr(label, "text", "") or "").strip()
+        if not label_name:
+            continue
+        if label_id and label_id in represented_ids:
+            continue
+        if getattr(getattr(label, "record", None), "parent", None) is not None:
+            continue
+        precise = cast(RootPoint, label._precise_connection_point)
+        if _compiled_point_inside_any_mask(precise, compile_masks):
+            continue
+        if not precise_points_connected(connection_point, precise, internal_tolerance):
+            continue
+        if (
+            analyser_net_item_kind(
+                label_name,
+                locations=(precise,),
+                signal_harnesses=signal_harnesses,
+                harness_connector_primary_points=connector_primary_points,
+                internal_tolerance=internal_tolerance,
+            )
+            is not AnalyserNetItemKind.WIRE
+        ):
+            continue
+        label_key = _compiled_case_insensitive_key(label_name)
+        existing_net = next(
+            (
+                candidate
+                for candidate in local_nets
+                if any(
+                    getattr(ep, "role", "") == "net_label"
+                    and _compiled_case_insensitive_key(str(getattr(ep, "name", "") or ""))
+                    == label_key
+                    for ep in getattr(candidate, "endpoints", ())
+                )
+                or any(
+                    src_kind == "net_label"
+                    and _compiled_case_insensitive_key(str(src_name or "")) == label_key
+                    for src_kind, src_name in getattr(
+                        candidate, "_scalar_merge_name_sources", ()
+                    )
+                )
+            ),
+            None,
+        )
+        if existing_net is not None:
+            if label_id:
+                graphical = getattr(existing_net, "graphical", None)
+                if graphical is not None and label_id not in graphical.labels:
+                    graphical.labels.append(label_id)
+            _append_local_net_endpoint(
+                existing_net,
+                endpoint_id=f"net_label:{label_id or label_name}",
+                role="net_label",
+                element_id=label_id,
+                object_id=label_id,
+                name=label_name,
+                connection_point=label.connection_point,
+            )
+            direct_contact_nets.append((precise, existing_net))
+            return existing_net
+        net = Net(
+            name=label_name,
+            graphical=NetGraphical(labels=[label_id] if label_id else []),
+            auto_named=False,
+            source_sheets=[source_sheet] if source_sheet else [],
+            endpoints=[
+                NetEndpoint(
+                    endpoint_id=f"net_label:{label_id or label_name}",
+                    role="net_label",
+                    element_id=label_id,
+                    object_id=label_id,
+                    name=label_name,
+                    source_sheet=source_sheet,
+                    connection_point=label.connection_point,
+                )
+            ],
+            _name_source_kind="net_label",
+            _name_source_priority=_compiled_source_object_priority("net_label", options),
+            _name_source_raw_name=label_name,
+            _scalar_merge_name_sources=(("net_label", label_name),),
+        )
+        raw_nets = getattr(local_netlist, "nets", None)
+        if isinstance(raw_nets, list):
+            raw_nets.append(net)
+        local_nets.append(net)
+        direct_contact_nets.append((precise, net))
+        return net
+    return None
+
+
 def _local_net_for_harness_entry(
     connection_point: tuple[int, int, int, int],
     *,
@@ -4683,6 +4798,15 @@ def _local_net_for_harness_entry(
         and direct_contact_nets is not None
     ):
         return _direct_contact_power_port_local_net(
+            connection_point,
+            schdoc=schdoc,
+            local_netlist=local_netlist,
+            local_nets=local_nets,
+            direct_contact_nets=direct_contact_nets,
+            internal_tolerance=internal_tolerance,
+            compile_masks=compile_masks,
+            options=options,
+        ) or _direct_contact_net_label_local_net(
             connection_point,
             schdoc=schdoc,
             local_netlist=local_netlist,
@@ -5048,6 +5172,9 @@ class _HarnessSourceContext:
     interfaces: tuple[_TypedHarnessInterface, ...]
     direct_contacts: tuple[_DirectHarnessContact, ...]
     port_bridges: tuple[frozenset[int], ...] = ()
+    children: dict[tuple[int, ...], list[tuple[object, object, tuple[int, ...]]]] = (
+        field(default_factory=dict)
+    )
 
 
 def _harness_source_port_bridges(
@@ -5159,10 +5286,10 @@ def _harness_source_parent_entries(context: _HarnessSourceContext) -> None:
         context.schdoc.get_harness_connectors()
     ):
         connector = info.record
-        if _compiled_point_inside_any_mask(
-            _harness_connector_master_entry_point(connector), context.masks
-        ):
+        master_point = _harness_connector_master_entry_point(connector)
+        if _compiled_point_inside_any_mask(master_point, context.masks):
             continue
+        master_network = _harness_source_network(context, (master_point,))
         for ordinal, entry in _compiler_entry_rows(info, info.entries):
             point = _harness_entry_connection_point(connector, entry)
             if not entry.name or _compiled_point_inside_any_mask(point, context.masks):
@@ -5173,6 +5300,10 @@ def _harness_source_parent_entries(context: _HarnessSourceContext) -> None:
             network = _harness_source_network(context, (point,))
             if network:
                 context.parents.setdefault(network, []).append((connector, entry))
+                if master_network:
+                    context.children.setdefault(master_network, []).append(
+                        (connector, entry, network)
+                    )
 
 
 def _harness_source_labels(context: _HarnessSourceContext) -> None:
@@ -5263,6 +5394,11 @@ def _harness_source_next_routes(
         )
         if output:
             yield output, pushed
+    if len(path) > 1:
+        outer_key = altium_name_key(path[-1].value)
+        for _connector, entry, entry_network in context.children.get(network, ()):
+            if altium_name_key(str(getattr(entry, "name", "") or "")) == outer_key:
+                yield entry_network, path[:-1]
 
 
 def _harness_source_route_candidates(
@@ -7148,7 +7284,7 @@ def _typed_harness_name_candidates_with_priorities(
             candidates.append(candidate)
             continue
         priority = _managed_name_priority(candidate.source_kind, resolved_options)
-        if priority > 0:
+        if priority > 0 or candidate.source_kind == "port":
             candidates.append(replace(candidate, source_priority=priority))
     return tuple(candidates)
 
@@ -12447,7 +12583,9 @@ def _compile_local_connectivity(
     harness_candidate_groups = _project_harness_definition_candidate_groups(schdocs)
     harness_definitions = resolve_project_harness_definitions(harness_candidate_groups)
     local_harness_definitions = {
-        id(schdoc): resolve_harness_definitions(group)
+        id(schdoc): resolve_harness_definitions(
+            group, nested_definitions=harness_definitions
+        )
         for schdoc, group in zip(schdocs, harness_candidate_groups, strict=True)
     }
     inferred_port_harness_types = _project_inferred_port_harness_types(
@@ -15401,7 +15539,9 @@ def _build_inter_sheet_link_nets(
     harness_candidate_groups = _project_harness_definition_candidate_groups(schdocs)
     harness_definitions = resolve_project_harness_definitions(harness_candidate_groups)
     local_harness_definitions = {
-        id(schdoc): resolve_harness_definitions(group)
+        id(schdoc): resolve_harness_definitions(
+            group, nested_definitions=harness_definitions
+        )
         for schdoc, group in zip(schdocs, harness_candidate_groups, strict=True)
     }
     inferred_port_harness_types = _project_inferred_port_harness_types(
@@ -17718,6 +17858,9 @@ def _compiled_source_harness_entry_merge_pairs(
     label_roots: dict[
         tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str
     ] = {}
+    port_roots: dict[
+        tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str
+    ] = {}
     pairs: list[tuple[str, str]] = []
     for net in physical_by_id.values():
         doc_key = tuple(net.physical_document_ids)
@@ -17738,7 +17881,7 @@ def _compiled_source_harness_entry_merge_pairs(
                 and route.harness_entries_path
             ):
                 # Same-sheet NetLabels on distinct SignalHarness carriers join
-                # matching harness member traces (Altium NetLabelsTrace).
+                # matching harness member traces.
                 label_key = (
                     _compiled_case_insensitive_key(route.value_from_source_object),
                     _harness_path_key(route.harness_entries_path),
@@ -17746,6 +17889,22 @@ def _compiled_source_harness_entry_merge_pairs(
                     doc_key,
                 )
                 existing = label_roots.setdefault(label_key, net.id)
+                if existing != net.id:
+                    pairs.append((existing, net.id))
+            elif (
+                route.source_kind == "port"
+                and route.value_from_source_object
+                and route.harness_entries_path
+            ):
+                # Same-sheet Ports with equal names on distinct SignalHarness
+                # carriers join matching harness member traces.
+                port_key = (
+                    _compiled_case_insensitive_key(route.value_from_source_object),
+                    _harness_path_key(route.harness_entries_path),
+                    route.bus_signal_index,
+                    doc_key,
+                )
+                existing = port_roots.setdefault(port_key, net.id)
                 if existing != net.id:
                     pairs.append((existing, net.id))
     return pairs

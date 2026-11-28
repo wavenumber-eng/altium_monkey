@@ -105,6 +105,20 @@ Both packages live in the same public GitHub repository
 (`https://github.com/wavenumber-eng/altium_monkey`): `altium-monkey` at the
 repository root and `altium-cruncher` under `apps/altium_cruncher`.
 
+### When to Use PyPI / Release Tags vs. `main`
+
+| Channel | Source | Use When | Trade-Offs |
+| --- | --- | --- | --- |
+| **PyPI release (recommended)** | `pip install altium-monkey` / `uv tool install altium-cruncher` | Production automation, team environments, CI pipelines, and repeatable scripts | Versioned, immutable wheels with published release notes; waits for the next release cut |
+| **Pinned release tag** | `git+https://...@v2026.11.26` | Auditing a release from source or matching a tagged release outside PyPI | Same stability as PyPI, requires `git` |
+| **Bleeding edge (`main`)** | `git+https://...@main` | Testing an unreleased bug fix or verifying a pre-release feature before the next PyPI cut | Receives fixes ahead of PyPI; may move between runs unless you pin a commit SHA |
+| **Pinned commit SHA** | `git+https://...@<commit-sha>` | Temporarily adopting a specific fix from `main` inside CI or a team project | Reproducible while waiting for the next PyPI release |
+
+For day-to-day work and CI, prefer **PyPI releases** (or a **pinned release
+tag**). Switch to **`main`** (or a **pinned commit SHA** on `main`) when you
+need an unreleased bug fix immediately or want to test a fix before the next
+release is published.
+
 ### Bleeding Edge (`main` Branch)
 
 When testing unreleased `altium-cruncher` changes on `main`, include

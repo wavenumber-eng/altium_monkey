@@ -199,6 +199,26 @@ def _import_primitive_guid_records(
                 spec.primitive_guids[primitive] = guid
 
 
+def _primitive_unique_id_object_id(primitive: object) -> str | None:
+    if isinstance(primitive, AltiumPcbPad):
+        return "Pad"
+    if isinstance(primitive, AltiumPcbTrack):
+        return "Track"
+    if isinstance(primitive, AltiumPcbArc):
+        return "Arc"
+    if isinstance(primitive, AltiumPcbVia):
+        return "Via"
+    if isinstance(primitive, AltiumPcbFill):
+        return "Fill"
+    if isinstance(primitive, AltiumPcbText):
+        return "Text"
+    if isinstance(primitive, (AltiumPcbRegion, AltiumPcbShapeBasedRegion)):
+        return "Region"
+    if isinstance(primitive, AltiumPcbComponentBody):
+        return "ComponentBody"
+    return None
+
+
 def _import_primitive_unique_id_records(
     spec: "PcbLibFootprintSpec",
     data: bytes | None,
@@ -213,16 +233,16 @@ def _import_primitive_unique_id_records(
             return
         body = decode_pcb_ansi(data[offset + 4 : end]).rstrip("\x00")
         fields = dict(pair.split("=", 1) for pair in body.split("|") if "=" in pair)
+        offset = end
         try:
             index = int(fields["PRIMITIVEINDEX"])
             unique_id = fields["UNIQUEID"]
         except (KeyError, ValueError):
-            return
-        if index < len(spec.footprint._record_order):
+            continue
+        if 0 <= index < len(spec.footprint._record_order):
             primitive = spec.footprint._record_order[index]
-            if isinstance(primitive, AltiumPcbPad):
+            if _primitive_unique_id_object_id(primitive) is not None:
                 spec.primitive_unique_ids[primitive] = unique_id
-        offset = end
 
 
 def _strip_record_terminator(value: str | None) -> str | None:
@@ -2736,6 +2756,64 @@ class PcbLibLibraryData:
         )
 
 
+def _encode_embedded_font_record(font: object) -> bytes:
+    raw_data = getattr(font, "raw_data", None)
+    if isinstance(raw_data, (bytes, bytearray)) and raw_data:
+        return bytes(raw_data)
+    from .altium_embedded_files import build_embedded_font_record
+
+    return build_embedded_font_record(
+        name=str(getattr(font, "name", "")),
+        style=str(getattr(font, "style", "")),
+        compressed_data=bytes(getattr(font, "compressed_data", b"")),
+        face_name=getattr(font, "face_name", None) or None,
+        bold=getattr(font, "native_bold", None),
+        italic=getattr(font, "native_italic", None),
+    )
+
+
+def _valid_pcblib_embedded_fonts_stream(data: bytes | None) -> bytes | None:
+    """Return a canonical `Library/EmbeddedFonts` stream when `data` holds valid fonts."""
+    if not data or len(data) <= 4:
+        return None
+    from .altium_embedded_files import parse_pcblib_embedded_fonts
+
+    fonts = parse_pcblib_embedded_fonts(data)
+    if not fonts:
+        return None
+    encoded_records: list[bytes] = []
+    seen: set[bytes] = set()
+    for font in fonts:
+        rec = _encode_embedded_font_record(font)
+        if rec not in seen:
+            seen.add(rec)
+            encoded_records.append(rec)
+    if not encoded_records:
+        return None
+    return struct.pack("<I", len(encoded_records)) + b"".join(encoded_records)
+
+
+def _merge_pcblib_embedded_fonts_streams(
+    existing: bytes | None, incoming: bytes | None
+) -> bytes | None:
+    """Merge valid embedded fonts from two `Library/EmbeddedFonts` streams."""
+    from .altium_embedded_files import parse_pcblib_embedded_fonts
+
+    encoded_records: list[bytes] = []
+    seen: set[bytes] = set()
+    for blob in (existing, incoming):
+        if not blob or len(blob) <= 4:
+            continue
+        for font in parse_pcblib_embedded_fonts(blob):
+            rec = _encode_embedded_font_record(font)
+            if rec not in seen:
+                seen.add(rec)
+                encoded_records.append(rec)
+    if not encoded_records:
+        return None
+    return struct.pack("<I", len(encoded_records)) + b"".join(encoded_records)
+
+
 @dataclass(frozen=True)
 class PcbLibBuildProfile:
     library_data: PcbLibLibraryData
@@ -2744,6 +2822,14 @@ class PcbLibBuildProfile:
     # The source library's FileHeader stream, written back unchanged: older
     # libraries end it before fields `file_header` would write.
     source_file_header: bytes | None = None
+    layer_kind_mapping: PcbLibLayerKindMapping | None = None
+    source_pad_via_library_header: bytes | None = None
+    source_pad_via_library_data: bytes | None = None
+    source_embedded_fonts: bytes | None = None
+    source_models_noembed_header: bytes | None = None
+    source_models_noembed_data: bytes | None = None
+    source_textures_header: bytes | None = None
+    source_textures_data: bytes | None = None
 
     @property
     def library_data_header(self) -> bytes:
@@ -2756,6 +2842,94 @@ class PcbLibBuildProfile:
     @property
     def pad_via_library_guid(self) -> uuid.UUID:
         return self.pad_via_library.library_id
+
+    @classmethod
+    def from_library(cls, library: AltiumPcbLib) -> "PcbLibBuildProfile":
+        """Build a profile strictly from an in-memory ``AltiumPcbLib`` instance."""
+        authoring_builder = getattr(library, "_authoring_builder", None)
+        if authoring_builder is not None:
+            return replace(
+                authoring_builder.profile,
+                layer_kind_mapping=authoring_builder.layer_kind_mapping_data,
+                source_embedded_fonts=(
+                    authoring_builder._embedded_fonts_raw
+                    or authoring_builder.profile.source_embedded_fonts
+                ),
+            )
+
+        raw_library_data = getattr(library, "raw_library_data", None)
+        library_data = (
+            _library_data_header(raw_library_data)
+            if raw_library_data
+            else PcbLibLibraryData.default()
+        )
+        source_file_header = getattr(library, "raw_file_header", None)
+        if source_file_header:
+            try:
+                file_header = PcbLibFileHeader.from_bytes(source_file_header)
+            except ValueError:
+                file_header = PcbLibFileHeader.default(
+                    magic=DEFAULT_PCBLIB_FILE_HEADER_MAGIC
+                )
+        else:
+            file_header = PcbLibFileHeader.default(
+                magic=DEFAULT_PCBLIB_FILE_HEADER_MAGIC
+            )
+        source_pvl_header = getattr(library, "raw_pad_via_library_header", None)
+        source_pvl_data = getattr(library, "raw_pad_via_library_data", None)
+        if source_pvl_data:
+            try:
+                pad_via_library = PcbLibPadViaLibrary.from_bytes(source_pvl_data)
+            except ValueError:
+                pad_via_library = PcbLibPadViaLibrary(
+                    library_id=DEFAULT_PCBLIB_PAD_VIA_LIBRARY_GUID
+                )
+        else:
+            pad_via_library = PcbLibPadViaLibrary(
+                library_id=DEFAULT_PCBLIB_PAD_VIA_LIBRARY_GUID
+            )
+        layer_kind_mapping = getattr(library, "_layer_kind_mapping_data", None)
+        if layer_kind_mapping is None:
+            raw_lkm = getattr(library, "raw_layer_kind_mapping", None)
+            layer_kind_mapping = (
+                PcbLibLayerKindMapping.from_bytes(raw_lkm)
+                if raw_lkm
+                else PcbLibLayerKindMapping.make_default()
+            )
+        return cls(
+            library_data=library_data,
+            file_header=file_header,
+            pad_via_library=pad_via_library,
+            source_file_header=bytes(source_file_header)
+            if source_file_header
+            else None,
+            layer_kind_mapping=layer_kind_mapping,
+            source_pad_via_library_header=bytes(source_pvl_header)
+            if source_pvl_header is not None
+            else None,
+            source_pad_via_library_data=bytes(source_pvl_data)
+            if source_pvl_data is not None
+            else None,
+            source_embedded_fonts=_valid_pcblib_embedded_fonts_stream(
+                getattr(library, "raw_embedded_fonts", None)
+            ),
+            source_models_noembed_header=bytes(
+                getattr(library, "raw_models_noembed_header", None)
+            )
+            if getattr(library, "raw_models_noembed_header", None) is not None
+            else None,
+            source_models_noembed_data=bytes(
+                getattr(library, "raw_models_noembed_data", None)
+            )
+            if getattr(library, "raw_models_noembed_data", None) is not None
+            else None,
+            source_textures_header=bytes(getattr(library, "raw_textures_header", None))
+            if getattr(library, "raw_textures_header", None) is not None
+            else None,
+            source_textures_data=bytes(getattr(library, "raw_textures_data", None))
+            if getattr(library, "raw_textures_data", None) is not None
+            else None,
+        )
 
     @classmethod
     def from_pcblib(cls, path: Path) -> "PcbLibBuildProfile":
@@ -2786,6 +2960,46 @@ class PcbLibBuildProfile:
                 if ole.exists("FileHeader")
                 else None
             )
+            source_pvl_header = (
+                bytes(ole.openstream("Library/PadViaLibrary/Header"))
+                if ole.exists("Library/PadViaLibrary/Header")
+                else None
+            )
+            source_pvl_data = (
+                bytes(ole.openstream("Library/PadViaLibrary/Data"))
+                if ole.exists("Library/PadViaLibrary/Data")
+                else None
+            )
+            raw_lkm = (
+                bytes(ole.openstream("Library/LayerKindMapping/Data"))
+                if ole.exists("Library/LayerKindMapping/Data")
+                else None
+            )
+            raw_fonts = (
+                bytes(ole.openstream("Library/EmbeddedFonts"))
+                if ole.exists("Library/EmbeddedFonts")
+                else None
+            )
+            raw_noembed_hdr = (
+                bytes(ole.openstream("Library/ModelsNoEmbed/Header"))
+                if ole.exists("Library/ModelsNoEmbed/Header")
+                else None
+            )
+            raw_noembed_data = (
+                bytes(ole.openstream("Library/ModelsNoEmbed/Data"))
+                if ole.exists("Library/ModelsNoEmbed/Data")
+                else None
+            )
+            raw_tex_hdr = (
+                bytes(ole.openstream("Library/Textures/Header"))
+                if ole.exists("Library/Textures/Header")
+                else None
+            )
+            raw_tex_data = (
+                bytes(ole.openstream("Library/Textures/Data"))
+                if ole.exists("Library/Textures/Data")
+                else None
+            )
 
             return cls(
                 library_data=_library_data_header(library_data),
@@ -2795,13 +3009,23 @@ class PcbLibBuildProfile:
                     else PcbLibFileHeader.random_default()
                 ),
                 pad_via_library=(
-                    PcbLibPadViaLibrary.from_bytes(
-                        ole.openstream("Library/PadViaLibrary/Data")
-                    )
-                    if ole.exists("Library/PadViaLibrary/Data")
+                    PcbLibPadViaLibrary.from_bytes(source_pvl_data)
+                    if source_pvl_data is not None
                     else PcbLibPadViaLibrary(library_id=uuid.uuid4())
                 ),
                 source_file_header=source_file_header,
+                layer_kind_mapping=(
+                    PcbLibLayerKindMapping.from_bytes(raw_lkm)
+                    if raw_lkm is not None
+                    else PcbLibLayerKindMapping.make_default()
+                ),
+                source_pad_via_library_header=source_pvl_header,
+                source_pad_via_library_data=source_pvl_data,
+                source_embedded_fonts=_valid_pcblib_embedded_fonts_stream(raw_fonts),
+                source_models_noembed_header=raw_noembed_hdr,
+                source_models_noembed_data=raw_noembed_data,
+                source_textures_header=raw_tex_hdr,
+                source_textures_data=raw_tex_data,
             )
         finally:
             ole.close()
@@ -2862,7 +3086,55 @@ class PcbLibBuilder:
         self.profile = profile or PcbLibBuildProfile.default()
         self._footprints: list[PcbLibFootprintSpec] = []
         self._embedded_models: list[PcbLibModelSpec] = []
-        self.layer_kind_mapping_data = PcbLibLayerKindMapping.make_default()
+        self.layer_kind_mapping_data = (
+            self.profile.layer_kind_mapping
+            if self.profile.layer_kind_mapping is not None
+            else PcbLibLayerKindMapping.make_default()
+        )
+        self._embedded_fonts_raw: bytes | None = _valid_pcblib_embedded_fonts_stream(
+            self.profile.source_embedded_fonts
+        )
+
+    def merge_embedded_fonts(self, raw_embedded_fonts: bytes | None) -> None:
+        """Merge valid embedded fonts from another `Library/EmbeddedFonts` stream."""
+        self._embedded_fonts_raw = _merge_pcblib_embedded_fonts_streams(
+            self._embedded_fonts_raw,
+            raw_embedded_fonts,
+        )
+
+    def ensure_footprint_extended_mechanical_layers(
+        self,
+        footprint: AltiumPcbFootprint,
+        source_library: AltiumPcbLib | None = None,
+    ) -> None:
+        """Ensure any Mechanical 17+ layer referenced by `footprint` is enabled."""
+        source_names: dict[int, str] = {}
+        if source_library is not None:
+            source_names, _ = source_library._library_layer_cache()
+        for primitive in footprint._record_order:
+            layer_state_fn = getattr(primitive, "layer_state", None)
+            layer_ref = (
+                layer_state_fn().ref
+                if callable(layer_state_fn)
+                else getattr(primitive, "layer_ref", None)
+            )
+            if (
+                isinstance(layer_ref, PcbLayerRef)
+                and layer_ref.family == PcbLayerFamily.MECHANICAL
+                and layer_ref.number is not None
+                and layer_ref.number > 16
+            ):
+                v7_id = getattr(layer_ref, "v7_saved_layer_id", None)
+                display_name = (
+                    source_names.get(int(v7_id))
+                    if isinstance(v7_id, int)
+                    else None
+                )
+                self.set_mechanical_layer(
+                    layer_ref.token,
+                    name=display_name,
+                    enabled=True,
+                )
 
     @property
     def footprint_count(self) -> int:
@@ -3293,19 +3565,30 @@ class PcbLibBuilder:
         records.extend(_build_primitive_guid_record(0x55, 0, spec.component_guid))
         return bytes(records)
 
-    def _build_footprint_uniqueid_info(self, spec: PcbLibFootprintSpec) -> bytes | None:
+    def _build_footprint_uniqueid_info(
+        self, spec: PcbLibFootprintSpec
+    ) -> tuple[bytes | None, int]:
         records = bytearray()
+        count = 0
         for index, primitive in enumerate(spec.footprint._record_order):
-            if not isinstance(primitive, AltiumPcbPad):
+            object_id = _primitive_unique_id_object_id(primitive)
+            if object_id is None:
                 continue
+            if isinstance(primitive, AltiumPcbPad):
+                unique_id = self._ensure_primitive_unique_id(spec, primitive)
+            else:
+                unique_id = spec.primitive_unique_ids.get(primitive)
+                if not unique_id:
+                    continue
             body = encode_pcb_ansi(
                 f"|PRIMITIVEINDEX={index}"
-                f"|PRIMITIVEOBJECTID=Pad"
-                f"|UNIQUEID={self._ensure_primitive_unique_id(spec, primitive)}\x00"
+                f"|PRIMITIVEOBJECTID={object_id}"
+                f"|UNIQUEID={unique_id}\x00"
             )
             records.extend(struct.pack("<I", len(body)))
             records.extend(body)
-        return bytes(records) if records else None
+            count += 1
+        return (bytes(records), count) if records else (None, 0)
 
     def _append_primitive(
         self, footprint: AltiumPcbFootprint, primitive: object
@@ -4179,7 +4462,9 @@ class PcbLibBuilder:
             self.profile.source_file_header or self.profile.file_header.to_bytes()
         )
         pcblib.raw_library_header = PcbLibCountHeader.one().to_bytes()
-        pcblib.raw_embedded_fonts = PcbLibCountHeader.zero().to_bytes()
+        pcblib.raw_embedded_fonts = (
+            self._embedded_fonts_raw or PcbLibCountHeader.zero().to_bytes()
+        )
         embedded_models = list(self._embedded_models)
         pcblib.raw_models_header = PcbLibCountHeader(len(embedded_models)).to_bytes()
         pcblib.raw_models_data = b"".join(
@@ -4189,16 +4474,40 @@ class PcbLibBuilder:
             index: model_spec.embedded_payload
             for index, model_spec in enumerate(embedded_models)
         }
-        pcblib.raw_models_noembed_header = PcbLibCountHeader.zero().to_bytes()
-        pcblib.raw_models_noembed_data = b""
-        pcblib.raw_textures_header = PcbLibCountHeader.zero().to_bytes()
-        pcblib.raw_textures_data = b""
+        pcblib.raw_models_noembed_header = (
+            self.profile.source_models_noembed_header
+            if self.profile.source_models_noembed_header is not None
+            else PcbLibCountHeader.zero().to_bytes()
+        )
+        pcblib.raw_models_noembed_data = (
+            self.profile.source_models_noembed_data
+            if self.profile.source_models_noembed_data is not None
+            else b""
+        )
+        pcblib.raw_textures_header = (
+            self.profile.source_textures_header
+            if self.profile.source_textures_header is not None
+            else PcbLibCountHeader.zero().to_bytes()
+        )
+        pcblib.raw_textures_data = (
+            self.profile.source_textures_data
+            if self.profile.source_textures_data is not None
+            else b""
+        )
         pcblib.raw_component_params_toc_header = PcbLibCountHeader.one().to_bytes()
         pcblib.raw_component_params_toc_data = (
             self._build_component_params_toc().to_bytes()
         )
-        pcblib.raw_pad_via_library_header = PcbLibCountHeader.zero().to_bytes()
-        pcblib.raw_pad_via_library_data = self.profile.pad_via_library.to_bytes()
+        pcblib.raw_pad_via_library_header = (
+            self.profile.source_pad_via_library_header
+            if self.profile.source_pad_via_library_header is not None
+            else PcbLibCountHeader.zero().to_bytes()
+        )
+        pcblib.raw_pad_via_library_data = (
+            self.profile.source_pad_via_library_data
+            if self.profile.source_pad_via_library_data is not None
+            else self.profile.pad_via_library.to_bytes()
+        )
         pcblib.raw_layer_kind_mapping_header = PcbLibCountHeader.one().to_bytes()
         pcblib.raw_layer_kind_mapping = self.layer_kind_mapping_data.to_bytes()
         pcblib._sync_layer_kind_mapping_from_raw()
@@ -4246,20 +4555,19 @@ class PcbLibBuilder:
                         ),
                     )
                 )
-            footprint.raw_uniqueid_info = (
-                spec.preserved_uniqueid_info
-                if spec.preserved_uniqueid_info is not None
-                else self._build_footprint_uniqueid_info(spec)
-            )
-            footprint.raw_uniqueid_info_header = (
-                spec.preserved_uniqueid_info_header
-                if spec.preserved_uniqueid_info is not None
-                else (
-                    struct.pack("<I", len(footprint.pads))
-                    if footprint.raw_uniqueid_info is not None
+            if spec.preserved_uniqueid_info is not None:
+                footprint.raw_uniqueid_info = spec.preserved_uniqueid_info
+                footprint.raw_uniqueid_info_header = spec.preserved_uniqueid_info_header
+            else:
+                uniqueid_bytes, uniqueid_count = self._build_footprint_uniqueid_info(
+                    spec
+                )
+                footprint.raw_uniqueid_info = uniqueid_bytes
+                footprint.raw_uniqueid_info_header = (
+                    struct.pack("<I", uniqueid_count)
+                    if uniqueid_bytes is not None
                     else None
                 )
-            )
             _sync_footprint_primitive_parameter_stream(footprint)
             _sync_footprint_via_structure_streams(footprint)
             pcblib.footprints.append(footprint)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from .altium_text_semantics import (
@@ -61,10 +61,12 @@ class ResolvedHarnessDefinition:
 
 def resolve_harness_definitions(
     candidates: Iterable[HarnessDefinitionCandidate],
+    *,
+    nested_definitions: Mapping[str, ResolvedHarnessDefinition] | None = None,
 ) -> dict[str, ResolvedHarnessDefinition]:
     """Merge and unwind project definitions using managed ordering rules."""
     merged = _merge_candidates(tuple(candidates))
-    return _resolve_merged_definitions(merged)
+    return _resolve_merged_definitions(merged, nested_definitions=nested_definitions)
 
 
 def resolve_project_harness_definitions(
@@ -79,14 +81,20 @@ def resolve_project_harness_definitions(
 
 def _resolve_merged_definitions(
     merged: dict[str, tuple[str, tuple[HarnessDefinitionEntry, ...]]],
+    *,
+    nested_definitions: Mapping[str, ResolvedHarnessDefinition] | None = None,
 ) -> dict[str, ResolvedHarnessDefinition]:
     # Altium's harness definition processing (processing, unwinding each
     # definition and expanding entry nests) has no depth, member, or total
     # cap; the active-type guard in _append_unwound_members ends every
     # cycle, so no size limit applies here (issue 134 audit PY-HARN-001..003).
+    lookup = dict(merged)
+    if nested_definitions:
+        for key, resolved in nested_definitions.items():
+            lookup.setdefault(key, (resolved.type_name, resolved.entries))
     return {
         key: ResolvedHarnessDefinition(
-            type_name, entries, _unwind_definition(key, merged)
+            type_name, entries, _unwind_definition(key, lookup)
         )
         for key, (type_name, entries) in merged.items()
     }
