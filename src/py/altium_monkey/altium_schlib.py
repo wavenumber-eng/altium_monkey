@@ -3156,6 +3156,15 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             raw_record = self.raw_records[record_index]
             if raw_record.get("__BINARY_RECORD__"):
                 continue
+            record_type = getattr(record_obj, "record_type", None)
+            if record_type is not None:
+                expected_record = str(
+                    record_type.value
+                    if isinstance(record_type, SchRecordType)
+                    else record_type
+                )
+                if str(raw_record.get("RECORD", "")) != expected_record:
+                    continue
             self.raw_records[record_index] = cast(dict[str, Any], serialize())
             seen_record_indices.add(record_index)
             synced_count += 1
@@ -3652,7 +3661,9 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             parent_id = id(parent) if parent is not None else None
             if not cls._is_container_list_member_for_parent(source, parent):
                 record_type = getattr(source, "record_type", None)
-                result[id(source)] = None if record_type in wrapper_omitted_types else -1
+                result[id(source)] = (
+                    None if record_type in wrapper_omitted_types else -1
+                )
                 continue
             result[id(source)] = next_index.get(parent_id, 0)
             next_index[parent_id] = (result[id(source)] or 0) + 1
@@ -4351,9 +4362,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                     ):
                         binary_data = raw["__BINARY_DATA__"]
                         new_length = len(binary_data) | 0x01000000
-                        raw["__ORIGINAL_LENGTH_BYTES__"] = struct.pack(
-                            "<I", new_length
-                        )
+                        raw["__ORIGINAL_LENGTH_BYTES__"] = struct.pack("<I", new_length)
                 records.append(raw)
 
         implementation_list, implementation_groups = (
@@ -4858,8 +4867,10 @@ class AltiumSchLib(JsonApplyMixin):
         symbol._pin_binary_as_loaded = {}
         for pin in pins:
             index = getattr(pin, "_record_index", None)
-            if isinstance(index, int) and symbol.raw_records[index].get(
-                "__BINARY_RECORD__"
+            if (
+                isinstance(index, int)
+                and 0 <= index < len(symbol.raw_records)
+                and symbol.raw_records[index].get("__BINARY_RECORD__")
             ):
                 try:
                     serialized = pin._serialize_binary()
@@ -8810,6 +8821,9 @@ class AltiumSchLib(JsonApplyMixin):
         self._validate_symbol_owners(symbol, f"{name}/Data", strict_json=True)
         self._attach_pin_parameters(symbol)
         symbol._rebuild_implementation_structure()
+        self._record_pins_as_loaded(
+            symbol, [cast(AltiumSchPin, pin) for pin in symbol.pins]
+        )
         if template is not None:
             symbol._original_streams = dict(template._original_streams)
             self._transfer_json_symbol_image_payloads(template, symbol, context)
