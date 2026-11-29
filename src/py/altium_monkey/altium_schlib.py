@@ -3845,23 +3845,23 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
     ) -> None:
         if record.get("__BINARY_RECORD__"):
             return
-        for key in list(record):
-            if key.casefold() == "indexinsheet":
+        existing_keys = [key for key in record if key.casefold() == "indexinsheet"]
+        if index_in_sheet in (None, 0):
+            for key in existing_keys:
                 record.pop(key)
-        if index_in_sheet is not None:
-            record["IndexInSheet"] = str(index_in_sheet)
+            return
+        if existing_keys:
+            record[existing_keys[0]] = str(index_in_sheet)
+            for duplicate in existing_keys[1:]:
+                record.pop(duplicate)
+            return
+        record["IndexInSheet"] = str(index_in_sheet)
 
     @staticmethod
     def _normalize_index_in_sheet_field(
         record: dict[str, object], index_in_sheet: int
     ) -> None:
-        if record.get("__BINARY_RECORD__"):
-            return
-        for key in list(record):
-            if key.casefold() == "indexinsheet":
-                record.pop(key)
-        if index_in_sheet >= 0:
-            record["IndexInSheet"] = str(index_in_sheet)
+        AltiumSymbol._normalize_data_index_in_sheet_field(record, index_in_sheet)
 
     def _complete_additional_index_remap(
         self,

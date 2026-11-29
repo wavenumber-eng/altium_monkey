@@ -132,3 +132,77 @@ def test_pcblib_combine_split_and_add_footprints_from_preserve_profile(
     assert verify.get_mechanical_layer_kind("MECHANICAL14") == (
         MechanicalLayerKind.ASSEMBLY_TOP
     )
+
+
+def test_schlib_dirty_rebuild_omits_zero_index_in_sheet_and_preserves_order(
+    tmp_path: Path,
+) -> None:
+    from altium_monkey import SchRectMils, make_sch_arc, make_sch_rectangle
+
+    src = tmp_path / "multi_index0.SchLib"
+    lib = AltiumSchLib()
+
+    # Symbol 1: index-0 child is RECORD=41 (parameter), followed by rect and arc
+    s_param = lib.add_symbol("SYM_PARAM_FIRST", description="Param first")
+    s_param.add_parameter("MPN", "P-100")
+    s_param.add_object(
+        make_sch_rectangle(bounds_mils=SchRectMils(-100, -100, 100, 100))
+    )
+    s_param.add_object(
+        make_sch_arc(center_mils=SchPointMils.from_mils(0, 0), radius_mils=50)
+    )
+    s_param.add_footprint("FP_1")
+
+    # Symbol 2: index-0 child is RECORD=14 (rectangle)
+    s_rect = lib.add_symbol("SYM_RECT_FIRST", description="Rect first")
+    s_rect.add_object(
+        make_sch_rectangle(bounds_mils=SchRectMils(-50, -50, 50, 50))
+    )
+    s_rect.add_parameter("Value", "10k")
+
+    # Symbol 3: index-0 child is RECORD=12 (arc)
+    s_arc = lib.add_symbol("SYM_ARC_FIRST", description="Arc first")
+    s_arc.add_object(
+        make_sch_arc(center_mils=SchPointMils.from_mils(0, 0), radius_mils=40)
+    )
+    s_arc.add_parameter("Value", "1uF")
+
+    lib.save(src)
+
+    def _snapshot(path: Path) -> dict[str, list[list[tuple[str, object]]]]:
+        opened = AltiumSchLib(path)
+        return {
+            sym.name: [list(rec.items()) for rec in sym.raw_records]
+            for sym in opened.symbols
+        }
+
+    before = _snapshot(src)
+    for sym_records in before.values():
+        for items in sym_records:
+            for k, v in items:
+                if k.casefold() == "indexinsheet":
+                    assert str(v) != "0"
+
+    reopened = AltiumSchLib(src)
+    for sym in reopened.symbols:
+        sym._data_membership_dirty = True
+    rebuilt = tmp_path / "rebuilt.SchLib"
+    reopened.save(rebuilt)
+
+    after = _snapshot(rebuilt)
+    assert after == before
+
+    # Removing index-0 child shifts index-1 child to index 0 and omits its IndexInSheet
+    shift_lib = AltiumSchLib(src)
+    target_sym = next(s for s in shift_lib.symbols if s.name == "SYM_PARAM_FIRST")
+    mpn_param = next(p for p in target_sym.parameters if p.name == "MPN")
+    target_sym.remove_object(mpn_param)
+    shifted = tmp_path / "shifted.SchLib"
+    shift_lib.save(shifted)
+
+    shifted_lib = AltiumSchLib(shifted)
+    shifted_sym = next(s for s in shifted_lib.symbols if s.name == "SYM_PARAM_FIRST")
+    rects = [r for r in shifted_sym.raw_records if str(r.get("RECORD")) == "14"]
+    arcs = [r for r in shifted_sym.raw_records if str(r.get("RECORD")) == "12"]
+    assert len(rects) == 1 and "IndexInSheet" not in rects[0]
+    assert len(arcs) == 1 and str(arcs[0].get("IndexInSheet")) == "1"

@@ -108,11 +108,11 @@ class AltiumSchHarnessType(AltiumSchSheetSymbolChildLabel):
         if owner_index != 0:
             s.write_int(record, Fields.OWNER_INDEX, owner_index, raw)
 
-        # Handle IndexInSheet (typically -1 for harness types)
+        # Handle IndexInSheet (typically -1 for harness types; 0 is omitted)
         # Always remove both cases first to avoid duplicates
         record.pop("INDEXINSHEET", None)
         record.pop("IndexInSheet", None)
-        if self.index_in_sheet is not None:
+        if self.index_in_sheet not in (None, 0, -2):
             s.write_int(record, Fields.INDEX_IN_SHEET, self.index_in_sheet, raw)
         if raw is None:
             return self._authored_managed_order(record)
