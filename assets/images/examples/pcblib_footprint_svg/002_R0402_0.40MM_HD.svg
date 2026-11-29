@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-0.85 -0.85 1.7 1.7" width="17mm" height="17mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<g data-key="BOTTOM" data-layer="Bottom Layer" data-role="conductor" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top" data-polarity="positive">
+<path d="M 0.625001 0.224999 L 0.625001 -0.224999 L 0.275002 -0.224999 L 0.275002 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -0.275 0.224999 L -0.275 -0.224999 L -0.624999 -0.224999 L -0.624999 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="BOTTOMPASTE" data-layer="Bottom Paste" data-role="paste" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMOVERLAY" data-layer="Bottom Overlay" data-role="silkscreen" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMSOLDER" data-layer="Bottom Solder" data-role="solder_mask" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="TOPSOLDER" data-layer="Top Solder" data-role="solder_mask" data-side="top" data-polarity="positive">
+<path d="M 0.625001 0.224999 L 0.625001 -0.224999 L 0.275002 -0.224999 L 0.275002 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -0.275 0.224999 L -0.275 -0.224999 L -0.624999 -0.224999 L -0.624999 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="TOPOVERLAY" data-layer="Top Overlay" data-role="silkscreen" data-side="top" data-polarity="positive">
+</g>
+<g data-key="TOPPASTE" data-layer="Top Paste" data-role="paste" data-side="top" data-polarity="positive">
+<path d="M 0.625001 0.224999 L 0.625001 -0.224999 L 0.275002 -0.224999 L 0.275002 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -0.275 0.224999 L -0.275 -0.224999 L -0.624999 -0.224999 L -0.624999 0.224999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="KEEPOUT" data-layer="Keep-Out Layer" data-role="keepout" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL1" data-layer="Mechanical 1" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL7" data-layer="Mechanical 7" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL13" data-layer="Mechanical 13" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M -0.499999 0.25 L 0.500002 0.25" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -0.499999 -0.250002 L 0.500002 -0.250002" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M 0.500002 0.25 L 0.500002 -0.250002" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -0.499999 0.25 L -0.499999 -0.250002" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+</g>
+<g data-key="MECHANICAL15" data-layer="Mechanical 15" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 0 0.25 L 0 -0.250002" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -0.25 0 L 0.250002 0" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -0.749998 0.349999 L 0.750001 0.349999" fill="none" stroke="#000000" stroke-width="0.05" stroke-linecap="round"/>
+<path d="M -0.749998 -0.350002 L 0.750001 -0.350002" fill="none" stroke="#000000" stroke-width="0.05" stroke-linecap="round"/>
+<path d="M 0.750001 0.349999 L 0.750001 -0.350002" fill="none" stroke="#000000" stroke-width="0.05" stroke-linecap="round"/>
+<path d="M -0.749998 0.349999 L -0.749998 -0.350002" fill="none" stroke="#000000" stroke-width="0.05" stroke-linecap="round"/>
+</g>
+<g data-key="MECHANICAL29" data-layer="Mechanical 29" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="PROFILE" data-layer="Profile" data-role="profile" data-side="none" data-polarity="positive">
+</g>
+<g data-layer="Holes" data-role="holes">
+</g>
+<g data-annotation="pad_labels" fill="#111111" stroke="none" font-family="monospace" text-anchor="middle" dominant-baseline="central">
+<text x="0.450002" y="0" font-size="0.259199">2</text>
+<text x="-0.449999" y="0" font-size="0.259199">1</text>
+</g>
+<g data-annotation="origin_marker" fill="none" stroke="#00AEEF" stroke-width="0.08" stroke-linecap="round">
+<circle cx="0" cy="0" r="0.6"/>
+<path d="M -0.81 0 L 0.81 0 M 0 0.81 L 0 -0.81"/>
+</g>
+</svg>

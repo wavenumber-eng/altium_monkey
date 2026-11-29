@@ -160,3 +160,44 @@ def test_build_docs_site_theme_aod_and_api_controls(tmp_path: Path) -> None:
     assert '[data-theme="green"]' not in css_text
     assert '[data-theme="blue"]' not in css_text
     assert '[data-font="system"]' not in css_text
+
+
+def test_svg_examples_and_featured_have_committed_previews(tmp_path: Path) -> None:
+    builder = _load_tool("build_docs")
+    refresh = _load_tool("refresh_example_previews")
+    assert refresh.check_previews(PUBLIC_ROOT) == []
+
+    built = builder.build_site(
+        repo_root=PUBLIC_ROOT, out_dir=tmp_path / "site", include_api=False
+    )
+    examples = builder._load_examples(PUBLIC_ROOT)
+    by_id = {ex.example_id: ex for ex in examples}
+    for feat_id in builder._FEATURED_EXAMPLES:
+        assert by_id[feat_id].preview_svgs, f"featured example {feat_id} has no preview SVGs"
+
+    mb_html = (built / "examples" / "multiboard_system_netlist_and_c0.html").read_text(
+        encoding="utf-8"
+    )
+    assert 'id="output-previews"' in mb_html
+    assert "previews/multiboard_system_netlist_and_c0/system_topology.svg" in mb_html
+    assert "previews/multiboard_system_netlist_and_c0/system_topology_dark.svg" in mb_html
+    assert (
+        built
+        / "examples"
+        / "previews"
+        / "multiboard_system_netlist_and_c0"
+        / "system_topology.svg"
+    ).is_file()
+    assert builder.check_internal_links(built) == []
+    assert not (built / "assets" / "images" / "examples").exists()
+
+    broken_svg = (
+        built
+        / "examples"
+        / "previews"
+        / "multiboard_system_netlist_and_c0"
+        / "system_topology_dark.svg"
+    )
+    broken_svg.unlink()
+    broken = builder.check_internal_links(built)
+    assert any("system_topology_dark.svg" in item for item in broken), broken

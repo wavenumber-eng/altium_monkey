@@ -1,0 +1,361 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="844" viewBox="0 0 1280 844" role="img" aria-label="Multi-Board System Topology (DemoSystem.PrjMbd)">
+<defs>
+  <pattern id="bg-dots" width="24" height="24" patternUnits="userSpaceOnUse">
+    <circle cx="12" cy="12" r="1.05" fill="#e2dfd2"/>
+  </pattern>
+</defs>
+<rect x="0" y="0" width="1280" height="844" fill="#fbfaf5"/>
+<rect x="0" y="0" width="1280" height="844" fill="url(#bg-dots)"/>
+<rect x="0.75" y="0.75" width="1278.5" height="842.5" fill="none" stroke="#d8d3c4" stroke-width="1.5"/>
+<rect x="0" y="0" width="1280" height="82" fill="#ffffff"/>
+<rect x="0" y="0" width="1280" height="4" fill="#0f766e"/>
+<line x1="0" y1="82" x2="1280" y2="82" stroke="#e3ded0" stroke-width="1.2"/>
+<text x="28" y="25" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="#0f766e">MULTI-BOARD SYSTEM TOPOLOGY  ·  ALTIUM MONKEY</text>
+<text x="28" y="50" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a">DemoSystem.PrjMbd<tspan dx="8" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="13" font-weight="500" fill="#64748b">/ DemoSystem.MbsDoc</tspan></text>
+<text x="28" y="69" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" fill="#64748b">Live graph from AltiumMbsDoc · MbsSystemNetlist (v1) · AltiumSystem (C0)</text>
+<rect x="1082.0" y="28" width="170.0" height="28" rx="14" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.1"/>
+<circle cx="1095.0" cy="42.0" r="4" fill="#10b981"/>
+<text x="1105.0" y="46" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="600" fill="#047857">Connectivity: Complete</text>
+<rect x="972.0" y="28" width="102.0" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="1023.0" y="46" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="600" fill="#334155">6 Mated Links</text>
+<rect x="831.0" y="28" width="133.0" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="897.5" y="46" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="600" fill="#334155">3 Cross-Board Nets</text>
+<rect x="690.0" y="28" width="133.0" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="756.5" y="46" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="600" fill="#334155">3 Module Instances</text>
+<rect x="611.0" y="28" width="71.0" height="28" rx="14" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<text x="646.5" y="46" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="600" fill="#334155">2 Boards</text>
+<g id="harnesses">
+  <rect x="546.0" y="221.0" width="188.0" height="96.0" rx="11" fill="#eef2f6" fill-opacity="0.78" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>
+  <rect x="543.5" y="228.0" width="5" height="82.0" rx="2.5" fill="#64748b"/>
+  <rect x="731.5" y="228.0" width="5" height="82.0" rx="2.5" fill="#64748b"/>
+  <rect x="559.0" y="196.0" width="162.0" height="20" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="640.0" y="209.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="600" fill="#334155">C_1 · direct · J_A ↔ J1</text>
+  <path d="M 420.0,251.0 C 640.0,251.0 640.0,227.0 860.0,227.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,251.0 C 640.0,251.0 640.0,227.0 860.0,227.0" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M 420.0,281.0 C 640.0,281.0 640.0,257.0 860.0,257.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,281.0 C 640.0,281.0 640.0,257.0 860.0,257.0" fill="none" stroke="#0284c7" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M 420.0,311.0 C 640.0,311.0 640.0,287.0 860.0,287.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,311.0 C 640.0,311.0 640.0,287.0 860.0,287.0" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="546.0" y="449.0" width="188.0" height="96.0" rx="11" fill="#eef2f6" fill-opacity="0.78" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="4 3"/>
+  <rect x="543.5" y="456.0" width="5" height="82.0" rx="2.5" fill="#64748b"/>
+  <rect x="731.5" y="456.0" width="5" height="82.0" rx="2.5" fill="#64748b"/>
+  <rect x="559.0" y="424.0" width="162.0" height="20" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="640.0" y="437.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="600" fill="#334155">C_2 · direct · J_B ↔ J1</text>
+  <path d="M 420.0,455.0 C 640.0,455.0 640.0,479.0 860.0,479.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,455.0 C 640.0,455.0 640.0,479.0 860.0,479.0" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M 420.0,485.0 C 640.0,485.0 640.0,509.0 860.0,509.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,485.0 C 640.0,485.0 640.0,509.0 860.0,509.0" fill="none" stroke="#0284c7" stroke-width="2.5" stroke-linecap="round"/>
+  <path d="M 420.0,515.0 C 640.0,515.0 640.0,539.0 860.0,539.0" fill="none" stroke="#fbfaf5" stroke-width="5.2" stroke-opacity="0.88" stroke-linecap="round"/>
+  <path d="M 420.0,515.0 C 640.0,515.0 640.0,539.0 860.0,539.0" fill="none" stroke="#0d9488" stroke-width="2.5" stroke-linecap="round"/>
+  <rect x="598.0" y="229.0" width="84.0" height="20" rx="10" fill="#ffffff" stroke="#dc2626" stroke-width="1.35"/>
+  <circle cx="615.4" cy="239.0" r="3.2" fill="#dc2626"/>
+  <text x="623.6" y="242.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_3V3</text>
+  <rect x="591.5" y="259.0" width="97.0" height="20" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="1.35"/>
+  <circle cx="603.2" cy="269.0" r="3.2" fill="#0284c7"/>
+  <text x="611.5" y="272.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_I2C_SDA</text>
+  <rect x="598.0" y="289.0" width="84.0" height="20" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.35"/>
+  <circle cx="615.4" cy="299.0" r="3.2" fill="#0d9488"/>
+  <text x="623.6" y="302.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_GND</text>
+  <rect x="598.0" y="457.0" width="84.0" height="20" rx="10" fill="#ffffff" stroke="#dc2626" stroke-width="1.35"/>
+  <circle cx="615.4" cy="467.0" r="3.2" fill="#dc2626"/>
+  <text x="623.6" y="470.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_3V3</text>
+  <rect x="591.5" y="487.0" width="97.0" height="20" rx="10" fill="#ffffff" stroke="#0284c7" stroke-width="1.35"/>
+  <circle cx="603.2" cy="497.0" r="3.2" fill="#0284c7"/>
+  <text x="611.5" y="500.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_I2C_SDA</text>
+  <rect x="598.0" y="517.0" width="84.0" height="20" rx="10" fill="#ffffff" stroke="#0d9488" stroke-width="1.35"/>
+  <circle cx="615.4" cy="527.0" r="3.2" fill="#0d9488"/>
+  <text x="623.6" y="530.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_GND</text>
+</g>
+<g id="modules">
+  <rect x="863" y="110" width="384" height="230" rx="10" fill="#0f172a" fill-opacity="0.06"/>
+  <rect x="860" y="106" width="384" height="230" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+  <rect x="874" y="107.5" width="356" height="4" rx="2" fill="#2563eb"/>
+  <circle cx="874" cy="121" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="874" cy="121" r="2.3" fill="#fbfaf5"/>
+  <circle cx="1230" cy="121" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="1230" cy="121" r="2.3" fill="#fbfaf5"/>
+  <circle cx="874" cy="322" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="874" cy="322" r="2.3" fill="#fbfaf5"/>
+  <circle cx="1230" cy="322" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="1230" cy="322" r="2.3" fill="#fbfaf5"/>
+  <text x="888" y="137" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">M_SNS1<tspan dx="6" font-size="12.5" font-weight="500" fill="#334155">·  Sensor A</tspan></text>
+  <rect x="1124" y="121" width="92" height="21" rx="10.5" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="1170.0" y="134.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.4" fill="#1d4ed8">REPEATED · 1/2</text>
+  <text x="888" y="157" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.8" font-weight="600" fill="#334155">sensor_board.PrjPcb<tspan dx="6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748b">·  1 connector · 3 pins</tspan></text>
+  <line x1="876" y1="169" x2="1228" y2="169" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1110" y="203" width="120" height="88" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2.5"/>
+  <text x="1120" y="221" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="8.8" font-weight="700" letter-spacing="0.8" fill="#64748b">SOURCE SCHEMATIC</text>
+  <text x="1120" y="239" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11" font-weight="700" fill="#0f172a">sensor.SchDoc</text>
+  <text x="1120" y="260" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" fill="#64748b">Shared C0 Def</text>
+  <text x="1120" y="276" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">def:38b38137…</text>
+  <rect x="860" y="186" width="236" height="122" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+  <rect x="860.6" y="186.6" width="234.8" height="26" rx="5" fill="#334155"/>
+  <rect x="860.6" y="207" width="234.8" height="5.6" fill="#334155"/>
+  <text x="870" y="203" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#f8fafc">J1</text>
+  <text x="1086" y="202.5" text-anchor="end" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" fill="#cbd5e1">HDR_3PIN</text>
+  <line x1="865.5" y1="227.0" x2="904" y2="227.0" stroke="#dc2626" stroke-width="2"/>
+  <circle cx="860" cy="227.0" r="5.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/>
+  <circle cx="860" cy="227.0" r="2.2" fill="#dc2626"/>
+  <rect x="904" y="218.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="230.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">1</text>
+  <text x="936" y="230.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">PWR</text>
+  <rect x="996" y="217.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="217.0" width="3.5" height="20" rx="1.5" fill="#dc2626"/>
+  <text x="1005" y="230.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">VIN</text>
+  <rect x="861" y="242" width="234" height="30" fill="#f8f7f2" fill-opacity="0.55"/>
+  <line x1="865.5" y1="257.0" x2="904" y2="257.0" stroke="#0284c7" stroke-width="2"/>
+  <circle cx="860" cy="257.0" r="5.5" fill="#ffffff" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="860" cy="257.0" r="2.2" fill="#0284c7"/>
+  <rect x="904" y="248.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="260.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">2</text>
+  <text x="936" y="260.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">DATA</text>
+  <rect x="996" y="247.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="247.0" width="3.5" height="20" rx="1.5" fill="#0284c7"/>
+  <text x="1005" y="260.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">SDA</text>
+  <line x1="865.5" y1="287.0" x2="904" y2="287.0" stroke="#0d9488" stroke-width="2"/>
+  <circle cx="860" cy="287.0" r="5.5" fill="#ffffff" stroke="#0d9488" stroke-width="2.2"/>
+  <circle cx="860" cy="287.0" r="2.2" fill="#0d9488"/>
+  <rect x="904" y="278.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="290.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">3</text>
+  <text x="936" y="290.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">GND</text>
+  <rect x="996" y="277.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="277.0" width="3.5" height="20" rx="1.5" fill="#0d9488"/>
+  <text x="1005" y="290.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <rect x="863" y="362" width="384" height="230" rx="10" fill="#0f172a" fill-opacity="0.06"/>
+  <rect x="860" y="358" width="384" height="230" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+  <rect x="874" y="359.5" width="356" height="4" rx="2" fill="#2563eb"/>
+  <circle cx="874" cy="373" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="874" cy="373" r="2.3" fill="#fbfaf5"/>
+  <circle cx="1230" cy="373" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="1230" cy="373" r="2.3" fill="#fbfaf5"/>
+  <circle cx="874" cy="574" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="874" cy="574" r="2.3" fill="#fbfaf5"/>
+  <circle cx="1230" cy="574" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="1230" cy="574" r="2.3" fill="#fbfaf5"/>
+  <text x="888" y="389" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">M_SNS2<tspan dx="6" font-size="12.5" font-weight="500" fill="#334155">·  Sensor B</tspan></text>
+  <rect x="1124" y="373" width="92" height="21" rx="10.5" fill="#eff6ff" stroke="#93c5fd" stroke-width="1"/>
+  <text x="1170.0" y="386.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.4" fill="#1d4ed8">REPEATED · 2/2</text>
+  <text x="888" y="409" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.8" font-weight="600" fill="#334155">sensor_board.PrjPcb<tspan dx="6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748b">·  1 connector · 3 pins</tspan></text>
+  <line x1="876" y1="421" x2="1228" y2="421" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1110" y="455" width="120" height="88" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1" stroke-dasharray="3 2.5"/>
+  <text x="1120" y="473" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="8.8" font-weight="700" letter-spacing="0.8" fill="#64748b">SOURCE SCHEMATIC</text>
+  <text x="1120" y="491" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11" font-weight="700" fill="#0f172a">sensor.SchDoc</text>
+  <text x="1120" y="512" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" fill="#64748b">Shared C0 Def</text>
+  <text x="1120" y="528" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="600" fill="#2563eb">def:38b38137…</text>
+  <rect x="860" y="438" width="236" height="122" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+  <rect x="860.6" y="438.6" width="234.8" height="26" rx="5" fill="#334155"/>
+  <rect x="860.6" y="459" width="234.8" height="5.6" fill="#334155"/>
+  <text x="870" y="455" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#f8fafc">J1</text>
+  <text x="1086" y="454.5" text-anchor="end" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" fill="#cbd5e1">HDR_3PIN</text>
+  <line x1="865.5" y1="479.0" x2="904" y2="479.0" stroke="#dc2626" stroke-width="2"/>
+  <circle cx="860" cy="479.0" r="5.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/>
+  <circle cx="860" cy="479.0" r="2.2" fill="#dc2626"/>
+  <rect x="904" y="470.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="482.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">1</text>
+  <text x="936" y="482.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">PWR</text>
+  <rect x="996" y="469.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="469.0" width="3.5" height="20" rx="1.5" fill="#dc2626"/>
+  <text x="1005" y="482.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">VIN</text>
+  <rect x="861" y="494" width="234" height="30" fill="#f8f7f2" fill-opacity="0.55"/>
+  <line x1="865.5" y1="509.0" x2="904" y2="509.0" stroke="#0284c7" stroke-width="2"/>
+  <circle cx="860" cy="509.0" r="5.5" fill="#ffffff" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="860" cy="509.0" r="2.2" fill="#0284c7"/>
+  <rect x="904" y="500.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="512.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">2</text>
+  <text x="936" y="512.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">DATA</text>
+  <rect x="996" y="499.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="499.0" width="3.5" height="20" rx="1.5" fill="#0284c7"/>
+  <text x="1005" y="512.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">SDA</text>
+  <line x1="865.5" y1="539.0" x2="904" y2="539.0" stroke="#0d9488" stroke-width="2"/>
+  <circle cx="860" cy="539.0" r="5.5" fill="#ffffff" stroke="#0d9488" stroke-width="2.2"/>
+  <circle cx="860" cy="539.0" r="2.2" fill="#0d9488"/>
+  <rect x="904" y="530.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="915" y="542.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">3</text>
+  <text x="936" y="542.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">GND</text>
+  <rect x="996" y="529.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="1084.5" y="529.0" width="3.5" height="20" rx="1.5" fill="#0d9488"/>
+  <text x="1005" y="542.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <rect x="39" y="110" width="384" height="482" rx="10" fill="#0f172a" fill-opacity="0.06"/>
+  <rect x="36" y="106" width="384" height="482" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4"/>
+  <rect x="50" y="107.5" width="356" height="4" rx="2" fill="#0f766e"/>
+  <circle cx="50" cy="121" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="50" cy="121" r="2.3" fill="#fbfaf5"/>
+  <circle cx="406" cy="121" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="406" cy="121" r="2.3" fill="#fbfaf5"/>
+  <circle cx="50" cy="574" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="50" cy="574" r="2.3" fill="#fbfaf5"/>
+  <circle cx="406" cy="574" r="5.2" fill="#d97706" fill-opacity="0.28" stroke="#d97706" stroke-width="1.2"/>
+  <circle cx="406" cy="574" r="2.3" fill="#fbfaf5"/>
+  <text x="64" y="137" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="15.5" font-weight="700" fill="#0f172a">M_CTRL<tspan dx="6" font-size="12.5" font-weight="500" fill="#334155">·  Controller</tspan></text>
+  <rect x="326" y="121" width="66" height="21" rx="10.5" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="359.0" y="134.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.4" fill="#0f766e">HUB · 1/1</text>
+  <text x="64" y="157" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.8" font-weight="600" fill="#334155">ctrl_board.PrjPcb<tspan dx="6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.5" font-weight="400" fill="#64748b">·  2 connectors · 6 pins</tspan></text>
+  <line x1="52" y1="169" x2="404" y2="169" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="58" y="187" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9" font-weight="700" letter-spacing="0.9" fill="#64748b">SHARED PCB RAILS</text>
+  <line x1="152" y1="251.0" x2="152" y2="455.0" stroke="#dc2626" stroke-width="2" stroke-opacity="0.72" stroke-linecap="round"/>
+  <line x1="152" y1="251.0" x2="184" y2="251.0" stroke="#dc2626" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="152" cy="251.0" r="3.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.8"/>
+  <line x1="152" y1="455.0" x2="184" y2="455.0" stroke="#dc2626" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="152" cy="455.0" r="3.2" fill="#ffffff" stroke="#dc2626" stroke-width="1.8"/>
+  <line x1="124" y1="281.0" x2="124" y2="485.0" stroke="#0284c7" stroke-width="2" stroke-opacity="0.72" stroke-linecap="round"/>
+  <line x1="124" y1="281.0" x2="184" y2="281.0" stroke="#0284c7" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="124" cy="281.0" r="3.2" fill="#ffffff" stroke="#0284c7" stroke-width="1.8"/>
+  <line x1="124" y1="485.0" x2="184" y2="485.0" stroke="#0284c7" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="124" cy="485.0" r="3.2" fill="#ffffff" stroke="#0284c7" stroke-width="1.8"/>
+  <line x1="96" y1="311.0" x2="96" y2="515.0" stroke="#0d9488" stroke-width="2" stroke-opacity="0.72" stroke-linecap="round"/>
+  <line x1="96" y1="311.0" x2="184" y2="311.0" stroke="#0d9488" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="96" cy="311.0" r="3.2" fill="#ffffff" stroke="#0d9488" stroke-width="1.8"/>
+  <line x1="96" y1="515.0" x2="184" y2="515.0" stroke="#0d9488" stroke-width="1.8" stroke-opacity="0.72"/>
+  <circle cx="96" cy="515.0" r="3.2" fill="#ffffff" stroke="#0d9488" stroke-width="1.8"/>
+  <rect x="184" y="210" width="236" height="122" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+  <rect x="184.6" y="210.6" width="234.8" height="26" rx="5" fill="#334155"/>
+  <rect x="184.6" y="231" width="234.8" height="5.6" fill="#334155"/>
+  <text x="194" y="227" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#f8fafc">J_A</text>
+  <text x="410" y="226.5" text-anchor="end" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" fill="#cbd5e1">HDR_3PIN</text>
+  <rect x="192" y="241.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="241.0" width="3.5" height="20" rx="1.5" fill="#dc2626"/>
+  <text x="201" y="254.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">3V3</text>
+  <text x="296" y="254.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">PWR</text>
+  <rect x="354" y="242.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="254.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">1</text>
+  <line x1="376" y1="251.0" x2="414.5" y2="251.0" stroke="#dc2626" stroke-width="2"/>
+  <circle cx="420" cy="251.0" r="5.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/>
+  <circle cx="420" cy="251.0" r="2.2" fill="#dc2626"/>
+  <rect x="185" y="266" width="234" height="30" fill="#f8f7f2" fill-opacity="0.55"/>
+  <rect x="192" y="271.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="271.0" width="3.5" height="20" rx="1.5" fill="#0284c7"/>
+  <text x="201" y="284.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">I2C_SDA</text>
+  <text x="296" y="284.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">DATA</text>
+  <rect x="354" y="272.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="284.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">2</text>
+  <line x1="376" y1="281.0" x2="414.5" y2="281.0" stroke="#0284c7" stroke-width="2"/>
+  <circle cx="420" cy="281.0" r="5.5" fill="#ffffff" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="420" cy="281.0" r="2.2" fill="#0284c7"/>
+  <rect x="192" y="301.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="301.0" width="3.5" height="20" rx="1.5" fill="#0d9488"/>
+  <text x="201" y="314.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <text x="296" y="314.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">GND</text>
+  <rect x="354" y="302.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="314.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">3</text>
+  <line x1="376" y1="311.0" x2="414.5" y2="311.0" stroke="#0d9488" stroke-width="2"/>
+  <circle cx="420" cy="311.0" r="5.5" fill="#ffffff" stroke="#0d9488" stroke-width="2.2"/>
+  <circle cx="420" cy="311.0" r="2.2" fill="#0d9488"/>
+  <rect x="184" y="414" width="236" height="122" rx="6" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.2"/>
+  <rect x="184.6" y="414.6" width="234.8" height="26" rx="5" fill="#334155"/>
+  <rect x="184.6" y="435" width="234.8" height="5.6" fill="#334155"/>
+  <text x="194" y="431" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#f8fafc">J_B</text>
+  <text x="410" y="430.5" text-anchor="end" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" fill="#cbd5e1">HDR_3PIN</text>
+  <rect x="192" y="445.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="445.0" width="3.5" height="20" rx="1.5" fill="#dc2626"/>
+  <text x="201" y="458.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">3V3</text>
+  <text x="296" y="458.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">PWR</text>
+  <rect x="354" y="446.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="458.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">1</text>
+  <line x1="376" y1="455.0" x2="414.5" y2="455.0" stroke="#dc2626" stroke-width="2"/>
+  <circle cx="420" cy="455.0" r="5.5" fill="#ffffff" stroke="#dc2626" stroke-width="2.2"/>
+  <circle cx="420" cy="455.0" r="2.2" fill="#dc2626"/>
+  <rect x="185" y="470" width="234" height="30" fill="#f8f7f2" fill-opacity="0.55"/>
+  <rect x="192" y="475.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="475.0" width="3.5" height="20" rx="1.5" fill="#0284c7"/>
+  <text x="201" y="488.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">I2C_SDA</text>
+  <text x="296" y="488.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">DATA</text>
+  <rect x="354" y="476.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="488.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">2</text>
+  <line x1="376" y1="485.0" x2="414.5" y2="485.0" stroke="#0284c7" stroke-width="2"/>
+  <circle cx="420" cy="485.0" r="5.5" fill="#ffffff" stroke="#0284c7" stroke-width="2.2"/>
+  <circle cx="420" cy="485.0" r="2.2" fill="#0284c7"/>
+  <rect x="192" y="505.0" width="92" height="20" rx="4" fill="#ffffff" stroke="#e2e8f0" stroke-width="1"/>
+  <rect x="192" y="505.0" width="3.5" height="20" rx="1.5" fill="#0d9488"/>
+  <text x="201" y="518.6" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <text x="296" y="518.6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">GND</text>
+  <rect x="354" y="506.0" width="22" height="18" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="365" y="518.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#334155">3</text>
+  <line x1="376" y1="515.0" x2="414.5" y2="515.0" stroke="#0d9488" stroke-width="2"/>
+  <circle cx="420" cy="515.0" r="5.5" fill="#ffffff" stroke="#0d9488" stroke-width="2.2"/>
+  <circle cx="420" cy="515.0" r="2.2" fill="#0d9488"/>
+</g>
+<g id="analytics">
+  <rect x="38" y="611" width="594" height="210" rx="10" fill="#0f172a" fill-opacity="0.06"/>
+  <rect x="36" y="608" width="594" height="210" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="36.6" y="608.6" width="592.8" height="34" rx="9" fill="#f6f4ec"/>
+  <rect x="36.6" y="636" width="592.8" height="6.6" fill="#f6f4ec"/>
+  <line x1="36" y1="642" x2="630" y2="642" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="52" y="629" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9" fill="#0f172a">COMPILED SYSTEM NETS</text>
+  <rect x="498" y="615" width="118" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="557.0" y="628.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.8" font-weight="600" fill="#334155">system_netlist.v1</text>
+  <text x="54" y="660" text-anchor="start" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.2" font-weight="700" letter-spacing="0.7" fill="#64748b">SYSTEM NET</text>
+  <text x="214" y="660" text-anchor="start" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.2" font-weight="700" letter-spacing="0.7" fill="#64748b">CROSS-BOARD ALIASES</text>
+  <text x="514" y="660" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.2" font-weight="700" letter-spacing="0.7" fill="#64748b">TERMINALS</text>
+  <text x="592" y="660" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.2" font-weight="700" letter-spacing="0.7" fill="#64748b">LINKS</text>
+  <line x1="50" y1="666" x2="616" y2="666" stroke="#e2e8f0" stroke-width="1"/>
+  <circle cx="59" cy="689.0" r="4.8" fill="#dc2626"/>
+  <text x="72" y="693.0" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#0f172a">SYS_3V3</text>
+  <rect x="214.0" y="679.0" width="46.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="237.0" y="692.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">3V3</text>
+  <text x="271.0" y="692.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#dc2626">↔</text>
+  <rect x="281.0" y="679.0" width="46.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="304.0" y="692.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">VIN</text>
+  <rect x="488" y="679.0" width="54" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="515" y="692.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">4 pins</text>
+  <rect x="566" y="679.0" width="52" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="592" y="692.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">2 links</text>
+  <rect x="46" y="708" width="574" height="38" rx="5" fill="#f8f7f2"/>
+  <circle cx="59" cy="727.0" r="4.8" fill="#0284c7"/>
+  <text x="72" y="731.0" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#0f172a">SYS_I2C_SDA</text>
+  <rect x="214.0" y="717.0" width="65.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="246.5" y="730.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">I2C_SDA</text>
+  <text x="290.0" y="730.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#0284c7">↔</text>
+  <rect x="300.0" y="717.0" width="46.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="323.0" y="730.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">SDA</text>
+  <rect x="488" y="717.0" width="54" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="515" y="730.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">4 pins</text>
+  <rect x="566" y="717.0" width="52" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="592" y="730.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">2 links</text>
+  <circle cx="59" cy="765.0" r="4.8" fill="#0d9488"/>
+  <text x="72" y="769.0" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.5" font-weight="700" fill="#0f172a">SYS_GND</text>
+  <rect x="214.0" y="755.0" width="46.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="237.0" y="768.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <text x="271.0" y="768.8" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="12" font-weight="700" fill="#0d9488">↔</text>
+  <rect x="281.0" y="755.0" width="46.0" height="20" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+  <text x="304.0" y="768.6" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="700" fill="#0f172a">GND</text>
+  <rect x="488" y="755.0" width="54" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="515" y="768.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">4 pins</text>
+  <rect x="566" y="755.0" width="52" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="592" y="768.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="600" fill="#334155">2 links</text>
+  <text x="54" y="806" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" fill="#64748b">3 connected components · 12 resolved terminals · 0 diagnostics</text>
+  <rect x="652" y="611" width="594" height="210" rx="10" fill="#0f172a" fill-opacity="0.06"/>
+  <rect x="650" y="608" width="594" height="210" rx="10" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2"/>
+  <rect x="650.6" y="608.6" width="592.8" height="34" rx="9" fill="#f6f4ec"/>
+  <rect x="650.6" y="636" width="592.8" height="6.6" fill="#f6f4ec"/>
+  <line x1="650" y1="642" x2="1244" y2="642" stroke="#e2e8f0" stroke-width="1"/>
+  <text x="666" y="629" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="0.9" fill="#0f172a">C0 SOURCE-FIELD IMPACT</text>
+  <rect x="1023" y="615" width="207" height="20" rx="10" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.9"/>
+  <text x="1126.5" y="628.5" text-anchor="middle" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.8" font-weight="600" fill="#334155">AltiumSystem.impacts_for_field()</text>
+  <rect x="666" y="654" width="562" height="32" rx="6" fill="#fffbeb" stroke="#f59e0b" stroke-width="1"/>
+  <rect x="673" y="660" width="88" height="20" rx="4" fill="#d97706"/>
+  <text x="717" y="673.5" text-anchor="middle" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.2" font-weight="700" letter-spacing="0.4" fill="#ffffff">1 SOURCE EDIT</text>
+  <text x="772" y="674" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10.5" font-weight="600" fill="#0f172a">sensor.SchDoc  ·  net_label.Text = &quot;VIN&quot;  ·  uid: GKKXZZWZ</text>
+  <rect x="666" y="710" width="186" height="58" rx="8" fill="#f8fafc" stroke="#2563eb" stroke-width="1.3"/>
+  <text x="678" y="732" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11" font-weight="700" fill="#0f172a">sensor_board.PrjPcb</text>
+  <text x="678" y="749" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.8" fill="#64748b">Shared Board Definition</text>
+  <text x="678" y="762" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" font-weight="600" fill="#2563eb">def:38b38137…</text>
+  <circle cx="852" cy="739.0" r="4.2" fill="#2563eb"/>
+  <path d="M 856.0,739.0 C 885.0,739.0 885.0,715.0 914.0,715.0" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="919.0,715.0 912.0,711.0 912.0,719.0" fill="#dc2626"/>
+  <rect x="920" y="698" width="308" height="34" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <text x="932" y="719.0" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.2" font-weight="700" fill="#0f172a">M_SNS1<tspan dx="6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="400" fill="#64748b">·  Sensor A</tspan></text>
+  <rect x="1142.0" y="705.0" width="78.0" height="20" rx="10" fill="#ffffff" stroke="#dc2626" stroke-width="1.2"/>
+  <circle cx="1156.4" cy="715.0" r="3.2" fill="#dc2626"/>
+  <text x="1164.7" y="718.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_3V3</text>
+  <path d="M 856.0,739.0 C 885.0,739.0 885.0,761.0 914.0,761.0" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="919.0,761.0 912.0,757.0 912.0,765.0" fill="#dc2626"/>
+  <rect x="920" y="744" width="308" height="34" rx="7" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.1"/>
+  <text x="932" y="765.0" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="11.2" font-weight="700" fill="#0f172a">M_SNS2<tspan dx="6" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" font-weight="400" fill="#64748b">·  Sensor B</tspan></text>
+  <rect x="1142.0" y="751.0" width="78.0" height="20" rx="10" fill="#ffffff" stroke="#dc2626" stroke-width="1.2"/>
+  <circle cx="1156.4" cy="761.0" r="3.2" fill="#dc2626"/>
+  <text x="1164.7" y="764.5" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="10" font-weight="700" fill="#0f172a">SYS_3V3</text>
+  <text x="668" y="806" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="10.2" fill="#64748b">1 authored net label impacts 2 placed instances (3 shared fields across sensor_board.PrjPcb)</text>
+</g>
+<text x="36" y="835" font-family="'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif" font-size="9.5" fill="#64748b">Rendered directly from AltiumMbsDoc, MbsSystemNetlist, and AltiumSystem C0 outputs</text>
+<text x="1244" y="835" text-anchor="end" font-family="'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="9.5" fill="#64748b">altium-monkey · multiboard_system_netlist_and_c0 (paper)</text>
+</svg>

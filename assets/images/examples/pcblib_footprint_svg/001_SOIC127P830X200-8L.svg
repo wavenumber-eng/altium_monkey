@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4.750001 -3.200001 9.499999 6.400002" width="94.99999mm" height="64.00002mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<g data-key="BOTTOM" data-layer="Bottom Layer" data-role="conductor" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top" data-polarity="positive">
+<path d="M -2.8 -1.605001 L -2.8 -2.205 L -4.6 -2.205 L -4.6 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 -0.335 L -2.8 -0.934999 L -4.6 -0.934999 L -4.6 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 0.934999 L -2.8 0.335 L -4.6 0.335 L -4.6 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 2.205 L -2.8 1.605001 L -4.6 1.605001 L -4.6 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -1.605001 L 4.6 -2.205 L 2.8 -2.205 L 2.8 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -0.335 L 4.6 -0.934999 L 2.8 -0.934999 L 2.8 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 0.934999 L 4.6 0.335 L 2.8 0.335 L 2.8 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 2.205 L 4.6 1.605001 L 2.8 1.605001 L 2.8 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="BOTTOMPASTE" data-layer="Bottom Paste" data-role="paste" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMOVERLAY" data-layer="Bottom Overlay" data-role="silkscreen" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMSOLDER" data-layer="Bottom Solder" data-role="solder_mask" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="TOPSOLDER" data-layer="Top Solder" data-role="solder_mask" data-side="top" data-polarity="positive">
+<path d="M -2.8 -1.605001 L -2.8 -2.205 L -4.6 -2.205 L -4.6 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 -0.335 L -2.8 -0.934999 L -4.6 -0.934999 L -4.6 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 0.934999 L -2.8 0.335 L -4.6 0.335 L -4.6 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 2.205 L -2.8 1.605001 L -4.6 1.605001 L -4.6 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -1.605001 L 4.6 -2.205 L 2.8 -2.205 L 2.8 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -0.335 L 4.6 -0.934999 L 2.8 -0.934999 L 2.8 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 0.934999 L 4.6 0.335 L 2.8 0.335 L 2.8 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 2.205 L 4.6 1.605001 L 2.8 1.605001 L 2.8 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="TOPOVERLAY" data-layer="Top Overlay" data-role="silkscreen" data-side="top" data-polarity="positive">
+<path d="M -3.449999 -2.755001 A 0.250001 0.250001 0 0 0 -3.7 -3.005002 A 0.250001 0.250001 0 0 0 -3.950001 -2.755001 A 0.250001 0.250001 0 0 0 -3.7 -2.505 A 0.250001 0.250001 0 0 0 -3.449999 -2.755001 Z M -3.699999 -2.755001 A 0.000001 0.000001 0 0 0 -3.7 -2.755002 A 0.000001 0.000001 0 0 0 -3.700001 -2.755001 A 0.000001 0.000001 0 0 0 -3.7 -2.755 A 0.000001 0.000001 0 0 0 -3.699999 -2.755001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.3241 -2.9718 A 0.0381 0.0381 0 0 0 -2.3622 -3.0099 A 0.0381 0.0381 0 0 0 -2.4003 -2.9718 A 0.0381 0.0381 0 0 0 -2.3622 -2.9337 A 0.0381 0.0381 0 0 0 -2.3241 -2.9718 Z M -2.3495 -2.9718 A 0.0127 0.0127 0 0 0 -2.3622 -2.9845 A 0.0127 0.0127 0 0 0 -2.3749 -2.9718 A 0.0127 0.0127 0 0 0 -2.3622 -2.9591 A 0.0127 0.0127 0 0 0 -2.3495 -2.9718 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.4 3.049999 L -2.4 -2.999999" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M 2.4 3.049999 L 2.4 -2.999999" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M -2.4 -2.999999 L 2.4 -2.999999" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M -2.4 3.049999 L 2.4 3.049999" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+</g>
+<g data-key="TOPPASTE" data-layer="Top Paste" data-role="paste" data-side="top" data-polarity="positive">
+<path d="M -2.8 -1.605001 L -2.8 -2.205 L -4.6 -2.205 L -4.6 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 -0.335 L -2.8 -0.934999 L -4.6 -0.934999 L -4.6 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 0.934999 L -2.8 0.335 L -4.6 0.335 L -4.6 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -2.8 2.205 L -2.8 1.605001 L -4.6 1.605001 L -4.6 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -1.605001 L 4.6 -2.205 L 2.8 -2.205 L 2.8 -1.605001 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 -0.335 L 4.6 -0.934999 L 2.8 -0.934999 L 2.8 -0.335 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 0.934999 L 4.6 0.335 L 2.8 0.335 L 2.8 0.934999 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M 4.6 2.205 L 4.6 1.605001 L 2.8 1.605001 L 2.8 2.205 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+</g>
+<g data-key="KEEPOUT" data-layer="Keep-Out Layer" data-role="keepout" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL1" data-layer="Mechanical 1" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL7" data-layer="Mechanical 7" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL13" data-layer="Mechanical 13" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M -1.610002 -2.075 A 0.549999 0.549999 0 0 0 -2.160001 -2.624999 A 0.549999 0.549999 0 0 0 -2.71 -2.075 A 0.549999 0.549999 0 0 0 -2.160001 -1.525001 A 0.549999 0.549999 0 0 0 -1.610002 -2.075 Z M -1.710002 -2.075 A 0.449999 0.449999 0 0 0 -2.160001 -2.524999 A 0.449999 0.449999 0 0 0 -2.61 -2.075 A 0.449999 0.449999 0 0 0 -2.160001 -1.625001 A 0.449999 0.449999 0 0 0 -1.710002 -2.075 Z" fill="#000000" fill-rule="evenodd" stroke="none"/>
+<path d="M -3.109999 3.025 L -3.109999 -3.025" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M 3.109999 3.025 L 3.109999 -3.025" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -3.109999 -3.025 L 3.109999 -3.025" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -3.109999 3.025 L 3.109999 3.025" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+</g>
+<g data-key="MECHANICAL15" data-layer="Mechanical 15" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M -4.700001 3.150001 L -4.700001 -3.150001" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M 4.699998 3.150001 L 4.699998 -3.150001" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -4.700001 -3.150001 L 4.699998 -3.150001" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -4.700001 3.150001 L 4.699998 3.150001" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M -0.499999 0 L 0.499999 0" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+<path d="M 0 0.499999 L 0 -0.499999" fill="none" stroke="#000000" stroke-width="0.1" stroke-linecap="round"/>
+</g>
+<g data-key="MECHANICAL29" data-layer="Mechanical 29" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="PROFILE" data-layer="Profile" data-role="profile" data-side="none" data-polarity="positive">
+</g>
+<g data-layer="Holes" data-role="holes">
+</g>
+<g data-annotation="pad_labels" fill="#111111" stroke="none" font-family="monospace" text-anchor="middle" dominant-baseline="central">
+<text x="-3.7" y="-1.905" font-size="0.345599">1</text>
+<text x="-3.7" y="-0.635" font-size="0.345599">2</text>
+<text x="-3.7" y="0.635" font-size="0.345599">3</text>
+<text x="-3.7" y="1.905" font-size="0.345599">4</text>
+<text x="3.7" y="-1.905" font-size="0.345599">8</text>
+<text x="3.7" y="-0.635" font-size="0.345599">7</text>
+<text x="3.7" y="0.635" font-size="0.345599">6</text>
+<text x="3.7" y="1.905" font-size="0.345599">5</text>
+</g>
+<g data-annotation="origin_marker" fill="none" stroke="#00AEEF" stroke-width="0.08" stroke-linecap="round">
+<circle cx="0" cy="0" r="0.6"/>
+<path d="M -0.81 0 L 0.81 0 M 0 0.81 L 0 -0.81"/>
+</g>
+</svg>

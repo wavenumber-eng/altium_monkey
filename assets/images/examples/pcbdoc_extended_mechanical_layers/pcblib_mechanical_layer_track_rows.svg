@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="2.413 -28.067 26.67 25.654" width="26.67mm" height="25.654mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<g data-key="MECHANICAL1" data-layer="Sample Mechanical 01" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 2.54 -2.54 L 2.54 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.0"/>
+</g>
+<g data-key="MECHANICAL2" data-layer="Sample Mechanical 02" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 3.048 -2.54 L 3.048 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.1"/>
+</g>
+<g data-key="MECHANICAL3" data-layer="Sample Mechanical 03" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 3.556 -2.54 L 3.556 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.2"/>
+</g>
+<g data-key="MECHANICAL4" data-layer="Sample Mechanical 04" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 4.064 -2.54 L 4.064 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.3"/>
+</g>
+<g data-key="MECHANICAL5" data-layer="Sample Mechanical 05" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 4.572 -2.54 L 4.572 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.4"/>
+</g>
+<g data-key="MECHANICAL6" data-layer="Sample Mechanical 06" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 5.08 -2.54 L 5.08 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.5"/>
+</g>
+<g data-key="MECHANICAL7" data-layer="Sample Mechanical 07" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 5.588 -2.54 L 5.588 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.6"/>
+</g>
+<g data-key="MECHANICAL8" data-layer="Sample Mechanical 08" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 6.096 -2.54 L 6.096 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.7"/>
+</g>
+<g data-key="MECHANICAL9" data-layer="Sample Mechanical 09" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 6.604 -2.54 L 6.604 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.8"/>
+</g>
+<g data-key="MECHANICAL10" data-layer="Sample Mechanical 10" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 7.112 -2.54 L 7.112 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.9"/>
+</g>
+<g data-key="MECHANICAL11" data-layer="Sample Mechanical 11" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 7.62 -2.54 L 7.62 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.10"/>
+</g>
+<g data-key="MECHANICAL12" data-layer="Sample Mechanical 12" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 8.128 -2.54 L 8.128 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.11"/>
+</g>
+<g data-key="MECHANICAL13" data-layer="Sample Mechanical 13" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 8.636 -2.54 L 8.636 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.12"/>
+</g>
+<g data-key="MECHANICAL14" data-layer="Sample Mechanical 14" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 9.144 -2.54 L 9.144 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.13"/>
+</g>
+<g data-key="MECHANICAL15" data-layer="Sample Mechanical 15" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 9.652 -2.54 L 9.652 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.14"/>
+</g>
+<g data-key="MECHANICAL16" data-layer="Sample Mechanical 16" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 10.16 -2.54 L 10.16 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.15"/>
+</g>
+<g data-key="MECHANICAL17" data-layer="Sample Mechanical 17" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 10.668 -2.54 L 10.668 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.16"/>
+</g>
+<g data-key="MECHANICAL18" data-layer="Sample Mechanical 18" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 11.176 -2.54 L 11.176 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.17"/>
+</g>
+<g data-key="MECHANICAL19" data-layer="Sample Mechanical 19" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 11.684 -2.54 L 11.684 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.18"/>
+</g>
+<g data-key="MECHANICAL20" data-layer="Sample Mechanical 20" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 12.192 -2.54 L 12.192 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.19"/>
+</g>
+<g data-key="MECHANICAL21" data-layer="Sample Mechanical 21" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 12.7 -2.54 L 12.7 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.20"/>
+</g>
+<g data-key="MECHANICAL22" data-layer="Sample Mechanical 22" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 13.208 -2.54 L 13.208 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.21"/>
+</g>
+<g data-key="MECHANICAL23" data-layer="Sample Mechanical 23" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 13.716 -2.54 L 13.716 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.22"/>
+</g>
+<g data-key="MECHANICAL24" data-layer="Sample Mechanical 24" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 14.224 -2.54 L 14.224 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.23"/>
+</g>
+<g data-key="MECHANICAL25" data-layer="Sample Mechanical 25" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 14.732 -2.54 L 14.732 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.24"/>
+</g>
+<g data-key="MECHANICAL26" data-layer="Sample Mechanical 26" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 15.24 -2.54 L 15.24 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.25"/>
+</g>
+<g data-key="MECHANICAL27" data-layer="Sample Mechanical 27" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 15.748 -2.54 L 15.748 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.26"/>
+</g>
+<g data-key="MECHANICAL28" data-layer="Sample Mechanical 28" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 16.256 -2.54 L 16.256 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.27"/>
+</g>
+<g data-key="MECHANICAL29" data-layer="Sample Mechanical 29" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 16.764 -2.54 L 16.764 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.28"/>
+</g>
+<g data-key="MECHANICAL30" data-layer="Sample Mechanical 30" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 17.272 -2.54 L 17.272 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.29"/>
+</g>
+<g data-key="MECHANICAL31" data-layer="Sample Mechanical 31" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 17.78 -2.54 L 17.78 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.30"/>
+</g>
+<g data-key="MECHANICAL32" data-layer="Sample Mechanical 32" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 18.288 -2.54 L 18.288 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.31"/>
+</g>
+<g data-key="MECHANICAL33" data-layer="Sample Mechanical 33" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 18.796 -2.54 L 18.796 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.32"/>
+</g>
+<g data-key="MECHANICAL34" data-layer="Sample Mechanical 34" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 19.304 -2.54 L 19.304 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.33"/>
+</g>
+<g data-key="MECHANICAL35" data-layer="Sample Mechanical 35" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 19.812 -2.54 L 19.812 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.34"/>
+</g>
+<g data-key="MECHANICAL36" data-layer="Sample Mechanical 36" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 20.32 -2.54 L 20.32 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.35"/>
+</g>
+<g data-key="MECHANICAL37" data-layer="Sample Mechanical 37" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 20.828 -2.54 L 20.828 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.36"/>
+</g>
+<g data-key="MECHANICAL38" data-layer="Sample Mechanical 38" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 21.336 -2.54 L 21.336 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.37"/>
+</g>
+<g data-key="MECHANICAL39" data-layer="Sample Mechanical 39" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 21.844 -2.54 L 21.844 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.38"/>
+</g>
+<g data-key="MECHANICAL40" data-layer="Sample Mechanical 40" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 22.352 -2.54 L 22.352 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.39"/>
+</g>
+<g data-key="MECHANICAL41" data-layer="Sample Mechanical 41" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 22.86 -2.54 L 22.86 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.40"/>
+</g>
+<g data-key="MECHANICAL42" data-layer="Sample Mechanical 42" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 23.368 -2.54 L 23.368 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.41"/>
+</g>
+<g data-key="MECHANICAL43" data-layer="Sample Mechanical 43" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 23.876 -2.54 L 23.876 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.42"/>
+</g>
+<g data-key="MECHANICAL44" data-layer="Sample Mechanical 44" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 24.384 -2.54 L 24.384 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.43"/>
+</g>
+<g data-key="MECHANICAL45" data-layer="Sample Mechanical 45" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 24.892 -2.54 L 24.892 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.44"/>
+</g>
+<g data-key="MECHANICAL46" data-layer="Sample Mechanical 46" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 25.4 -2.54 L 25.4 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.45"/>
+</g>
+<g data-key="MECHANICAL47" data-layer="Sample Mechanical 47" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 25.908 -2.54 L 25.908 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.46"/>
+</g>
+<g data-key="MECHANICAL48" data-layer="Sample Mechanical 48" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 26.416 -2.54 L 26.416 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.47"/>
+</g>
+<g data-key="MECHANICAL49" data-layer="Sample Mechanical 49" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 26.924 -2.54 L 26.924 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.48"/>
+</g>
+<g data-key="MECHANICAL50" data-layer="Sample Mechanical 50" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 27.432 -2.54 L 27.432 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.49"/>
+</g>
+<g data-key="MECHANICAL51" data-layer="Sample Mechanical 51" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 27.94 -2.54 L 27.94 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.50"/>
+</g>
+<g data-key="MECHANICAL52" data-layer="Sample Mechanical 52" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 28.448 -2.54 L 28.448 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.51"/>
+</g>
+<g data-key="MECHANICAL53" data-layer="Sample Mechanical 53" data-role="mechanical" data-side="none" data-polarity="positive">
+<path d="M 28.956 -2.54 L 28.956 -27.94" fill="none" stroke="#000000" stroke-width="0.254" stroke-linecap="round" data-kind="route" data-id="track.52"/>
+</g>
+</svg>

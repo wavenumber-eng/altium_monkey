@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-4.037 -2.386 7.312 4.772" width="73.12mm" height="47.72mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<g data-key="BOTTOM" data-layer="Bottom Layer" data-role="conductor" data-side="bottom" data-polarity="positive">
+<circle cx="2.54" cy="1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="-1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="-2.54" cy="0" r="0.4318" fill="#000000" stroke="none"/>
+</g>
+<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top" data-polarity="positive">
+<circle cx="-1.27" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="-1.27" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="0" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="1.27" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="1.27" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="0" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="-1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="-2.54" cy="0" r="0.4318" fill="#000000" stroke="none"/>
+</g>
+<g data-key="BOTTOMPASTE" data-layer="Bottom Paste" data-role="paste" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMOVERLAY" data-layer="Bottom Overlay" data-role="silkscreen" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="BOTTOMSOLDER" data-layer="Bottom Solder" data-role="solder_mask" data-side="bottom" data-polarity="positive">
+<circle cx="2.54" cy="1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="-1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="-2.54" cy="0" r="0.4318" fill="#000000" stroke="none"/>
+</g>
+<g data-key="TOPSOLDER" data-layer="Top Solder" data-role="solder_mask" data-side="top" data-polarity="positive">
+<circle cx="-1.27" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="-1.27" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="0" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="1.27" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="1.27" cy="0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="0" cy="-0.635" r="0.3937" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="2.54" cy="-1.016" r="0.4318" fill="#000000" stroke="none"/>
+<circle cx="-2.54" cy="0" r="0.4318" fill="#000000" stroke="none"/>
+</g>
+<g data-key="TOPOVERLAY" data-layer="Top Overlay" data-role="silkscreen" data-side="top" data-polarity="positive">
+<path d="M -3.937 2.286 L -3.937 -2.286" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M -3.937 2.286 L 3.175 2.286" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M -3.937 -2.286 L 3.175 -2.286" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+<path d="M 3.175 2.286 L 3.175 -2.286" fill="none" stroke="#000000" stroke-width="0.2" stroke-linecap="round"/>
+</g>
+<g data-key="TOPPASTE" data-layer="Top Paste" data-role="paste" data-side="top" data-polarity="positive">
+</g>
+<g data-key="KEEPOUT" data-layer="Keep-Out Layer" data-role="keepout" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL1" data-layer="Mechanical 1" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL7" data-layer="Mechanical 7" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL13" data-layer="Mechanical 13" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL15" data-layer="Mechanical 15" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="MECHANICAL29" data-layer="Mechanical 29" data-role="mechanical" data-side="none" data-polarity="positive">
+</g>
+<g data-key="PROFILE" data-layer="Profile" data-role="profile" data-side="none" data-polarity="positive">
+</g>
+<g data-layer="Holes" data-role="holes">
+<circle cx="2.54" cy="1.016" r="0.4445" fill="#00A651" stroke="none"/>
+<circle cx="2.54" cy="-1.016" r="0.4445" fill="#00A651" stroke="none"/>
+<circle cx="-2.54" cy="0" r="0.4445" fill="#00A651" stroke="none"/>
+</g>
+<g data-annotation="pad_labels" fill="#111111" stroke="none" font-family="monospace" text-anchor="middle" dominant-baseline="central">
+<text x="-1.27" y="0.635" font-size="0.453542">1</text>
+<text x="-1.27" y="-0.635" font-size="0.453542">2</text>
+<text x="0" y="0.635" font-size="0.453542">3</text>
+<text x="1.27" y="-0.635" font-size="0.453542">6</text>
+<text x="1.27" y="0.635" font-size="0.453542">5</text>
+<text x="0" y="-0.635" font-size="0.453542">4</text>
+<text x="2.54" y="1.016" font-size="0.497434">C</text>
+<text x="2.54" y="-1.016" font-size="0.497434">B</text>
+<text x="-2.54" y="0" font-size="0.497434">A</text>
+</g>
+<g data-annotation="origin_marker" fill="none" stroke="#00AEEF" stroke-width="0.08" stroke-linecap="round">
+<circle cx="0" cy="0" r="0.6"/>
+<path d="M -0.81 0 L 0.81 0 M 0 0.81 L 0 -0.81"/>
+</g>
+</svg>

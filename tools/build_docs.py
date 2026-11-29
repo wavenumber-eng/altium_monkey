@@ -48,6 +48,7 @@ RELEASE_CODENAME = "gobblerito"
 
 _VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.MULTILINE)
 _HREF_RE = re.compile(r'href="([^"]+)"')
+_ASSET_SRC_RE = re.compile(r'(?:src|data-paper-src|data-dark-src)="([^"]+)"')
 _STANDALONE_SVG_IMG_RE = re.compile(
     r'<p><img src="([^"]+\.svg)" alt="([^"]*)"></p>'
 )
@@ -144,28 +145,66 @@ def _str_tuple(value: object) -> tuple[str, ...]:
     return tuple(str(item) for item in value if isinstance(item, str))
 
 
+def _collect_example_preview_svgs(
+    repo_root: Path, ex_id: str, declared_outputs: tuple[str, ...]
+) -> tuple[Path, ...]:
+    """Collect preview SVGs from committed assets/images/examples/<id>/ first,
+    falling back to examples/<id>/output/ for legacy or freshly run outputs."""
+    svgs: list[Path] = []
+    seen_names: set[str] = set()
+    img_dir = repo_root / "assets" / "images" / "examples" / ex_id
+    out_dir = repo_root / "examples" / ex_id / "output"
+
+    for raw_out in declared_outputs:
+        if not raw_out.lower().endswith(".svg"):
+            continue
+        svg_name = Path(raw_out).name
+        if svg_name in seen_names:
+            continue
+        for cand in (img_dir / svg_name, (repo_root / "examples" / raw_out).resolve()):
+            if cand.is_file():
+                seen_names.add(svg_name)
+                svgs.append(cand.resolve())
+                break
+
+    for search_dir in (img_dir, out_dir):
+        if not search_dir.is_dir():
+            continue
+        for cand in sorted(search_dir.rglob("*.svg")):
+            if cand.name not in seen_names:
+                seen_names.add(cand.name)
+                svgs.append(cand.resolve())
+
+    by_name = {p.name: p for p in svgs}
+    paired_dark = {
+        p.name
+        for p in svgs
+        if p.stem.endswith("_dark") and f"{p.stem[:-5]}.svg" in by_name
+    }
+    capped: list[Path] = []
+    base_count = 0
+    for svg in svgs:
+        if svg.name in paired_dark:
+            continue
+        if base_count >= 10:
+            break
+        capped.append(svg)
+        base_count += 1
+        dark = by_name.get(f"{svg.stem}_dark.svg")
+        if dark is not None:
+            capped.append(dark)
+    return tuple(capped)
+
+
 def _record_from_entry(
     repo_root: Path, entry: dict[str, object]
 ) -> ExampleRecord | None:
     ex_id = str(entry.get("id", "")).strip()
     if not ex_id:
         return None
-    out_dir = repo_root / "examples" / ex_id / "output"
-    svgs: list[Path] = []
-    if out_dir.is_dir():
-        seen: set[Path] = set()
-        for raw_out in _str_tuple(entry.get("outputs")):
-            if raw_out.lower().endswith(".svg"):
-                cand = (repo_root / "examples" / raw_out).resolve()
-                if cand.is_file() and cand not in seen:
-                    seen.add(cand)
-                    svgs.append(cand)
-        for cand in sorted(out_dir.rglob("*.svg")):
-            rc = cand.resolve()
-            if rc not in seen:
-                seen.add(rc)
-                svgs.append(rc)
-        svgs = svgs[:10]
+    svgs = _collect_example_preview_svgs(
+        repo_root, ex_id, _str_tuple(entry.get("outputs"))
+    )
     return ExampleRecord(
         example_id=ex_id,
         title=str(entry.get("title", ex_id)).strip(),
@@ -175,7 +214,7 @@ def _record_from_entry(
         entrypoint=str(entry.get("entrypoint", "")).strip(),
         doc=str(entry.get("doc", "")).strip(),
         requires_extra=_str_tuple(entry.get("requires_extra")),
-        preview_svgs=tuple(svgs),
+        preview_svgs=svgs,
     )
 
 
@@ -807,7 +846,21 @@ def _render_api_index_page(api_groups: tuple[ApiGroup, ...]) -> str:
 def _copy_static_assets(repo_root: Path, out_dir: Path) -> None:
     src_assets = repo_root / "assets"
     if src_assets.is_dir():
-        shutil.copytree(src_assets, out_dir / "assets", dirs_exist_ok=True)
+        examples_img_dir = (src_assets / "images" / "examples").resolve()
+
+        def _ignore_example_previews(directory: str, names: list[str]) -> set[str]:
+            # Example preview SVGs are copied per-example into site/examples/previews/<id>/
+            # by _render_example_detail(); skip duplicating them under site/assets/.
+            if Path(directory).resolve() == examples_img_dir.parent and "examples" in names:
+                return {"examples"}
+            return set()
+
+        shutil.copytree(
+            src_assets,
+            out_dir / "assets",
+            ignore=_ignore_example_previews,
+            dirs_exist_ok=True,
+        )
     schemas_src = repo_root / "docs" / "schemas" / "altium_monkey"
     if schemas_src.is_dir():
         dest_schemas = out_dir / "schemas" / "files"
@@ -1513,6 +1566,20 @@ def check_internal_links(site_dir: Path) -> list[str]:
                     broken.append(
                         f"{html_file.relative_to(site_dir)} -> {href} (missing anchor #{fragment})"
                     )
+        rel_self = html_file.relative_to(site_dir)
+        for match in _ASSET_SRC_RE.finditer(text):
+            src = match.group(1).strip()
+            if not src or src.startswith(("http://", "https://", "data:", "//")):
+                continue
+            target_part = src.split("#", 1)[0].split("?", 1)[0]
+            resolved = (html_file.parent / target_part).resolve()
+            try:
+                resolved.relative_to(root)
+            except ValueError:
+                broken.append(f"{rel_self} -> asset {src}")
+                continue
+            if not resolved.is_file():
+                broken.append(f"{rel_self} -> missing asset {src}")
     return broken
 
 

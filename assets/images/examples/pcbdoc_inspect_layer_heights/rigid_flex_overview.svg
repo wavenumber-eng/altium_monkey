@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-10.922 -557.022 567.944 567.944" width="3276.6mm" height="3276.6mm" data-layer="Board" data-unit-nm="1000000" data-origin-nm="0 0">
+<g data-key="PROFILE" data-layer="Profile" data-role="profile" data-side="none" data-polarity="positive">
+<path d="M 254 0 L 292.1 0 L 292.1 -38.1 L 285.75 -38.1 L 285.75 -241.3 L 304.8 -241.3 L 304.8 -260.35 L 508 -260.35 L 508 -254 L 546.1 -254 L 546.1 -292.1 L 508 -292.1 L 508 -285.75 L 304.8 -285.75 L 304.8 -304.8 L 285.75 -304.8 L 285.75 -508 L 292.1 -508 L 292.1 -546.1 L 254 -546.1 L 254 -508 L 260.35 -508 L 260.35 -304.8 L 241.3 -304.8 L 241.3 -285.75 L 38.1 -285.75 L 38.1 -292.1 L 0 -292.1 L 0 -254 L 38.1 -254 L 38.1 -260.35 L 241.3 -260.35 L 241.3 -241.3 L 260.35 -241.3 L 260.35 -38.1 L 254 -38.1 Z" fill="rgba(47, 133, 90, 0.14)" fill-rule="evenodd" stroke="#2F855A" data-kind="profile_board" stroke-width="2.5" stroke-linejoin="round" />
+</g>
+<g data-key="BOTTOM" data-layer="Bottom Layer" data-role="conductor" data-side="bottom" data-polarity="positive">
+</g>
+<g data-key="MID2" data-layer="PWR" data-role="conductor" data-side="internal" data-polarity="positive">
+</g>
+<g data-key="MID1" data-layer="GND" data-role="conductor" data-side="internal" data-polarity="positive">
+</g>
+<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top" data-polarity="positive">
+</g>
+<g data-key="TOPOVERLAY" data-layer="Top Overlay" data-role="silkscreen" data-side="top" data-polarity="positive">
+</g>
+<g data-layer="Holes" data-role="holes">
+</g>
+</svg>
