@@ -6,8 +6,8 @@
   bodies.
 - ``ASSEMBLY_DESIGNATORS_TOP`` / ``ASSEMBLY_DESIGNATORS_BOTTOM``:
   Fitted component reference designators placed inside each component's
-  outline hull (or pad box fallback), avoiding board cutouts, rendered via the
-  shared ``_text`` renderer (``stroke`` or ``truetype``).
+  outline region (or pad box fallback), rendered via the shared ``_text``
+  renderer (``stroke`` or ``truetype``).
 """
 
 from __future__ import annotations
@@ -20,11 +20,11 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from msgspec import UNSET
 from shapely import affinity
-from shapely.geometry import LineString, MultiPoint, Polygon, box
-from shapely.geometry.base import BaseGeometry
+from shapely.geometry import LineString, MultiPoint, Point, Polygon, box
 from shapely.ops import polygonize, unary_union
+from shapely.prepared import prep
 
-from altium_monkey.fab._view_items import board_profile, layer_items
+from altium_monkey.fab._view_items import layer_items
 from altium_monkey.fab.geometry.placed import (
     COINCIDENT_NM,
     PlacedArc,
@@ -274,6 +274,51 @@ def _extract_mode_lines(
     return _ProjectedLines(segs, arcs)
 
 
+def _flatten_hlr_beziers(
+    beziers: object, steps: int = 12
+) -> list[tuple[float, float, float, float]]:
+    """Flatten Geometer C0 quadratic or cubic Bezier curves into line segments."""
+    out: list[tuple[float, float, float, float]] = []
+    for bz in cast(tuple[object, ...], beziers or ()):
+        start = cast(tuple[float, float], getattr(bz, "start"))
+        end = cast(tuple[float, float], getattr(bz, "end"))
+        cps = cast(tuple[tuple[float, float], ...], getattr(bz, "control_points", ()))
+        x0, y0 = float(start[0]), float(start[1])
+        x1, y1 = float(end[0]), float(end[1])
+        pts: list[tuple[float, float]] = [(x0, y0)]
+        if len(cps) == 2:
+            c1x, c1y = float(cps[0][0]), float(cps[0][1])
+            c2x, c2y = float(cps[1][0]), float(cps[1][1])
+            for k in range(1, steps):
+                t = k / steps
+                u = 1.0 - t
+                px = (
+                    u * u * u * x0
+                    + 3.0 * u * u * t * c1x
+                    + 3.0 * u * t * t * c2x
+                    + t * t * t * x1
+                )
+                py = (
+                    u * u * u * y0
+                    + 3.0 * u * u * t * c1y
+                    + 3.0 * u * t * t * c2y
+                    + t * t * t * y1
+                )
+                pts.append((px, py))
+        elif len(cps) == 1:
+            c1x, c1y = float(cps[0][0]), float(cps[0][1])
+            for k in range(1, steps):
+                t = k / steps
+                u = 1.0 - t
+                px = u * u * x0 + 2.0 * u * t * c1x + t * t * x1
+                py = u * u * y0 + 2.0 * u * t * c1y + t * t * y1
+                pts.append((px, py))
+        pts.append((x1, y1))
+        for a, b in zip(pts, pts[1:], strict=False):
+            out.append((a[0], a[1], b[0], b[1]))
+    return out
+
+
 def _dedupe_hlr_segments(
     segments: object, round_digits: int = 3
 ) -> tuple[tuple[PlacedPoint, PlacedPoint], ...]:
@@ -483,14 +528,20 @@ def _project_pending_step_models(
                     )
                     proj = client.model_hlr_projection_c0(step_bytes, req)
                     hlr_view = next(v for v in proj.views if v.id == side)
+                    outline_segs = tuple(hlr_view.modes.outline.segments) + tuple(
+                        _flatten_hlr_beziers(
+                            getattr(hlr_view.modes.outline, "beziers", ())
+                        )
+                    )
+                    detail_segs = tuple(hlr_view.modes.detail.segments) + tuple(
+                        _flatten_hlr_beziers(
+                            getattr(hlr_view.modes.detail, "beziers", ())
+                        )
+                    )
                     geom = HlrProjectedGeometry(
-                        outline_segments=_dedupe_hlr_segments(
-                            hlr_view.modes.outline.segments, 3
-                        ),
+                        outline_segments=_dedupe_hlr_segments(outline_segs, 3),
                         outline_arcs=_dedupe_hlr_arcs(hlr_view.modes.outline.arcs, 3),
-                        detail_segments=_dedupe_hlr_segments(
-                            hlr_view.modes.detail.segments, 3
-                        ),
+                        detail_segments=_dedupe_hlr_segments(detail_segs, 3),
                         detail_arcs=_dedupe_hlr_arcs(hlr_view.modes.detail.arcs, 3),
                     )
                     geom_cache[key] = geom
@@ -697,7 +748,24 @@ def _placed_strokes_from_projected(
                 comp_rot_deg=comp_rot_deg,
                 is_bottom=is_bottom,
             )
-            sample_points.extend((p0, p1))
+            a0 = math.atan2(arc.start[1] - arc.center[1], arc.start[0] - arc.center[0])
+            a1 = math.atan2(arc.end[1] - arc.center[1], arc.end[0] - arc.center[0])
+            sweep = a1 - a0
+            if arc.ccw:
+                while sweep <= 0.0:
+                    sweep += 2.0 * math.pi
+            else:
+                while sweep >= 0.0:
+                    sweep -= 2.0 * math.pi
+            mid_ang = a0 + 0.5 * sweep
+            p_mid = _local_hlr_mm_to_board_nm(
+                arc.center[0] + arc.radius * math.cos(mid_ang),
+                arc.center[1] + arc.radius * math.sin(mid_ang),
+                origin_nm=origin_nm,
+                comp_rot_deg=comp_rot_deg,
+                is_bottom=is_bottom,
+            )
+            sample_points.extend((p0, p_mid, p1))
             if math.dist(p0, p1) <= COINCIDENT_NM:
                 continue
             strokes.append(
@@ -1223,6 +1291,45 @@ def _normalize_axis(angle_deg: float) -> float:
     return 0.0 if abs(norm) <= 1e-9 else norm
 
 
+def _stroke_lines_for_polygonize(strokes: list[PlacedStroke]) -> list[LineString]:
+    """Convert straight and circular-arc outline strokes into closed-topology chords."""
+    lines: list[LineString] = []
+    for s in strokes:
+        if s.center is None:
+            if math.dist(s.start, s.end) > COINCIDENT_NM:
+                lines.append(LineString([s.start, s.end]))
+            continue
+        cx, cy = s.center
+        radius = math.hypot(s.start[0] - cx, s.start[1] - cy)
+        if radius <= COINCIDENT_NM:
+            continue
+        a0 = math.atan2(s.start[1] - cy, s.start[0] - cx)
+        if math.dist(s.start, s.end) <= COINCIDENT_NM:
+            sweep = -2.0 * math.pi if s.clockwise else 2.0 * math.pi
+        else:
+            a1 = math.atan2(s.end[1] - cy, s.end[0] - cx)
+            sweep = a1 - a0
+            if s.clockwise:
+                while sweep >= 0.0:
+                    sweep -= 2.0 * math.pi
+            else:
+                while sweep <= 0.0:
+                    sweep += 2.0 * math.pi
+        n_seg = max(6, math.ceil(abs(sweep) / (math.pi / 16.0)))
+        pts: list[PlacedPoint] = [
+            (
+                cx + radius * math.cos(a0 + sweep * k / n_seg),
+                cy + radius * math.sin(a0 + sweep * k / n_seg),
+            )
+            for k in range(n_seg + 1)
+        ]
+        pts[0] = s.start
+        pts[-1] = s.end
+        if len(pts) >= 2:
+            lines.append(LineString(pts))
+    return lines
+
+
 def _component_annotation_region(
     strokes: list[PlacedStroke],
     points: list[PlacedPoint],
@@ -1230,13 +1337,17 @@ def _component_annotation_region(
 ) -> Polygon | None:
     """Derive a clean annotation polygon for fitting a component's designator."""
     if strokes:
-        lines = [
-            LineString([s.start, s.end])
-            for s in strokes
-            if s.center is None and math.dist(s.start, s.end) > COINCIDENT_NM
-        ]
+        if (
+            pad_fallback is not None
+            and pad_fallback.single_pad_shape is not None
+            and all(s.kind == "assembly_pad_shape" for s in strokes)
+        ):
+            pad_poly = shape_to_polygon(pad_fallback.single_pad_shape)
+            if pad_poly is not None and pad_poly.area > 0.0:
+                return pad_poly
+        lines = _stroke_lines_for_polygonize(strokes)
         if lines:
-            polys = list(polygonize(lines))
+            polys = list(polygonize(unary_union(lines)))
             if polys:
                 merged = unary_union(polys)
                 if isinstance(merged, Polygon) and merged.area > 0.0:
@@ -1246,11 +1357,6 @@ def _component_annotation_region(
                 ]
                 if geoms:
                     return max(geoms, key=lambda p: p.area)
-        if pad_fallback is not None and pad_fallback.single_pad_shape is not None:
-            if all(s.kind == "assembly_pad_shape" for s in strokes):
-                pad_poly = shape_to_polygon(pad_fallback.single_pad_shape)
-                if pad_poly is not None and pad_poly.area > 0.0:
-                    return pad_poly
     if len(points) >= 3:
         hull = MultiPoint(points).convex_hull
         if isinstance(hull, Polygon) and hull.area > 0.0:
@@ -1319,56 +1425,115 @@ def _fit_designator_in_region(
     min_dim = min(rmax_x - rmin_x, rmax_y - rmin_y)
     wall_inset = min(60_000.0, 0.08 * min_dim)
     inset = region.buffer(-wall_inset) if wall_inset > 0.0 else region
-    target = region
+    parts: list[Polygon] = []
     if not inset.is_empty:
-        if isinstance(inset, Polygon):
-            target = inset
+        if isinstance(inset, Polygon) and inset.area > 0.0:
+            parts = [inset]
         else:
-            geoms = [g for g in getattr(inset, "geoms", ()) if isinstance(g, Polygon)]
-            if geoms:
-                target = max(geoms, key=lambda g: g.area)
+            parts = [
+                g
+                for g in getattr(inset, "geoms", ())
+                if isinstance(g, Polygon) and g.area > 0.0
+            ]
+    target = inset if parts else region
+    if not parts:
+        parts = [region]
 
     min_x, min_y, max_x, max_y = target.bounds
     span = math.hypot(max_x - min_x, max_y - min_y)
     if span <= 0.0:
         return None
 
+    covered = prep(target)
     candidates: list[PlacedPoint] = []
-    cent = target.centroid
-    if target.contains(cent):
-        candidates.append((float(cent.x), float(cent.y)))
+
+    def _add_candidate(pt: Point) -> None:
+        if not covered.covers(pt):
+            return
+        xy = (float(pt.x), float(pt.y))
+        if all(math.dist(xy, existing) > 100.0 for existing in candidates):
+            candidates.append(xy)
+
+    middle = (0.5 * (min_x + max_x), 0.5 * (min_y + max_y))
+    _add_candidate(target.centroid)
+    _add_candidate(Point(*middle))
+    _add_candidate(target.representative_point())
+    for part in sorted(parts, key=lambda p: (*p.bounds, p.area)):
+        _add_candidate(part.centroid)
+        px0, py0, px1, py1 = part.bounds
+        _add_candidate(Point(0.5 * (px0 + px1), 0.5 * (py0 + py1)))
+        _add_candidate(part.representative_point())
+    for ix in range(1, 4):
+        cx = min_x + (max_x - min_x) * ix / 4.0
+        for iy in range(1, 4):
+            cy = min_y + (max_y - min_y) * iy / 4.0
+            _add_candidate(Point(cx, cy))
     try:
         from shapely.ops import polylabel
 
-        pl = polylabel(target, tolerance=max(min_dim * 0.02, 5_000.0))
-        candidates.append((float(pl.x), float(pl.y)))
+        largest_part = max(parts, key=lambda p: p.area)
+        _add_candidate(polylabel(largest_part, tolerance=max(min_dim * 0.02, 5_000.0)))
     except Exception:  # noqa: BLE001
-        rp = target.representative_point()
-        candidates.append((float(rp.x), float(rp.y)))
+        pass
+
+    def _box_fits(
+        cand: PlacedPoint,
+        box_h: float,
+        cosine: float,
+        sine: float,
+    ) -> bool:
+        hw = 0.5 * box_h * aspect
+        hh = 0.5 * box_h
+        cx_c, cy_c = cand
+        rect = Polygon(
+            [
+                (px * cosine - py * sine + cx_c, px * sine + py * cosine + cy_c)
+                for px, py in (
+                    (hw, -hh),
+                    (hw, hh),
+                    (-hw, hh),
+                    (-hw, -hh),
+                )
+            ]
+        )
+        return bool(covered.covers(rect))
 
     best: tuple[PlacedPoint, float, float] | None = None
     for rot in rotations_deg:
+        rad = math.radians(rot)
+        cosine = math.cos(rad)
+        sine = math.sin(rad)
+        raw_best = 0.0
+        center_best: PlacedPoint | None = None
         for cand in candidates:
             lo = 0.0
-            hi = min(span, max_height_nm / max(fill_ratio, 0.05))
+            hi = span
             for _ in range(14):
                 mid = 0.5 * (lo + hi)
-                hw = 0.5 * mid * aspect
-                hh = 0.5 * mid
-                rect = box(cand[0] - hw, cand[1] - hh, cand[0] + hw, cand[1] + hh)
-                if rot != 0.0:
-                    rect = affinity.rotate(rect, rot, origin=cand)
-                if target.contains(rect):
+                if _box_fits(cand, mid, cosine, sine):
                     lo = mid
                 else:
                     hi = mid
-            height = min(lo * fill_ratio, max_height_nm)
-            if height >= min_height_nm and (
-                best is None
-                or height > best[1] + 1_000.0
-                or (abs(height - best[1]) <= 1_000.0 and abs(rot) < abs(best[2]) - 1e-6)
-            ):
-                best = (cand, height, rot)
+            if lo > raw_best:
+                raw_best = lo
+                center_best = cand
+        if center_best is None:
+            continue
+        height = min(raw_best * fill_ratio, max_height_nm)
+        if height < raw_best * fill_ratio - 1.0:
+            # When max_height_nm caps the font, re-center to the candidate nearest
+            # the region's bounding midpoint where the capped box still fits.
+            capped_raw = height / max(fill_ratio, 0.05)
+            for cand in sorted(candidates, key=lambda pt: math.dist(pt, middle)):
+                if _box_fits(cand, capped_raw, cosine, sine):
+                    center_best = cand
+                    break
+        if height >= min_height_nm and (
+            best is None
+            or height > best[1] + 1_000.0
+            or (abs(height - best[1]) <= 1_000.0 and abs(rot) < abs(best[2]) - 1e-6)
+        ):
+            best = (center_best, height, rot)
     return best
 
 
@@ -1538,18 +1703,6 @@ def fit_assembly_designators(
     max_h_nm = max(min_h_nm, float(ad_cfg.max_font_size_mm) * _MM_TO_NM)
     fill_ratio = max(0.05, min(1.0, float(ad_cfg.fill_ratio)))
 
-    # Subtract board cutouts so designators never draw over empty air.
-    profile = board_profile(view)
-    cutout_union: BaseGeometry | None = None
-    if profile is not None and profile.cutouts:
-        polys = [
-            p
-            for cutout in profile.cutouts
-            if (p := shape_to_polygon(cutout)) is not None
-        ]
-        if polys:
-            cutout_union = unary_union(polys)
-
     placements_out: list[FittedDesignator] = []
     for comp in view.placements():
         if comp.side != side:
@@ -1575,19 +1728,6 @@ def fit_assembly_designators(
         )
         if region is None:
             continue
-        if cutout_union is not None and region.intersects(cutout_union):
-            clipped = region.difference(cutout_union)
-            if clipped.is_empty:
-                continue
-            if isinstance(clipped, Polygon):
-                region = clipped
-            else:
-                geoms = [
-                    g for g in getattr(clipped, "geoms", ()) if isinstance(g, Polygon)
-                ]
-                if not geoms:
-                    continue
-                region = max(geoms, key=lambda g: g.area)
 
         aspect = measure_text_aspect(
             ref,
