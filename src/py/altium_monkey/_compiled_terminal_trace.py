@@ -256,6 +256,11 @@ class _FlatPartitionProof:
     hidden_pins: Mapping[str, frozenset[tuple[str, str]]] = field(
         default_factory=lambda: MappingProxyType({})
     )
+    # Surviving partition net holding the physical terminal of each lone
+    # pin-copy net, when that physical terminal belongs to one admitted net.
+    lone_copy_owners: Mapping[str, str] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 def _source_island(net: AltiumCompiledNet) -> frozenset[_IslandMember] | None:
@@ -438,6 +443,37 @@ def _flat_candidate(
     return _SourceIsland(island)
 
 
+def _unique_member_owner(
+    members: frozenset[tuple[str, str]],
+    terminal_owner: Mapping[tuple[str, str], str],
+) -> str | None:
+    if not members:
+        return None
+    matched = {terminal_owner.get(member) for member in members}
+    if len(matched) == 1:
+        return next(iter(matched))
+    return None
+
+
+def _resolve_lone_copy_owners(
+    lone_members: Mapping[str, frozenset[tuple[str, str]]],
+    partitions: Mapping[str, frozenset[tuple[str, str]]],
+) -> Mapping[str, str]:
+    """Map each dropped lone pin-copy net to the unique surviving partition net
+    holding its physical terminal, after hidden-pin and conflict removal."""
+    if not lone_members:
+        return MappingProxyType({})
+    terminal_owner = {
+        member: net_key for net_key, members in partitions.items() for member in members
+    }
+    owners = {
+        lone_net: owner
+        for lone_net, members in lone_members.items()
+        if (owner := _unique_member_owner(members, terminal_owner)) is not None
+    }
+    return MappingProxyType(owners)
+
+
 def _prove_flat_terminal_partitions(
     compiled: AltiumCompiledDesign,
     trace: _CompiledTerminalTrace,
@@ -461,18 +497,19 @@ def _prove_flat_terminal_partitions(
         else:
             candidates[net.id] = candidate
     lone = _lone_pin_copies(compiled, candidates)
-    for key in lone:
-        del candidates[key]
+    lone_members = {key: candidates.pop(key) for key in lone}
     hidden = _unnamed_hidden_pin_nets(compiled, candidates, trace)
     for key in hidden:
         del candidates[key]
     gaps.extend(_partition_conflicts(candidates))
     gaps.extend(_separate_islands(islands, {net.id: net.name for net in compiled.nets}))
     rejected = {gap.owner_key for gap in gaps}
+    surviving = _without(candidates, rejected)
     return _FlatPartitionProof(
-        _without(candidates, rejected),
+        surviving,
         tuple(gaps),
         lone,
         _without(islands, rejected),
         MappingProxyType(hidden),
+        _resolve_lone_copy_owners(lone_members, surviving),
     )

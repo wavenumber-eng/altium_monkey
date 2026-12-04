@@ -13,9 +13,8 @@ box of its pads on the panel.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
-import html
 from typing import TYPE_CHECKING
 from weakref import WeakKeyDictionary
 
@@ -38,15 +37,21 @@ from .altium_cruncher_pcb_svg_assembly_projection import (
 )
 from .contracts.generated import pcb_svg_report as wire
 from .pcb_svg_board_copies import (
+    BoardCopy,
     StepModelBytes,
     board_components,
     board_copies,
     component_face,
+    copy_components,
     record_index,
 )
 from .pcb_svg_engine import OverlayProvider, OverlayRequest, OverlayResult
-from .pcb_svg_fab import view_pad_box_fragment
-from .pcb_svg_helpers import style_enabled, synthetic_layer_metadata_attrs
+from .pcb_svg_fab import view_pad_fallback_fragment
+from .pcb_svg_helpers import (
+    fab_diagnostics_to_wire,
+    style_enabled,
+    synthetic_layer_metadata_attrs,
+)
 from .pcb_svg_hlr_options import HlrComponentPolicy
 from .pcb_svg_render_job import PcbSvgRenderJob
 
@@ -91,6 +96,7 @@ class AssemblyHlrOverlay:
 
     def _render(self, request: OverlayRequest, side: Side) -> OverlayResult:
         from altium_monkey.fab.virtual import (
+            VirtualDiagnosticCollector,
             lookup_designator_override,
             resolve_component_visibility,
         )
@@ -105,24 +111,29 @@ class AssemblyHlrOverlay:
         v_opts = build_virtual_layer_options(
             v_settings, excluded_designators=request.session.excluded_designators
         )
+        if v_opts.parameter_source == "pcb_then_schematic":
+            self._job.ensure_schematic_params(query)
         vis_policy = v_opts.visibility
         ao_opts = v_opts.assembly_outlines
-        hidden = frozenset(
-            component.designator
-            for component in board_components(query)
-            if component_face(component) == side
-            and not resolve_component_visibility(
+        vis_diagnostics = VirtualDiagnosticCollector()
+
+        def is_visible(component: FabComponent) -> bool:
+            ov = lookup_designator_override(ao_opts.overrides, component)
+            return resolve_component_visibility(
                 component,
                 "assembly_outline",
                 vis_policy,
-                override=(
-                    ov.enabled
-                    if (ov := lookup_designator_override(ao_opts.overrides, component))
-                    is not None
-                    else None
-                ),
+                override=ov.enabled if ov is not None else None,
                 visibility_mode=ao_opts.visibility_mode,
+                view=query,
+                parameter_source=v_opts.parameter_source,
+                collector=vis_diagnostics,
             )
+
+        hidden = frozenset(
+            component.designator
+            for component in board_components(query)
+            if component_face(component) == side and not is_visible(component)
         )
         policy = HlrComponentPolicy.for_view(
             request.session.config,
@@ -157,7 +168,7 @@ class AssemblyHlrOverlay:
         fragments: list[str] = []
         if instances:
             fragments.append(self._overlay(request, policy, instances, side))
-        boxes = self._pad_boxes(request, query, policy, bodies, instances, side)
+        boxes = self._pad_boxes(request, query, policy, instances, side)
         boxes.extend(
             _copy_pad_boxes(
                 request,
@@ -166,10 +177,16 @@ class AssemblyHlrOverlay:
                 instances,
                 side,
                 self._job.designator_pads(query),
+                is_visible=is_visible,
             )
         )
         if boxes:
             fragments.append(_pad_box_group(request, side, boxes))
+        diagnostics.extend(
+            fab_diagnostics_to_wire(
+                vis_diagnostics.to_tuple(), layer_token=request.token
+            )
+        )
         return OverlayResult(tuple(fragments), tuple(diagnostics))
 
     def _model_bytes(self, request: OverlayRequest) -> StepModelBytes:
@@ -254,23 +271,23 @@ class AssemblyHlrOverlay:
         request: OverlayRequest,
         query: FabView,
         policy: HlrComponentPolicy,
-        bodies: AssemblyBodies,
         instances: Sequence[AssemblyInstance],
         side: Side,
     ) -> list[str]:
-        """Pad boxes for bounding_box overrides and bodies without linework,
-        each the box of its component's pad lands on this side, in record
-        order."""
+        """Pad fallbacks for bounding_box overrides, bodyless components, and
+        bodies without linework, in record order: exact pad shape outline for
+        single-pad parts (except explicit bounding_box), else the pad box."""
         drawn = {instance.component_index for instance in instances}
         pads = self._job.designator_pads(query)
         boxes: list[str] = []
         for component in sorted(board_components(query), key=record_index):
             index = record_index(component)
-            if not _needs_pad_box(policy, component, index, bodies.with_bodies, drawn):
+            if not _needs_pad_box(policy, component, index, drawn):
                 continue
             color, width = policy.paint_for(component.designator)
+            projection = policy.projection(component.designator)
             boxes.extend(
-                view_pad_box_fragment(
+                view_pad_fallback_fragment(
                     pads,
                     request.context,
                     component,
@@ -278,9 +295,41 @@ class AssemblyHlrOverlay:
                     namespace=f"assembly-pad-box.{side}.{index}",
                     color=color,
                     stroke_width_mm=width,
+                    allow_single_shape=projection != "bounding_box",
                 )
             )
         return boxes
+
+
+def _copy_pad_candidates(
+    query: FabView,
+    copies: Sequence[BoardCopy],
+    bodies: AssemblyBodies,
+    side: Side,
+    *,
+    is_visible: Callable[[FabComponent], bool],
+) -> list[tuple[str, str, int, FabComponent]]:
+    """Visible copy components on ``side`` in copy and record order, plus any
+    unvisited copy component that carried a body on ``side``."""
+    candidates: list[tuple[str, str, int, FabComponent]] = []
+    seen: set[tuple[str, int]] = set()
+    for copy in copies:
+        child_side = copy.child_side(side)
+        pairs = sorted(
+            copy_components(query, copy),
+            key=lambda pair: record_index(pair[1]),
+        )
+        for panel, child_comp in pairs:
+            if component_face(child_comp) != child_side or not is_visible(child_comp):
+                continue
+            index = record_index(child_comp)
+            seen.add((copy.id, index))
+            candidates.append((copy.id, copy.token, index, panel))
+    tokens = {copy.id: copy.token for copy in copies}
+    for (copy_id, index), component in bodies.copy_with_bodies.items():
+        if (copy_id, index) not in seen:
+            candidates.append((copy_id, tokens[copy_id], index, component))
+    return candidates
 
 
 def _copy_pad_boxes(
@@ -290,39 +339,37 @@ def _copy_pad_boxes(
     instances: Sequence[AssemblyInstance],
     side: Side,
     pads: DesignatorPads,
+    *,
+    is_visible: Callable[[FabComponent], bool],
 ) -> list[str]:
-    """A pad box for each board copy's component with a projected body on
-    this side that drew no linework: the box of its pads' lands on this
-    side of the panel, as ``pads`` reads them, in the view's paint."""
+    """Pad fallbacks for each board copy's visible undrawn components on this
+    side of the panel (single-pad shape outline or pad bounding box), in the
+    view's paint."""
     query = request.session.query_view
-    if not bodies.copy_with_bodies:
+    copies = board_copies(query)
+    if not copies:
         return []
     drawn = {(instance.copy, instance.copy_index) for instance in instances}
-    tokens = {copy.id: copy.token for copy in board_copies(query)}
     color, width = policy.paint_for("")
-    context = request.context
+    allow_single = policy.mode != "bounding_box"
     boxes: list[str] = []
-    for (copy, index), component in bodies.copy_with_bodies.items():
-        if (copy, index) in drawn:
+    for copy_id, token, index, component in _copy_pad_candidates(
+        query, copies, bodies, side, is_visible=is_visible
+    ):
+        if (copy_id, index) in drawn:
             continue
-        geometry = pads.geometry(component, side)
-        if geometry is None:
-            continue
-        # The pads' box in mm with Y down, as mils with Y up.
-        left, low, right, high = (value / 0.0254 for value in geometry.bounds_mm)
-        top, bottom = -low, -high
-        namespace = f"assembly-pad-box.{side}.copy.{tokens[copy]}.{index}"
-        boxes.append(
-            f'<g id="{html.escape(namespace)}">'
-            f'<rect x="{context.fmt(context.x_to_svg(left))}" '
-            f'y="{context.fmt(context.y_to_svg(top))}" '
-            f'width="{context.fmt(max((right - left) * 0.0254, 0.01))}" '
-            f'height="{context.fmt(max((top - bottom) * 0.0254, 0.01))}" '
-            f'fill="none" stroke="{html.escape(color)}" '
-            f'stroke-width="{context.fmt(width)}" '
-            f'data-component-designator="{html.escape(component.designator)}" '
-            f'data-copy="{html.escape(copy)}" '
-            'data-feature="assembly-bounding-box"/></g>'
+        boxes.extend(
+            view_pad_fallback_fragment(
+                pads,
+                request.context,
+                component,
+                side,
+                namespace=f"assembly-pad-box.{side}.copy.{token}.{index}",
+                color=color,
+                stroke_width_mm=width,
+                allow_single_shape=allow_single,
+                copy_id=copy_id,
+            )
         )
     return boxes
 
@@ -370,7 +417,6 @@ def _needs_pad_box(
     policy: HlrComponentPolicy,
     component: FabComponent,
     index: int,
-    with_bodies: Collection[int],
     drawn: Collection[int | None],
 ) -> bool:
     if component_face(component) != policy.side:
@@ -378,7 +424,7 @@ def _needs_pad_box(
     projection = policy.projection(component.designator)
     if projection == "bounding_box":
         return True
-    return projection != "none" and index in with_bodies and index not in drawn
+    return projection != "none" and index not in drawn
 
 
 def _pad_box_group(request: OverlayRequest, side: Side, boxes: Sequence[str]) -> str:

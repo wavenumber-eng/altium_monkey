@@ -8,6 +8,7 @@ Create or run an editable mate JSONC config. With no config in the current direc
 | --- | --- |
 | **Command** | `acr mate` *(or `altium-cruncher mate`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Config File** | `mate.a0.jsonc` (fallback `mate.jsonc`; auto-created on first `acr mate` run) |
 
 ## Usage

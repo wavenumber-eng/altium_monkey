@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from typing import Literal
 
+from altium_monkey._sch_paint_source_context import _PaintSourceContext
 from altium_monkey._sch_source_admission import _SourceAdmission
 from altium_monkey.altium_record_sch__harness_connector import AltiumSchHarnessConnector
+from altium_monkey.altium_record_sch__parameter import AltiumSchParameter
 from altium_monkey.altium_record_sch__signal_harness import AltiumSchSignalHarness
 
 from altium_monkey.altium_record_sch__cross_sheet_connector import (
@@ -18,6 +21,12 @@ from altium_monkey.altium_sch_enums import PortIOType, PortStyle, SchHorizontalA
 from . import generated as dto
 from ._errors import SchPaintRenderError
 from ._producer import SceneBuilder
+from ._producer_component_fields import (
+    PreparedField,
+    _prepared_field,
+    _require_field_source,
+    emit_owned_field,
+)
 from ._producer_connections import (
     EditorConnections,
     NativePoint,
@@ -25,6 +34,7 @@ from ._producer_connections import (
     native_point,
     port_points,
 )
+from ._producer_label import LabelPainter
 from ._producer_nettext import Alignment, NetTextPainter
 from ._producer_nettext import _clean_output
 from ._producer_harnessconnector import HarnessPortState
@@ -564,3 +574,61 @@ def _native_direction_style(source: AltiumSchPort, end: PortEnd) -> PortStyle:
         # This native branch needs actual DocumentOwnBoundingRectangle, not sheet size.
         raise SchPaintRenderError("render", "missing_native_port_document_bounds")
     return source.style
+
+
+def prepare_port_fields(
+    source: AltiumSchPort,
+    admission: _SourceAdmission,
+    context: _PaintSourceContext | None,
+) -> tuple[PreparedField, ...]:
+    """Prepare visible child parameters owned by a Port in source order."""
+    fields: list[PreparedField] = []
+    for child in admission.children(source, ()):
+        if (
+            type(child) is not AltiumSchParameter
+            or child.is_hidden
+            or child.is_image_parameter
+        ):
+            continue
+        _require_field_source(child)
+        text = _port_parameter_text(child, context)
+        field = _prepared_field(child, text, allow_unresolved=True)
+        if field is not None:
+            fields.append(field)
+    return tuple(fields)
+
+
+def _port_parameter_text(
+    source: AltiumSchParameter, context: _PaintSourceContext | None
+) -> str:
+    if context is not None:
+        return source._display_text(context)
+    return f"{source.name}: {source.text}" if source.show_name else source.text
+
+
+def emit_port_children(
+    builder: SceneBuilder,
+    fields: Sequence[PreparedField],
+    labels: LabelPainter,
+    links: Mapping[int, dto.SourceLink | None],
+    *,
+    effective_colors: Mapping[int, int] | None = None,
+) -> dict[int, str]:
+    """Emit visible Port child parameters inside the Port's active group."""
+    occurrences: dict[int, str] = {}
+    for field in fields:
+        if labels.is_metafile and field.text.startswith("="):
+            continue
+        override = (
+            None if effective_colors is None else effective_colors.get(id(field.source))
+        )
+        occurrences[id(field.source)] = builder.begin(
+            "source", links.get(id(field.source))
+        )
+        emit_owned_field(
+            builder,
+            field if override is None else replace(field, color=override),
+            labels,
+        )
+        builder.end()
+    return occurrences

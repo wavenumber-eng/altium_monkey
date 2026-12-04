@@ -331,8 +331,8 @@ class _ChildIndex:
     ) -> MbsChildNet:
         from .altium_design_compiler import _compiled_flat_item_category
 
-        # NetAdapter.DM_AllNetItems/DM_AllNetItemCount expose active Items;
-        # the compiled projection also retains RemovedItems and graph evidence.
+        # Keep only active compiled net items; the compiled projection also
+        # retains removed items and graph evidence.
         active = tuple(
             item
             for item in net.items

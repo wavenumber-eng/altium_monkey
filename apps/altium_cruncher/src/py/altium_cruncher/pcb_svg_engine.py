@@ -121,6 +121,60 @@ _SYNTHETIC_GROUPS = {
     ),
 }
 
+# Style sections consulted by each variant-free token; scoping the cache key
+# to relevant sections lets views on the same side (e.g. toon + assembly) share
+# copper, mask, substrate and hole fragments even when unrelated styles differ.
+_TOKEN_STYLE_BUCKETS: dict[str, tuple[str, ...]] = {
+    "BOARD_OUTLINE": ("board_outline",),
+    "BOARD_CUTOUTS": ("board_cutouts",),
+    "DRILLS": ("drills",),
+    "SLOTS": ("slots",),
+    "BOARD_SUBSTRATE": ("board_substrate",),
+    "SOLDERMASK_FILM_TOP": ("soldermask_film",),
+    "SOLDERMASK_FILM_BOTTOM": ("soldermask_film",),
+    "BEND_LINES": ("bend_lines",),
+    "SURFACE_COPPER_TOP": (
+        "copper_traces",
+        "vias",
+        "copper_polygons",
+        "smd_pads",
+        "through_hole_pads",
+        "board_cutouts",
+        "",
+    ),
+    "SURFACE_COPPER_BOTTOM": (
+        "copper_traces",
+        "vias",
+        "copper_polygons",
+        "smd_pads",
+        "through_hole_pads",
+        "board_cutouts",
+        "",
+    ),
+    "TOPOVERLAY": (
+        "silkscreen_component_graphics",
+        "silkscreen_board_graphics",
+        "silkscreen_designators",
+        "silkscreen_surface",
+        "soldermask_film",
+        "board_cutouts",
+        "",
+    ),
+    "BOTTOMOVERLAY": (
+        "silkscreen_component_graphics",
+        "silkscreen_board_graphics",
+        "silkscreen_designators",
+        "silkscreen_surface",
+        "soldermask_film",
+        "board_cutouts",
+        "",
+    ),
+}
+_SUBSTRATE_SIDE_TOKENS: dict[str, frozenset[str]] = {
+    "top": frozenset({"TOP", "SURFACE_COPPER_TOP", "SOLDERMASK_FILM_TOP"}),
+    "bottom": frozenset({"BOTTOM", "SURFACE_COPPER_BOTTOM", "SOLDERMASK_FILM_BOTTOM"}),
+}
+
 Fragment = str
 
 
@@ -207,7 +261,13 @@ class SharedDrawing:
 
     # Keyed by the session config's identity as well, like `tokens`.
     frames: dict[tuple[int, bool], SvgFrame] = field(default_factory=dict)
-    tokens: dict[tuple[object, ...], OverlayResult] = field(default_factory=dict)
+    tokens: dict[tuple[object, ...], tuple[str | None, OverlayResult]] = field(
+        default_factory=dict
+    )
+    view_artwork: ViewArtwork | None = None
+    view_layer_refs: dict[str, PcbLayerRef] | None = None
+    designator_pads: DesignatorPads | None = None
+    ensure_schematic_params: Callable[[FabView], None] | None = None
 
 
 @dataclass(slots=True)
@@ -229,24 +289,26 @@ class BoardSvgSession:
     display_document: AltiumPcbDoc | None = None
     # Pass the render job's drawing for this view to share it across variants.
     shared: SharedDrawing = field(default_factory=SharedDrawing)
-    # What the layers read from ``query_view``, gathered on first use.
-    _view_artwork: ViewArtwork | None = field(default=None, init=False, repr=False)
+    # Optional named variant emitted as ``data-variant`` on the root ``<svg>``.
+    variant_name: str | None = None
     # Component layer metadata drawn by the output being rendered.
     _component_layers: list[Mapping[str, object]] = field(default_factory=list)
-    # The view's layers by token, key or name, read once per session.
-    _view_layer_refs: dict[str, PcbLayerRef] | None = field(
-        default=None, init=False, repr=False
-    )
 
     @property
     def document(self) -> AltiumPcbDoc:
         return self.fab.document
 
     def view_artwork(self) -> ViewArtwork:
-        """What the physical layers read from the board's Fab view, once."""
-        if self._view_artwork is None:
-            self._view_artwork = ViewArtwork.of(self.query_view)
-        return self._view_artwork
+        """What the physical layers read from the board's Fab view, once per Fab."""
+        if self.shared.view_artwork is None:
+            self.shared.view_artwork = ViewArtwork.of(self.query_view)
+        return self.shared.view_artwork
+
+    def designator_pads(self) -> DesignatorPads:
+        """The board's component pad lands, shared across every session on a Fab."""
+        if self.shared.designator_pads is None:
+            self.shared.designator_pads = DesignatorPads(self.query_view)
+        return self.shared.designator_pads
 
     @property
     def variant_document(self) -> AltiumPcbDoc:
@@ -255,9 +317,9 @@ class BoardSvgSession:
     def layer_ref(self, token: str) -> PcbLayerRef | None:
         """The board layer a configured token names: a layer of the board's
         Fab view (``layers()``), by key or name."""
-        if self._view_layer_refs is None:
-            self._view_layer_refs = view_layer_refs(self.query_view)
-        return self._view_layer_refs.get(_token_key(token))
+        if self.shared.view_layer_refs is None:
+            self.shared.view_layer_refs = view_layer_refs(self.query_view)
+        return self.shared.view_layer_refs.get(_token_key(token))
 
     def substack_count(self) -> int:
         """How many substacks the board's stack holds, service ones included,
@@ -435,8 +497,11 @@ class BoardSvgSession:
         tokens = normalize_draw_order([token for token in request.layers if token])
         refs = self._physical_refs(tokens)
         drawn = _DrawnTokens()
+        style_cache: dict[str, str] = {}
         for token, option_path in self._token_paths(request, tokens):
-            self._draw_token(token, option_path, request, frame, styles, refs, drawn)
+            self._draw_token(
+                token, option_path, request, frame, styles, refs, drawn, style_cache
+            )
         fragments, diagnostics = drawn.fragments, drawn.diagnostics
         extents, presented = drawn.extents, drawn.presented
         view_box = _view_box(frame, extents)
@@ -477,8 +542,9 @@ class BoardSvgSession:
         styles: dict[str, dict[str, object]],
         refs: Mapping[str, PcbLayerRef],
         drawn: _DrawnTokens,
+        style_cache: dict[str, str] | None = None,
     ) -> None:
-        result = self._shared_token(token, request, frame, styles, refs)
+        result = self._shared_token(token, request, frame, styles, refs, style_cache)
         if result is None:
             drawn.diagnostics.append(_unsupported(token, option_path))
             return
@@ -503,19 +569,31 @@ class BoardSvgSession:
         frame: SvgFrame,
         styles: dict[str, dict[str, object]],
         refs: Mapping[str, PcbLayerRef],
+        style_cache: dict[str, str] | None = None,
     ) -> OverlayResult | None:
-        """Draw a token, reusing a variant-free drawing of the same output."""
-        key = self._shared_key(token, request, styles, refs)
+        """Draw a token, reusing a variant-free drawing across variants and views."""
+        key = self._shared_key(token, request, styles, refs, style_cache)
+        target_ns = self._token_namespace(token, request, refs)
         cached = None if key is None else self.shared.tokens.get(key)
         if cached is not None:
-            return cached
+            cached_ns, cached_result = cached
+            if cached_ns is None or target_ns is None or cached_ns == target_ns:
+                return cached_result
+            return _rebind_namespace(cached_result, cached_ns, target_ns)
         try:
             result = self._render_token(token, request, frame, styles, refs)
         except _RECOVERABLE as error:
             result = OverlayResult(diagnostics=(_token_failure(token, error),))
         if key is not None and result is not None:
-            self.shared.tokens[key] = result
+            self.shared.tokens[key] = (target_ns, result)
         return result
+
+    def _token_namespace(
+        self, token: str, request: OutputRequest, refs: Mapping[str, PcbLayerRef]
+    ) -> str | None:
+        if token in refs or token in _SURFACE_SIDES:
+            return f"{safe_svg_id(request.name)}.{safe_svg_id(token)}"
+        return None
 
     def _shared_key(
         self,
@@ -523,19 +601,32 @@ class BoardSvgSession:
         request: OutputRequest,
         styles: dict[str, dict[str, object]],
         refs: Mapping[str, PcbLayerRef],
+        style_cache: dict[str, str] | None = None,
     ) -> tuple[object, ...] | None:
         if token not in refs and token not in _VARIANT_FREE_TOKENS:
             return None
-        # Holes and films depend on the output's other tokens, so the whole
-        # request and its resolved styles are part of the key.
         return (
             token,
-            request.name,
             request.mirrored,
-            tuple(request.layers),
+            self._token_context_key(token, request, refs),
             id(self.config),
-            json.dumps(styles, sort_keys=True, default=str),
+            _style_signature(token, styles, style_cache),
         )
+
+    def _token_context_key(
+        self, token: str, request: OutputRequest, refs: Mapping[str, PcbLayerRef]
+    ) -> tuple[object, ...]:
+        """Minimal cross-token dependency key so views with different overlays share drawings."""
+        if token in _HOLE_TOKENS:
+            return tuple(self._hole_refs(request, refs))
+        if token == "BOARD_SUBSTRATE":
+            present = frozenset(request.layers)
+            return tuple(
+                side
+                for side, tokens in _SUBSTRATE_SIDE_TOKENS.items()
+                if present & tokens
+            )
+        return ()
 
     def _layer_group(
         self,
@@ -726,17 +817,9 @@ class BoardSvgSession:
         )
         return OverlayResult(() if drawn is None else (drawn,))
 
-    def _holes(
-        self,
-        token: str,
-        request: OutputRequest,
-        context: SvgFrame,
-        styles: dict[str, dict[str, object]],
-        refs: Mapping[str, PcbLayerRef],
-    ) -> OverlayResult:
-        category = "slots" if _HOLE_TOKENS[token] else "drills"
-        if not style_enabled(styles, category):
-            return OverlayResult()
+    def _hole_refs(
+        self, request: OutputRequest, refs: Mapping[str, PcbLayerRef]
+    ) -> list[PcbLayerRef]:
         films = [
             PcbLayerRef.from_legacy(layer)
             for film, layer in _FILM_SIDES.items()
@@ -749,7 +832,20 @@ class BoardSvgSession:
         ]
         # Film defines the visible surface, so internal copper must not bring a
         # second copy of through holes or reveal bores tented on that surface.
-        hole_refs = films or list(dict.fromkeys([*surfaces, *refs.values()]))
+        return films or list(dict.fromkeys([*surfaces, *refs.values()]))
+
+    def _holes(
+        self,
+        token: str,
+        request: OutputRequest,
+        context: SvgFrame,
+        styles: dict[str, dict[str, object]],
+        refs: Mapping[str, PcbLayerRef],
+    ) -> OverlayResult:
+        category = "slots" if _HOLE_TOKENS[token] else "drills"
+        if not style_enabled(styles, category):
+            return OverlayResult()
+        hole_refs = self._hole_refs(request, refs)
         drawn, count = holes_from_view(
             self.view_artwork(), context, hole_refs, styles, slot=_HOLE_TOKENS[token]
         )
@@ -764,40 +860,50 @@ class BoardSvgSession:
         if not style_enabled(styles, "assembly_hlr"):
             return OverlayResult()
         side = "top" if _HLR_SIDES[token] == PcbLayer.TOP else "bottom"
-        return OverlayResult(tuple(self._view_pad_boxes(side, context, styles)))
+        fragments, diagnostics = self._view_pad_boxes(
+            side, context, styles, token=token
+        )
+        return OverlayResult(tuple(fragments), diagnostics)
 
     def _view_pad_boxes(
         self,
         side: str,
         context: SvgFrame,
         styles: dict[str, dict[str, object]],
-    ) -> list[str]:
+        *,
+        token: str | None = None,
+    ) -> tuple[list[str], tuple[wire.OutputDiagnostic, ...]]:
         """The bounding-box view's pad boxes from the board's Fab view: each
         of the board's own components on this side, in record order, the box
         of its pad lands there (``view_pad_box_fragment``)."""
         from altium_monkey.fab.virtual import (
+            VirtualDiagnosticCollector,
             lookup_designator_override,
             resolve_component_visibility,
         )
 
         from .altium_cruncher_pcb_svg_config import pcb_svg_virtual_family_enabled
+        from .pcb_svg_helpers import fab_diagnostics_to_wire
         from .pcb_svg_virtual_options import resolve_pcb_svg_virtual_settings
         from .virtual_layers_config import build_virtual_layer_options
 
         if not pcb_svg_virtual_family_enabled(self.config, "assembly_outlines"):
-            return []
+            return [], ()
 
         query = self.query_view
-        art = self.view_artwork()
-        pads = art.cache.get("designator_pads")
-        if not isinstance(pads, DesignatorPads):
-            pads = art.cache["designator_pads"] = DesignatorPads(query)
+        pads = self.designator_pads()
         v_settings = resolve_pcb_svg_virtual_settings(self.config, styles)
         v_opts = build_virtual_layer_options(
             v_settings, excluded_designators=self.excluded_designators
         )
+        if (
+            self.shared.ensure_schematic_params is not None
+            and v_opts.parameter_source == "pcb_then_schematic"
+        ):
+            self.shared.ensure_schematic_params(query)
         vis_policy = v_opts.visibility
         ao_opts = v_opts.assembly_outlines
+        vis_diagnostics = VirtualDiagnosticCollector()
         fragments: list[str] = []
         for component in sorted(board_components(query), key=record_index):
             override = self.config.component_override(component.designator)
@@ -808,6 +914,9 @@ class BoardSvgSession:
                 vis_policy,
                 override=ao_ov.enabled if ao_ov is not None else None,
                 visibility_mode=ao_opts.visibility_mode,
+                view=query,
+                parameter_source=v_opts.parameter_source,
+                collector=vis_diagnostics,
             ):
                 continue
             paint = _pad_box_paint(styles, override)
@@ -824,7 +933,9 @@ class BoardSvgSession:
                     ),
                 )
             )
-        return fragments
+        return fragments, fab_diagnostics_to_wire(
+            vis_diagnostics.to_tuple(), layer_token=token
+        )
 
     # Document metadata --------------------------------------------------------
 
@@ -916,7 +1027,7 @@ class BoardSvgSession:
 
     def _canvas_attributes(self, context: SvgFrame, view_name: str) -> dict[str, str]:
         origin_x, origin_y = context.board.origin_mils
-        return {
+        attrs = {
             "data-view-kind": view_name,
             "data-source": self.source_name,
             "data-canvas-bounds-mode": self.config.global_options.canvas.bounds,
@@ -927,6 +1038,9 @@ class BoardSvgSession:
             "data-altium-origin-x-mils": context.fmt(origin_x),
             "data-altium-origin-y-mils": context.fmt(origin_y),
         }
+        if self.variant_name is not None:
+            attrs["data-variant"] = self.variant_name
+        return attrs
 
 
 # Single-layer records. Vias span layers; the Fab walk names their copper.
@@ -1122,10 +1236,66 @@ def _label_view_group(svg: str, group_id: str, view_name: str) -> str:
     return svg.replace(opening, opening + attrs, 1)
 
 
+def _style_signature(
+    token: str,
+    styles: Mapping[str, Mapping[str, object]],
+    cache: dict[str, str] | None,
+) -> object:
+    """Canonical signature of the style sections ``token`` reads, memoized per view."""
+    buckets = _TOKEN_STYLE_BUCKETS.get(token)
+    if buckets is None:
+        key = "__all__"
+        if cache is not None and key in cache:
+            return cache[key]
+        serialized = json.dumps(styles, sort_keys=True, default=str)
+        if cache is not None:
+            cache[key] = serialized
+        return serialized
+    parts: list[str] = []
+    for bucket in buckets:
+        if cache is not None and bucket in cache:
+            parts.append(cache[bucket])
+            continue
+        section = styles.get(bucket)
+        serialized = (
+            "" if not section else json.dumps(section, sort_keys=True, default=str)
+        )
+        if cache is not None:
+            cache[bucket] = serialized
+        parts.append(serialized)
+    return tuple(parts)
+
+
+def _rebind_namespace(
+    result: OverlayResult, source_ns: str, target_ns: str
+) -> OverlayResult:
+    """Rewrite a shared token's request-name namespace prefix for another view."""
+    old_dot, new_dot = f'"{source_ns}.', f'"{target_ns}.'
+    old_exact, new_exact = f'"{source_ns}"', f'"{target_ns}"'
+    old_url_dot, new_url_dot = f"url(#{source_ns}.", f"url(#{target_ns}."
+    old_url_exact, new_url_exact = f"url(#{source_ns})", f"url(#{target_ns})"
+    rebound = tuple(
+        fragment.replace(old_dot, new_dot)
+        .replace(old_exact, new_exact)
+        .replace(old_url_dot, new_url_dot)
+        .replace(old_url_exact, new_url_exact)
+        for fragment in result.fragments
+    )
+    return OverlayResult(
+        fragments=rebound,
+        diagnostics=result.diagnostics,
+        bounds_mm=result.bounds_mm,
+        component_layer=result.component_layer,
+    )
+
+
 def _fragment_has_id(fragment: Fragment, identity: str) -> bool:
     """Whether the fragment's text has an element of this id: one search of
     the escaped attribute, not an XML parse per fragment (A217)."""
-    pattern = r'(?:^|[\s<])id="' + re.escape(html.escape(identity)) + '"'
+    escaped = html.escape(identity)
+    if f'id="{escaped}"' not in fragment:
+        return False
+    pattern = r'(?:^|[\s<])id="' + re.escape(escaped) + '"'
     return re.search(pattern, fragment) is not None
 
 

@@ -9,13 +9,14 @@ Compute FabView virtual layers (cutouts, Pin 1, polarity symbols, assembly outli
 | **Command** | `acr vdoc` *(or `altium-cruncher vdoc`)* |
 | **Aliases** | `virtual-doc`, `virtual_doc` |
 | **Category** | Fabrication & Manufacturing Outputs |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Config File** | `vdoc.jsonc` (`vdoc_config.a0`; inherits sibling `fab.jsonc` read-only) |
 | **Workflow Guide** | [Fabrication & Outputs: acr vdoc](../fab.md#acr-vdoc-and-vdocjsonc) |
 
 ## Usage
 
 ```text
-acr vdoc [-h] [--config CONFIG] [--init-config] [--force-config] [--force] [--map KEY=LAYER] [--layers KEYS] [--footprints NAMES] [--variant VARIANT] [--designator-mode {strokes,native_text}] [--clear] [--keep-layers] [--no-clear] [--no-layer-names] [--no-layer-pairs] [-o OUTPUT] [--backup-path BACKUP_PATH] [--no-backup] [--dry-run] [--no-color] [input]
+acr vdoc [-h] [--config CONFIG] [--init-config] [--force-config] [--force] [--map KEY=LAYER] [--layers KEYS] [--footprints NAMES] [--variant VARIANT] [--designator-mode {strokes,native_text}] [--parameter-source {pcb_then_schematic,pcb_only}] [--clear] [--keep-layers] [--no-clear] [--no-layer-names] [--no-layer-pairs] [-o OUTPUT] [--backup-path BACKUP_PATH] [--no-backup] [--dry-run] [--no-color] [input]
 ```
 
 ## Arguments And Options
@@ -39,6 +40,7 @@ acr vdoc [-h] [--config CONFIG] [--init-config] [--force-config] [--force] [--ma
 | `--footprints` `<NAMES>` | — | Comma-separated footprint filter for .PcbLib inputs. |
 | `--variant` `<VARIANT>` | — | Altium assembly variant name for project/board baking. |
 | `--designator-mode` `<DESIGNATOR_MODE>` | — | Assembly designator baking mode (default: strokes). *(choices: `strokes`, `native_text`)* |
+| `--parameter-source` `<PARAMETER_SOURCE>` | — | Component parameter source policy for virtual layers: pcb_then_schematic (default; read .PcbDoc first and fall back to compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only (read .PcbDoc parameters only). *(choices: `pcb_then_schematic`, `pcb_only`)* |
 | `--clear`, `--clear-only` | `False` | Clear previously baked virtual primitives and virtual unions on mapped mechanical layers without redrawing, and hide emptied virtual layers from Altium. |
 | `--keep-layers` | `False` | When used with --clear, keep the cleared virtual mechanical layers enabled, named, and paired in Altium instead of hiding them. |
 | `--no-clear` | `False` | Do not clear previously baked primitives/unions on target mechanical layers. |

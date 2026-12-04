@@ -10,6 +10,7 @@
 | --- | --- |
 | **Command** | `acr refactor` *(or `altium-cruncher refactor`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 
 ## Usage
 

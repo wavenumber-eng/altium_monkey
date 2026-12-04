@@ -101,7 +101,7 @@ def _decode_lz4_payload(data: bytes) -> bytes:
         offset = payload_end
 
     # The '<Doc' sniff only chooses the container form; the decoded bytes go to
-    # the XML parser as they are (issue 134 audit PY-DWF-005).
+    # the XML parser as they are.
     return b"".join(chunks)
 
 
@@ -110,12 +110,10 @@ def _read_varint(data: bytes, offset: int) -> tuple[int, int]:
     Read one K4os LZ4Stream varint as Altium's LZ4 reader does.
 
     K4os.Compression.LZ4.Legacy LZ4Stream.TryReadVarInt adds each byte's low
-    seven bits into a 64-bit value and stops at a byte without the
-    continuation bit or after the tenth byte (shift 70 >= 64), whatever that
-    byte's continuation bit says. Altium opens a file whose varint is ten
-    bytes that all carry the continuation bit (probe runs
-    20260928T222045-reader-probes-projects-b7 and
-    20260928T185010-reader-probes-projects-b3, ADDevelop 26.10.1.6).
+    seven bits into a 64-bit value and stops at a byte without the continuation
+    bit or after the tenth byte (shift 70 >= 64), whatever that byte's
+    continuation bit says. Altium opens a file whose varint is ten bytes that
+    all carry the continuation bit.
     """
     result = 0
     shift = 0

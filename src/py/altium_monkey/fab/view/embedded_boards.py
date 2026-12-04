@@ -91,12 +91,11 @@ if TYPE_CHECKING:
 
 Severity = Literal["info", "warning", "error"]
 
-# AOD-040 (Appz #699). With a child board missing, Altium writes no panel
-# outputs at all; Altium's captures record its error dialogs. The Fab view
-# never stops instead. It composes every child board that resolves and gives
-# one diagnostic of this severity per array whose child is missing, naming
-# the record and the path. The severity is set here and used by
-# ``_missing_child`` only.
+# AOD-040. With a child board missing, Altium writes no panel outputs at all;
+# Altium's captures record its error dialogs. The Fab view never stops instead.
+# It composes every child board that resolves and gives one diagnostic of this
+# severity per array whose child is missing, naming the record and the path.
+# The severity is set here and used by ``_missing_child`` only.
 MISSING_CHILD_SEVERITY: Severity = "error"
 
 CHILD_MISSING = "embedded_board_child_missing"
@@ -203,12 +202,11 @@ def embedded_film_faces(
     substacks, one level deep, which the panel's mask and paste films group
     with its own.
 
-    Altium's Gerber writer (ADDevelop 26.10.1.6) collects the substacks the
-    films group: the board's primary one and each board region's, then each
-    embedded board's board's, each once. A panel whose own regions
-    follow one substack, its child's flex substack facing Layer 1 and
-    Layer 2, has ``.GTS1``, ``.GBS1``, ``.GTP1`` and ``.GBP1`` holding the
-    child's flex openings."""
+    Altium's Gerber writer collects the substacks the films group: the board's
+    primary one and each board region's, then each embedded board's board's,
+    each once. A panel whose own regions follow one substack, its child's flex
+    substack facing Layer 1 and Layer 2, has ``.GTS1``, ``.GBS1``, ``.GTP1``
+    and ``.GBP1`` holding the child's flex openings."""
 
     composition = _composition(view)
     if composition is None:
@@ -1101,9 +1099,8 @@ def _copper_layers(view: PcbFabView) -> dict[str, tuple[int, PcbLayerRef]]:
 
 def _layer_refs(view: PcbFabView) -> dict[str, PcbLayerRef]:
     return {
-        ref.token: ref
+        occurrence.layer.ref.token: occurrence.layer.ref
         for occurrence in view._output_layers()
-        if (ref := occurrence.layer.layer_ref) is not None
     }
 
 

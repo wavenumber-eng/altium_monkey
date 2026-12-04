@@ -622,6 +622,83 @@ def _unique(identity: str, used: set[str]) -> str:
     return f"{identity}~{count}"
 
 
+def _layer_attrs_str(art: ViewArtwork, ctx: SvgFrame, ref: PcbLayerRef) -> str:
+    key = ("layer_attrs", id(ctx), ref.token)
+    cached = art.cache.get(key)
+    if isinstance(cached, str):
+        return cached
+    values = ctx.layer_metadata_values_for_ref(ref)
+    formatted = " ".join(
+        f'{name}="{html.escape(value, quote=True)}"' for name, value in values.items()
+    )
+    art.cache[key] = formatted
+    return formatted
+
+
+def _net_attrs_str(art: ViewArtwork, net: str) -> str:
+    key = ("net_attrs", net)
+    cached = art.cache.get(key)
+    if isinstance(cached, str):
+        return cached
+    parts = [
+        f'data-net-index="{art.net_index[net]}"',
+        f'data-net="{html.escape(net, quote=True)}"',
+    ]
+    for name, value in art.net_values[net].items():
+        parts.append(f'{name}="{html.escape(value, quote=True)}"')
+    formatted = " ".join(parts)
+    art.cache[key] = formatted
+    return formatted
+
+
+def _component_attrs_str(art: ViewArtwork, component: str) -> str:
+    key = ("comp_attrs", component)
+    cached = art.cache.get(key)
+    if isinstance(cached, str):
+        return cached
+    match = _RECORD.fullmatch(component)
+    if match is None:
+        formatted = ""
+    else:
+        parts = [f'data-component-index="{match.group(2)}"']
+        for name, value in art.component_values.get(component, {}).items():
+            parts.append(f'{name}="{html.escape(value, quote=True)}"')
+        formatted = " ".join(parts)
+    art.cache[key] = formatted
+    return formatted
+
+
+def _append_link_attrs(parts: list[str], art: ViewArtwork, item: ViewItem) -> None:
+    net = item.net
+    if isinstance(net, str) and net in art.net_index:
+        parts.append(_net_attrs_str(art, net))
+    component = getattr(item, "component", None)
+    if isinstance(component, str) and not isinstance(item.copy, str):
+        comp_attrs = _component_attrs_str(art, component)
+        if comp_attrs:
+            parts.append(comp_attrs)
+
+
+def _append_item_attrs(
+    parts: list[str],
+    art: ViewArtwork,
+    ref: PcbLayerRef,
+    item: ViewItem,
+    kind: str,
+) -> None:
+    pin = art.pin(item) if kind == "pad" else None
+    if pin:
+        escaped_pin = html.escape(pin, quote=True)
+        parts.append(f'data-pad-designator="{escaped_pin}"')
+        parts.append(f'data-pad-number="{escaped_pin}"')
+    if kind == "polygon":
+        net_val = item.net
+        if isinstance(net_val, str) and net_val in art.net_index:
+            parts.append(f'data-polygon-net="{art.net_index[net_val]}"')
+        parts.append(f'data-polygon-layer="{html.escape(ref.token, quote=True)}"')
+    _append_link_attrs(parts, art, item)
+
+
 def _attributes(
     art: ViewArtwork,
     ctx: SvgFrame,
@@ -635,83 +712,29 @@ def _attributes(
     object ref and type, object links, and its values (the renderer's
     ``source_attributes`` order)."""
 
-    parts = [f'id="{html.escape(identity)}"']
+    escaped_id = html.escape(identity)
     if not ctx.options.metadata:
-        return " ".join(parts)
-    object_ref = view_object_ref(art.revision, key, item)
+        return f'id="{escaped_id}"'
+    ref_uuid = view_object_ref(art.revision, key, item)
     object_type = _OBJECT_TYPES.get(kind, "altium.pcb.source")
-    links = [{"object_ref": object_ref, "object_type": object_type, "role": "primary"}]
-    parts.extend(
-        (
-            f'data-element-key="{html.escape(identity)}"',
-            f'data-object-ref="{html.escape(object_ref)}"',
-            f'data-object-type="{html.escape(object_type)}"',
-            'data-ir-object-links="'
-            + html.escape(
-                json.dumps(links, sort_keys=True, separators=(",", ":")), quote=True
-            )
-            + '"',
-        )
+    links_attr = (
+        f"[{{&quot;object_ref&quot;:&quot;{ref_uuid}&quot;,"
+        f"&quot;object_type&quot;:&quot;{object_type}&quot;,"
+        "&quot;role&quot;:&quot;primary&quot;}]"
     )
-    values = _values(art, ctx, ref, item, kind)
-    parts.extend(
-        f'{name}="{html.escape(value, quote=True)}"' for name, value in values.items()
-    )
+    parts = [
+        f'id="{escaped_id}"',
+        f'data-element-key="{escaped_id}"',
+        f'data-object-ref="{ref_uuid}"',
+        f'data-object-type="{object_type}"',
+        f'data-ir-object-links="{links_attr}"',
+        f'data-primitive="{html.escape(kind, quote=True)}"',
+    ]
+    layer_attrs = _layer_attrs_str(art, ctx, ref)
+    if layer_attrs:
+        parts.append(layer_attrs)
+    _append_item_attrs(parts, art, ref, item, kind)
     return " ".join(parts)
-
-
-def _values(
-    art: ViewArtwork,
-    ctx: SvgFrame,
-    ref: PcbLayerRef,
-    item: ViewItem,
-    kind: str,
-) -> dict[str, str]:
-    """``data-primitive``, the layer's attributes, a pad's designator, then
-    the net's and the component's (the renderer's
-    ``_fab_copper_source_values`` order)."""
-
-    values = {"data-primitive": kind}
-    values.update(ctx.layer_metadata_values_for_ref(ref))
-    pin = art.pin(item) if kind == "pad" else None
-    if pin:
-        values["data-pad-designator"] = pin
-        values["data-pad-number"] = pin
-    if kind == "polygon":
-        values.update(_polygon_values(art, ref, item.net))
-    values.update(_link_values(art, item))
-    return values
-
-
-def _polygon_values(art: ViewArtwork, ref: PcbLayerRef, net: object) -> dict[str, str]:
-    """A polygon's own net by its index, and its layer; the view states no
-    polygon name, so ``data-polygon-name`` is not written."""
-
-    values: dict[str, str] = {}
-    if isinstance(net, str) and net in art.net_index:
-        values["data-polygon-net"] = str(art.net_index[net])
-    values["data-polygon-layer"] = ref.token
-    return values
-
-
-def _link_values(art: ViewArtwork, item: ViewItem) -> dict[str, str]:
-    """The item's net's attributes, then its component's (the board's own;
-    a copy's components are not the board's)."""
-
-    values: dict[str, str] = {}
-    net = item.net
-    if isinstance(net, str) and net in art.net_index:
-        values["data-net-index"] = str(art.net_index[net])
-        values["data-net"] = net
-        values.update(art.net_values[net])
-    component = getattr(item, "component", None)
-    if not isinstance(component, str) or isinstance(item.copy, str):
-        return values
-    match = _RECORD.fullmatch(component)
-    if match is not None:
-        values["data-component-index"] = match.group(2)
-        values.update(art.component_values.get(component, {}))
-    return values
 
 
 def _net_values(net: FabNet) -> dict[str, str]:
@@ -874,10 +897,10 @@ def _board_clipped(
         return content
     outer, cutouts = paths
     if scope == "interior":
-        kept_indices = {idx for idx, _, _ in interior_cutouts(art.query, scope="interior")}
-        cutouts = tuple(
-            path for idx, path in enumerate(cutouts) if idx in kept_indices
-        )
+        kept_indices = {
+            idx for idx, _, _ in interior_cutouts(art.query, scope="interior")
+        }
+        cutouts = tuple(path for idx, path in enumerate(cutouts) if idx in kept_indices)
     mask_id = html.escape(namespace + ".board-clip", quote=True)
     width, height = ctx.fmt(ctx.width_mm), ctx.fmt(ctx.height_mm)
     shapes = "".join(

@@ -61,6 +61,7 @@ from . import (
     AltiumSchHarnessConnector,
     AltiumSchHarnessEntry,
     AltiumSchHarnessType,
+    AltiumSchIeeeSymbol,
     AltiumSchImage,
     AltiumSchImplementation,
     AltiumSchImplementationList,
@@ -548,6 +549,7 @@ COMPONENT_GRAPHIC_CHILD_TYPES = (
     AltiumSchRoundedRectangle,
     AltiumSchEllipse,
     AltiumSchArc,
+    AltiumSchIeeeSymbol,
     AltiumSchPolyline,
     AltiumSchPolygon,
     AltiumSchBezier,
@@ -791,7 +793,7 @@ _PROTEL_BINARY_SCHDOC_HEADER = (
 def _refuse_ascii_schdoc(filepath: Path) -> None:
     """
     Altium can also save a schematic as ASCII text. Altium Monkey does not
-    read that format (owner decision); it is refused clearly.
+    read ASCII SchDoc files; they are refused clearly.
     """
     with filepath.open("rb") as handle:
         prefix = handle.read(256)
@@ -808,7 +810,7 @@ def _refuse_protel_binary_schdoc(prefix: bytes, name: str) -> None:
     """
     Protel for Windows 1.x and 2.x wrote a schematic as one binary stream that
     starts with its header as a length-prefixed string, not as a compound
-    file. Altium Monkey does not read that format (owner decision); it is
+    file. Altium Monkey does not read Protel binary schematics; they are
     refused clearly.
     """
     if not prefix[1:].startswith(_PROTEL_BINARY_SCHDOC_HEADER):
@@ -1427,8 +1429,7 @@ class AltiumSchDoc(JsonApplyMixin):
             self._source_streams, self._source_storages = _snapshot_container(ole)
         _validate_root_entry_names(self._source_streams, self._source_storages)
 
-        # Altium's base warehouse reader opens FileHeader with
-        # StartStream, which throws when the stream is missing.
+        # FileHeader is required; opening a SchDoc without it fails.
         fileheader_data = _root_stream(self._source_streams, "FileHeader")
         if fileheader_data is None:
             raise SchDocContainerError(
@@ -4292,6 +4293,7 @@ class AltiumSchDoc(JsonApplyMixin):
                 component,
                 designator=designator,
                 font_id_map=font_id_map,
+                target_font_manager=self.font_manager,
             )
 
             self.add_object(component)

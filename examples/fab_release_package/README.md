@@ -14,7 +14,8 @@ both `dnp_mode="omit"` and `dnp_mode="crossout"` modes.
 2. Configuring shared `VirtualLayerOptions` (`font_mode`, `stroke_font`,
    `dnp_mode`, `ComponentVisibilityPolicy`, `CutoutLayerOptions`,
    `Pin1LayerOptions`, `DiodeLayerOptions`, `AssemblyOutlineLayerOptions`,
-   `AssemblyDesignatorLayerOptions`) once across Gerber, IPC-2581B, and SVG
+   `AssemblyDesignatorLayerOptions`) once across Gerber, IPC-2581B, ODB++
+   (v8.1u4), and SVG
 3. Emitting Gerber X2 with explicit layer selection (`keepout`, `profile`,
    `pad_masters=False`, `drill_guide=False`, `drill_drawing=True`,
    `mechanical_layers=("used",)`), dual-key custom `extensions` (`"PROFILE"`,
@@ -22,6 +23,10 @@ both `dnp_mode="omit"` and `dnp_mode="crossout"` modes.
    and `virtual_options`, alongside plain RS-274X Gerber X1 (`x2_attributes=False`)
 4. Emitting Excellon NC Drill (`to_nc_drill()`), IPC-2581B (`to_ipc2581(...)`
    with `document_layers`, `virtual_layers`, and `virtual_options`),
+   ODB++Design v8.1u4 (`to_odbpp(...)` `.tgz` archive with the same
+   `virtual_layers` and `virtual_options`, emitting every non-empty virtual
+   layer as `CONTEXT=MISC`, `TYPE=DOCUMENT` outside the physical `BOARD`
+   stackup — omitting `CUTOUTS` on boards with no cutouts, matching IPC-2581B),
    Pick-and-Place (`to_pnp()`), and BOM (`to_bom()`) from the Variant A session
 5. Rendering outline-clipped, drill-clipped bare-board top and mirrored bottom
    inspection SVGs (black solder mask, ENIG gold pads, white silkscreen) plus
@@ -59,6 +64,7 @@ examples/fab_release_package/output/gerbers_x2/
 examples/fab_release_package/output/gerbers_x1/
 examples/fab_release_package/output/nc_drill/
 examples/fab_release_package/output/ipc2581/
+examples/fab_release_package/output/odbpp/
 examples/fab_release_package/output/assembly/
 examples/fab_release_package/output/fab_release_manifest.json
 ```

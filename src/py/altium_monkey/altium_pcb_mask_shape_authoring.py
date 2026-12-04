@@ -4,13 +4,11 @@ component on that layer under the pad, and the pad's ``CustomMaskShapes`` slot f
 layer, as Altium saves one.
 
 Altium's Gerber draws the Region only; the slot removes the pad's own opening
-on its layer, whatever its shape and size, and is drawn nowhere (ADDevelop
-26.10.1.6). The Fab views
-read a Region of the pad's
-component under the pad on that layer as the drawn shape, so a board written
-with both draws the same in either of their mask modes. Rust's
-``PcbDocBuilder::add_component_pad_mask_shape`` writes the same records.
-"""
+on its layer, whatever its shape and size, and is drawn nowhere. The Fab views
+read a Region of the pad's component under the pad on that layer as the drawn
+shape, so a board written with both draws the same in either of their mask
+modes. Rust's ``PcbDocBuilder::add_component_pad_mask_shape`` writes the same
+records."""
 
 from __future__ import annotations
 

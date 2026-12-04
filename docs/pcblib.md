@@ -319,6 +319,42 @@ Mechanical layers 17 through 32 use Altium's extended
 id family, not the primitive `PcbLayer` enum and not the serialized V7
 saved-layer id family.
 
+## Combining, Splitting, And Importing Footprints
+
+Use `AltiumPcbLib.add_footprints_from(...)` to copy footprints from another
+library into an existing library while keeping the destination library's
+mechanical layer definitions, layer pairs, layer-kind mapping, and embedded
+streams intact:
+
+```python
+target = AltiumPcbLib.from_file("company_master.PcbLib")
+added = target.add_footprints_from(
+    "vendor_parts.PcbLib",
+    names=["SOIC-8", "QFN-32"],  # omit to import all footprints
+    on_conflict="suffix",        # "error" (default), "suffix", "skip", or "replace"
+)
+target.save("company_master.PcbLib")
+```
+
+`add_footprints_from(...)` copies each imported footprint's embedded 3D STEP
+models (remapping colliding `MODELID` GUIDs when payloads differ), enables any
+extended mechanical layers (Mechanical 17+) referenced by imported primitives,
+and merges valid `Library/EmbeddedFonts` records.
+
+`AltiumPcbLib.combine(inputs, *, base="first", verbose=False)` merges multiple
+libraries into a new `AltiumPcbLib`:
+
+- `base="first"` (default) preserves the first input library's header,
+  mechanical layer names, layer pairs, `LayerKindMapping`, and pad/via library
+  streams.
+- `base="default"` starts from blank builder defaults.
+- Passing a `Path`, string path, or `AltiumPcbLib` instance as `base=` uses
+  that library as the header/layer-table template.
+
+`AltiumPcbLib.split(...)` likewise preserves the source library's mechanical
+layer profile, `LayerKindMapping`, and valid embedded fonts on each split
+output library.
+
 ## Direct Record Edits
 
 Directly editing footprint primitive lists is an advanced escape hatch. It can

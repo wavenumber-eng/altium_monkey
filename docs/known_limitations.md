@@ -18,6 +18,7 @@ For fabrication output differences against Altium Designer, see the
 | `.OutJob` | Yes | Yes | INI parsing/authoring (`AltiumOutJob`); execution requires Windows + local `X2.EXE` (see below) |
 | `.PCBDwf` | Experimental | Experimental | Blank drawings, notes, text, pictures, and board-assembly artwork; see [Draftsman](draftsman.md) |
 | `.PrjMbd` / `.MbsDoc` | Experimental | No | Read-only Multi-Board Systems netlists, `AltiumSystem` C0 compilation, and scoped graphics; see [Multi-Board Systems](multiboard.md) |
+| `.MbaDoc` | Experimental | Part poses | Read physical assembly metadata, transforms, mates, lazy component/STEP assets, and write targeted part poses by source UID (`AltiumMbaDoc`, `MbaTransform`); 3D geometry mesh decoding and mate solving are out of scope; see [Multi-Board Systems](multiboard.md) |
 
 ## API Shape & Mutation Boundaries
 
@@ -54,17 +55,19 @@ For fabrication output differences against Altium Designer, see the
 
 ## Fabrication & Rendering Boundaries
 
-- **ODB++:** Gerber X2/X1, NC Drill, IPC-2581B (including `<Bom>`/`<Avl>` and
-  documentation layers), PCB/footprint SVGs, Pick & Place, and PCB BOM all lower
-  through `Fab` / `FabView`. ODB++ output is planned on `FabView` and is not yet
-  implemented.
+- **Fabrication outputs on `FabView`:** Gerber X2/X1, NC Drill, IPC-2581B
+  (including `<Bom>`/`<Avl>` and documentation layers), **ODB++Design v8.1u4**
+  (see [ODB++ (v8.1u4)](odbpp.md)), PCB/footprint SVGs, Pick & Place, and PCB
+  BOM all lower through `Fab` / `FabView` in both Python and Rust. The
+  `unconnected_inner_lands="omit"` option is reserved and not yet enabled
+  (`"draw"` is the default).
 - **Schematic Paint IR SVG fallback font embedding:** By default,
   `schdoc.to_svg(options=SchPaintSvgOptions())` emits compact SVG `<text>`
   elements. Pass `text_mode="paths"` to outline text when target viewers lack
   the selected font. `embed_bundled_fallback_fonts=True` is unsupported in Paint
   IR SVG.
 - **Headless Linux PNG rasterization (`skia-python`):** `import altium_monkey`
-  and all SVG / Gerber / IPC-2581B / BOM / PnP / `acr vdoc` workflows work on
+  and all SVG / Gerber / IPC-2581B / ODB++ / BOM / PnP / `acr vdoc` workflows work on
   headless Linux without GPU or Mesa libraries (`skia` is loaded lazily). Direct
   PNG rasterization (`to_paint_png` / `SkiaRasterSurface`) and `text_mode="paths"`
   require system EGL/GL runtime libraries on Linux (for example `libegl1` and

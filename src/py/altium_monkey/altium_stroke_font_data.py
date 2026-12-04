@@ -15144,14 +15144,12 @@ NATIVE_STROKE_ADVANCES: dict[int, dict[int, float]] = {
 }
 
 
-# Bytes whose record in the shipped font file holds no stroke: Altium draws
-# "?" in their place and advances by "?"'s width. Their
-# records lie past the 5,001-byte files' end, which Altium's 10,660-byte
-# font buffer holds as zeros. Serif's records past that buffer
-# read whatever memory follows it; those listed here draw and advance as
-# "?" (ADDevelop 26.10.1.6), the
-# others draw strokes. Byte 0xF8
-# is drawn as a raised period whatever its record.
+# Bytes whose record in the shipped font file holds no stroke: Altium draws "?"
+# in their place and advances by "?"'s width. Their records lie past the
+# 5,001-byte files' end, which Altium's 10,660-byte font buffer holds as zeros.
+# Serif's records past that buffer read whatever memory follows it; those
+# listed here draw and advance as "?", the others draw strokes. Byte 0xF8 is
+# drawn as a raised period whatever its record.
 STROKE_QUESTION_MARK_BYTES: dict[int, frozenset[int]] = {
     1: frozenset((0xF7, *range(0xF9, 0xFF))),
     2: frozenset((*range(0xA4, 0xF8), *range(0xF9, 0xFF))),

@@ -121,9 +121,7 @@ def pin_sources(
     openings: dict[tuple[str, int], list[MaskOpening]] = {}
     voids: dict[tuple[str, int], list[Placed]] = {}
     for occurrence in draw._output_layers():
-        layer_ref = occurrence.layer.layer_ref
-        if layer_ref is None:
-            continue
+        layer_ref = occurrence.layer.ref
         contexts = (
             occurrence.source_stackup_ref or None,
             occurrence.board_region_stack_ref,

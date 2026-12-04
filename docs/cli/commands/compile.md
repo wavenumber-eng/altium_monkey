@@ -8,6 +8,7 @@ Export checked Design or System compilation JSON.
 | --- | --- |
 | **Command** | `acr compile` *(or `altium-cruncher compile`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Workflow Guide** | [AltiumDesign & Compiled Design](../../altium_design.md) |
 
 ## Usage

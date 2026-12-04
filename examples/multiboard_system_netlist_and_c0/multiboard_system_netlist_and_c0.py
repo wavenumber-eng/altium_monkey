@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import base64
 import html
 import json
 import shutil
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -452,8 +454,42 @@ def _build_demo_workspace(workspace_dir: Path) -> Path:
     return prjmbd_path
 
 
-_FONT_SANS = "'Segoe UI', 'DejaVu Sans', 'Liberation Sans', Arial, sans-serif"
-_FONT_MONO = "'Consolas', 'DejaVu Sans Mono', 'Liberation Mono', monospace"
+_FONT_MONO = "'Altium Stroke', 'Altium Stroke Sans', 'Consolas', monospace"
+_FONT_SANS = "'Altium Stroke Sans', 'Altium Stroke', 'Segoe UI', sans-serif"
+
+_STROKE_FONT_FACES: tuple[tuple[str, int, str], ...] = (
+    ("Altium Stroke", 400, "altium-stroke.woff2"),
+    ("Altium Stroke", 700, "altium-stroke-bold.woff2"),
+    ("Altium Stroke Sans", 400, "altium-stroke-sans.woff2"),
+    ("Altium Stroke Sans", 700, "altium-stroke-sans-bold.woff2"),
+)
+
+
+@lru_cache(maxsize=1)
+def _embedded_stroke_font_style() -> str:
+    """Return a `<style>` block embedding Altium Stroke WOFF2 fonts if available."""
+    fonts_dir: Path | None = None
+    for parent in SAMPLE_DIR.parents:
+        cand = parent / "assets" / "fonts"
+        if (cand / "altium-stroke.woff2").is_file():
+            fonts_dir = cand
+            break
+    if fonts_dir is None:
+        return ""
+
+    rules: list[str] = []
+    for family, weight, filename in _STROKE_FONT_FACES:
+        font_path = fonts_dir / filename
+        if not font_path.is_file():
+            continue
+        b64 = base64.b64encode(font_path.read_bytes()).decode("ascii")
+        rules.append(
+            f"    @font-face {{ font-family: '{family}'; font-weight: {weight}; "
+            f"font-style: normal; src: url('data:font/woff2;base64,{b64}') format('woff2'); }}"
+        )
+    if not rules:
+        return ""
+    return "  <style>\n" + "\n".join(rules) + "\n  </style>"
 
 
 @dataclass(frozen=True)
@@ -519,122 +555,122 @@ class _ThemePalette:
 
 _TOPOLOGY_THEMES: dict[Literal["paper", "dark"], _ThemePalette] = {
     "paper": _ThemePalette(
-        bg="#fbfaf5",
-        grid_dot="#e2dfd2",
-        frame_stroke="#d8d3c4",
-        header_bg="#ffffff",
-        header_border="#e3ded0",
-        header_accent="#0f766e",
-        card_bg="#ffffff",
-        card_stroke="#cbd5e1",
-        card_shadow="#0f172a",
-        card_shadow_opacity=0.06,
-        card_header_bg="#f6f4ec",
-        subcard_bg="#f8fafc",
-        subcard_stroke="#cbd5e1",
-        conn_bg="#f8fafc",
-        conn_stroke="#94a3b8",
-        conn_header_bg="#334155",
-        conn_header_text="#f8fafc",
-        conn_header_muted="#cbd5e1",
-        row_alt="#f8f7f2",
-        divider="#e2e8f0",
-        text_primary="#0f172a",
-        text_secondary="#334155",
-        text_muted="#64748b",
-        pill_bg="#f1f5f9",
-        pill_stroke="#cbd5e1",
-        pill_text="#334155",
-        ok_bg="#ecfdf5",
-        ok_stroke="#6ee7b7",
-        ok_text="#047857",
-        ok_dot="#10b981",
-        warn_bg="#fffbeb",
-        warn_stroke="#fcd34d",
-        warn_text="#b45309",
-        warn_dot="#f59e0b",
-        hub_accent="#0f766e",
-        leaf_accent="#2563eb",
-        repeated_bg="#eff6ff",
-        repeated_stroke="#93c5fd",
-        repeated_text="#1d4ed8",
-        hole_ring="#d97706",
-        hole_drill="#fbfaf5",
-        sheath_bg="#eef2f6",
-        sheath_stroke="#cbd5e1",
-        sheath_collar="#64748b",
-        wire_halo="#fbfaf5",
+        bg="#ebe6dc",
+        grid_dot="#d8d0c2",
+        frame_stroke="#c9c0b0",
+        header_bg="#f4f0e8",
+        header_border="#c9c0b0",
+        header_accent="#8f4b10",
+        card_bg="#f4f0e8",
+        card_stroke="#c9c0b0",
+        card_shadow="#2a2621",
+        card_shadow_opacity=0.07,
+        card_header_bg="#e2dcd0",
+        subcard_bg="#f6f3ec",
+        subcard_stroke="#c9c0b0",
+        conn_bg="#f6f3ec",
+        conn_stroke="#b07338",
+        conn_header_bg="#38342e",
+        conn_header_text="#f4f0e8",
+        conn_header_muted="#c9c0b0",
+        row_alt="#e9e3d7",
+        divider="#d8d0c2",
+        text_primary="#2a2621",
+        text_secondary="#38342e",
+        text_muted="#665f55",
+        pill_bg="#e2dcd0",
+        pill_stroke="#c9c0b0",
+        pill_text="#38342e",
+        ok_bg="#e4f0e7",
+        ok_stroke="#6ea37f",
+        ok_text="#2b6e44",
+        ok_dot="#2b6e44",
+        warn_bg="#f5ebd6",
+        warn_stroke="#c99a4b",
+        warn_text="#8f5b10",
+        warn_dot="#8f5b10",
+        hub_accent="#8f4b10",
+        leaf_accent="#285f7a",
+        repeated_bg="#e3edf2",
+        repeated_stroke="#6d99b0",
+        repeated_text="#285f7a",
+        hole_ring="#8f4b10",
+        hole_drill="#ebe6dc",
+        sheath_bg="#e2dcd0",
+        sheath_stroke="#b07338",
+        sheath_collar="#665f55",
+        wire_halo="#ebe6dc",
         wire_halo_opacity=0.88,
         wire_halo_width=5.2,
         wire_width=2.5,
-        wire_tag_bg="#ffffff",
-        impact_banner_bg="#fffbeb",
-        impact_banner_stroke="#f59e0b",
-        impact_badge_bg="#d97706",
-        impact_badge_text="#ffffff",
-        net_power="#dc2626",
-        net_data="#0284c7",
-        net_ground="#0d9488",
-        net_extra=("#7c3aed", "#d97706", "#db2777", "#4f46e5"),
+        wire_tag_bg="#f6f3ec",
+        impact_banner_bg="#f5ebd6",
+        impact_banner_stroke="#b07338",
+        impact_badge_bg="#8f4b10",
+        impact_badge_text="#f6f3ec",
+        net_power="#a63737",
+        net_data="#285f7a",
+        net_ground="#2b6e44",
+        net_extra=("#8f4b10", "#753c0c", "#665f55", "#5c4d7d"),
     ),
     "dark": _ThemePalette(
-        bg="#161b22",
-        grid_dot="#263142",
-        frame_stroke="#2d3a4d",
-        header_bg="#1b2330",
-        header_border="#2d3a4d",
-        header_accent="#14b8a6",
-        card_bg="#1b2330",
-        card_stroke="#334155",
+        bg="#050403",
+        grid_dot="#4d3400",
+        frame_stroke="#654500",
+        header_bg="#0c0904",
+        header_border="#654500",
+        header_accent="#f0a400",
+        card_bg="#0c0904",
+        card_stroke="#654500",
         card_shadow="#000000",
-        card_shadow_opacity=0.35,
-        card_header_bg="#222c3c",
-        subcard_bg="#151c27",
-        subcard_stroke="#334155",
-        conn_bg="#131a24",
-        conn_stroke="#475569",
-        conn_header_bg="#253347",
-        conn_header_text="#f1f5f9",
-        conn_header_muted="#94a3b8",
-        row_alt="#1f2837",
-        divider="#2d3a4d",
-        text_primary="#e6edf3",
-        text_secondary="#b6c3d4",
-        text_muted="#8395ad",
-        pill_bg="#222c3c",
-        pill_stroke="#3b4b63",
-        pill_text="#cbd5e1",
-        ok_bg="#0d2b22",
-        ok_stroke="#1f7a5c",
-        ok_text="#34d399",
-        ok_dot="#10b981",
-        warn_bg="#332309",
-        warn_stroke="#925e10",
-        warn_text="#fbbf24",
-        warn_dot="#f59e0b",
-        hub_accent="#14b8a6",
-        leaf_accent="#3b82f6",
-        repeated_bg="#172a4a",
-        repeated_stroke="#3b82f6",
-        repeated_text="#93c5fd",
-        hole_ring="#eab308",
-        hole_drill="#161b22",
-        sheath_bg="#1c2636",
-        sheath_stroke="#3b4d66",
-        sheath_collar="#64748b",
+        card_shadow_opacity=0.55,
+        card_header_bg="#151005",
+        subcard_bg="#090704",
+        subcard_stroke="#654500",
+        conn_bg="#090704",
+        conn_stroke="#8b5f00",
+        conn_header_bg="#1a1204",
+        conn_header_text="#fcebc7",
+        conn_header_muted="#b9954e",
+        row_alt="#151005",
+        divider="#4d3400",
+        text_primary="#f9d987",
+        text_secondary="#d8b363",
+        text_muted="#b9954e",
+        pill_bg="#151005",
+        pill_stroke="#654500",
+        pill_text="#f9d987",
+        ok_bg="#0a190d",
+        ok_stroke="#2e7d3b",
+        ok_text="#70ff86",
+        ok_dot="#70ff86",
+        warn_bg="#241803",
+        warn_stroke="#8b5f00",
+        warn_text="#ffc857",
+        warn_dot="#f0a400",
+        hub_accent="#f0a400",
+        leaf_accent="#7cd4ff",
+        repeated_bg="#0a1c26",
+        repeated_stroke="#7cd4ff",
+        repeated_text="#7cd4ff",
+        hole_ring="#f0a400",
+        hole_drill="#050403",
+        sheath_bg="#120d04",
+        sheath_stroke="#8b5f00",
+        sheath_collar="#b9954e",
         wire_halo="",
-        wire_halo_opacity=0.22,
+        wire_halo_opacity=0.24,
         wire_halo_width=7.0,
-        wire_width=2.6,
-        wire_tag_bg="#161b22",
-        impact_banner_bg="#2c2212",
-        impact_banner_stroke="#b45309",
-        impact_badge_bg="#f59e0b",
-        impact_badge_text="#161b22",
-        net_power="#f87171",
-        net_data="#38bdf8",
-        net_ground="#2dd4bf",
-        net_extra=("#a78bfa", "#fbbf24", "#f472b6", "#818cf8"),
+        wire_width=2.5,
+        wire_tag_bg="#0c0904",
+        impact_banner_bg="#1a1103",
+        impact_banner_stroke="#f0a400",
+        impact_badge_bg="#f0a400",
+        impact_badge_text="#050403",
+        net_power="#ff5a65",
+        net_data="#7cd4ff",
+        net_ground="#70ff86",
+        net_extra=("#f0a400", "#ff9d5c", "#f7ce75", "#c8a2ff"),
     ),
 }
 
@@ -691,9 +727,11 @@ def _net_color(names: tuple[str, ...], net_index: int, pal: _ThemePalette) -> st
     return pal.net_extra[net_index % len(pal.net_extra)]
 
 
-def _estimate_text_w(text: str, font_size: float, *, mono: bool = False) -> float:
-    factor = 0.61 if mono else 0.56
-    return len(text) * font_size * factor
+def _estimate_text_w(
+    text: str, font_size: float, *, mono: bool = False, letter_spacing: float = 0.0
+) -> float:
+    factor = 0.63 if mono else 0.58
+    return len(text) * font_size * factor + max(len(text) - 1, 0) * letter_spacing
 
 
 def _extract_repeated_field_impacts(
@@ -892,7 +930,9 @@ def render_system_topology_svg(
     if not left_keys and mbsdoc.modules:
         left_keys = [mbsdoc.modules[0].ref.full_id]
     left_set = set(left_keys)
-    right_keys = [mod.ref.full_id for mod in mbsdoc.modules if mod.ref.full_id not in left_set]
+    right_keys = [
+        mod.ref.full_id for mod in mbsdoc.modules if mod.ref.full_id not in left_set
+    ]
 
     # Order right-column modules to match connector order on left-column hubs (minimize crossings).
     right_order_rank: dict[str, int] = {}
@@ -910,7 +950,9 @@ def render_system_topology_svg(
                         if pm in right_keys and pm not in right_order_rank:
                             right_order_rank[pm] = rank_counter
                             rank_counter += 1
-    right_keys.sort(key=lambda k: (right_order_rank.get(k, 999), mod_by_key[k].designator))
+    right_keys.sort(
+        key=lambda k: (right_order_rank.get(k, 999), mod_by_key[k].designator)
+    )
 
     # --- 2. Compute layout geometry ---
     svg_w = 1280
@@ -961,7 +1003,10 @@ def render_system_topology_svg(
                     local_net = ""
                     child_net_ref = ""
                     if term is not None:
-                        if term.child_join is not None and term.child_join.child_net_name:
+                        if (
+                            term.child_join is not None
+                            and term.child_join.child_net_name
+                        ):
                             local_net = str(term.child_join.child_net_name)
                             child_net_ref = str(term.child_join.child_net_ref or "")
                         elif term.resolved_snapshot_name:
@@ -998,7 +1043,9 @@ def render_system_topology_svg(
                 )
         return result
 
-    mod_conns = {m.ref.full_id: _module_connectors(m.ref.full_id) for m in mbsdoc.modules}
+    mod_conns = {
+        m.ref.full_id: _module_connectors(m.ref.full_id) for m in mbsdoc.modules
+    }
 
     def _conn_height(conn_data: dict[str, object]) -> int:
         pins = conn_data["pins"]
@@ -1088,15 +1135,20 @@ def render_system_topology_svg(
     )
 
     # --- 4. Assemble SVG elements ---
-    out: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w}" height="{svg_h}" '
-        f'viewBox="0 0 {svg_w} {svg_h}" role="img" '
-        f'aria-label="Multi-Board System Topology ({_esc(project_name)})">',
+    font_style = _embedded_stroke_font_style()
+    defs_lines = [
         "<defs>",
+        *(font_style.splitlines() if font_style else ()),
         '  <pattern id="bg-dots" width="24" height="24" patternUnits="userSpaceOnUse">',
         f'    <circle cx="12" cy="12" r="1.05" fill="{pal.grid_dot}"/>',
         "  </pattern>",
         "</defs>",
+    ]
+    out: list[str] = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{svg_w}" height="{svg_h}" '
+        f'viewBox="0 0 {svg_w} {svg_h}" role="img" '
+        f'aria-label="Multi-Board System Topology ({_esc(project_name)})">',
+        *defs_lines,
         # Canvas background & subtle engineering dot grid
         f'<rect x="0" y="0" width="{svg_w}" height="{svg_h}" fill="{pal.bg}"/>',
         f'<rect x="0" y="0" width="{svg_w}" height="{svg_h}" fill="url(#bg-dots)"/>',
@@ -1111,12 +1163,12 @@ def render_system_topology_svg(
             f'<rect x="0" y="0" width="{svg_w}" height="4" fill="{pal.header_accent}"/>',
             f'<line x1="0" y1="{header_h}" x2="{svg_w}" y2="{header_h}" '
             f'stroke="{pal.header_border}" stroke-width="1.2"/>',
-            f'<text x="28" y="25" font-family="{_FONT_SANS}" font-size="9.5" '
+            f'<text x="28" y="25" font-family="{_FONT_MONO}" font-size="9.5" '
             f'font-weight="700" letter-spacing="1.4" fill="{pal.header_accent}">'
             f"MULTI-BOARD SYSTEM TOPOLOGY  ·  ALTIUM MONKEY</text>",
-            f'<text x="28" y="50" font-family="{_FONT_SANS}" font-size="20" '
+            f'<text x="28" y="50" font-family="{_FONT_MONO}" font-size="20" '
             f'font-weight="700" fill="{pal.text_primary}">{_esc(project_name)}'
-            f'<tspan dx="8" font-family="{_FONT_MONO}" font-size="13" font-weight="500" '
+            f'<tspan dx="8" font-family="{_FONT_MONO}" font-size="13" font-weight="400" '
             f'fill="{pal.text_muted}">/ {_esc(mbsdoc_name)}</tspan></text>',
             f'<text x="28" y="69" font-family="{_FONT_SANS}" font-size="11" '
             f'fill="{pal.text_muted}">Live graph from AltiumMbsDoc · MbsSystemNetlist (v1) · AltiumSystem (C0)</text>',
@@ -1141,7 +1193,7 @@ def render_system_topology_svg(
     pill_gap = 8
     pill_specs: list[tuple[str, float, bool, bool]] = []
     for label, is_status, is_ok in kpis:
-        pw = round(_estimate_text_w(label, 11.0) + (34 if is_status else 22))
+        pw = round(_estimate_text_w(label, 11.0, mono=True) + (36 if is_status else 24))
         pill_specs.append((label, pw, is_status, is_ok))
     cursor_x = float(svg_w - 28)
     for label, pw, is_status, is_ok in reversed(pill_specs):
@@ -1161,7 +1213,7 @@ def render_system_topology_svg(
             )
             out.append(
                 f'<text x="{cursor_x + 23:.1f}" y="{pill_y + 18}" '
-                f'font-family="{_FONT_SANS}" font-size="11" font-weight="600" '
+                f'font-family="{_FONT_MONO}" font-size="11" font-weight="700" '
                 f'fill="{fg}">{_esc(label)}</text>'
             )
         else:
@@ -1171,8 +1223,8 @@ def render_system_topology_svg(
             )
             out.append(
                 f'<text x="{cursor_x + pw / 2:.1f}" y="{pill_y + 18}" '
-                f'text-anchor="middle" font-family="{_FONT_SANS}" font-size="11" '
-                f'font-weight="600" fill="{pal.pill_text}">{_esc(label)}</text>'
+                f'text-anchor="middle" font-family="{_FONT_MONO}" font-size="11" '
+                f'font-weight="700" fill="{pal.pill_text}">{_esc(label)}</text>'
             )
         cursor_x -= pill_gap
 
@@ -1267,7 +1319,7 @@ def render_system_topology_svg(
             f'fill="{pal.text_secondary}">{_esc(hdr_label)}</text>'
         )
 
-        # Smooth cubic Bézier wires
+        # Smooth cubic Bezier wires
         for x1, y1, x2, y2, color, label in routed_wires:
             path_d = (
                 f"M {x1:.1f},{y1:.1f} "
@@ -1356,13 +1408,13 @@ def render_system_topology_svg(
 
         # Module header text (clear of mounting holes)
         title_tspan = (
-            f'<tspan dx="6" font-size="12.5" font-weight="500" '
+            f'<tspan dx="6" font-family="{_FONT_SANS}" font-size="12.5" font-weight="400" '
             f'fill="{pal.text_secondary}">·  {_esc(mod.title)}</tspan>'
             if mod.title
             else ""
         )
         out.append(
-            f'  <text x="{bx + 28}" y="{by + 31}" font-family="{_FONT_SANS}" '
+            f'  <text x="{bx + 28}" y="{by + 31}" font-family="{_FONT_MONO}" '
             f'font-size="15.5" font-weight="700" fill="{pal.text_primary}">'
             f"{_esc(mod.designator)}{title_tspan}</text>"
         )
@@ -1377,7 +1429,9 @@ def render_system_topology_svg(
         else:
             badge_txt = f"BOARD · {occ_idx}/{occ_total}"
             b_bg, b_st, b_fg = pal.pill_bg, pal.pill_stroke, pal.pill_text
-        badge_w = round(_estimate_text_w(badge_txt, 9.5) + 18)
+        badge_w = round(
+            _estimate_text_w(badge_txt, 9.5, mono=True, letter_spacing=0.4) + 20
+        )
         badge_x = bx + bw - 28 - badge_w
         out.append(
             f'  <rect x="{badge_x}" y="{by + 15}" width="{badge_w}" height="21" '
@@ -1385,7 +1439,7 @@ def render_system_topology_svg(
         )
         out.append(
             f'  <text x="{badge_x + badge_w / 2:.1f}" y="{by + 28.8}" '
-            f'text-anchor="middle" font-family="{_FONT_SANS}" font-size="9.5" '
+            f'text-anchor="middle" font-family="{_FONT_MONO}" font-size="9.5" '
             f'font-weight="700" letter-spacing="0.4" fill="{b_fg}">'
             f"{_esc(badge_txt)}</text>"
         )
@@ -1427,7 +1481,7 @@ def render_system_topology_svg(
                 conn_left_x = bx + bw - conn_w
                 out.append(
                     f'  <text x="{bx + 22}" y="{by + card_hdr_h + 15}" '
-                    f'font-family="{_FONT_SANS}" font-size="9" font-weight="700" '
+                    f'font-family="{_FONT_MONO}" font-size="9" font-weight="700" '
                     f'letter-spacing="0.9" fill="{pal.text_muted}">'
                     f"SHARED PCB RAILS</text>"
                 )
@@ -1460,7 +1514,9 @@ def render_system_topology_svg(
             meta_w = bw - conn_w - 28
             meta_h = 88
             first_conn_box = (
-                conn_boxes[str(conns[0]["entry_ref"])] if conns else (bx, by + card_hdr_h + 14, conn_w, meta_h)
+                conn_boxes[str(conns[0]["entry_ref"])]
+                if conns
+                else (bx, by + card_hdr_h + 14, conn_w, meta_h)
             )
             meta_y = first_conn_box[1] + max(0, (first_conn_box[3] - meta_h) // 2)
             sch_name = mod_sch_name.get(mkey) or unit_sch_name.get(norm_unit, "")
@@ -1472,8 +1528,8 @@ def render_system_topology_svg(
             )
             out.append(
                 f'  <text x="{meta_x + 10}" y="{meta_y + 18}" '
-                f'font-family="{_FONT_SANS}" font-size="8.8" font-weight="700" '
-                f'letter-spacing="0.8" fill="{pal.text_muted}">SOURCE SCHEMATIC</text>'
+                f'font-family="{_FONT_MONO}" font-size="8.6" font-weight="700" '
+                f'letter-spacing="0.6" fill="{pal.text_muted}">SOURCE SCHEMATIC</text>'
             )
             out.append(
                 f'  <text x="{meta_x + 10}" y="{meta_y + 36}" '
@@ -1489,8 +1545,8 @@ def render_system_topology_svg(
             if def_short:
                 out.append(
                     f'  <text x="{meta_x + 10}" y="{meta_y + 73}" '
-                    f'font-family="{_FONT_MONO}" font-size="10" font-weight="600" '
-                    f'fill="{accent}">def:{_esc(def_short)}…</text>'
+                    f'font-family="{_FONT_MONO}" font-size="10" font-weight="700" '
+                    f'fill="{accent}">def:{_esc(def_short)}...</text>'
                 )
 
         # Docked connector blocks
@@ -1546,7 +1602,7 @@ def render_system_topology_svg(
                     )
 
                 if side == "right":
-                    # [Local Net Pill]  [Pin Name]  [Pin#] --- (●)
+                    # [Local Net Pill]  [Pin Name]  [Pin#] --- (*)
                     net_x, net_w = cx + 8, 92
                     out.append(
                         f'  <rect x="{net_x}" y="{py - 10:.1f}" width="{net_w}" '
@@ -1565,8 +1621,8 @@ def render_system_topology_svg(
                     if pname:
                         out.append(
                             f'  <text x="{cx + 112}" y="{py + 3.6:.1f}" '
-                            f'font-family="{_FONT_SANS}" font-size="10.2" '
-                            f'font-weight="600" fill="{pal.text_secondary}">'
+                            f'font-family="{_FONT_MONO}" font-size="10.2" '
+                            f'font-weight="700" fill="{pal.text_secondary}">'
                             f"{_esc(pname)}</text>"
                         )
                     pbox_x = cx + cw - 66
@@ -1594,7 +1650,7 @@ def render_system_topology_svg(
                         f'  <circle cx="{pad_x}" cy="{py:.1f}" r="2.2" fill="{pcol}"/>'
                     )
                 else:
-                    # (●) --- [Pin#]  [Pin Name]  [Local Net Pill]
+                    # (*) --- [Pin#]  [Pin Name]  [Local Net Pill]
                     pad_x = cx
                     pbox_x = cx + 44
                     out.append(
@@ -1622,8 +1678,8 @@ def render_system_topology_svg(
                     if pname:
                         out.append(
                             f'  <text x="{pbox_x + 32}" y="{py + 3.6:.1f}" '
-                            f'font-family="{_FONT_SANS}" font-size="10.2" '
-                            f'font-weight="600" fill="{pal.text_secondary}">'
+                            f'font-family="{_FONT_MONO}" font-size="10.2" '
+                            f'font-weight="700" fill="{pal.text_secondary}">'
                             f"{_esc(pname)}</text>"
                         )
                     net_w = 92
@@ -1679,10 +1735,10 @@ def render_system_topology_svg(
         )
         out.append(
             f'  <text x="{px + 16}" y="{analytics_top + 21}" '
-            f'font-family="{_FONT_SANS}" font-size="11" font-weight="700" '
+            f'font-family="{_FONT_MONO}" font-size="11" font-weight="700" '
             f'letter-spacing="0.9" fill="{pal.text_primary}">{_esc(title)}</text>'
         )
-        bw_est = round(_estimate_text_w(right_badge, 9.8, mono=True) + 16)
+        bw_est = round(_estimate_text_w(right_badge, 9.8, mono=True) + 20)
         bx_r = px + panel_w - 14 - bw_est
         out.append(
             f'  <rect x="{bx_r}" y="{analytics_top + 7}" width="{bw_est}" '
@@ -1692,7 +1748,7 @@ def render_system_topology_svg(
         out.append(
             f'  <text x="{bx_r + bw_est / 2:.1f}" y="{analytics_top + 20.5}" '
             f'text-anchor="middle" font-family="{_FONT_MONO}" font-size="9.8" '
-            f'font-weight="600" fill="{pal.pill_text}">{_esc(right_badge)}</text>'
+            f'font-weight="700" fill="{pal.pill_text}">{_esc(right_badge)}</text>'
         )
 
     out.append('<g id="analytics">')
@@ -1701,18 +1757,18 @@ def render_system_topology_svg(
     _draw_panel_frame(left_panel_x, "COMPILED SYSTEM NETS", "system_netlist.v1")
     col_net_x = left_panel_x + 18
     col_alias_x = left_panel_x + 178
-    col_term_x = left_panel_x + 452
-    col_link_x = left_panel_x + 534
+    col_term_x = left_panel_x + 448
+    col_link_x = left_panel_x + 530
     col_hdr_y = analytics_top + panel_hdr_h + 18
     for cx_h, label_h, anchor in (
         (col_net_x, "SYSTEM NET", "start"),
         (col_alias_x, "CROSS-BOARD ALIASES", "start"),
-        (col_term_x + 26, "TERMINALS", "middle"),
-        (col_link_x + 22, "LINKS", "middle"),
+        (col_term_x + 28, "TERMINALS", "middle"),
+        (col_link_x + 25, "LINKS", "middle"),
     ):
         out.append(
             f'  <text x="{cx_h}" y="{col_hdr_y}" text-anchor="{anchor}" '
-            f'font-family="{_FONT_SANS}" font-size="9.2" font-weight="700" '
+            f'font-family="{_FONT_MONO}" font-size="9.2" font-weight="700" '
             f'letter-spacing="0.7" fill="{pal.text_muted}">{label_h}</text>'
         )
     out.append(
@@ -1755,20 +1811,24 @@ def render_system_topology_svg(
             # child_net_ref format is e.g. "compiled_net:2:3V3"; prefer terminal child_join name
             if u_norm not in local_by_unit:
                 parts = str(cn.child_net_ref).split(":", 2)
-                local_by_unit[u_norm] = parts[2] if len(parts) == 3 else str(cn.child_net_ref)
+                local_by_unit[u_norm] = (
+                    parts[2] if len(parts) == 3 else str(cn.child_net_ref)
+                )
         for tref in snet.terminals:
             t = term_by_ref.get(tref.full_id)
-            if t is not None and t.child_join is not None and t.child_join.child_net_name:
+            if (
+                t is not None
+                and t.child_join is not None
+                and t.child_join.child_net_name
+            ):
                 u_norm = str(t.child_join.design_unit).replace("\\", "/")
                 local_by_unit[u_norm] = str(t.child_join.child_net_name)
 
-        board_aliases = [
-            local_by_unit[u] for u in ordered_units if u in local_by_unit
-        ]
+        board_aliases = [local_by_unit[u] for u in ordered_units if u in local_by_unit]
         if not board_aliases:
             board_aliases = [str(n) for n in snet.names if str(n) != cname][:2]
 
-        # Render alias chips with ↔ bridge
+        # Render alias chips with <-> bridge
         ax = float(col_alias_x)
         for aidx, alias_name in enumerate(board_aliases[:3]):
             if aidx > 0:
@@ -1793,23 +1853,25 @@ def render_system_topology_svg(
 
         # Terminal & link counts
         term_lbl = f"{len(snet.terminals)} pins"
+        term_w = max(56, round(_estimate_text_w(term_lbl, 10.0, mono=True) + 18))
         out.append(
-            f'  <rect x="{col_term_x}" y="{ry_m - 10:.1f}" width="54" height="20" '
+            f'  <rect x="{col_term_x}" y="{ry_m - 10:.1f}" width="{term_w}" height="20" '
             f'rx="10" fill="{pal.pill_bg}" stroke="{pal.pill_stroke}" stroke-width="0.9"/>'
         )
         out.append(
-            f'  <text x="{col_term_x + 27}" y="{ry_m + 3.5:.1f}" text-anchor="middle" '
-            f'font-family="{_FONT_SANS}" font-size="10.2" font-weight="600" '
+            f'  <text x="{col_term_x + term_w / 2:.1f}" y="{ry_m + 3.5:.1f}" text-anchor="middle" '
+            f'font-family="{_FONT_MONO}" font-size="10" font-weight="700" '
             f'fill="{pal.pill_text}">{_esc(term_lbl)}</text>'
         )
         link_lbl = f"{len(snet.links)} links"
+        link_w = max(58, round(_estimate_text_w(link_lbl, 10.0, mono=True) + 18))
         out.append(
-            f'  <rect x="{col_link_x - 4}" y="{ry_m - 10:.1f}" width="52" height="20" '
+            f'  <rect x="{col_link_x - 4}" y="{ry_m - 10:.1f}" width="{link_w}" height="20" '
             f'rx="10" fill="{pal.pill_bg}" stroke="{pal.pill_stroke}" stroke-width="0.9"/>'
         )
         out.append(
-            f'  <text x="{col_link_x + 22}" y="{ry_m + 3.5:.1f}" text-anchor="middle" '
-            f'font-family="{_FONT_SANS}" font-size="10.2" font-weight="600" '
+            f'  <text x="{col_link_x - 4 + link_w / 2:.1f}" y="{ry_m + 3.5:.1f}" text-anchor="middle" '
+            f'font-family="{_FONT_MONO}" font-size="10" font-weight="700" '
             f'fill="{pal.pill_text}">{_esc(link_lbl)}</text>'
         )
 
@@ -1847,20 +1909,20 @@ def render_system_topology_svg(
             f'stroke-width="1"/>'
         )
         out.append(
-            f'  <rect x="{banner_x + 7}" y="{banner_y + 6}" width="88" height="20" '
+            f'  <rect x="{banner_x + 7}" y="{banner_y + 6}" width="94" height="20" '
             f'rx="4" fill="{pal.impact_badge_bg}"/>'
         )
         out.append(
-            f'  <text x="{banner_x + 51}" y="{banner_y + 19.5}" text-anchor="middle" '
-            f'font-family="{_FONT_SANS}" font-size="9.2" font-weight="700" '
+            f'  <text x="{banner_x + 54}" y="{banner_y + 19.5}" text-anchor="middle" '
+            f'font-family="{_FONT_MONO}" font-size="9.2" font-weight="700" '
             f'letter-spacing="0.4" fill="{pal.impact_badge_text}">1 SOURCE EDIT</text>'
         )
         trace_txt = (
             f'{imp_doc}  ·  {imp_kind}.{imp_field} = "{imp_val}"  ·  uid: {imp_uid}'
         )
         out.append(
-            f'  <text x="{banner_x + 106}" y="{banner_y + 20}" '
-            f'font-family="{_FONT_MONO}" font-size="10.5" font-weight="600" '
+            f'  <text x="{banner_x + 112}" y="{banner_y + 20}" '
+            f'font-family="{_FONT_MONO}" font-size="10.2" font-weight="700" '
             f'fill="{pal.text_primary}">{_esc(trace_txt)}</text>'
         )
 
@@ -1887,8 +1949,8 @@ def render_system_topology_svg(
         )
         out.append(
             f'  <text x="{src_x + 12}" y="{src_y + 52}" font-family="{_FONT_MONO}" '
-            f'font-size="9.5" font-weight="600" fill="{pal.leaf_accent}">'
-            f"def:{_esc(imp_def)}…</text>"
+            f'font-size="9.5" font-weight="700" fill="{pal.leaf_accent}">'
+            f"def:{_esc(imp_def)}...</text>"
         )
         out.append(
             f'  <circle cx="{src_x + src_w}" cy="{src_cy:.1f}" r="4.2" '

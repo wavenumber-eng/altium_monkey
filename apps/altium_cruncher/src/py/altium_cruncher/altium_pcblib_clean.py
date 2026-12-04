@@ -6,7 +6,6 @@ from .contracts.workflows import domain_default
 
 from .contracts.workflows import decode_clean_config, workflow_metadata
 
-import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -717,11 +716,7 @@ def _find_hw_config_dir(
     start_dir: str | Path | None = None,
     env: dict[str, str] | None = None,
 ) -> Path | None:
-    env_map = os.environ if env is None else env
-    workspace = str(env_map.get("ALX_HW_WORKSPACE", "")).strip()
-    if workspace:
-        return (Path(workspace).expanduser() / "config").resolve()
-
+    del env
     base = Path(start_dir or Path.cwd()).expanduser().resolve()
     if base.is_file():
         base = base.parent

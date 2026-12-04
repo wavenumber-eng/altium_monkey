@@ -41,7 +41,7 @@ def cmd_bom(args) -> int:
     """
     Handle bom subcommand - generate BOM from SchDoc/PrjPcb files.
 
-    REQ-CLI-004: BOM generation with variant support (CSV or JSON format).
+    BOM generation with variant support (CSV or JSON format).
 
     Args:
         args: Parsed argparse namespace with file and output options.

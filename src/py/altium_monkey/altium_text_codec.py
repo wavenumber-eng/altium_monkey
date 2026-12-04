@@ -151,12 +151,10 @@ def decode_altium_ansi_name_block(data: bytes, offset: int = 0) -> tuple[str, in
 
     Every byte decodes to one code point, so the text encodes back to the same
     bytes whichever code page wrote them. Altium's PCB reader frames the block
-    by its u32 byte count and reads the name by its one-byte length (probe run
-    20260928T184700-reader-probes-pcblib, A_name_block_zero and
-    A_name_block_len_overrun): a block of byte count 0 reads an empty name,
-    and a name length that runs past the block reads the bytes that follow
-    the block (up to the end of `data`), while the next field still starts
-    after the block.
+    by its u32 byte count and reads the name by its one-byte length: a block
+    of byte count 0 reads an empty name, and a name length that runs past the block reads the
+    bytes that follow the block (up to the end of `data`), while the next field
+    still starts after the block.
 
     Returns:
         The text and the offset just past the block.

@@ -9,7 +9,9 @@ boundaries live directly inside their respective domain guides:
 
 - **PCB Domain**: [PcbDoc](../pcbdoc.md),
   [PCB Layers & Stackups](../pcb_layer_stacks.md), [PcbLib](../pcblib.md),
-  [Fab & FabView](../fab.md), [Virtual Fab Layers](../virtual_layers.md)
+  [Fab & FabView](../fab.md), [Gerber & NC Drill](../gerber.md),
+  [IPC-2581B](../ipc2581.md), [ODB++ (v8.1u4)](../odbpp.md),
+  [Virtual Fab Layers](../virtual_layers.md)
 - **Schematic Domain**: [SchDoc](../schdoc.md), [SchLib](../schlib.md),
   [Schematic Rendering & Paint IR](../sch_paint_ir.md)
 - **Projects, Design & Multi-Board**: [PrjPcb](../prjpcb.md),

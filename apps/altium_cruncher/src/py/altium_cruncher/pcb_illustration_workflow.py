@@ -10,7 +10,6 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 import logging
 import time
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -38,8 +37,6 @@ if TYPE_CHECKING:
     from altium_monkey.altium_pcbdoc import AltiumPcbDoc
 
 log = logging.getLogger(__name__)
-_SVG_NS = "http://www.w3.org/2000/svg"
-_INKSCAPE_NS = "http://www.inkscape.org/namespaces/inkscape"
 
 
 def render_project(
@@ -187,6 +184,7 @@ def render_board(
         display_document=pcbdoc,
         shared=render_job.shared_drawing(fab),
         query_view=render_job.query_view(fab),
+        variant_name=variant.name,
     )
     requests, diagnostics = session.output_requests()
     for diagnostic in diagnostics:
@@ -231,12 +229,6 @@ def render_board(
             if ui is not None:
                 ui.step_err(f"{render_input.board_key} / {view.name}", "not written")
             continue
-        if variant.name is not None:
-            root = ET.fromstring(svg)
-            root.set("data-variant", variant.name)
-            ET.register_namespace("", _SVG_NS)
-            ET.register_namespace("inkscape", _INKSCAPE_NS)
-            svg = ET.tostring(root, encoding="unicode")
         svg_path = _toon_output_path(request.file, output_dir, variant_scoped)
         with render_job.measure("write_svg", view=view.name, side=side):
             svg_path.write_text(svg, encoding="utf-8")
@@ -285,7 +277,7 @@ def _render_toon_view(
         with render_job.measure("view", board=board, view=view.name, side=side):
             output = session.render(replace(request, mirrored=bool(mirror)))
     except (ValueError, LookupError) as error:
-        # Never stop the command on one view's data (ADR-0012).
+        # Never stop the command on one view's data.
         log.error("Toon view %s not written: %s", view.name, error)
         return None
     for diagnostic in output.diagnostics:

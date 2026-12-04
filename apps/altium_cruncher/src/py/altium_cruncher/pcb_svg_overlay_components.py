@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from .pcb_svg_engine import OverlayProvider, OverlayRequest, OverlayResult
 from .pcb_svg_helpers import COMPONENT_LAYER_IDS, normalize_draw_order
@@ -72,6 +72,7 @@ def component_layer(job: PcbSvgRenderJob, request: OverlayRequest) -> OverlayRes
         return OverlayResult(diagnostics=(_failure(request.token, error),))
     return OverlayResult(
         (layer.svg,) if layer.svg else (),
+        diagnostics=cast("tuple[wire.OutputDiagnostic, ...]", layer.diagnostics),
         bounds_mm=layer.bounds_mm,
         component_layer=layer.metadata or None,
     )

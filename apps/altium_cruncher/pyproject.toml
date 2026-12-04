@@ -14,7 +14,7 @@ authors = [
     { name = "Wavenumber LLC" },
 ]
 dependencies = [
-    "altium-monkey==2026.11.26",
+    "altium-monkey==2026.12.3",
     "colorama>=0.4.6",
     "easyeda-monkey>=2026.9.11",
     "json-with-comments>=1.2.10",
@@ -25,7 +25,7 @@ dependencies = [
     "rich>=13.7.0",
     "shapely>=2.1.1",
     "typing-extensions>=4.15.0",
-    "wn-geometer==2026.11.22",
+    "wn-geometer==2026.12.4",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

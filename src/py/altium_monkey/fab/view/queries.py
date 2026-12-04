@@ -334,9 +334,7 @@ class FabView:
             return self.virtual_layer(key).to_fab_layer_items()
         return self._answer(key).items
 
-    def virtual_layer(
-        self, key: str, options: object | None = None
-    ) -> object:
+    def virtual_layer(self, key: str, options: object | None = None) -> object:
         """Compute an on-demand board-derived virtual layer (``CUTOUTS``,
         ``PIN1_TOP``/``BOTTOM``, ``DIODES_TOP``/``BOTTOM``,
         ``ASSEMBLY_OUTLINES_TOP``/``BOTTOM``, ``ASSEMBLY_DESIGNATORS_TOP``/``BOTTOM``)
@@ -602,6 +600,159 @@ class FabView:
 
         return self._part("bom_table", component_parts.bom_part).lines
 
+    def attach_compiled_design(self, compiled: object) -> None:
+        """Attach an already-compiled schematic design to avoid re-compiling .SchDoc files."""
+        from altium_monkey.altium_compiled_design_model import AltiumCompiledDesign
+        from altium_monkey.fab.view.schematic_params import SchematicParameterIndex
+
+        if not isinstance(compiled, AltiumCompiledDesign):
+            raise TypeError(
+                f"compiled must be an AltiumCompiledDesign, got {type(compiled).__name__}"
+            )
+        self._draw._schematic_params = SchematicParameterIndex.from_compiled_design(
+            compiled
+        )
+        self._parts.pop("schematic_matches", None)
+
+    def _get_or_build_schematic_params(self) -> object:
+        from altium_monkey.fab.view.schematic_params import SchematicParameterIndex
+
+        cached = self._draw._schematic_params
+        if cached is not None:
+            return cached
+        project = (
+            self._context.inputs.project if self._context.inputs is not None else None
+        )
+        if project is not None:
+            index = SchematicParameterIndex.from_project_path(project)
+            self._draw._schematic_compile_count += 1
+        else:
+            index = SchematicParameterIndex.empty()
+        self._draw._schematic_params = index
+        return index
+
+    def _get_or_build_child_schematic_params(self, child_pcbdoc: Path) -> object:
+        from altium_monkey.fab.board_inputs import find_board_project
+        from altium_monkey.fab.view.schematic_params import SchematicParameterIndex
+
+        canonical = child_pcbdoc.resolve()
+        cached = self._draw._child_schematic_params.get(canonical)
+        if cached is not None:
+            return cached
+        lookup = find_board_project(canonical)
+        if lookup.project is not None:
+            index = SchematicParameterIndex.from_project_path(lookup.project)
+            self._draw._schematic_compile_count += 1
+        else:
+            index = SchematicParameterIndex.empty()
+        self._draw._child_schematic_params[canonical] = index
+        return index
+
+    def _schematic_compile_count(self) -> int:
+        """Number of project schematic compilations performed on this draw stage."""
+        return int(self._draw._schematic_compile_count)
+
+    def _schematic_matches(self) -> object:
+        from altium_monkey.fab.view.schematic_params import (
+            PcbComponentIdentity,
+            SchematicComponentMatch,
+            SchematicMatches,
+            SchematicParameterIndex,
+        )
+
+        def build(_view: FabView) -> object:
+            own_index = cast(
+                SchematicParameterIndex, self._get_or_build_schematic_params()
+            )
+            own_identities: list[PcbComponentIdentity] = []
+            copy_groups: dict[tuple[str, Path], list[PcbComponentIdentity]] = {}
+            for record in self._placements_part().records:
+                raw = getattr(record.item.source_object, "raw_record", None) or {}
+                uid = str(raw.get("SOURCEUNIQUEID", "") or "")
+                designator = record.item.designator.strip()
+                if record.copy is None:
+                    own_identities.append(
+                        PcbComponentIdentity(
+                            component_id=f"component.{record.item.ordinal}",
+                            source_unique_id=uid,
+                            designator=designator,
+                            copy=None,
+                        )
+                    )
+                elif record.child is not None:
+                    key = (record.copy, record.child.child_path.resolve())
+                    copy_groups.setdefault(key, []).append(
+                        PcbComponentIdentity(
+                            component_id=f"{record.copy}/component.{record.item.ordinal}",
+                            source_unique_id=uid,
+                            designator=designator,
+                            copy=record.copy,
+                        )
+                    )
+
+            own_matches = own_index.resolve_components(own_identities, step=self._step)
+            load_diags = list(own_matches.load_diagnostics)
+            by_id: dict[str, SchematicComponentMatch] = dict(
+                own_matches.by_component_id
+            )
+            seen_child_paths: set[Path] = set()
+            for (_copy_id, child_path), identities in copy_groups.items():
+                child_index = cast(
+                    SchematicParameterIndex,
+                    self._get_or_build_child_schematic_params(child_path),
+                )
+                child_matches = child_index.resolve_components(
+                    identities, step=self._step
+                )
+                if child_path not in seen_child_paths:
+                    seen_child_paths.add(child_path)
+                    load_diags.extend(child_matches.load_diagnostics)
+                by_id.update(child_matches.by_component_id)
+            return SchematicMatches(
+                step=self._step,
+                load_diagnostics=tuple(load_diags),
+                by_component_id=by_id,
+            )
+
+        return self._part("schematic_matches", build)
+
+    def _schematic_param_lookup(self, component_id: str) -> object | None:
+        from altium_monkey.fab.view.schematic_params import (
+            SchematicMatches,
+            SchematicParamLookup,
+        )
+
+        matches = cast(SchematicMatches, self._schematic_matches())
+        entry = matches.by_component_id.get(component_id)
+        return SchematicParamLookup(
+            load_diagnostics=matches.load_diagnostics,
+            matched=entry.matched if entry is not None else None,
+            match_diagnostic=entry.diagnostic if entry is not None else None,
+            step=matches.step,
+        )
+
+    def _component_variant_param_overrides(
+        self, component_id: str
+    ) -> Mapping[str, str] | None:
+        return component_parts.variant_parameter_overrides_for(self, component_id)
+
+    def _component_variant_param_override(
+        self, component_id: str, param_name: str
+    ) -> str | None:
+        from altium_monkey.altium_text_semantics import altium_name_key
+
+        overrides = self._component_variant_param_overrides(component_id)
+        if not overrides:
+            return None
+        wanted = param_name.strip()
+        if not wanted:
+            return None
+        wanted_key = altium_name_key(wanted)
+        for name, value in overrides.items():
+            if altium_name_key(name.strip()) == wanted_key:
+                return value
+        return None
+
     @classmethod
     def from_json(cls, data: bytes | str) -> FabView:
         """The view a JSON dump holds (``to_json``), decoded through the
@@ -829,9 +980,9 @@ class FabView:
         draw = self._draw
         found: dict[str, _RealLayer] = {}
         for occurrence in draw._output_layers():
-            ref = occurrence.layer.layer_ref
+            ref = occurrence.layer.ref
             role = occurrence.material_role
-            if ref is None or role not in _REAL_ROLES or ref.token in found:
+            if role not in _REAL_ROLES or ref.token in found:
                 continue
             found[ref.token] = _RealLayer(role, ref, 0, ref.token)
             for film in draw._surface_films(ref)[1:]:

@@ -8,13 +8,14 @@ Generate config-driven PCB SVG layer outputs and explicit composed views using p
 | --- | --- |
 | **Command** | `acr pcb-svg` *(or `altium-cruncher pcb-svg`)* |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `pcb.svg.config` / `pcb.svg.jsonc` (`pcb.svg.config.a1`; inherits sibling `fab.jsonc` read-only) |
 | **Workflow Guide** | [Rendering & Design Review: acr pcb-svg](../rendering.md#acr-pcb-svg-and-acr-toon) |
 
 ## Usage
 
 ```text
-acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--no-color] [file]
+acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [--parameter-source {pcb_then_schematic,pcb_only}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--no-color] [file]
 ```
 
 ## Arguments And Options
@@ -37,6 +38,7 @@ acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS
 | `--scale` `<PCB_SVG_SCALE>` | — | display scale multiplier for SVG width/height attrs (default: 10) |
 | `--clean-output`, `--pcb-clean-output` | `False` | reserved for output cleanup; current renderer overwrites configured outputs |
 | `--export`, `--pcb-export` `<PCB_EXPORT>` | `'board'` | legacy compatibility option; output selection is config-driven *(choices: `board`, `layers`, `bundle`, `outline`)* |
+| `--parameter-source` `<PARAMETER_SOURCE>` | — | component parameter source policy for virtual layers and visibility overlays: pcb_then_schematic (default; read .PcbDoc first and fall back to compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only (read .PcbDoc parameters only) *(choices: `pcb_then_schematic`, `pcb_only`)* |
 | `--timings` `<TIMINGS>` | — | write SVG job/layer/view wall timings and cache outcomes as JSON |
 | `--warnings` `<WARNING_MODE>` | `'summary'` | nonfatal warning presentation at completion (default: summary) *(choices: `summary`, `all`, `none`)* |
 | `--warning-report` `<WARNING_REPORT>` | — | write complete deterministic toon.warning_report.a0 JSON |

@@ -1,11 +1,17 @@
 name: Docs
 
 on:
-  push:
-    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "Documentation release channel (prerelease adds bleeding-edge banner and noindex)"
+        type: choice
+        default: prerelease
+        options:
+          - prerelease
+          - stable
 
 permissions:
   contents: read
@@ -41,8 +47,9 @@ jobs:
       - name: Build static site
         env:
           UV_LINK_MODE: copy
+          DOCS_CHANNEL: ${{ github.event_name == 'release' && 'stable' || inputs.channel || 'prerelease' }}
         run: |
-          uv run --locked --python 3.14 python tools/build_docs.py --out _site
+          uv run --locked --python 3.14 python tools/build_docs.py --out _site --channel "${DOCS_CHANNEL}"
           touch _site/.nojekyll
 
       - name: Upload Pages artifact

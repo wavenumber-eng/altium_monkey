@@ -284,8 +284,7 @@ def parse_texts6_designators(
             break
         next_offset, component_index, text = found
         # A component's designator is its designator text without leading
-        # control characters, as Altium reads it (L7_033a; text-record
-        # capture run 20260928T162147-F). The text primitive keeps them.
+        # control characters, as Altium reads it. The text primitive keeps them.
         text = text.lstrip(_LEADING_DESIGNATOR_CONTROL_CHARACTERS)
         if component_index is not None and text:
             designators[component_index] = text
@@ -316,9 +315,8 @@ def _texts6_designator_at(
     if component_index == _BOARD_TEXT_COMPONENT:
         return next_offset, None, ""
     # A main subrecord shorter than the designator flag has no flag, so the
-    # text is a free text; one that ends before the WideStrings index uses
-    # the inline string (probe run 20260928T190000-reader-probes-pcbdoc-b: a
-    # 122-byte main still shows its designator; issue 134 audit PY_PCBDOC-048).
+    # text is a free text; one that ends before the WideStrings index uses the
+    # inline string (for example, a 122-byte main still shows its designator).
     if len(content) <= _DESIGNATOR_FLAG or content[_DESIGNATOR_FLAG] == 0:
         return next_offset, None, ""
     widestring_index = (

@@ -11,17 +11,51 @@ import logging
 from copy import deepcopy
 from pathlib import Path
 
+from .altium_font_manager import FontIDManager
+from .altium_record_sch__pin import AltiumSchPin, PinItemMode
+from .altium_sch_component_insert_helpers import merge_schlib_fonts
 from .altium_schlib import (
     AltiumSchLib,
     AltiumSymbol,
     _copy_symbol_storage_dialect,
 )
+from .altium_utilities import create_stream_from_records
 
 log = logging.getLogger(__name__)
 
 _IMPLEMENTATION_LIST_RECORD = "44"
 _IMPLEMENTATION_RECORD = "45"
 _IMPLEMENTATION_CHILD_RECORDS = {"46", "47", "48"}
+_PRIMARY_FONT_ID_RECORDS = frozenset(
+    {
+        "4",    # Label
+        "17",   # PowerPort / CrossSheetConnector
+        "18",   # Port
+        "25",   # NetLabel
+        "28",   # TextFrame
+        "32",   # SheetName
+        "33",   # FileName
+        "34",   # Designator
+        "41",   # Parameter
+        "108",  # HarnessSplice
+        "109",  # HarnessLayoutLabel
+        "110",  # HarnessLayoutConnectionPoint
+        "209",  # Note
+        "215",  # HarnessConnector
+        "217",  # HarnessType
+        "222",  # HighLevelCodeName
+        "223",  # HighLevelCodeFileName
+        "226",  # Hyperlink
+    }
+)
+_TEXT_FONT_ID_RECORDS = frozenset({"16", "216", "221"})
+_PIN_RECORD = "2"
+_PIN_CUSTOM_FONT_KEYS = (
+    "Name_CustomFontID",
+    "NameCustomFontID",
+    "Designator_CustomFontID",
+    "DesignatorCustomFontID",
+)
 
 
 def _record_type(record: dict[str, object]) -> str:
@@ -97,12 +131,178 @@ def _resolve_original_name(
     return candidate
 
 
+def _merge_source_fonts(
+    merged: AltiumSchLib,
+    source: AltiumSchLib,
+) -> dict[int, int]:
+    """Merge ``source``'s font table into ``merged`` and return ``old_id -> new_id``."""
+    if source.font_manager is None:
+        return {}
+    if merged.font_manager is None:
+        merged.font_manager = FontIDManager.from_font_dict(source.font_manager.fonts)
+        return {font_id: font_id for font_id in source.font_manager.fonts}
+    return merge_schlib_fonts(merged.font_manager, source)
+
+
+def _find_key_casefold(record: dict[str, object], target_lower: str) -> str | None:
+    return next((key for key in record if key.casefold() == target_lower), None)
+
+
+def _parse_font_id(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def _resolve_mapped_font_id(
+    source_id: int,
+    font_id_map: dict[int, int],
+) -> int | None:
+    if source_id in font_id_map:
+        return font_id_map[source_id]
+    return font_id_map.get(1)
+
+
+def _remap_defaulting_font_key(
+    record: dict[str, object],
+    default_key: str,
+    font_id_map: dict[int, int],
+) -> bool:
+    existing_key = _find_key_casefold(record, default_key.casefold())
+    parsed = _parse_font_id(record[existing_key]) if existing_key is not None else None
+    source_id = parsed if parsed is not None else 1
+    mapped = _resolve_mapped_font_id(source_id, font_id_map)
+    if mapped is None or mapped == source_id:
+        return False
+    record[existing_key or default_key] = str(mapped)
+    return True
+
+
+def _remap_explicit_font_key(
+    record: dict[str, object],
+    default_key: str,
+    font_id_map: dict[int, int],
+) -> bool:
+    existing_key = _find_key_casefold(record, default_key.casefold())
+    if existing_key is None:
+        return False
+    parsed = _parse_font_id(record[existing_key])
+    if parsed is None:
+        return False
+    mapped = _resolve_mapped_font_id(parsed, font_id_map)
+    if mapped is None or mapped == parsed:
+        return False
+    record[existing_key] = str(mapped)
+    return True
+
+
+def _remap_raw_record_fonts(
+    record: dict[str, object],
+    font_id_map: dict[int, int],
+) -> bool:
+    if record.get("__BINARY_RECORD__"):
+        return False
+    rec_type = _record_type(record)
+    if rec_type in _PRIMARY_FONT_ID_RECORDS:
+        return _remap_defaulting_font_key(record, "FontID", font_id_map)
+    if rec_type in _TEXT_FONT_ID_RECORDS:
+        return _remap_defaulting_font_key(record, "TextFontID", font_id_map)
+    if rec_type == _PIN_RECORD:
+        changed = False
+        for key in _PIN_CUSTOM_FONT_KEYS:
+            if _remap_explicit_font_key(record, key, font_id_map):
+                changed = True
+        return changed
+    return False
+
+
+def _remap_pin_object_fonts(
+    pin: AltiumSchPin,
+    font_id_map: dict[int, int],
+) -> None:
+    default_target = font_id_map.get(1)
+    for settings in (pin.name_settings, pin.designator_settings):
+        fid = settings.font_id
+        if fid is not None:
+            mapped = _resolve_mapped_font_id(fid, font_id_map)
+            if mapped is not None and mapped != fid:
+                settings.font_id = mapped
+        elif (
+            settings.font_mode == PinItemMode.CUSTOM
+            and default_target is not None
+            and default_target != 1
+        ):
+            settings.font_id = default_target
+
+
+def _remap_object_fonts(
+    obj: object,
+    font_id_map: dict[int, int],
+) -> None:
+    for attr in ("font_id", "text_font_id"):
+        fid = getattr(obj, attr, None)
+        if isinstance(fid, int) and not isinstance(fid, bool):
+            mapped = _resolve_mapped_font_id(fid, font_id_map)
+            if mapped is not None and mapped != fid:
+                setattr(obj, attr, mapped)
+    if isinstance(obj, AltiumSchPin):
+        _remap_pin_object_fonts(obj, font_id_map)
+    raw_record = getattr(obj, "_raw_record", None)
+    if isinstance(raw_record, dict):
+        _remap_raw_record_fonts(raw_record, font_id_map)
+
+
+def _remap_symbol_additional_fonts(
+    symbol: AltiumSymbol,
+    font_id_map: dict[int, int],
+) -> None:
+    changed = False
+    for record in symbol._additional_raw_records:
+        if _remap_raw_record_fonts(record, font_id_map):
+            changed = True
+    if not changed:
+        return
+    add_stream = next(
+        (name for name in symbol._original_streams if name.casefold() == "additional"),
+        None,
+    )
+    if add_stream is not None:
+        symbol._original_streams[add_stream] = (
+            create_stream_from_records(
+                [*symbol._additional_raw_records, symbol._additional_terminal_record],
+                utf8_sidecars=True,
+            )
+            + symbol._additional_tail
+        )
+
+
+def _remap_symbol_fonts(
+    symbol: AltiumSymbol,
+    font_id_map: dict[int, int],
+) -> None:
+    if not any(old_id != new_id for old_id, new_id in font_id_map.items()):
+        return
+    for obj in symbol.objects:
+        _remap_object_fonts(obj, font_id_map)
+    for record in symbol.raw_records:
+        _remap_raw_record_fonts(record, font_id_map)
+    _remap_symbol_additional_fonts(symbol, font_id_map)
+
+
 def _copy_symbol(
     merged: AltiumSchLib,
     source: AltiumSchLib,
     symbol: AltiumSymbol,
     storage_name: str,
     original_name: str,
+    font_id_map: dict[int, int],
 ) -> None:
     new_symbol = merged.add_symbol(
         storage_name,
@@ -123,6 +323,7 @@ def _copy_symbol(
         new_symbol._header_display_name = None
         new_symbol._set_component_identity(original_name)
     new_symbol._original_streams = dict(symbol._original_streams)
+    _remap_symbol_fonts(new_symbol, font_id_map)
 
     for image in symbol.images:
         filename = getattr(image, "filename", None)
@@ -174,8 +375,7 @@ def _merge_source(
     verbose: bool,
 ) -> None:
     _validate_additional_announcement_merge(merged, source)
-    if merged.font_manager is None and source.font_manager:
-        merged.font_manager = source.font_manager
+    font_id_map = _merge_source_fonts(merged, source)
     if merged._lib_additional_header is None and source._lib_additional_header:
         merged._lib_additional_header = deepcopy(source._lib_additional_header)
 
@@ -196,7 +396,9 @@ def _merge_source(
             storage_name,
             seen_librefs,
         )
-        _copy_symbol(merged, source, symbol, storage_name, original_name)
+        _copy_symbol(
+            merged, source, symbol, storage_name, original_name, font_id_map
+        )
 
 
 def merge_schlibs(

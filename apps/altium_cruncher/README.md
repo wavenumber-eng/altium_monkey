@@ -39,12 +39,13 @@ uv tool upgrade altium-cruncher
 ## Quick Start
 
 ```powershell
-# Generate Gerber X2/X1, NC drill, and optional IPC-2581B from fab.jsonc
+# Generate Gerber X2/X1, NC drill, optional IPC-2581B, and optional ODB++ from fab.jsonc
 acr fab project.PrjPcb -o out/fab
 
-# Emit Gerber + NC drill only, or IPC-2581B only
+# Emit Gerber + NC drill only, IPC-2581B only, or ODB++ (v8.1u4) only
 acr gerbz board.PcbDoc -o out/gerbers
 acr ipc2581 board.PcbDoc -o out/ipc2581
+acr odbpp board.PcbDoc -o out/odbpp
 
 # Bake virtual fab layers onto mechanical layers (MECHANICAL35..51)
 acr vdoc project.PrjPcb --dry-run

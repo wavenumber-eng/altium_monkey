@@ -292,8 +292,17 @@ def _units(value: int | None) -> int:
     return int(value or 0)
 
 
+def _dimension_layer_token(dimension: AltiumPcbDimension) -> str:
+    return (
+        dimension.layer_v7_token
+        or dimension.dimension_layer_v7_token
+        or dimension.dimension_layer_token
+        or dimension.layer_token
+    )
+
+
 def _settings(dimension: AltiumPcbDimension) -> _Settings:
-    layer_token = dimension.layer_v7_token or dimension.layer_token
+    layer_token = _dimension_layer_token(dimension)
     try:
         layer = PcbLayerRef.parse(layer_token)
     except ValueError as exc:

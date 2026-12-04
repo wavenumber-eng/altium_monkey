@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import html
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 from altium_monkey.altium_record_types import PcbLayer
 
 if TYPE_CHECKING:
+    from .contracts.generated import pcb_svg_report as wire
     from .pcb_svg_frame import SvgFrame
     from altium_monkey.fab.svg import SvgWriterOptions
+    from altium_monkey.fab_view_contracts.generated import FabDiagnostic
 
 _NM_PER_MIL = 25_400.0
 
@@ -21,6 +24,36 @@ COMPONENT_LAYER_IDS = {
     "ILLUSTRATION_TOP": 9012,
     "ILLUSTRATION_BOTTOM": 9013,
 }
+
+
+def fab_diagnostics_to_wire(
+    diagnostics: Sequence[FabDiagnostic],
+    *,
+    layer_token: str | None = None,
+) -> tuple[wire.OutputDiagnostic, ...]:
+    """Convert FabView/virtual-layer diagnostics into pcb-svg report diagnostics."""
+    rows: list[wire.OutputDiagnostic] = []
+    for item in diagnostics:
+        raw_layer = getattr(item, "layer_key", None)
+        tok = raw_layer if isinstance(raw_layer, str) else layer_token
+        raw_sev = str(getattr(item, "severity", "warning"))
+        severity = cast(
+            Literal["info", "warning", "error"],
+            raw_sev if raw_sev in ("info", "warning", "error") else "warning",
+        )
+        rows.append(
+            {
+                "kind": "fab_diagnostic",
+                "severity": severity,
+                "message": str(getattr(item, "message", "")),
+                "code": str(getattr(item, "code", "")),
+                "layer_token": tok,
+                "source": None,
+                "selector": None,
+                "receipt_context": None,
+            }
+        )
+    return tuple(rows)
 
 
 def fab_page(context: SvgFrame, color: str = "black") -> SvgWriterOptions:

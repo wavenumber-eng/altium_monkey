@@ -28,8 +28,13 @@ from altium_monkey.altium_pcb_rule import (
     AltiumSolderMaskExpansionRule,
 )
 from altium_monkey.altium_pcb_rule_scope_expression import _ascii_fold
+from altium_monkey.altium_pcb_layer_context import (
+    PcbContextLayer,
+    PcbLayerContext,
+    PcbLayerFace,
+)
 from altium_monkey.altium_record_types import PcbLayer
-from altium_monkey.altium_resolved_layer_stack import ResolvedLayer, ResolvedLayerStack
+from altium_monkey.fab.view.output_layers import active_substacks, layer_key
 
 from altium_monkey.fab.view.affine import (
     PcbDecimalAffine2d,
@@ -964,8 +969,7 @@ def _raise_one_point_outline(affected_ref: str) -> None:
     )
 
 
-# The Fab view's arc ingress budget (owner decision), in source units
-# (2.54 nm each).
+# The Fab view's 200 nm arc ingress budget, in source units (2.54 nm each).
 _PROFILE_ARC_BUDGET_SOURCE_UNITS = Decimal(200) / Decimal("2.54")
 
 
@@ -992,7 +996,7 @@ def _outline_arc(
         or end_angle is None
         or not (math.isfinite(start_angle) and math.isfinite(end_angle))
     ):
-        # Angles that are not numbers cannot pick the direction (Appz #739).
+        # Angles that are not numbers cannot pick the direction.
         clockwise, sweep = resolve_outline_arc_segment(vertex, following_vertex)
         sweep_e12 = _sweep_e12(sweep)
         if not 0 < sweep_e12 <= 360 * _ARC_SWEEP_SCALE:
@@ -2369,8 +2373,8 @@ def _tent_bits_without_rule(
 ) -> tuple[bool | None, bool | None]:
     """The tenting of an object no mask rule includes.
 
-    ADDevelop 26.10.1.6 covers a Rule-mode pad, or a via whose tenting does
-    not follow the rule, by its own tent flags, and opens a via whose tenting
+    Altium Designer covers a Rule-mode pad, or a via whose tenting does not
+    follow the rule, by its own tent flags, and opens a via whose tenting
     follows the rule (AltiumPcbVia.tents_by_rule) with the default 4 mil.
     """
     top, bottom = evidence.stored_tented_top, evidence.stored_tented_bottom
@@ -3120,8 +3124,8 @@ def _via_solder_mask_evidence(
 
 def resolve_pad_land_for_layer(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
     *,
     footprint_preview: bool = False,
 ) -> ResolvedPadLandInput | None:
@@ -3134,7 +3138,7 @@ def resolve_pad_land_for_layer(
     if state.ref.legacy_layer is PcbLayer.MULTI_LAYER:
         binding = _expanded_layer_binding(state, layer, layer_stack)
     else:
-        if state.ref != layer.layer_ref:
+        if state.ref != layer.ref:
             return None
         binding = _selected_layer_binding(state, layer, layer_stack)
     return _pad_land(pad, layer, binding, affected_ref="selected pad")
@@ -3142,8 +3146,8 @@ def resolve_pad_land_for_layer(
 
 def resolve_direct_pad_land(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
 ) -> ResolvedPadLandInput | None:
     """The land of a pad placed on ``layer`` itself, a paste or solder-mask layer.
 
@@ -3152,17 +3156,17 @@ def resolve_direct_pad_land(
     """
 
     state = pad.layer_state()
-    if layer.layer_ref is None or state.ref != layer.layer_ref:
+    if state.ref != layer.ref:
         return None
     binding = _selected_layer_binding(state, layer, layer_stack)
     return _pad_land(pad, layer, binding, affected_ref="direct pad")
 
 
-def _pad_has_stored_land_on_layer(pad: AltiumPcbPad, layer: ResolvedLayer) -> bool:
-    if layer.family != "copper":
+def _pad_has_stored_land_on_layer(pad: AltiumPcbPad, layer: PcbContextLayer) -> bool:
+    if not layer.kind.is_copper:
         return True
-    layer_ref = layer.layer_ref
-    legacy = layer_ref.legacy_layer if layer_ref is not None else None
+    layer_ref = layer.ref
+    legacy = layer_ref.legacy_layer
     if legacy is None:
         return True
     if pad.has_stored_copper_land_on_layer(legacy):
@@ -3178,16 +3182,12 @@ def _pad_has_stored_land_on_layer(pad: AltiumPcbPad, layer: ResolvedLayer) -> bo
 
 def _selected_layer_binding(
     state: PcbPrimitiveLayerState,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
 ) -> ResolvedLayerBinding:
-    if layer.layer_ref is None:
-        raise PcbResolvedInputError(
-            "unresolved_layer", f"{layer.layer_key} has no exact layer identity"
-        )
     return ResolvedLayerBinding(
-        layer_ref=layer.layer_ref,
-        layer_key=layer.layer_key,
+        layer_ref=layer.ref,
+        layer_key=layer_key(layer),
         source_field=state.source_field,
         stored_legacy_layer_id=state.stored_legacy_layer_id,
         stored_v7_saved_layer_id=state.stored_v7_saved_layer_id,
@@ -3197,33 +3197,28 @@ def _selected_layer_binding(
 
 
 def _require_selected_copper_layer(
-    layer: ResolvedLayer, *, footprint_preview: bool = False
+    layer: PcbContextLayer, *, footprint_preview: bool = False
 ) -> None:
     if (
         footprint_preview
-        and layer.family == "copper"
-        and layer.layer_ref is not None
-        and layer.layer_ref.family is PcbLayerFamily.SIGNAL
+        and layer.kind.is_copper
+        and layer.ref.family is PcbLayerFamily.SIGNAL
     ):
         return
-    if layer.family != "copper" or not layer.physical_row or layer.layer_ref is None:
+    if not layer.kind.is_copper or not layer.physical:
         raise PcbResolvedInputError(
-            "unresolved_layer", f"{layer.layer_key} is not exact physical copper"
+            "unresolved_layer", f"{layer_key(layer)} is not exact physical copper"
         )
 
 
 def _expanded_layer_binding(
     state: PcbPrimitiveLayerState,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
 ) -> ResolvedLayerBinding:
-    if layer.layer_ref is None:
-        raise PcbResolvedInputError(
-            "unresolved_layer", f"{layer.layer_key} has no exact layer identity"
-        )
     return ResolvedLayerBinding(
-        layer_ref=layer.layer_ref,
-        layer_key=layer.layer_key,
+        layer_ref=layer.ref,
+        layer_key=layer_key(layer),
         source_field="multilayer_expansion",
         stored_legacy_layer_id=state.stored_legacy_layer_id,
         stored_v7_saved_layer_id=state.stored_v7_saved_layer_id,
@@ -3234,7 +3229,7 @@ def _expanded_layer_binding(
 
 def _pad_land(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     binding: ResolvedLayerBinding,
     *,
     affected_ref: str,
@@ -3290,7 +3285,7 @@ def _is_raw_circle_shape_land(
 def _pad_corner_radius_percent_e12(
     pad: AltiumPcbPad,
     *,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     legacy_layer: PcbLayer | None,
     shape: int,
     affected_ref: str,
@@ -3299,9 +3294,9 @@ def _pad_corner_radius_percent_e12(
         return None
     source_layer = legacy_layer
     if source_layer is None:
-        if layer.side == "top":
+        if layer.side is PcbLayerFace.TOP:
             source_layer = PcbLayer.TOP
-        elif layer.side == "bottom":
+        elif layer.side is PcbLayerFace.BOTTOM:
             source_layer = PcbLayer.BOTTOM
         else:
             source_layer = PcbLayer.MID1
@@ -3328,39 +3323,34 @@ def _pad_corner_radius_percent_e12(
     return stored_winning_value(percent * 10**12)
 
 
-def _legacy_pad_layer(layer: ResolvedLayer) -> PcbLayer | None:
-    if layer.legacy_id is None:
-        return None
-    try:
-        return PcbLayer(layer.legacy_id)
-    except ValueError:
-        return None
+def _legacy_pad_layer(layer: PcbContextLayer) -> PcbLayer | None:
+    return layer.ref.legacy_layer
 
 
 def _pad_land_size(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     legacy_layer: PcbLayer | None,
 ) -> tuple[int, int]:
     if legacy_layer is not None:
         return pad._layer_size(legacy_layer)
-    if layer.side == "top":
+    if layer.side is PcbLayerFace.TOP:
         return int(pad.top_width), int(pad.top_height)
-    if layer.side == "bottom":
+    if layer.side is PcbLayerFace.BOTTOM:
         return int(pad.bot_width), int(pad.bot_height)
     return int(pad.mid_width), int(pad.mid_height)
 
 
 def _pad_land_shape(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     legacy_layer: PcbLayer | None,
 ) -> int:
     if legacy_layer is not None:
         return pad._layer_shape(legacy_layer)
-    if layer.side == "top":
+    if layer.side is PcbLayerFace.TOP:
         return int(pad.top_shape)
-    if layer.side == "bottom":
+    if layer.side is PcbLayerFace.BOTTOM:
         return int(pad.bot_shape)
     return int(pad.mid_shape)
 
@@ -3422,17 +3412,13 @@ def _mode2_layer_rows(
 def _via_copper_span(
     start_ref: PcbLayerRef,
     end_ref: PcbLayerRef,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     affected_ref: str,
-) -> tuple[ResolvedLayer, ...]:
+) -> tuple[PcbContextLayer, ...]:
     copper = tuple(
-        layer
-        for layer in layer_stack.layers
-        if layer.family == "copper"
-        and layer.physical_row
-        and layer.layer_ref is not None
+        layer for layer in layer_stack.layers if layer.kind.is_copper and layer.physical
     )
-    refs = tuple(layer.layer_ref for layer in copper)
+    refs = tuple(layer.ref for layer in copper)
     try:
         start = refs.index(start_ref)
         end = refs.index(end_ref)
@@ -3446,8 +3432,8 @@ def _via_copper_span(
 
 def resolve_via_copper_span(
     via: AltiumPcbVia,
-    layer_stack: ResolvedLayerStack,
-) -> tuple[ResolvedLayer, ...]:
+    layer_stack: PcbLayerContext,
+) -> tuple[PcbContextLayer, ...]:
     """Return the physical copper rows intersected by one stored via span."""
 
     start_ref, end_ref = via.layer_span_refs()
@@ -3456,9 +3442,9 @@ def resolve_via_copper_span(
 
 def resolve_via_land_for_layer(
     via: AltiumPcbVia,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
-    span_of: Callable[[AltiumPcbVia, ResolvedLayerStack], tuple[ResolvedLayer, ...]]
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
+    span_of: Callable[[AltiumPcbVia, PcbLayerContext], tuple[PcbContextLayer, ...]]
     | None = None,
 ) -> ResolvedViaLandInput | None:
     """Resolve one via land, with span and removed-pad semantics.
@@ -3473,24 +3459,19 @@ def resolve_via_land_for_layer(
 
     _require_selected_copper_layer(layer)
     span = (span_of or resolve_via_copper_span)(via, layer_stack)
-    if all(candidate.layer_key != layer.layer_key for candidate in span):
+    if all(candidate.ref != layer.ref for candidate in span):
         return None
     slot = _via_slot(layer)
     if slot is not None and slot < len(via.is_pad_removed) and via.is_pad_removed[slot]:
         return None
-    layer_ref = layer.layer_ref
-    if layer_ref is None:
-        raise PcbResolvedInputError(
-            "unresolved_layer", f"{layer.layer_key} has no exact layer identity"
-        )
     diameter = via_size_on_layer(via, layer)
     if diameter <= 0:
         diameter = int(via.hole_size)
     state = PcbPrimitiveLayerState(
-        ref=layer_ref,
+        ref=layer.ref,
         source_field="via_span_expansion",
-        stored_legacy_layer_id=layer.legacy_id,
-        stored_v7_saved_layer_id=layer.v7_id,
+        stored_legacy_layer_id=layer.ref.legacy_layer_id,
+        stored_v7_saved_layer_id=layer.ref.v7_saved_layer_id,
     )
     return ResolvedViaLandInput(
         layer=_expanded_layer_binding(state, layer, layer_stack),
@@ -3498,7 +3479,7 @@ def resolve_via_land_for_layer(
     )
 
 
-def via_size_on_layer(via: AltiumPcbVia, layer: ResolvedLayer) -> int:
+def via_size_on_layer(via: AltiumPcbVia, layer: PcbContextLayer) -> int:
     """A via's saved land size on one copper layer, as Altium reads its stack.
 
     Altium's via reader reads the 32 saved diameters by the stack mode (the
@@ -3518,8 +3499,9 @@ def via_size_on_layer(via: AltiumPcbVia, layer: ResolvedLayer) -> int:
     if via.via_mode == PcbViaMode.LOCAL_STACK:
         return _via_slot_size(via, slot if slot in (0, 31) else 1)
     rows = {layer_id: size for layer_id, size, _ in via.external_stack_entries}
-    if layer.v7_id in rows:
-        return int(rows[layer.v7_id])
+    v7_id = layer.ref.v7_saved_layer_id
+    if v7_id is not None and v7_id in rows:
+        return int(rows[v7_id])
     return _via_slot_size(via, slot)
 
 
@@ -3532,7 +3514,7 @@ def _via_slot_size(via: AltiumPcbVia, slot: int | None) -> int:
     return int(via.diameter_by_layer[slot])
 
 
-def _via_slot(layer: ResolvedLayer) -> int | None:
+def _via_slot(layer: PcbContextLayer) -> int | None:
     """The layer's index in the via's 32 saved diameters (Top, Mid-Layers 1
     to 30, Bottom), or None for any other layer."""
 
@@ -3545,54 +3527,49 @@ def _via_slot(layer: ResolvedLayer) -> int | None:
 def _resolved_layer_binding(
     state: PcbPrimitiveLayerState,
     *,
-    selected_layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    selected_layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
 ) -> ResolvedLayerBinding:
-    substack_refs = _applicable_substack_refs(selected_layer, layer_stack)
-    region_stack_refs = _applicable_region_stack_refs(selected_layer, layer_stack)
     return ResolvedLayerBinding(
         layer_ref=state.ref,
-        layer_key=selected_layer.layer_key,
+        layer_key=layer_key(selected_layer),
         source_field=state.source_field,
         stored_legacy_layer_id=state.stored_legacy_layer_id,
         stored_v7_saved_layer_id=state.stored_v7_saved_layer_id,
-        applicable_substack_refs=substack_refs,
-        applicable_region_stack_refs=region_stack_refs,
+        applicable_substack_refs=_applicable_substack_refs(selected_layer, layer_stack),
+        applicable_region_stack_refs=_applicable_region_stack_refs(
+            selected_layer, layer_stack
+        ),
     )
 
 
-def _same_semantic_layer(first: ResolvedLayer, second: ResolvedLayer) -> bool:
-    if first.layer_ref is not None and second.layer_ref is not None:
-        return first.layer_ref == second.layer_ref
-    return first.layer_key == second.layer_key
-
-
-def _layer_matches(candidate: ResolvedLayer, selected: ResolvedLayer) -> bool:
-    return _same_semantic_layer(candidate, selected)
-
-
 def _applicable_substack_refs(
-    selected_layer: ResolvedLayer, layer_stack: ResolvedLayerStack
+    selected_layer: PcbContextLayer, layer_stack: PcbLayerContext
 ) -> tuple[str, ...]:
     return tuple(
-        substack.source_stackup_ref
-        for substack in layer_stack.substacks
-        if any(_layer_matches(layer, selected_layer) for layer in substack.layers)
+        substack.source_ref
+        for substack in active_substacks(layer_stack)
+        if any(
+            layer_stack.layer(layer_id).ref == selected_layer.ref
+            for layer_id in substack.layers
+        )
     )
 
 
 def _applicable_region_stack_refs(
-    selected_layer: ResolvedLayer, layer_stack: ResolvedLayerStack
+    selected_layer: PcbContextLayer, layer_stack: PcbLayerContext
 ) -> tuple[str, ...]:
-    return tuple(
-        context.layerstack_id
-        for context in layer_stack.board_region_contexts
-        if context.layerstack_id
-        and any(
-            _layer_matches(layer, selected_layer)
-            for layer in layer_stack.layers_for_board_region(context.layerstack_id)
-        )
-    )
+    refs: list[str] = []
+    for region in layer_stack.board_regions:
+        if region.substack is None:
+            continue
+        substack = layer_stack.substack(region.substack)
+        if substack.source_ref and any(
+            layer_stack.layer(layer_id).ref == selected_layer.ref
+            for layer_id in substack.layers
+        ):
+            refs.append(substack.source_ref)
+    return tuple(refs)
 
 
 def _diagnostic_id(code: str, affected_ref: str, detail: str) -> str:

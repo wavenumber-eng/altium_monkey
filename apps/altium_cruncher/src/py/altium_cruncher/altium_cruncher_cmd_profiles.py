@@ -27,8 +27,10 @@ def _load_profiles(args: argparse.Namespace) -> list[AltiumProfile]:
     programdata_root = (
         Path(args.programdata_root).resolve() if args.programdata_root else None
     )
+    raw_module = getattr(args, "module", None)
+    module_name = str(raw_module).strip() if raw_module else None
     return discover_altium_profiles(
-        module_name=str(getattr(args, "module", "ad-panel-monkey")),
+        module_name=module_name,
         programdata_root=programdata_root,
     )
 
@@ -37,6 +39,9 @@ def _cmd_profiles_clean(
     args: argparse.Namespace,
     profiles: list[AltiumProfile],
 ) -> int:
+    if not str(getattr(args, "module", None) or "").strip():
+        print("profiles clean failed: --module is required", file=sys.stderr)
+        return 1
     try:
         actions = clean_altium_profiles(
             profiles,
@@ -105,8 +110,8 @@ def _profile_state_labels(profile: AltiumProfile) -> list[str]:
 def _add_common_profile_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--module",
-        default="ad-panel-monkey",
-        help="extension module name to inspect or clean (default: ad-panel-monkey)",
+        default=None,
+        help="extension module name to inspect or clean (required for clean)",
     )
     parser.add_argument(
         "--programdata-root",

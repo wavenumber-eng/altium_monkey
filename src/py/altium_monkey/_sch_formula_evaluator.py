@@ -177,61 +177,88 @@ def _inside_apostrophes(text: str, start: int) -> bool:
     return False
 
 
+@dataclass(slots=True)
+class _SplitState:
+    elements: list[tuple[str, str]]
+    kind: str | None = None
+    text: str = ""
+    in_literal: bool = False
+    in_quoted: bool = False
+
+    def flush(self) -> None:
+        if self.kind is not None:
+            self.elements.append((self.kind, self.text))
+        self.kind = None
+        self.text = ""
+
+
+def _split_literal_char(
+    state: _SplitState, expression: str, index: int, character: str
+) -> bool:
+    if (
+        character == "'"
+        and state.in_literal
+        and not _inside_apostrophes(expression, index + 1)
+    ):
+        state.in_literal = False
+        state.text += character
+        state.flush()
+        return True
+    if character == "'" and not state.in_literal:
+        state.flush()
+        state.kind, state.text, state.in_literal = "literal", character, True
+        return True
+    if state.kind == "literal":
+        state.text += character
+        return True
+    return False
+
+
+def _split_quoted_char(state: _SplitState, character: str) -> bool:
+    if character == '"' and state.in_quoted:
+        state.in_quoted = False
+        state.flush()
+        return True
+    if character == '"':
+        state.flush()
+        state.kind, state.text, state.in_quoted = "variable", "", True
+        return True
+    if state.kind == "variable":
+        state.text += character
+        return True
+    return False
+
+
+def _split_plain_char(state: _SplitState, character: str) -> bool:
+    if character == "(" and state.kind == "variable":
+        return False  # Functions are not calculated here.
+    next_kind = (
+        "variable"
+        if not _is_delimiter(character)
+        or _scientific(character, state.kind, state.text)
+        else "constant"
+    )
+    if state.kind != next_kind:
+        state.flush()
+        state.kind = next_kind
+    state.text += character
+    return True
+
+
 def _split(expression: str) -> list[tuple[str, str]] | None:
     """Altium's expression split as (kind, text) elements; None to refuse."""
-    elements: list[tuple[str, str]] = []
-    kind: str | None = None
-    text = ""
-    in_literal = in_quoted = False
-
-    def flush() -> None:
-        nonlocal kind, text
-        if kind is not None:
-            elements.append((kind, text))
-        kind, text = None, ""
-
+    state = _SplitState(elements=[])
     for index, character in enumerate(expression):
-        if character == "'" or in_literal:
-            if (
-                character == "'"
-                and in_literal
-                and not _inside_apostrophes(expression, index + 1)
-            ):
-                in_literal = False
-                text += character
-                flush()
-            elif character == "'" and not in_literal:
-                flush()
-                kind, text, in_literal = "literal", character, True
-            elif kind == "literal":
-                text += character
-            else:
-                return None
-        elif character == '"' or in_quoted:
-            if character == '"' and in_quoted:
-                in_quoted = False
-                flush()
-            elif character == '"':
-                flush()
-                kind, text, in_quoted = "variable", "", True
-            elif kind == "variable":
-                text += character
-            else:
-                return None
-        elif character == "(" and kind == "variable":
-            return None  # Functions are not calculated here.
-        elif not _is_delimiter(character) or _scientific(character, kind, text):
-            if kind != "variable":
-                flush()
-                kind = "variable"
-            text += character
+        if character == "'" or state.in_literal:
+            ok = _split_literal_char(state, expression, index, character)
+        elif character == '"' or state.in_quoted:
+            ok = _split_quoted_char(state, character)
         else:
-            if kind != "constant":
-                flush()
-                kind = "constant"
-            text += character
-    flush()
-    return elements
+            ok = _split_plain_char(state, character)
+        if not ok:
+            return None
+    state.flush()
+    return state.elements
 
 
 def _scientific(character: str, kind: str | None, text: str) -> bool:
@@ -301,16 +328,23 @@ def evaluate_expression(
     return FormulaResult("value", computed)
 
 
-def _variable_value(
-    name: str, variable: Callable[[str], FormulaResult], hierarchical: bool
-) -> str | FormulaResult:
-    lower = name.lower()
+def _special_variable_literal(name: str, lower: str) -> str | FormulaResult | None:
     if name and len(name) % 6 == 0 and lower == "#13#10" * (len(name) // 6):
         return "'" + "\r\n" * (len(name) // 6) + "'"
     if name.startswith("#") and name[1:].lstrip("+-").isdigit():
         return f"'{int(name[1:]) & 0xFFFF}'"
     if lower in ("pi", "e"):
         return UNSUPPORTED
+    return None
+
+
+def _variable_value(
+    name: str, variable: Callable[[str], FormulaResult], hierarchical: bool
+) -> str | FormulaResult:
+    lower = name.lower()
+    special = _special_variable_literal(name, lower)
+    if special is not None:
+        return special
     result = variable(name)
     if result.kind == "value":
         return _wrap(result.value)
@@ -356,6 +390,30 @@ class _NotCalculated(Exception):
     pass
 
 
+def _scan_string_token(text: str, start: int) -> tuple[str, int] | None:
+    value = ""
+    index = start + 1
+    while index < len(text):
+        if text[index] == "'":
+            if text[index + 1 : index + 2] == "'":
+                value += "'"
+                index += 2
+                continue
+            return value, index + 1
+        value += text[index]
+        index += 1
+    return None
+
+
+def _scan_integer_token(text: str, start: int) -> tuple[int, int] | None:
+    index = start
+    while index < len(text) and text[index].isascii() and text[index].isdigit():
+        index += 1
+    if index < len(text) and (text[index].isalnum() or text[index] == "."):
+        return None
+    return int(text[start:index]), index
+
+
 def _tokenize(text: str) -> list[tuple[str, object]] | Literal[False] | None:
     tokens: list[tuple[str, object]] = []
     index = 0
@@ -364,28 +422,17 @@ def _tokenize(text: str) -> list[tuple[str, object]] | Literal[False] | None:
         if character.isspace():
             index += 1
         elif character == "'":
-            value = ""
-            index += 1
-            while True:
-                if index >= len(text):
-                    return False
-                if text[index] == "'" and text[index + 1 : index + 2] == "'":
-                    value += "'"
-                    index += 2
-                elif text[index] == "'":
-                    index += 1
-                    break
-                else:
-                    value += text[index]
-                    index += 1
+            scanned = _scan_string_token(text, index)
+            if scanned is None:
+                return False
+            value, index = scanned
             tokens.append(("text", value))
         elif character.isdigit() and character.isascii():
-            start = index
-            while index < len(text) and text[index].isascii() and text[index].isdigit():
-                index += 1
-            if index < len(text) and (text[index].isalnum() or text[index] == "."):
+            scanned_int = _scan_integer_token(text, index)
+            if scanned_int is None:
                 return None
-            tokens.append(("integer", int(text[start:index])))
+            number, index = scanned_int
+            tokens.append(("integer", number))
         elif character in "+-*()":
             tokens.append(("operator", character))
             index += 1
@@ -394,59 +441,105 @@ def _tokenize(text: str) -> list[tuple[str, object]] | Literal[False] | None:
     return tokens
 
 
+_ADDITIVE_OPS = frozenset({"+", "-", "*"})
+_MUL_OPS = frozenset({"*"})
+
+
+def _apply_binary_op(op: str, left: str | int, right: str | int) -> str | int:
+    if op == "*":
+        if not (isinstance(left, int) and isinstance(right, int)):
+            raise _NotCalculated
+        return left * right
+    if isinstance(left, int) and isinstance(right, int):
+        return left + right if op == "+" else left - right
+    if op == "+":
+        return f"{left}{right}"
+    raise _ComputeFailure
+
+
+def _reduce_unaries(ops: list[str], values: list[str | int]) -> None:
+    while ops and ops[-1] == "neg":
+        ops.pop()
+        if not values or not isinstance(values[-1], int):
+            raise _ComputeFailure
+        values[-1] = -values[-1]
+
+
+def _reduce_binary_ops(
+    ops: list[str], values: list[str | int], active_ops: frozenset[str]
+) -> None:
+    while ops and ops[-1] in active_ops:
+        op = ops.pop()
+        if len(values) < 2:
+            raise _ComputeFailure
+        right = values.pop()
+        left = values.pop()
+        values.append(_apply_binary_op(op, left, right))
+
+
 class _Parser:
     def __init__(self, tokens: list[tuple[str, object]]) -> None:
         self.tokens = tokens
         self.position = 0
 
-    def _peek(self) -> tuple[str, object] | None:
-        return self.tokens[self.position] if self.position < len(self.tokens) else None
-
-    def expression(self) -> str | int:
-        left = self.term()
-        while (token := self._peek()) is not None and token in (
-            ("operator", "+"),
-            ("operator", "-"),
-        ):
-            self.position += 1
-            right = self.term()
-            if isinstance(left, int) and isinstance(right, int):
-                left = left + right if token[1] == "+" else left - right
-            elif token[1] == "+":
-                left = f"{left}{right}"
-            else:
-                raise _ComputeFailure
-        return left
-
-    def term(self) -> str | int:
-        left = self.unary()
-        while self._peek() == ("operator", "*"):
-            self.position += 1
-            right = self.unary()
-            if not (isinstance(left, int) and isinstance(right, int)):
-                raise _NotCalculated
-            left = left * right
-        return left
-
-    def unary(self) -> str | int:
-        token = self._peek()
-        if token is None:
-            raise _ComputeFailure
-        self.position += 1
+    def _step_operand(
+        self, token: tuple[str, object], ops: list[str], values: list[str | int]
+    ) -> bool:
         kind, value = token
         if token == ("operator", "-"):
-            operand = self.unary()
-            if not isinstance(operand, int):
-                raise _ComputeFailure
-            return -operand
+            ops.append("neg")
+            return True
         if token == ("operator", "("):
-            inner = self.expression()
-            if self._peek() != ("operator", ")"):
-                raise _ComputeFailure
-            self.position += 1
-            return inner
+            ops.append("(")
+            return True
         if kind == "text":
-            return str(value)
+            values.append(str(value))
+            _reduce_unaries(ops, values)
+            return False
         if kind == "integer":
-            return int(value)  # type: ignore[call-overload]
+            values.append(int(value))  # type: ignore[call-overload]
+            _reduce_unaries(ops, values)
+            return False
         raise _ComputeFailure
+
+    def _step_operator(
+        self, token: tuple[str, object], ops: list[str], values: list[str | int]
+    ) -> bool:
+        if token == ("operator", "*"):
+            _reduce_binary_ops(ops, values, _MUL_OPS)
+            ops.append("*")
+            return True
+        if token in (("operator", "+"), ("operator", "-")):
+            _reduce_binary_ops(ops, values, _ADDITIVE_OPS)
+            ops.append(str(token[1]))
+            return True
+        if token == ("operator", ")"):
+            _reduce_binary_ops(ops, values, _ADDITIVE_OPS)
+            if not ops or ops.pop() != "(":
+                raise _ComputeFailure
+            _reduce_unaries(ops, values)
+            return False
+        raise _ComputeFailure
+
+    def expression(self) -> str | int:
+        values: list[str | int] = []
+        ops: list[str] = []
+        expect_operand = True
+        for token in self.tokens:
+            self.position += 1
+            if expect_operand:
+                expect_operand = self._step_operand(token, ops, values)
+            else:
+                expect_operand = self._step_operator(token, ops, values)
+        if expect_operand:
+            raise _ComputeFailure
+        while ops:
+            op = ops.pop()
+            if op == "(" or len(values) < 2:
+                raise _ComputeFailure
+            right = values.pop()
+            left = values.pop()
+            values.append(_apply_binary_op(op, left, right))
+        if len(values) != 1:
+            raise _ComputeFailure
+        return values[0]

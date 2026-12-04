@@ -110,8 +110,8 @@ class AltiumPcbDifferentialPair:
         Create a new differential-pair object from first principles.
         """
         # Altium's loader trims leading and trailing white space from net and
-        # differential-pair names and keeps inner tabs (capture run
-        # 20260928T212846-I), so writing them trimmed gives what Altium shows.
+        # differential-pair names and keeps inner tabs, so writing them trimmed
+        # gives what Altium shows.
         clean_name = name.strip()
         clean_positive = positive_net_name.strip()
         clean_negative = negative_net_name.strip()
@@ -232,11 +232,9 @@ def parse_differential_pair_stream(
     """
     Parse `DifferentialPairs6/Data` into typed pair objects, one per record.
 
-    As Altium reads the stream (reader probes PY_RECORDS-089/091, run
-    20260928T190001-reader-probes-pcbdoc-c): a record with no fields is an
-    empty pair, a zero-length record takes its slot with the previous pair's
-    content, and a last record cut by the stream end is read from the bytes
-    present.
+    As Altium reads the stream: a record with no fields is an empty pair, a
+    zero-length record takes its slot with the previous pair's content, and a
+    last record cut by the stream end is read from the bytes present.
     """
     records, sources = decode_pcb_text_records(data, "DifferentialPairs6/Data")
     pairs: list[AltiumPcbDifferentialPair] = []

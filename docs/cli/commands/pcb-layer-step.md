@@ -8,6 +8,7 @@ Generate a STEP model for one selected Altium PCB layer. The default is a bottom
 | --- | --- |
 | **Command** | `acr pcb-layer-step` *(or `altium-cruncher pcb-layer-step`)* |
 | **Category** | Fabrication & Manufacturing Outputs |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Config File** | `pcb-layer-step.jsonc` (`altium_cruncher.pcb_layer_step.config.a0`) |
 | **Workflow Guide** | [Fabrication & Outputs: acr pcb-layer-step](../fab.md#acr-pcb-layer-step-and-pcb-layer-stepjsonc) |
 

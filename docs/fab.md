@@ -3,8 +3,8 @@
 `Fab` and `FabView` are the unified PCB fabrication and board-rendering surface
 in `altium-monkey`. Call `board.fab(...)` (or `Fab(board, ...)`) to create a
 `Fab` context once, then emit **Gerber X2/X1**, **NC Drill**, **IPC-2581B**,
-**PCB SVG**, **Pick and Place CSV**, and **PCB BOM CSV** — or query the
-normalized board geometry directly with `fab.view(...)`.
+**ODB++ (v8.1u4)**, **PCB SVG**, **Pick and Place CSV**, and **PCB BOM CSV** —
+or query the normalized board geometry directly with `fab.view(...)`.
 
 ## Why FabView Exists
 
@@ -30,12 +30,12 @@ rules and sharing that draw stage across every output of a `Fab` instance:
                   │  lands, pours,     │
                   │  planes, fonts,    │
                   │  variants, copies) │
-                  └───┬───┬───┬───┬───┬┘
-     ┌────────────────┘   │   │   │   └────────────────┐
-     ▼                    ▼   ▼   ▼                    ▼
-to_gerbers()      to_nc_drill() to_ipc2581()       to_svg() /
-(Gerber X2/X1)    (Excellon +   (IPC-2581B       to_layer_svgs()
-                   board rout)   .cvg XML)       to_pnp() / to_bom()
+                  └──┬──┬───┬───┬───┬──┘
+      ┌──────────────┘  │   │   │   └──────────────┐
+      ▼                 ▼   ▼   ▼                  ▼
+to_gerbers()      to_nc_drill() to_ipc2581()   to_odbpp()    to_svg() /
+(Gerber X2/X1)    (Excellon +   (IPC-2581B     (ODB++ v8.1u4 to_layer_svgs()
+                   board rout)   .cvg XML)      .tgz/.zip)   to_pnp() / to_bom()
 ```
 
 Key design rules:
@@ -43,21 +43,18 @@ Key design rules:
 1. **Single draw stage**: Every writer formats normalized `FabView` data; no
    writer re-reads `.PcbDoc` records or computes its own expansions.
 2. **Shared work**: Calling `fab.to_gerbers()`, `fab.to_nc_drill()`,
-   `fab.to_ipc2581()`, and `fab.to_svg()` on the same `Fab` reuses one draw of
-   the board.
+   `fab.to_ipc2581()`, `fab.to_odbpp()`, and `fab.to_svg()` on the same `Fab`
+   reuses one draw of the board.
 3. **In-memory first**: Every `to_*` method returns a `FabOutput` in memory.
    Nothing touches disk until you call `output.write(directory)`.
 4. **Best-effort on real boards**: Unresolved special strings, missing fonts,
    or unsupported geometry are recorded in `output.diagnostics` while the rest
    of the board still writes. Caller errors (invalid options, missing input
    files, or existing target files without `overwrite=True`) still raise.
-5. **Designed for future formats (ODB++ planned)**: **ODB++** export is planned
-   for a future release and is **not included in this release**. `FabView` was
-   intentionally designed with ODB++ in mind — normalized stackups, plane
-   films, padstacks, component packages, nets, drill spans, and panel step
-   trees are already modeled in the view so the upcoming ODB++ writer will
-   lower directly from the same shared `FabView` alongside Gerber, NC Drill,
-   and IPC-2581B.
+5. **Dedicated format guides**: Dive deeper into each manufacturing format in
+   [Gerber & NC Drill](gerber.md), [IPC-2581B](ipc2581.md), and
+   [ODB++ (v8.1u4)](odbpp.md) — all sharing the same `FabView`,
+   [Virtual Fab Layers](virtual_layers.md), and `fab.jsonc` CLI pipeline.
 
 ## Quick Start
 
@@ -73,6 +70,7 @@ fab = board.fab(variant="A")
 gerbers = fab.to_gerbers()
 drill = fab.to_nc_drill()
 ipc = fab.to_ipc2581(merge_net_ties=True)
+odb = fab.to_odbpp()
 svg = fab.to_svg(hidden_component_texts="draw")
 pnp = fab.to_pnp(units="mm")
 bom = fab.to_bom()
@@ -85,6 +83,7 @@ for diag in gerbers.diagnostics:
 gerbers.write("out/gerber")
 drill.write("out/gerber")
 ipc.write("out/ipc2581")
+odb.write("out/odbpp")
 svg.write("out/svg")
 pnp.write("out/assembly")
 bom.write("out/assembly")
@@ -96,6 +95,7 @@ accept Tier 1 (`ContextOptions`) and Tier 2 output keywords together:
 - `board.to_gerbers(**options)`
 - `board.to_nc_drill(**options)`
 - `board.to_ipc2581(**options)`
+- `board.to_odbpp(**options)`
 - `board.to_svg(**options)`
 - `board.to_layer_svgs(**options)`
 - `board.to_pnp(**options)`
@@ -216,7 +216,8 @@ gerbers = fab.to_gerbers(
 )
 ```
 
-See the [Gerber contract](format_contracts/gerber.md) for attribute rules, pad
+See the dedicated [Gerber & NC Drill Guide](gerber.md), the
+[Gerber contract](format_contracts/gerber.md) for attribute rules, pad
 aperture forms, and region contour hygiene, and
 [Virtual Fab Layers](virtual_layers.md) for full `VirtualLayerOptions` details.
 
@@ -297,6 +298,38 @@ ipc = fab.to_ipc2581(
 minimal_ipc = fab.to_ipc2581(bom_rules={"bom": False}, document_layers=[])
 ```
 
+See the dedicated [IPC-2581B Guide](ipc2581.md) for `<StackupGroup>`,
+`<PadStack>`/`<SlotCavity>`, `<Bom>`/`<Avl>`, `edge_cutouts`, CLI recipes, and
+Altium IPC-2581B defect fixes.
+
+### ODB++ v8.1u4 (`to_odbpp`)
+
+Writes a deterministic **Siemens ODB++Design v8.1 Update 4** package
+(`<job_name>.tgz`, `<job_name>.zip`, or unpacked `<job_name>/` directory tree)
+directly from the board's plotted `FabView` (`copies="steps"`,
+`variant="fabrication"`, `edge_cutouts="fold"`), with byte-identical inner
+ASCII output across Python and the standalone native `altium-cruncher` CLI.
+
+Key options (`OdbppOptions` from `altium_monkey.fab` / `FabOdbppOptions` from
+`altium_monkey.fab_view_contracts.generated`, plus keyword-only
+`virtual_options`):
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `units` | `"inch"` | `"inch"` (7-decimal, 2.54 nm grid) or `"mm"` (6-decimal, 1 nm grid, [AOD-080](altium_output_differences.md#aod-080)) |
+| `archive` | `"tgz"` | `"tgz"` (POSIX `ustar`, [AOD-089](altium_output_differences.md#aod-089)), `"zip"`, or `"directory"` |
+| `plane_mode` | `"positive"` | `"positive"` (`POLARITY=POSITIVE` resolved copper surfaces) or `"negative"` (`POLARITY=NEGATIVE` plane film with `FID L`) |
+| `job_name` | board stem | Sanitized ODB++ job name (top-level archive root and `misc/info` `PRODUCT_MODEL_NAME`) |
+| `creation_date` | deterministic epoch | `YYYYMMDD.HHMMSS` or ISO 8601 timestamp for `misc/info` |
+| `document_layers` | all non-empty | Non-electrical `DOCUMENT` layers (`KEEPOUT`, `MECHANICAL<n>`, `DRILLDRAWING<n>`): omit for all, `[]` for none, or explicit list |
+| `virtual_layers` | `()` | Additional [virtual layers](virtual_layers.md) emitted as `CONTEXT=MISC`, `TYPE=DOCUMENT` layers outside the physical `BOARD` stackup and excluded from `eda/data` |
+| `virtual_options` | `None` | Optional `VirtualLayerOptions` configuring virtual layers (see [Virtual Fab Layers](virtual_layers.md)) |
+| `unconnected_inner_lands` | `"draw"` | `"draw"` keeps all physical stackup layers ([AOD-086](altium_output_differences.md#aod-086)); `"omit"` is reserved |
+
+See the dedicated [ODB++ (v8.1u4) Guide](odbpp.md) for unit domains,
+positive vs. negative internal planes, virtual layers, rigid-flex `zones`,
+`STEP-REPEAT` panels, CLI usage, performance notes, and `AOD-077`–`AOD-090`.
+
 ### PCB & Footprint SVG (`to_svg`, `to_layer_svgs`)
 
 Draws either one composite board image (`board.svg`) or one aligned image per
@@ -323,6 +356,33 @@ Key options (`SvgOptions`, plus keyword-only `virtual_options`):
 | `annotations` | `[]` | Overlays drawn above layers: `[{"kind": "pad_labels"}, {"kind": "origin_marker"}]` |
 | `virtual_options` | `None` | Optional `VirtualLayerOptions` controlling virtual layer geometry, text font mode, and shaded vs. monochrome styling (see [Virtual Fab Layers](virtual_layers.md)) |
 
+For physically accurate bare-board renders, stack the bare substrate first,
+then copper in pad-metal colour, then the negative solder-mask cover sheet
+(`TOPSOLDERCOVER` / `BOTTOMSOLDERCOVER`), then silkscreen:
+
+```python
+top_svg = fab.to_svg(
+    layers=("PROFILE", "TOP", "TOPSOLDERCOVER", "TOPOVERLAY", "DRILLS"),
+    layer_colours={
+        "PROFILE": "#2E372F",                     # bare FR4 substrate
+        "TOP": "#EBC14A",                         # bare copper / ENIG gold
+        "TOPSOLDERCOVER": "rgba(18, 22, 27, 0.86)",  # negative solder mask cover
+        "TOPOVERLAY": "#F4F5F2",                  # silkscreen legend
+        "DRILLS": "#0E1116",
+    },
+    clip_to_outline=True,
+    clip_holes=True,
+)
+```
+
+`TOPSOLDERCOVER` / `BOTTOMSOLDERCOVER` paint the solder-mask sheet over the
+board profile with a negative luminance `<mask>` cutting out every mask opening
+and open bore, so uncovered copper lands show true pad geometry and covered
+traces show subtle relief beneath the mask. Do **not** paint positive
+`TOPSOLDER` / `BOTTOMSOLDER` in pad-metal colour over copper: those keys carry
+solder-mask *openings* (not copper), and fine-pitch gang-relief openings merge
+across adjacent pins and make separate pads appear bridged.
+
 See the [SVG contract](format_contracts/svg.md) for coordinate conventions,
 layer ordering, and annotation markup.
 
@@ -342,8 +402,8 @@ layer ordering, and annotation markup.
 ## Panels And Embedded Board Arrays
 
 `Fab` and `FabView` compose Altium panel `.PcbDoc` files containing
-`EmbeddedBoards6` arrays across Gerber, NC drill, IPC-2581B, PCB SVG, Pick &
-Place, and PCB BOM.
+`EmbeddedBoards6` arrays across Gerber, NC drill, IPC-2581B, ODB++ v8.1u4, PCB
+SVG, Pick & Place, and PCB BOM.
 
 ### Child Board Resolution
 
@@ -389,6 +449,13 @@ two locations, in order:
   trees in Python with `view.repeats()`, `view.child(step)`, and
   `fab_step_model_bytes(view, step)` / `fab_model_bytes(view, step, model)` for
   child STEP payloads.
+- **ODB++ v8.1u4** uses `copies="steps"` and emits 1-level `STEP-REPEAT` panels
+  with exact floating-point clockwise `ANGLE`
+  ([AOD-078](altium_output_differences.md#aod-078)) and buildup-symmetry
+  `FLIP=YES` gating (automatically emitting a dedicated flipped child step when
+  a child buildup is asymmetric,
+  [AOD-079](altium_output_differences.md#aod-079)). See
+  [ODB++ (v8.1u4)](odbpp.md).
 
 ### Panel Assembly Options (`panel={...}`)
 
@@ -450,6 +517,7 @@ same switches to `fab.view(...)` when building a custom lowering:
 | Gerber | `"plotted"` | `"flatten"` | `"fabrication"` / `"unique_id"` | Gerber regions must be simple; strokes use round apertures; Altium flattens one panel level ([AOD-043](altium_output_differences.md#aod-043)) |
 | NC Drill | `"plotted"` | `"flatten"` | `"fabrication"` / `"unique_id"` | Shares the Gerber draw; drills every panel copy |
 | SVG | `"plotted"` | `"flatten"` | `"fabrication"` / `"unique_id"` | Simple regions guarantee SVG even-odd fill matches non-zero fill |
+| ODB++ | `"plotted"` | `"steps"` | `"fabrication"` / `"unique_id"` | Simple non-self-crossing surfaces (`edge_cutouts="fold"`); 1-level `STEP-REPEAT` panels |
 | IPC-2581 | `"saved"` | `"steps"` | `"fabrication"` / `"unique_id"` | Native contours with cutouts and stroke caps; nested `StepRepeat` |
 | Pick & Place | `"saved"` | `"flatten"` | `"applied"` / `"designator"` | Variant always applies; parameter variations match by designator |
 | PCB BOM | `"saved"` | `"flatten"` | `"applied"` / `"unique_id"` | Variant always applies; parameter variations match by `UniqueId` |
@@ -515,8 +583,9 @@ Pass any key to `view.layer(key)` (a key the board lacks returns empty
   bugs and spec violations (such as zero-length strokes `AOD-001`, Gerber X2 /
   1 nm grid `AOD-004`, missing pad mask shapes `AOD-008`, back-drill start
   lands `AOD-014`, negative IPC-2581 standoffs `AOD-021`, keepout texts
-  `AOD-042`, and edge-touching cutouts `AOD-071`). See the full
-  [Altium output differences](altium_output_differences.md) register for all 76
+  `AOD-042`, edge-touching cutouts `AOD-071`, and ODB++ defects
+  `AOD-077`–`AOD-090`). See the full
+  [Altium output differences](altium_output_differences.md) register for all 90
   documented entries and comparison options.
 
 ## Runnable Examples
@@ -524,8 +593,9 @@ Pass any key to `view.layer(key)` (a key the board lacks returns empty
 - [`fab_release_package`](../examples/fab_release_package/README.md): complete
   variant-aware Gerber X2/X1 (with layer selection, dual-key custom
   `extensions`, virtual layers, and `profile_cutouts`), NC Drill, IPC-2581B
-  (with `document_layers` and `virtual_layers`), Pick & Place, BOM, and clipped
-  top/bottom + virtual overlay preview SVGs
+  (with `document_layers` and `virtual_layers`), ODB++ (v8.1u4 `.tgz` with
+  virtual layers), Pick & Place, BOM, and clipped top/bottom + virtual overlay
+  preview SVGs
 - [`fab_virtual_layers_to_mechanical`](../examples/fab_virtual_layers_to_mechanical/README.md):
   compute `CUTOUTS`, `PIN1_TOP`, `DIODES_TOP`, `ASSEMBLY_OUTLINES_TOP`, and
   `ASSEMBLY_DESIGNATORS_TOP` with explicit `VirtualLayerOptions` and bake their

@@ -26,13 +26,17 @@ from .altium_record_sch__parameter import AltiumSchParameter
 from .altium_record_sch__pin import AltiumSchPin
 from .altium_record_types import CoordPoint, SchRecordType
 from .altium_sch_enums import Rotation90
+from .altium_sch_image_payload import image_storage_key
 from .altium_serializer import sanitize_stream_name
 from .altium_symbol_transform import (
     normalize_rectangle_family_coords,
     transform_arc_like_geometry,
-    transform_text_like_attributes,
+    transform_ieee_symbol_attributes,
+    transform_image_attributes,
     transform_pin_orientation,
     transform_point_to_symbol_space,
+    transform_text_like_attributes,
+    update_text_font_from_orientation,
 )
 
 if TYPE_CHECKING:
@@ -705,7 +709,18 @@ def _transform_child_to_symbol_space(
     _transform_pin_like_orientation(result, orient, mirror)
     transform_arc_like_geometry(result, orient, mirror, to_symbol=True)
     transform_text_like_attributes(result, orient, mirror, to_symbol=True)
+    transform_ieee_symbol_attributes(result, orient, mirror, to_symbol=True)
+    transform_image_attributes(result, orient, to_symbol=True)
     return result
+
+
+def _refresh_extracted_text_font(
+    obj: object,
+    template: AltiumSchComponent,
+    schlib: AltiumSchLib,
+) -> None:
+    if _orientation_to_int(template.orientation) % 4 != 0:
+        update_text_font_from_orientation(obj, schlib.font_manager)
 
 
 def _add_transformed_component_children(
@@ -741,6 +756,7 @@ def _add_transformed_component_children(
 
         if child_id in graphic_ids:
             transformed = _transform_graphic_for_symbol(child, template)
+            _refresh_extracted_text_font(transformed, template, schlib)
             if _is_transformed_image(transformed):
                 _add_embedded_image_transformed(
                     transformed,
@@ -754,13 +770,16 @@ def _add_transformed_component_children(
             continue
 
         if child_id in designator_ids and isinstance(child, AltiumSchDesignator):
-            symbol.add_object(_transform_designator_for_symbol(child, template))
+            transformed_designator = _transform_designator_for_symbol(child, template)
+            _refresh_extracted_text_font(transformed_designator, template, schlib)
+            symbol.add_object(transformed_designator)
             continue
 
         if strip_parameters or child_id not in parameter_ids:
             continue
         transformed = _transform_child_to_symbol_space(child, template)
         _clear_extracted_record_state(transformed)
+        _refresh_extracted_text_font(transformed, template, schlib)
         symbol.add_object(transformed)
 
 
@@ -1142,19 +1161,30 @@ def _add_embedded_image_transformed(
         image: Transformed AltiumSchImage object
         symbol: Symbol to add images to
         schlib: Parent AltiumSchLib to receive embedded image payloads
-        embedded_images: Dict of filename -> image data from SchDoc
+        embedded_images: Dict of storage key -> image data from SchDoc
         debug: Enable debug output
     """
     filename = image.filename
-    if filename and filename in embedded_images:
-        image_data = embedded_images[filename]
+    if not filename:
+        return
+    target_key = image_storage_key(filename, _orientation_to_int(image.orientation))
+    image_data = (
+        embedded_images.get(target_key)
+        or image.image_data
+        or embedded_images.get(filename)
+    )
+    if image_data is not None:
         if debug:
-            log.info(f"    Found embedded image: {filename} ({len(image_data)} bytes)")
+            log.info(
+                f"    Found embedded image: {target_key} ({len(image_data)} bytes)"
+            )
         image.image_data = image_data
         symbol.add_object(image)
-        schlib.embedded_images[filename] = image_data
-    elif debug and filename:
-        log.warning(f"    Image {filename} not found in embedded images")
+        schlib.embedded_images[target_key] = image_data
+    elif not image.embed_image:
+        symbol.add_object(image)
+    elif debug:
+        log.warning(f"    Image {target_key} not found in embedded images")
 
 
 def _sanitize_filename(name: str) -> str:

@@ -1,38 +1,36 @@
 """Altium's drill guide and drill drawing films: one of each per drill pair.
 
-Altium numbers the drill pairs that hold holes: the board's layer pairs that
-a hole or a counterhole spans, the through pair first, then by the stack
-position of each pair's upper layer and then its lower layer, shallowest
-first (record order plays no part), then spans no layer pair names, in
-stack order (ADDevelop 26.10.1.6). A
-board's only, buried, pair is the first; four pairs are GG1 to GG4; top
-counterholes from Top Layer to Mid-Layer 1 can be a board's saved second
-pair, its bottom ones the third. A pair is a span and a drill
-pair type, the type each hole's via saves (``DrawnHole.pair``): one span
-can hold a regular and a microvia pair, each with its own films, the
-regular first, whether or not the board saves the pair (a span whose saved
-pair is a microvia one has a regular pair too for a via saving the regular
-type), and a back-drill pair before the regular pair over its span,
-whatever order they are saved in (the place of a microvia pair beside a
-back-drill pair over one span is not yet observed). A microvia pair's
-films are titled as Altium's IPC-2581 titles them, ``Drill Guide ([uVia]
-Top Layer - Mid-Layer 1)``.
+Altium numbers the drill pairs that hold holes: the board's layer pairs that a
+hole or a counterhole spans, the through pair first, then by the stack position
+of each pair's upper layer and then its lower layer, shallowest first (record
+order plays no part), then spans no layer pair names, in stack order. A board's
+only, buried, pair is the first; four pairs are GG1 to GG4; top counterholes
+from Top Layer to Mid-Layer 1 can be a board's saved second pair, its bottom
+ones the third. A pair is a span and a drill pair type, the type each hole's
+via saves (``DrawnHole.pair``): one span can hold a regular and a microvia
+pair, each with its own films, the regular first, whether or not the board
+saves the pair (a span whose saved pair is a microvia one has a regular pair
+too for a via saving the regular type), and a back-drill pair before the
+regular pair over its span, whatever order they are saved in (the place of a
+microvia pair beside a back-drill pair over one span is not yet observed). A
+microvia pair's films are titled as Altium's IPC-2581 titles them, ``Drill
+Guide ([uVia] Top Layer - Mid-Layer 1)``.
 
-A pair's guide (``.GG<n>``) holds an axis-aligned cross over every hole and counterhole
-of the pair, both arms as long as the hole size its pad or via saves, stroked 5 mil
-(a slot saved 47 mil with a 20 mil slot length, drilled 20 mil wide, is crossed 47
-mil: ``drill_symbols``); its drawing (``.GD<n>``) Altium's symbol for each hole's class
-(``drill_symbols``): the Gerber writer's own, or the PCB editor's live drill symbols
-on a board with a Drill Table object (a SmartUnion of ``UNIONTYPE=1``). The Gerber
-writer draws no symbol of its own for a hole when the board holds a Drill Table (the
-research note on drill drawing symbols in the Gerber writer), and the
-drawing shows the editor's symbols, ``size`` wide in lines a tenth of it
-(ADDevelop 26.10.1.6). A counterhole is marked as a round hole of its diameter. What is
-placed on the drill guide or drill drawing layer is in every pair's guide or drawing,
-and so is a free Multi-Layer copper Region.
+A pair's guide (``.GG<n>``) holds an axis-aligned cross over every hole and
+counterhole of the pair, both arms as long as the hole size its pad or via
+saves, stroked 5 mil (a slot saved 47 mil with a 20 mil slot length, drilled 20
+mil wide, is crossed 47 mil: ``drill_symbols``); its drawing (``.GD<n>``)
+Altium's symbol for each hole's class (``drill_symbols``): the Gerber writer's
+own, or the PCB editor's live drill symbols on a board with a Drill Table
+object (a SmartUnion of ``UNIONTYPE=1``). The Gerber writer draws no symbol of
+its own for a hole when the board holds a Drill Table (the research note on
+drill drawing symbols in the Gerber writer), and the drawing shows the editor's
+symbols, ``size`` wide in lines a tenth of it. A counterhole is marked as a
+round hole of its diameter. What is placed on the drill guide or drill drawing
+layer is in every pair's guide or drawing, and so is a free Multi-Layer copper
+Region.
 
-The films are drawn by the Fab view: the writers lower them as they are.
-"""
+The films are drawn by the Fab view: the writers lower them as they are."""
 
 from __future__ import annotations
 
@@ -67,7 +65,7 @@ from altium_monkey.fab.view.drill_symbols import (
 from altium_monkey.fab.view.output_layers import physical_copper_stack
 
 if TYPE_CHECKING:
-    from altium_monkey.altium_resolved_layer_stack import ResolvedLayerStack
+    from altium_monkey.altium_pcb_layer_context import PcbLayerContext
     from altium_monkey.fab.view.output_strings import PcbFabOutputStrings
     from altium_monkey.fab.view.pcb_fab_view import (
         PcbFabDiagnostic,
@@ -125,10 +123,9 @@ class PcbDrillPair:
         return _titled(kind, self.names, self.kind)
 
     def printout_name(self, kind: DrillFilmKind) -> str:
-        """What ``.Printout_Name`` draws on the film's Gerber, such as
-        ``Drill Guide (Top Layer, Bottom Layer)``: its title, then its end
-        layers' names joined by a comma (ADDevelop 26.10.1.6, a through
-        pair)."""
+        """What ``.Printout_Name`` draws on the film's Gerber, such as ``Drill
+        Guide (Top Layer, Bottom Layer)``: its title, then its end layers'
+        names joined by a comma (for example, a through pair)."""
 
         mark = _MICROVIA_MARK if self.kind == "microvia" else ""
         return f"{_TITLES[kind]} ({mark}{self.names[0]}, {self.names[1]})"
@@ -172,8 +169,8 @@ def drill_pairs(view: PcbFabView) -> tuple[PcbDrillPair, ...]:
         (pair.low_layer_token, pair.high_layer_token)
         for pair in (board.layer_pairs if board is not None else ())
     ]
-    stack = view._resolved_stack()
-    order = _copper_order(view, stack)
+    context = view._layer_context()
+    order = _copper_order(view, context)
     refs: dict[str, PcbLayerRef] = {}
     spans: list[tuple[str, str, str]] = []
     for span, pair in (
@@ -182,11 +179,7 @@ def drill_pairs(view: PcbFabView) -> tuple[PcbDrillPair, ...]:
     ):
         refs.update((ref.token, ref) for ref in span)
         spans.append((span[0].token, span[1].token, pair))
-    names = {
-        layer.layer_ref.token: layer.display_name
-        for layer in stack.layers
-        if layer.layer_ref is not None
-    }
+    names = {layer.ref.token: layer.name for layer in context.layers if layer.key}
     found: list[PcbDrillPair] = []
     for number, (first, last, pair) in enumerate(_numbered(saved, spans, order), 1):
         span = (refs[first], refs[last])
@@ -201,17 +194,16 @@ def drill_pairs(view: PcbFabView) -> tuple[PcbDrillPair, ...]:
     return tuple(found)
 
 
-def _copper_order(view: PcbFabView, stack: ResolvedLayerStack) -> list[str]:
+def _copper_order(view: PcbFabView, context: PcbLayerContext) -> list[str]:
     """The copper layers top to bottom, as Altium names a pair ("Top Layer
     to Bottom Layer"), then any other conductor the output layers list: they
     list a rigid-flex board's substacks in their own order."""
 
-    order = [ref.token for ref in physical_copper_stack(stack)]
+    order = [ref.token for ref in physical_copper_stack(context)]
     for occurrence in view._output_layers():
-        ref = occurrence.layer.layer_ref
-        if occurrence.material_role == "conductor" and ref is not None:
-            if ref.token not in order:
-                order.append(ref.token)
+        ref = occurrence.layer.ref
+        if occurrence.material_role == "conductor" and ref.token not in order:
+            order.append(ref.token)
     return order
 
 
@@ -360,9 +352,7 @@ def _film_name(
         if frozenset(pair.span) == endpoints and pair_kind in (None, pair.kind):
             return pair.film_name(kind)
     names = {
-        layer.layer_ref: layer.display_name
-        for layer in view._resolved_stack().layers
-        if layer.layer_ref is not None
+        layer.ref: layer.name for layer in view._layer_context().layers if layer.key
     }
     first = names.get(start_layer_ref, start_layer_ref.token)
     last = names.get(end_layer_ref, end_layer_ref.token)
@@ -440,12 +430,12 @@ def _place_strokes(
 
 
 def _marked_once(holes: list[DrawnHole]) -> list[DrawnHole]:
-    """The holes a pair's films mark: each point of one board's round
-    holes, their centres equal in internal units, once, by the largest hole and of equal
-    sizes the plated one, as Altium's NC drill drills it (``fab/drill``): non-plated
-    holes under plated pads get no symbol of their own in the drill drawing (ADDevelop
-    26.10.1.6). A panel's embedded copies are boards of their own: a repeated copy marks
-    its holes again over the first copy's."""
+    """The holes a pair's films mark: each point of one board's round holes, their
+    centres equal in internal units, once, by the largest hole and of equal
+    sizes the plated one, as Altium's NC drill drills it (``fab/drill``):
+    non-plated holes under plated pads get no symbol of their own in the drill
+    drawing. A panel's embedded copies are boards of their own: a repeated copy
+    marks its holes again over the first copy's."""
 
     shapes = {}
     for hole in holes:

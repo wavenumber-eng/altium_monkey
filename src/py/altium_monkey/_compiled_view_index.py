@@ -48,6 +48,134 @@ class ViewIndex:
         self._fields: dict[
             int, dict[tuple[str, bytes, str], list[dto.AuthoredField]]
         ] = {}
+        self._def_instances: dict[str, dict[str, dto.StructuralInstance]] = {}
+        self._def_nets: dict[str, dict[str, dto.StructuralNet]] = {}
+        self._def_terminals: dict[str, frozenset[str]] = {}
+        self._def_terminal_nets: dict[str, dict[str, str]] = {}
+        self._def_instance_nets: dict[str, dict[str, tuple[str, ...]]] = {}
+        self._design_pages: dict[int, frozenset[str]] = {}
+        self._design_fields_by_source: dict[
+            int, dict[bytes, tuple[dto.AuthoredField, ...]]
+        ] = {}
+        self._design_fields_by_key: dict[
+            int, dict[tuple[bytes, str], dto.AuthoredField]
+        ] = {}
+        self._design_bindings_by_source: dict[
+            int, dict[bytes, tuple[dto.SourceBinding, ...]]
+        ] = {}
+        self._design_net_naming: dict[int, dict[str, dto.DesignNetNaming]] = {}
+
+    def _instances_for(
+        self, definition: dto.CompiledDefinition
+    ) -> dict[str, dto.StructuralInstance]:
+        cached = self._def_instances.get(definition.id)
+        if cached is None:
+            cached = {row.id: row for row in definition.instances}
+            self._def_instances[definition.id] = cached
+        return cached
+
+    def _nets_for(
+        self, definition: dto.CompiledDefinition
+    ) -> dict[str, dto.StructuralNet]:
+        cached = self._def_nets.get(definition.id)
+        if cached is None:
+            cached = {row.id: row for row in definition.nets}
+            self._def_nets[definition.id] = cached
+        return cached
+
+    def _terminals_for(self, definition: dto.CompiledDefinition) -> frozenset[str]:
+        cached = self._def_terminals.get(definition.id)
+        if cached is None:
+            cached = frozenset(row.id for row in definition.terminals)
+            self._def_terminals[definition.id] = cached
+        return cached
+
+    def _terminal_nets_for(self, definition: dto.CompiledDefinition) -> dict[str, str]:
+        cached = self._def_terminal_nets.get(definition.id)
+        if cached is None:
+            mapping: dict[str, str] = {}
+            for net in definition.nets:
+                for member in net.members:
+                    if (
+                        isinstance(member, dto.StructuralTerminalMember)
+                        and member.terminal_ref not in mapping
+                    ):
+                        mapping[member.terminal_ref] = net.id
+            self._def_terminal_nets[definition.id] = mapping
+            cached = mapping
+        return cached
+
+    def _instance_nets_for(
+        self, definition: dto.CompiledDefinition
+    ) -> dict[str, tuple[str, ...]]:
+        cached = self._def_instance_nets.get(definition.id)
+        if cached is None:
+            terminal_nets = self._terminal_nets_for(definition)
+            grouped: dict[str, set[str]] = {}
+            for terminal in definition.terminals:
+                if isinstance(terminal.instance_ref, str):
+                    net_ref = terminal_nets.get(terminal.id)
+                    if net_ref is not None:
+                        grouped.setdefault(terminal.instance_ref, set()).add(net_ref)
+            cached = {key: tuple(sorted(values)) for key, values in grouped.items()}
+            self._def_instance_nets[definition.id] = cached
+        return cached
+
+    def page_ids(self, source: dto.DesignSource) -> frozenset[str]:
+        source_key = id(source)
+        cached = self._design_pages.get(source_key)
+        if cached is None:
+            cached = frozenset(row.id for row in source.schematic_graph.pages)
+            self._design_pages[source_key] = cached
+        return cached
+
+    def _index_design_fields(self, source: dto.DesignSource) -> None:
+        source_key = id(source)
+        if source_key in self._design_fields_by_source:
+            return
+        by_source: dict[bytes, list[dto.AuthoredField]] = {}
+        by_key: dict[tuple[bytes, str], dto.AuthoredField] = {}
+        for row in source.schematic_graph.fields:
+            key_bytes = source_id(row.source_key)
+            by_source.setdefault(key_bytes, []).append(row)
+            by_key.setdefault((key_bytes, row.field), row)
+        self._design_fields_by_source[source_key] = {
+            key: tuple(rows) for key, rows in by_source.items()
+        }
+        self._design_fields_by_key[source_key] = by_key
+
+    def source_fields(
+        self, source: dto.DesignSource, key: dto.SchematicSourceKey
+    ) -> tuple[dto.AuthoredField, ...]:
+        self._index_design_fields(source)
+        return self._design_fields_by_source[id(source)].get(source_id(key), ())
+
+    def authored_field(
+        self, source: dto.DesignSource, key: dto.SchematicSourceKey, field: str
+    ) -> dto.AuthoredField | None:
+        self._index_design_fields(source)
+        return self._design_fields_by_key[id(source)].get((source_id(key), field))
+
+    def source_bindings(
+        self, source: dto.DesignSource, key: dto.SchematicSourceKey
+    ) -> tuple[dto.SourceBinding, ...]:
+        source_key = id(source)
+        cached = self._design_bindings_by_source.get(source_key)
+        if cached is None:
+            by_source: dict[bytes, list[dto.SourceBinding]] = {}
+            for row in source.schematic_graph.source_bindings:
+                by_source.setdefault(source_id(row.source_key), []).append(row)
+            cached = {key: tuple(rows) for key, rows in by_source.items()}
+            self._design_bindings_by_source[source_key] = cached
+        return cached.get(source_id(key), ())
+
+    def net_naming(self, source: dto.DesignSource, net_ref: str) -> dto.DesignNetNaming:
+        source_key = id(source)
+        cached = self._design_net_naming.get(source_key)
+        if cached is None:
+            cached = {row.net_ref: row for row in source.net_naming}
+            self._design_net_naming[source_key] = cached
+        return cached[net_ref]
 
     def matching_fields(
         self, source: dto.DesignSource, identity: tuple[str, bytes, str]
@@ -64,7 +192,7 @@ class ViewIndex:
     def definition(self, path: Sequence[str]) -> dto.CompiledDefinition:
         current = self.definitions[self.value.root_definition_ref]
         for token in path:
-            instance = next((row for row in current.instances if row.id == token), None)
+            instance = self._instances_for(current).get(token)
             if instance is None or not isinstance(instance.definition_ref, str):
                 raise ValueError(
                     "occurrence path does not traverse a composite instance"
@@ -74,7 +202,7 @@ class ViewIndex:
 
     def net(self, target: dto.NetOccurrence) -> dto.StructuralNet:
         definition = self.definition(target.instance_path)
-        row = next((row for row in definition.nets if row.id == target.net_ref), None)
+        row = self._nets_for(definition).get(target.net_ref)
         if row is None:
             raise ValueError("net unavailable in occurrence scope")
         return row
@@ -144,7 +272,17 @@ class ViewIndex:
     def terminal_net(
         self, path: Sequence[str], terminal: str
     ) -> dto.NetOccurrence | None:
-        return _terminal_net(self.definition(path), path, terminal)
+        return self._terminal_net(self.definition(path), path, terminal)
+
+    def _terminal_net(
+        self, definition: dto.CompiledDefinition, path: Sequence[str], terminal: str
+    ) -> dto.NetOccurrence | None:
+        if terminal not in self._terminals_for(definition):
+            raise ValueError("terminal unavailable in occurrence scope")
+        net_ref = self._terminal_nets_for(definition).get(terminal)
+        if net_ref is None:
+            return None
+        return dto.NetOccurrence(instance_path=list(path), net_ref=net_ref)
 
     def definition_target_nets(
         self, definition_id: str, path: Sequence[str], target: dto.LocalElectricalTarget
@@ -152,11 +290,11 @@ class ViewIndex:
         """Project local incidence without resolving or rebuilding an occurrence index."""
         definition = self.definitions[definition_id]
         if isinstance(target, dto.LocalNetTarget):
-            if target.net_ref not in {row.id for row in definition.nets}:
+            if target.net_ref not in self._nets_for(definition):
                 raise ValueError("net unavailable in occurrence scope")
             yield dto.NetOccurrence(instance_path=list(path), net_ref=target.net_ref)
         elif isinstance(target, dto.LocalTerminalTarget):
-            result = _terminal_net(definition, path, target.terminal_ref)
+            result = self._terminal_net(definition, path, target.terminal_ref)
             if result is not None:
                 yield result
         else:
@@ -175,33 +313,15 @@ class ViewIndex:
     def _instance_nets(
         self, definition: dto.CompiledDefinition, path: Sequence[str], instance_ref: str
     ) -> Iterator[dto.NetOccurrence]:
-        instance = next(row for row in definition.instances if row.id == instance_ref)
+        instance = self._instances_for(definition)[instance_ref]
         if isinstance(instance.definition_ref, str):
             child_path = [*path, instance.id]
             for net in self.definitions[instance.definition_ref].nets:
                 yield dto.NetOccurrence(instance_path=child_path, net_ref=net.id)
             return
-        yield from deduplicate_nets(
-            result
-            for terminal in definition.terminals
-            if terminal.instance_ref == instance.id
-            if (result := _terminal_net(definition, path, terminal.id)) is not None
-        )
-
-
-def _terminal_net(
-    definition: dto.CompiledDefinition, path: Sequence[str], terminal: str
-) -> dto.NetOccurrence | None:
-    if terminal not in {row.id for row in definition.terminals}:
-        raise ValueError("terminal unavailable in occurrence scope")
-    for net in definition.nets:
-        if any(
-            isinstance(member, dto.StructuralTerminalMember)
-            and member.terminal_ref == terminal
-            for member in net.members
-        ):
-            return dto.NetOccurrence(instance_path=list(path), net_ref=net.id)
-    return None
+        path_list = list(path)
+        for net_ref in self._instance_nets_for(definition).get(instance.id, ()):
+            yield dto.NetOccurrence(instance_path=path_list, net_ref=net_ref)
 
 
 def deduplicate_nets(

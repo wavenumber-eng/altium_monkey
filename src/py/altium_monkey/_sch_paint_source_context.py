@@ -158,87 +158,18 @@ def modify_color(percent: int, color: int, background_color: int) -> int:
     return result
 
 
-class _OperationRenderBudgetMixin:
-    max_operations: int
-    operations: int
+_UNCAPPED = (1 << 63) - 1
 
-    def _reserve(self, count: int, remaining: int, resource: str) -> None:
-        raise NotImplementedError
 
-    def reserve_operations(self, count: int) -> None:
-        self._reserve(count, self.max_operations - self.operations, "operation")
-        self.operations += count
+class _BlanketRenderBudget:
+    """Retired no-op placeholder retained for sibling producer imports."""
 
 
 @dataclass
-class _BlanketRenderBudget(_OperationRenderBudgetMixin):
-    max_edge_tests: int = 1000000
-    max_operations: int = 200000
-    max_bounds_sources: int = 1000000
-    max_output_bytes: int = 256000000
-    edge_tests: int = field(default=0, init=False)
-    operations: int = field(default=0, init=False)
-    bounds_sources: int = field(default=0, init=False)
-    output_bytes: int = field(default=0, init=False)
-    failed: bool = field(default=False, init=False)
-
-    def __post_init__(self) -> None:
-        for limit in (
-            self.max_edge_tests,
-            self.max_operations,
-            self.max_bounds_sources,
-            self.max_output_bytes,
-        ):
-            if type(limit) is not int or limit < 0:
-                raise ValueError("blanket render limits must be nonnegative integers")
-
-    @classmethod
-    def from_options(cls, options: _PaintSourceSettings) -> "_BlanketRenderBudget":
-        return cls(
-            max_edge_tests=options.max_blanket_edge_tests,
-            max_operations=options.max_blanket_operations,
-            max_bounds_sources=options.max_blanket_bounds_sources,
-            max_output_bytes=options.max_blanket_output_bytes,
-        )
-
-    def _reserve(self, count: int, remaining: int, resource: str) -> None:
-        if self.failed:
-            raise RuntimeError("blanket render budget is unusable after failure")
-        if type(count) is not int or count < 0 or count > remaining:
-            self.failed = True
-            raise ValueError(f"blanket render {resource} limit exceeded")
-
-    def reserve_edge_tests(self, count: int) -> None:
-        self._reserve(count, self.max_edge_tests - self.edge_tests, "edge-test")
-        self.edge_tests += count
-
-    def preflight_edge_tests(self, count: int) -> None:
-        """Validate a candidate scan without publishing a partial charge."""
-        self._reserve(count, self.max_edge_tests - self.edge_tests, "edge-test")
-
-    def reserve_render_work(self, *, edge_tests: int, operations: int) -> None:
-        """Atomically charge one Blanket's scan and emitted operations."""
-        self.preflight_edge_tests(edge_tests)
-        self._reserve(operations, self.max_operations - self.operations, "operation")
-        self.edge_tests += edge_tests
-        self.operations += operations
-
-    def reserve_bounds_sources(self, count: int) -> None:
-        self._reserve(
-            count, self.max_bounds_sources - self.bounds_sources, "bounds-source"
-        )
-        self.bounds_sources += count
-
-    def reserve_output_bytes(self, count: int) -> None:
-        self._reserve(count, self.max_output_bytes - self.output_bytes, "output-byte")
-        self.output_bytes += count
-
-
-@dataclass
-class _ParameterSetRenderBudget(_OperationRenderBudgetMixin):
-    max_sources: int = 1000000
-    max_text_characters: int = 1000000
-    max_operations: int = 200000
+class _ParameterSetRenderBudget:
+    max_sources: int = _UNCAPPED
+    max_text_characters: int = _UNCAPPED
+    max_operations: int = _UNCAPPED
     sources: int = field(default=0, init=False)
     text_characters: int = field(default=0, init=False)
     operations: int = field(default=0, init=False)
@@ -276,6 +207,10 @@ class _ParameterSetRenderBudget(_OperationRenderBudgetMixin):
         if type(count) is not int or count < 0 or count > remaining:
             self.failed = True
             raise ValueError(f"parameter-set render {resource} limit exceeded")
+
+    def reserve_operations(self, count: int) -> None:
+        self._reserve(count, self.max_operations - self.operations, "operation")
+        self.operations += count
 
     def reserve_sources(self, count: int) -> None:
         self._reserve(count, self.max_sources - self.sources, "source")
@@ -318,13 +253,12 @@ class _PaintSourceSettings:
     multipart_naming_method: int = 0
     multipart_separator: str = ":"
     single_slash_negation: bool = False
-    max_blanket_edge_tests: int = 1000000
-    max_blanket_operations: int = 200000
-    max_blanket_bounds_sources: int = 1000000
-    max_blanket_output_bytes: int = 256000000
-    max_parameter_set_sources: int = 1000000
-    max_parameter_set_text_characters: int = 1000000
-    max_parameter_set_operations: int = 200000
+    max_blanket_operations: int = _UNCAPPED
+    max_blanket_bounds_sources: int = _UNCAPPED
+    max_blanket_output_bytes: int = _UNCAPPED
+    max_parameter_set_sources: int = _UNCAPPED
+    max_parameter_set_text_characters: int = _UNCAPPED
+    max_parameter_set_operations: int = _UNCAPPED
 
 
 @dataclass
@@ -367,9 +301,6 @@ class _PaintSourceContext:
     )
     _geometry_draw_rect: tuple[float, float, float, float] | None = field(
         default=None, init=False, repr=False, compare=False
-    )
-    _blanket_work_budget: _BlanketRenderBudget = field(
-        default_factory=_BlanketRenderBudget, init=False, repr=False, compare=False
     )
     _parameter_set_work_budget: _ParameterSetRenderBudget = field(
         default_factory=_ParameterSetRenderBudget, init=False, repr=False, compare=False
@@ -485,7 +416,6 @@ class _PaintSourceContext:
     ) -> None:
         if not isinstance(self.options.paint_color_mode, _SourcePaintColorMode):
             raise ValueError("paint_color_mode must be a _SourcePaintColorMode")
-        self._blanket_work_budget = _BlanketRenderBudget.from_options(self.options)
         if _prepared_parameter_set_budget is None:
             self._parameter_set_work_budget = _ParameterSetRenderBudget.from_options(
                 self.options
@@ -713,7 +643,6 @@ class _PaintSourceContext:
         copied._component_overlay_capture = self._component_overlay_capture
         copied._component_variant_capture = self._component_variant_capture
         copied._parameter_render_overrides = self._parameter_render_overrides
-        copied._blanket_work_budget = self._blanket_work_budget
         copied._parameter_set_work_budget = self._parameter_set_work_budget
         copied._imported_parameter_set_ids = self._imported_parameter_set_ids
         copied._imported_parameter_ids = self._imported_parameter_ids

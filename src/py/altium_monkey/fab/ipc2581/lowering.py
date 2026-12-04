@@ -788,10 +788,13 @@ def _view_diagnostics(
 ) -> list[FabDiagnostic]:
     """The view's diagnostics of what the document reads: each written key,
     then the holes, profile, board, components, packages and (when BOM is
-    enabled) bom; each view once."""
+    enabled) bom; each view once, followed by deduplicated virtual-layer diagnostics."""
+
+    from altium_monkey.fab.virtual._params import VirtualDiagnosticCollector
 
     scopes = (*_SCOPES, "bom") if include_bom else _SCOPES
     found: list[FabDiagnostic] = []
+    virtual_collector = VirtualDiagnosticCollector()
     seen: set[str] = set()
     for step in steps:
         view = step.view
@@ -803,6 +806,8 @@ def _view_diagnostics(
                 found.extend(view.diagnostics(key))
         for scope in scopes:
             found.extend(view.diagnostics(scope))
+        virtual_collector.extend(step.virtual_diagnostics)
+    found.extend(virtual_collector.to_tuple())
     return found
 
 

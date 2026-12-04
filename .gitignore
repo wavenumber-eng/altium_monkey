@@ -3,6 +3,7 @@ dist/
 dist-cruncher/
 build/
 site/
+site_rust/
 _site/
 *.egg-info/
 *.egg

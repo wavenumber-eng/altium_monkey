@@ -894,7 +894,9 @@ def _source_power_ports_by_net(design: object) -> dict[str, JsonObject]:
             net_name = str(getattr(power_port, "text", "") or "").strip()
             if not net_name:
                 continue
-            result.setdefault(_normalized_net_name(net_name), _power_port_payload(power_port))
+            result.setdefault(
+                _normalized_net_name(net_name), _power_port_payload(power_port)
+            )
     return result
 
 
@@ -954,7 +956,13 @@ def _component_candidates(
         kind = _component_candidate_kind(designator)
         if kind is None:
             continue
-        x_mils, y_mils = _component_position_mils(pcbdoc, index, component)
+        pad_geometries = component_pad_geometries(pcbdoc, index)
+        x_mils, y_mils = _component_position_mils(
+            pcbdoc,
+            index,
+            component,
+            has_pads=bool(pad_geometries),
+        )
         net_name = _component_net_name(pcbdoc, index)
         candidates.append(
             MateComponentCandidate(
@@ -969,7 +977,7 @@ def _component_candidates(
                     source_power_ports,
                     net_name,
                 ),
-                pad_geometries=component_pad_geometries(pcbdoc, index),
+                pad_geometries=pad_geometries,
             )
         )
     return candidates
@@ -1003,9 +1011,14 @@ def _component_position_mils(
     pcbdoc: object,
     index: int,
     component: object,
+    *,
+    has_pads: bool = True,
 ) -> tuple[float, float]:
+    method_name = (
+        "get_component_pnp_position_mils" if has_pads else "get_component_origin_mils"
+    )
     try:
-        position_fn = getattr(pcbdoc, "get_component_pnp_position_mils")
+        position_fn = getattr(pcbdoc, method_name)
         x_mils, y_mils = position_fn(index, origin_relative=False)
         return (float(x_mils), float(y_mils))
     except Exception:
@@ -2112,9 +2125,7 @@ def _sort_known_part_targets_by_group_and_designator(
         key=lambda item: (
             item.part is None,
             group_order.get(
-                _part_string(item.part, "symbol_name")
-                if item.part is not None
-                else "",
+                _part_string(item.part, "symbol_name") if item.part is not None else "",
                 len(group_order),
             ),
             designator_sort_key(item.designator),
@@ -2497,7 +2508,9 @@ def _schematic_single_pin_flags(
     flags: list[bool] = []
     for resolved in part_targets:
         assert resolved.part is not None
-        flags.append(_mate_part_symbol_pin_count(resolved.part, cache=pin_count_cache) == 1)
+        flags.append(
+            _mate_part_symbol_pin_count(resolved.part, cache=pin_count_cache) == 1
+        )
     return flags
 
 
@@ -2652,9 +2665,7 @@ def _schematic_part_operation(
     symbol_name = _part_string(part, "symbol_name")
     footprint_name = _part_string(part, "footprint_name")
     designator_style = (
-        schematic_left_designator_style
-        if single_pin
-        else schematic_designator_style
+        schematic_left_designator_style if single_pin else schematic_designator_style
     )
     return mco_operation(
         "schdoc.add_component",

@@ -9,23 +9,19 @@ alignment models.
 
 | Command | Purpose | Primary Inputs |
 | --- | --- | --- |
-| [`acr fab`](commands/fab.md) | Write configured Gerber X2/X1, NC drill, and optional IPC-2581B from `fab.jsonc` (plus opt-in `bake_to_pcbdoc`) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`acr fab`](commands/fab.md) | Write configured Gerber X2/X1, NC drill, optional IPC-2581B, and optional ODB++Design v8.1u4 from `fab.jsonc` (plus opt-in `bake_to_pcbdoc`) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr gerbz`](commands/gerbz.md) | Write Gerber and NC drill files only using `fab.jsonc` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr ipc2581`](commands/ipc2581.md) | Write IPC-2581B (`.cvg`) fabrication packages only using `fab.jsonc` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`acr odbpp`](commands/odbpp.md) | Write ODB++Design v8.1u4 packages (`.tgz`, `.zip`, or directory tree) directly into `<output>` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr vdoc`](commands/vdoc.md) (`virtual-doc`, `virtual_doc`) | Bake `FabView` virtual layers onto Altium mechanical layers (`MECHANICAL35..51` defaults) using `vdoc.jsonc` | `.PrjPcb`, `.PcbDoc`, or `.PcbLib` |
 | [`acr bom`](commands/bom.md) | Generate normalized schematic or project BOMs (`CSV`, `JSON`, `XLSX`) using `bom.config` | `.PrjPcb` or `.SchDoc` |
 | [`acr pnp`](commands/pnp.md) | Export Pick and Place placement tables (`CSV`, `JSON`, `XLSX`, `CPL`) using `bom.config` | `.PrjPcb` |
 | [`acr jlc`](commands/jlc.md) | Generate JLCPCB BOM + CPL XLSX bundle with colorized missing-JLCPCB-Part-# table | `.PrjPcb` |
 | [`acr pcb-layer-step`](commands/pcb-layer-step.md) | Generate analytic, instanced 3D layer alignment STEP models via the pure-Python Micro-STEP AP242/AP214 engine | `.PcbDoc` or `.PrjPcb` |
 
-> **ODB++ roadmap:** ODB++ export is planned for a future release and is not
-> included in this release. Both `FabView` and `fab.jsonc` are designed so
-> ODB++ will plug directly into the same `acr fab` workflow alongside Gerber,
-> NC drill, and IPC-2581B.
+## `acr fab`, `acr gerbz`, `acr ipc2581`, And `acr odbpp`
 
-## `acr fab`, `acr gerbz`, And `acr ipc2581`
-
-All three commands share one hierarchical `fab.jsonc` schema (`fab_config.a0`),
+All four commands share one hierarchical `fab.jsonc` schema (`fab_config.a0`),
 auto-discover sibling `.PrjPcb` files for project special strings and variants,
 and reuse a persistent 3D HLR cache when virtual assembly layers are enabled.
 
@@ -33,14 +29,21 @@ and reuse a persistent 3D HLR cache when virtual assembly layers are enabled.
 # Generate a starter fab.jsonc with documented defaults
 acr fab --init-config --config fab.jsonc
 
-# Run all enabled outputs (Gerber + NC drill + IPC-2581B when enabled in fab.jsonc)
+# Run all enabled outputs (Gerber + NC drill + optional IPC-2581B + optional ODB++)
 acr fab project.PrjPcb --config fab.jsonc -o out/fab
 
-# Run Gerber + NC drill only (ignoring outputs.ipc2581)
+# Force ODB++ on for one `acr fab` run (writes to out/fab/odbpp/)
+acr fab project.PrjPcb --odbpp -o out/fab
+
+# Run Gerber + NC drill only (ignoring outputs.ipc2581 and outputs.odbpp)
 acr gerbz board.PcbDoc -o out/gerbers
 
-# Run IPC-2581B only (ignoring gerber/drill)
+# Run IPC-2581B only (ignoring gerber/drill/odbpp)
 acr ipc2581 board.PcbDoc -o out/ipc2581
+
+# Run standalone ODB++Design v8.1u4 export (Python `acr` or native Rust `altium-cruncher`)
+acr odbpp board.PcbDoc -o out/odbpp
+acr odbpp board.PcbDoc -o out/odbpp --units mm --plane-mode negative --archive zip --json
 ```
 
 Key capabilities configured through `fab.jsonc`:
@@ -67,16 +70,24 @@ Key capabilities configured through `fab.jsonc`:
   precedence (with DNP always winning). The exact same `"virtual_layers"`
   sub-struct is shared by `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`,
   `acr toon`, `acr dr`, and MCO baking — with sibling `fab.jsonc` inherited
-  read-only. Emits directly into Gerber X2 (`OtherDrawing`) and IPC-2581B
-  (`DOCUMENT`/`ASSEMBLY` layers outside `<StackupGroup>`). See
-  [Virtual Fab Layers](../virtual_layers.md).
+  read-only. Emits directly into Gerber X2 (`OtherDrawing`), IPC-2581B
+  (`DOCUMENT`/`ASSEMBLY` layers outside `<StackupGroup>`), and ODB++Design
+  v8.1u4 (`CONTEXT=MISC`, `TYPE=DOCUMENT` layers outside the physical `BOARD`
+  stackup). See [Virtual Fab Layers](../virtual_layers.md).
 - **Opt-in `bake_to_pcbdoc` section**: optionally bake configured virtual
   layers onto `.PcbDoc` mechanical layers as part of `acr fab` (`enabled: false`
   by default; supports `backup`, `clear_existing`, `set_layer_names`,
   `set_layer_pairs`, `designator_mode`, and `layers`).
 - **IPC-2581B options**: configure `merge_net_ties`, `edge_cutouts`,
   `document_layers`, `include_virtual_layers`, `virtual_layers`, `bom`, and
-  `populate`.
+  `populate`. See [IPC-2581B](../ipc2581.md).
+- **ODB++Design v8.1u4 options**: enable `outputs.odbpp: true` (or pass
+  `--odbpp` / `--no-odbpp`) and configure `odbpp.units` (`"inch"` or `"mm"`),
+  `odbpp.archive` (`"tgz"`, `"zip"`, or `"directory"`), `odbpp.plane_mode`
+  (`"positive"` or `"negative"`), `odbpp.job_name`, `odbpp.creation_date`,
+  `odbpp.document_layers`, `odbpp.include_virtual_layers`, and
+  `odbpp.virtual_layers` (or `--virtual-layers` / `--no-virtual-layers` on
+  `acr odbpp`). See [ODB++ (v8.1u4)](../odbpp.md).
 - **Fonts & diagnostics**: configure TrueType font policy (`altium` or
   `embedded_first`, `files`, `folders`, `standard_only`) and inspect per-board
   reports (`<board>.fab-report.json`).
@@ -320,7 +331,10 @@ and output template options.
 
 ## Related Guides
 
-- [Fab & FabView](../fab.md) — Python API behind `acr fab`, `gerbz`, and `ipc2581`
+- [Fab & FabView](../fab.md) — Python API behind `acr fab`, `gerbz`, `ipc2581`, and `odbpp`
+- [Gerber & NC Drill](../gerber.md) — Gerber X2/X1, Excellon NC drill, custom extensions, and virtual layers
+- [IPC-2581B](../ipc2581.md) — single-file `.cvg` fabrication & assembly export (`acr ipc2581`)
+- [ODB++ (v8.1u4)](../odbpp.md) — ODB++Design v8.1u4 units, archives, planes, virtual layers, and `AOD-077`–`AOD-090`
 - [Virtual Fab Layers](../virtual_layers.md) — all 17 virtual layers, pad labels, and mechanical-layer baking API
 - [Monkey Change Orders (MCO)](mco.md) — `pcbdoc.bake_virtual_layers`, `pcblib.bake_virtual_layers`, and `pcbdoc.export_layer_step`
 - [Gerber Contract](../format_contracts/gerber.md) — Gerber X2/X1 specification guarantees

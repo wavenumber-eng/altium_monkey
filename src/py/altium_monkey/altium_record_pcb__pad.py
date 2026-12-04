@@ -103,13 +103,13 @@ log = logging.getLogger(__name__)
 
 
 _PAD_THERMAL_PROFILE_LENGTH = 30
+_PAD_THERMAL_PROFILE_TAIL = b"\x00\xf0\x49\x02\x00\x00\x00"
 
 
 class PcbPadThermalProfile(NamedTuple):
     """
     One saved per-layer thermal relief profile of a pad (Altium's
-    ``THERMALPROFILE*`` properties), as ADDevelop's component JSON export
-    names its fields. Lengths are internal units.
+    ``THERMALPROFILE*`` properties). Lengths are internal units.
     """
 
     layer: int
@@ -144,6 +144,32 @@ def decode_pcb_thermal_profile(entry: bytes) -> PcbPadThermalProfile:
         entries=entries,
         expansion=expansion,
         unreported_tail=bytes(entry[23:]),
+    )
+
+
+def encode_pcb_thermal_profile(
+    profile: PcbPadThermalProfile, *, layer: int | None = None
+) -> bytes:
+    """Encode one 30-byte thermal relief profile entry (pads and vias)."""
+    tail = (
+        bytes(profile.unreported_tail)
+        if len(profile.unreported_tail) == 7
+        else _PAD_THERMAL_PROFILE_TAIL
+    )
+    resolved_layer = int(profile.layer) if layer is None else int(layer)
+    return (
+        struct.pack(
+            "<IBBiiBIi",
+            resolved_layer,
+            int(profile.defined_type) & 0xFF,
+            int(profile.connect_style) & 0xFF,
+            int(profile.air_gap_width),
+            int(profile.conductor_width),
+            int(profile.rotation) & 0xFF,
+            int(profile.entries),
+            int(profile.expansion),
+        )
+        + tail
     )
 
 
@@ -214,6 +240,9 @@ _PAD_SUBRECORD5_READER_TEMPLATE = pcb_primitive_reader_template(
     _PAD_SUBRECORD5_REQUIRED_BYTES
 )
 _PAD_SUBRECORD5_MODERN_LENGTH = 202
+_PAD_JUMPER_ID_OFFSET = 110
+_PAD_JUMPER_ID_MIN = -(1 << 31)
+_PAD_JUMPER_ID_MAX = (1 << 31) - 1
 _PAD_ASSY_TESTPOINT_TOP_OFFSET = 118
 _PAD_ASSY_TESTPOINT_BOTTOM_OFFSET = 119
 # Main SubRecord 5 +120: the pad saves a separate bottom solder mask
@@ -283,6 +312,19 @@ def _write_hole_edge_flag(ext_data: bytearray, flag: bool) -> None:
     offset = _PAD_SOLDERMASK_FROM_HOLE_EDGE_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
     if len(ext_data) > offset:
         ext_data[offset] = (ext_data[offset] & ~0x01) | int(bool(flag))
+
+
+def _validate_pad_jumper_id(value: int | None) -> int:
+    """Validate and coerce a pad JumperID to signed 32-bit integer storage."""
+    if value is None:
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("pad jumper_id must be an int")
+    if not _PAD_JUMPER_ID_MIN <= value <= _PAD_JUMPER_ID_MAX:
+        raise ValueError(
+            f"pad jumper_id {value} does not fit signed 32-bit integer storage"
+        )
+    return value
 
 
 def _write_separate_bottom_solder(
@@ -454,6 +496,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         )
         self.union_index: int = 0xFFFFFFFF  # Offset 9-12: 0xFFFFFFFF=none
         self.pad_user_union_index: int = 0  # SubRecord 5 offset 106
+        self.jumper_id: int = 0  # SubRecord 5 offset 110 (signed int32)
         self.user_routed: bool = True  # flags1 bit3 (0x08)
         self._flags1_bit0: int = 0  # flags1 bit0 (preserved raw)
 
@@ -944,12 +987,11 @@ class AltiumPcbPad(PcbGraphicalObject):
         content, end, _ = read_pcb_subrecord(data, offset)
 
         # Payloads of 49 to 109 bytes are older generations: the fields past
-        # the end keep their defaults. A shorter payload, or one cut
-        # by the stream end, reads its missing bytes through the hole size
-        # from Altium's reader template: an omitted link index is unlinked and
-        # the rest is zero (probe PY_RECORDS-035,
-        # run 20260928T184700-reader-probes-pcblib: a 45-byte SubRecord 5
-        # loads, plated False and round shapes).
+        # the end keep their defaults. A shorter payload, or one cut by the
+        # stream end, reads its missing bytes through the hole size from
+        # Altium's reader template: an omitted link index is unlinked and the
+        # rest is zero (for example, a 45-byte SubRecord 5 loads, plated False
+        # and round shapes).
         content = template_filled(content, _PAD_SUBRECORD5_READER_TEMPLATE)
         pos = 0
 
@@ -1149,6 +1191,11 @@ class AltiumPcbPad(PcbGraphicalObject):
 
         if len(content) >= 110:
             self.pad_user_union_index = struct.unpack("<I", content[106:110])[0]
+
+        if len(content) >= _PAD_JUMPER_ID_OFFSET + 4:
+            self.jumper_id = struct.unpack(
+                "<i", content[_PAD_JUMPER_ID_OFFSET : _PAD_JUMPER_ID_OFFSET + 4]
+            )[0]
 
         if len(content) >= 118:
             self.layer_v7_save_id = struct.unpack("<I", content[114:118])[0]
@@ -1479,6 +1526,7 @@ class AltiumPcbPad(PcbGraphicalObject):
             bool(self._has_power_plane_clearance_cache_state),
             bool(self._has_planes_cache_state),
             int(self.pad_user_union_index or 0),
+            int(self.jumper_id or 0),
             0 if self.layer_v7_save_id is None else int(self.layer_v7_save_id),
             bool(self.is_assy_test_point_top),
             bool(self.is_assy_test_point_bottom),
@@ -1605,6 +1653,12 @@ class AltiumPcbPad(PcbGraphicalObject):
         ext_data[43] = int(self.cache_planes_valid) & 0xFF
         struct.pack_into(
             "<I", ext_data, 45, int(self.pad_user_union_index or 0) & 0xFFFFFFFF
+        )
+        struct.pack_into(
+            "<i",
+            ext_data,
+            _PAD_JUMPER_ID_OFFSET - _PAD_SUBRECORD5_EXTENDED_START,
+            _validate_pad_jumper_id(self.jumper_id),
         )
         struct.pack_into(
             "<I", ext_data, 53, int(self.layer_v7_save_id or 0) & 0xFFFFFFFF
@@ -2662,7 +2716,9 @@ class AltiumPcbPad(PcbGraphicalObject):
                 return local
 
         if layer == PcbLayer.TOP:
-            return int(self.top_width or self.width), int(self.top_height or self.height)
+            return int(self.top_width or self.width), int(
+                self.top_height or self.height
+            )
         if layer == PcbLayer.BOTTOM:
             return (
                 int(self.bot_width or self.top_width or self.width),

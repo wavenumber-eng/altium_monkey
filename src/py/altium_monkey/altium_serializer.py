@@ -1511,9 +1511,6 @@ class AltiumSerializer:
             skip_if_zero: If True, skip writing if value and frac are both 0
             force: If True, add whole and fractional fields missing from raw_record
         """
-        if skip_if_zero and value == 0 and frac == 0:
-            return
-
         if prefix:
             field_def = _dotted_field_def(base, prefix)
             frac_def = _dotted_field_def(base, f"{prefix}_Frac")
@@ -1521,11 +1518,20 @@ class AltiumSerializer:
             field_def = _simple_field_def(base)
             frac_def = _simple_field_def(f"{base}_Frac")
         value, frac = require_coordinate_wire_parts(value, frac, field_def.canonical)
+        if skip_if_zero and value == 0 and frac == 0:
+            self._remove_stale_int_field(record, field_def, 0, raw_record)
+            self._remove_stale_int_field(record, frac_def, 0, raw_record)
+            return
+
         if value != 0:
             self.write_int(record, field_def, value, raw_record, force=force)
+        else:
+            self._remove_stale_int_field(record, field_def, 0, raw_record)
 
         if frac != 0:
             self.write_int(record, frac_def, frac, raw_record, force=force)
+        else:
+            self._remove_stale_int_field(record, frac_def, 0, raw_record)
 
     def read_font_id(
         self,
@@ -1585,10 +1591,11 @@ class AltiumSerializer:
             force: If True, add field even when missing from raw_record
         """
         value = _require_integer_width(value, _I32_MIN, _I32_MAX)
+        field_def = self._get_field_def(field)
         if skip_if_default and value == default:
+            self._remove_stale_int_field(record, field_def, default, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         self._write_field(record, field_def, str(value), raw_record, force=force)
 
     def write_bool(
@@ -1613,10 +1620,11 @@ class AltiumSerializer:
             skip_if_false: If True, skip writing if value is False
             force: If True, add field even when missing from raw_record
         """
+        field_def = self._get_field_def(field)
         if skip_if_false and not value:
+            self._remove_stale_bool_field(record, field_def, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         self._write_field(
             record, field_def, "T" if value else "F", raw_record, force=force
         )
@@ -1641,10 +1649,11 @@ class AltiumSerializer:
             skip_if_empty: If True, skip writing if value is empty
             force: If True, add field even when missing from raw_record
         """
+        field_def = self._get_field_def(field)
         if skip_if_empty and not value:
+            self._remove_stale_str_field(record, field_def, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         self._write_field(record, field_def, value, raw_record, force=force)
 
     def write_color(
@@ -1667,11 +1676,12 @@ class AltiumSerializer:
             skip_if_none: If True, skip writing if value is None
             force: If True, add field even when missing from raw_record
         """
+        field_def = self._get_field_def(field)
         if skip_if_none and value is None:
+            self.remove_field(record, field_def)
             return
         value = require_color_wire_value(value)
 
-        field_def = self._get_field_def(field)
         self._write_field(record, field_def, str(value), raw_record, force=force)
 
     def write_font_id(
@@ -1804,10 +1814,11 @@ class AltiumSerializer:
             skip_if_zero: If True, skip writing if value is zero
         """
         value = _parse_ascii_float(value, single=True)
+        field_def = self._get_field_def(field)
         if skip_if_zero and value == 0.0:
+            self._remove_stale_float_field(record, field_def, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         self._write_field(record, field_def, _format_param_float(value), raw_record)
 
     def write_double(
@@ -1835,10 +1846,11 @@ class AltiumSerializer:
         With ``format_n3`` the value is written in the "N3" format, as Altium writes it.
         """
         value = _parse_ascii_float(value, single=False)
+        field_def = self._get_field_def(field)
         if skip_if_zero and real_num_equal(0.0, value):
+            self._remove_stale_double_field(record, field_def, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         if format_n3:
             str_value = format_param_n3(value)
         else:
@@ -1866,10 +1878,11 @@ class AltiumSerializer:
             default: Default value for skip_if_default check
         """
         value = _require_integer_width(value, _I64_MIN, _I64_MAX)
+        field_def = self._get_field_def(field)
         if skip_if_default and value == default:
+            self._remove_stale_long_field(record, field_def, default, raw_record)
             return
 
-        field_def = self._get_field_def(field)
         self._write_field(record, field_def, str(value), raw_record)
 
     # =========================================================================
@@ -1932,6 +1945,80 @@ class AltiumSerializer:
         # Synthesis mode or forced: use case mode for new field
         key = field_def.get_name(self.mode)
         record[key] = value
+
+    def _remove_stale_int_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        default: int,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_int(raw_record, field_def, default=default)
+            if exists and raw_val == default:
+                return
+        self.remove_field(record, field_def)
+
+    def _remove_stale_bool_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_bool(raw_record, field_def, default=False)
+            if exists and not raw_val:
+                return
+        self.remove_field(record, field_def)
+
+    def _remove_stale_str_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_str(raw_record, field_def, default="")
+            if exists and not raw_val:
+                return
+        self.remove_field(record, field_def)
+
+    def _remove_stale_float_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_float(raw_record, field_def, default=0.0)
+            if exists and raw_val == 0.0:
+                return
+        self.remove_field(record, field_def)
+
+    def _remove_stale_double_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_double(raw_record, field_def, default=0.0)
+            if exists and real_num_equal(0.0, raw_val):
+                return
+        self.remove_field(record, field_def)
+
+    def _remove_stale_long_field(
+        self,
+        record: dict,
+        field_def: FieldDef,
+        default: int,
+        raw_record: dict | None,
+    ) -> None:
+        if raw_record is not None:
+            raw_val, exists = self.read_long(raw_record, field_def, default=default)
+            if exists and raw_val == default:
+                return
+        self.remove_field(record, field_def)
 
     def remove_field(self, record: dict, field: FieldDef | str) -> None:
         """

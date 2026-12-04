@@ -98,13 +98,10 @@ def _warehouse_header(record: dict[str, object], stream: str) -> dict[str, objec
 
 def _binary_warehouse_header(payload: bytes, stream: str) -> dict[str, object]:
     """
-    A binary warehouse header as Altium's schematic reader reads it in binary mode:
-    the RECORD byte, HEADER as a length byte and ANSI bytes (Altium's string read), and
-    Weight as an int32 (the integer read); the FileHeader then reads MinorVersion
-    (int32) and UniqueID (Altium's string read). A read past the record throws
-    (Altium's binary field read). Probe run
-    20260928T192143-reader-probes-sch: p_fh_header_binary_named and
-    p_fh_header_binary40 opened with every Weight record loaded.
+    A binary warehouse header stores the RECORD byte, HEADER as a length byte
+    and ANSI bytes, and Weight as an int32; FileHeader then stores
+    MinorVersion (int32) and UniqueID (length-prefixed ANSI string). A read
+    past the record fails.
     """
     reader = _BinaryFieldReader(payload, stream)
     fields: dict[str, object] = {"RECORD": str(reader.take(1)[0])}
@@ -163,9 +160,8 @@ def _validate_root_entry_names(
     CompoundFile.DoLoadChildren inserts each into an RbTree ordered by
     DirectoryEntry.CompareTo (name length, then char.ToUpperInvariant); RbTree.Insert
     throws for two names that compare equal. A root storage that shares a modeled
-    stream's name is otherwise ignored: Altium's additional warehouse reader and the
-    extended warehouse reader catch StartStream's failure and Altium's custom warehouse
-    import checks StreamExists first.
+    stream's name is otherwise ignored when auxiliary readers check for the
+    expected stream before opening it.
     """
     names = tuple(path for path in (*streams, *storages) if "/" not in path)
     try:
@@ -184,11 +180,9 @@ def _record_code(record: dict[str, object], stream: str) -> int:
     extended code its extended instruction import of RECORDEX (the integer read).
     """
     if record.get("__BINARY_RECORD__"):
-        # Not modeled: Altium imports a binary object record from binary
-        # fields in Altium's per-record import order (probe run
-        # 20260928T192143-reader-probes-sch: p_fh_binary_line and
-        # p_fh_binary_pin_doclayout opened). Monkey has no binary reader for
-        # SchDoc object records and refuses them.
+        # Not modeled: Altium imports binary object records field by field;
+        # Altium Monkey does not implement a binary reader for SchDoc object
+        # records and refuses them.
         raise SchDocContainerError(
             "unsupported",
             f"{stream} binary object records are not supported",

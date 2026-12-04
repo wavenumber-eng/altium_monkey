@@ -173,7 +173,7 @@ class OrdinaryParameters:
     def textframe_display(self, source: AltiumSchTextFrame) -> str:
         original = AltiumSchTextFrame._restore_managed_line_endings(source.text)
         if self.public is not None:
-            return self.public.substitute_parameters(_numeric_tokens(original))
+            return _public_textframe_display(self.public, _numeric_tokens(original))
         text, offset = original, 0
         for token in _formula_tokens(original):
             replacement = self._native_token(token)
@@ -194,6 +194,15 @@ class OrdinaryParameters:
         # Resolve this identifier from its native level, then retain the same
         # grammar, recursion refusal and managed empty-token behavior.
         return _formula_value(token, parameters)
+
+
+def _public_textframe_display(public: _PublicDisplay, text: str) -> str:
+    if "\r" not in text and "\n" not in text and text.startswith("="):
+        stripped = text.rstrip(" ")
+        trailing = text[len(stripped) :]
+        if trailing:
+            return public.substitute_parameters(stripped) + trailing
+    return public.substitute_parameters(text)
 
 
 def _numeric_tokens(original: str) -> str:

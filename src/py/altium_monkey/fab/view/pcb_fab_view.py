@@ -50,7 +50,13 @@ from altium_monkey.altium_pcb_rule import (
     AltiumSolderMaskExpansionRule,
 )
 from altium_monkey.altium_pcb_rule_scope_expression import _ascii_fold
-from altium_monkey.altium_pcb_layer_context import PcbLayerFace
+from altium_monkey.altium_pcb_layer_context import (
+    PcbContextLayer,
+    PcbContextSubstack,
+    PcbLayerContext,
+    PcbLayerFace,
+    PcbLayerKind,
+)
 from altium_monkey.altium_pcb_layer_ref import (
     _RESERVED_SYSTEM_MECHANICAL_MAX,
     _RESERVED_SYSTEM_MECHANICAL_MIN,
@@ -136,12 +142,6 @@ from altium_monkey.fab.font_report import (
     font_use,
     fonts_end_diagnostic,
 )
-from altium_monkey.altium_resolved_layer_stack import (
-    ResolvedLayer,
-    ResolvedLayerStack,
-    ResolvedStackEnvelope,
-    resolved_layer_stack_from_pcbdoc,
-)
 from altium_monkey.geom.generated import (
     Coordinate2D,
     GeomAffine2D,
@@ -191,7 +191,9 @@ from altium_monkey.fab.view.embedded_boards import (
 from altium_monkey.fab.view.output_layers import (
     UNREGISTERED_MECHANICAL,
     _layer_names,
+    active_substacks,
     left_out_copper_layers,
+    substack_layers,
     unlisted_surface_layers,
     unregistered_mechanical_layer,
 )
@@ -307,6 +309,9 @@ from altium_monkey.fab.geometry.topology import (
     line_polygon_is_valid,
     repair_text_region,
 )
+from altium_monkey.fab.view._text_glyph_union import (
+    union_overlapping_glyph_regions,
+)
 from altium_monkey.fab.view.source_provenance import (
     Diagnostic,
     UnresolvedSource,
@@ -421,7 +426,7 @@ PcbPlaneOperationKind = Literal[
 PcbPlaneOperationPolarity = Literal["add", "subtract"]
 PcbPlaneOperationGeometry: TypeAlias = GeomArea2D | GeomSweptPath2D
 # One key for every draw of a plane layer (``_plane_key``).
-_PlaneKey: TypeAlias = tuple[ResolvedLayer, PcbFabOutputStrings | None]
+_PlaneKey: TypeAlias = tuple[PcbContextLayer, PcbFabOutputStrings | None]
 # Each source's layer scope (``_candidate_layer_scope``), by the collection
 # where it matters and the source.
 _LayerScopes: TypeAlias = dict[
@@ -444,8 +449,7 @@ _COPPER_SOURCE_COLLECTIONS = (
 _UNCLASSIFIED_POLYGON_INDEX = 0xFFFF
 _MULTI_LAYER_REF = PcbLayerRef.from_legacy(PcbLayer.MULTI_LAYER)
 # Altium saves arc endpoints up to about 130 nm off their circle; one 200 nm
-# ingress budget covers them and stays far below manufacturing tolerances
-# (owner decision; the Rust reader's ALTIUM_ARC_INGRESS_BUDGET_NM).
+# ingress budget covers them and stays far below manufacturing tolerances.
 _ARC_INGRESS_ERROR_NM = 200.0
 _ARC_INGRESS_BUDGET_IU = _ARC_INGRESS_ERROR_NM / 2.54
 # The characters a Text of nothing else draws nothing with.
@@ -1137,7 +1141,6 @@ class PcbFabView:
             if self._snapshot is not None
             else _modification_token(pcbdoc)
         )
-        self._layer_stack: ResolvedLayerStack | None = None
         self._copper_sources_by_layer: (
             dict[PcbLayerRef | None, tuple[_CopperSourceCandidate, ...]] | None
         ) = None
@@ -1186,6 +1189,9 @@ class PcbFabView:
         self._embedded_font_resolver_cache: dict[str, _EmbeddedFontResolver | None] = {}
         self._font_tallies: dict[_TextFontKey, _FontTally] = {}
         self._font_report_value: PcbFontReport | None = None
+        self._schematic_params: object | None = None
+        self._child_schematic_params: dict[Path, object] = {}
+        self._schematic_compile_count: int = 0
         # The layers, by token, whose Texts a draw on the board's own stack
         # has counted (``_text_layer_drawn``): the font report draws only the
         # others.
@@ -1262,7 +1268,7 @@ class PcbFabView:
 
         board = self._pcbdoc.board
         return walk_manufacturing_output_layers(
-            self._resolved_stack(),
+            self._layer_context(),
             source_stackup_ref=source_stackup_ref,
             board_region_stack_ref=board_region_stack_ref,
             requested_layer_refs=requested_layer_refs,
@@ -1274,39 +1280,6 @@ class PcbFabView:
                 if (name := _saved_layer_name(board, layer.value))
             },
         )
-
-    def _physical_stack_envelope(
-        self, source_stackup_ref: str
-    ) -> ResolvedStackEnvelope:
-        stack = self._resolved_stack()
-        if len(stack.substacks) == 1:
-            # The board's one stack keeps the copper rows it leaves out in
-            # place: Altium's IPC-2581 stackup lists a left-out Bottom Layer at
-            # its row, 1.4 mil thick, between Dielectric 1 and Bottom Solder.
-            substack = stack.substacks[0]
-            left_out = left_out_copper_layers(stack, substack.layers)
-            if left_out:
-                layers = sorted(
-                    (*substack.layers, *left_out),
-                    key=lambda layer: (
-                        layer.stack_index
-                        if layer.stack_index is not None
-                        else 2**31 - 1
-                    ),
-                )
-                stack = replace(
-                    stack, substacks=(replace(substack, layers=tuple(layers)),)
-                )
-        envelope = stack.stack_envelope_for_substack(
-            source_stackup_ref,
-            include_zero_thickness_layers=True,
-        )
-        if envelope is None:
-            raise PcbFabQueryError(
-                "unresolved_layer_context",
-                f"source stackup {source_stackup_ref!r} has no physical envelope",
-            )
-        return envelope
 
     def _resolve_ordinary_region_pair(
         self,
@@ -1361,15 +1334,20 @@ class PcbFabView:
         )
 
     def _draw_copper(self, selector: LayerSelection) -> Drawn[DrawnItem]:
-        layer, diagnostic = _select_copper_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_copper_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
         if selector.layer_ref.family == PcbLayerFamily.INTERNAL_PLANE:
             return self._plane_copper(selector, layer)
         candidates = self._indexed_copper_sources(selector.layer_ref)
+        undrawn_dims = self._undrawn_dimension_diagnostics(
+            selector.layer_ref,
+            include_unknown=False,
+            include_multilayer=True,
+        )
         if not candidates:
-            return Drawn()
+            return Drawn((), undrawn_dims)
         items, diagnostics = self._resolve_copper_candidates(
             candidates,
             selector=selector,
@@ -1381,6 +1359,8 @@ class PcbFabView:
                 *diagnostics,
                 *_dangling_link_warnings(items, self._pcbdoc, selector.layer_ref),
             )
+        if undrawn_dims:
+            diagnostics = (*diagnostics, *undrawn_dims)
         return Drawn(tuple(items), tuple(diagnostics))
 
     def _component_placements(self) -> Drawn[PcbComponentPlacement]:
@@ -1462,15 +1442,13 @@ class PcbFabView:
 
         from .output_layers import physical_copper_stack
 
-        copper: list[PcbLayerRef | None] = list(
-            physical_copper_stack(self._resolved_stack())
-        )
+        copper: list[PcbLayerRef] = list(physical_copper_stack(self._layer_context()))
         if not copper:
             for occurrence in self._output_layers():
-                ref = occurrence.layer.layer_ref
+                ref = occurrence.layer.ref
                 if occurrence.material_role == "conductor" and ref not in copper:
                     copper.append(ref)
-        return tuple(ref for ref in copper if ref is not None)
+        return tuple(copper)
 
     def _mechanical_layers(self) -> tuple[PcbLayerRef, ...]:
         """Return the mechanical layers the board enables or places
@@ -1540,7 +1518,7 @@ class PcbFabView:
         graphical_inversion: bool,
         respect_component_text_visibility: bool,
     ) -> Drawn[DrawnItem]:
-        layer, diagnostic = _select_legend_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_legend_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
@@ -1578,7 +1556,7 @@ class PcbFabView:
                 respect_component_text_visibility=respect_component_text_visibility,
             )
         selector = LayerSelection(layer_ref, output_strings=output_strings)
-        _, diagnostic = _select_graphical_layer(self._resolved_stack(), selector)
+        _, diagnostic = _select_graphical_layer(self._layer_context(), selector)
         if diagnostic is not None and diagnostic.severity == "error":
             return Drawn((), (diagnostic,))
         items, diagnostics = self._resolve_mechanical_graphics(
@@ -1613,7 +1591,7 @@ class PcbFabView:
                 candidate,
                 self._texts_drawn_for(selector, candidate.source),
                 self._pcbdoc,
-                self._resolved_stack(),
+                self._layer_context(),
                 renderer,
                 resolver,
                 self._project_parameters_ci,
@@ -1766,7 +1744,7 @@ class PcbFabView:
         """Every film's apertures on an exact Top/Bottom Solder layer."""
 
         layer_ref = selector.layer_ref
-        layer, diagnostic = _select_solder_mask_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_solder_mask_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
@@ -1787,7 +1765,7 @@ class PcbFabView:
         self._text_layer_drawn(selector)
         via_items, via_diagnostics = _via_mask_openings(
             self._pcbdoc,
-            self._resolved_stack(),
+            self._layer_context(),
             selector,
             self._solder_mask_decisions,
             footprint_sources=self._footprint_source_ids,
@@ -1797,7 +1775,7 @@ class PcbFabView:
         )
         pad_items, pad_diagnostics = _pad_mask_openings(
             self._pcbdoc,
-            self._resolved_stack(),
+            self._layer_context(),
             selector,
             self._pad_mask_decisions,
             mask_shapes=_mask_shape_layer(
@@ -1829,6 +1807,9 @@ class PcbFabView:
             *direct_diagnostics,
             *primitive_diagnostics,
             *text_diagnostics,
+            *self._undrawn_dimension_diagnostics(
+                selector.layer_ref, include_unknown=False
+            ),
         )
         return Drawn(items, diagnostics)
 
@@ -1866,7 +1847,7 @@ class PcbFabView:
         """Every film's apertures on an exact Top/Bottom Paste layer."""
 
         layer_ref = selector.layer_ref
-        layer, diagnostic = _select_paste_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_paste_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
@@ -1885,7 +1866,7 @@ class PcbFabView:
         )
         pad_items, pad_diagnostics = _paste_pad_openings(
             self._pcbdoc,
-            self._resolved_stack(),
+            self._layer_context(),
             selector,
             self._paste_decisions,
             custom_attachments,
@@ -1919,6 +1900,9 @@ class PcbFabView:
             *direct_diagnostics,
             *primitive_diagnostics,
             *text_diagnostics,
+            *self._undrawn_dimension_diagnostics(
+                selector.layer_ref, include_unknown=False
+            ),
         )
         return Drawn(items, diagnostics)
 
@@ -1938,7 +1922,7 @@ class PcbFabView:
             source_stackup_ref=source_stackup_ref,
             board_region_stack_ref=board_region_stack_ref,
         )
-        layer, diagnostic = _select_copper_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_copper_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
@@ -1986,7 +1970,7 @@ class PcbFabView:
         )
         if layer_ref.family != PcbLayerFamily.INTERNAL_PLANE:
             return self._draw_copper(selector)
-        layer, diagnostic = _select_copper_layer(self._resolved_stack(), selector)
+        layer, diagnostic = _select_copper_layer(self._layer_context(), selector)
         if layer is None:
             assert diagnostic is not None
             return Drawn((), (diagnostic,))
@@ -1996,7 +1980,7 @@ class PcbFabView:
         )
 
     def _plane_copper(
-        self, selector: LayerSelection, layer: ResolvedLayer
+        self, selector: LayerSelection, layer: PcbContextLayer
     ) -> Drawn[DrawnItem]:
         """A plane's positive copper (``_positive_plane_copper``), cut the
         first time it is asked for and kept under the layer's one key, so the
@@ -2041,13 +2025,13 @@ class PcbFabView:
         ):
             return selector
         plain = replace(selector, source_stackup_ref=None, board_region_stack_ref=None)
-        stack = self._resolved_stack()
+        stack = self._layer_context()
         layers, problem = _candidate_layers(stack, selector)
         if problem is None and layers == _unqualified_candidate_layers(stack, plain):
             return plain
         return selector
 
-    def _plane_key(self, selector: LayerSelection, layer: ResolvedLayer) -> _PlaneKey:
+    def _plane_key(self, selector: LayerSelection, layer: PcbContextLayer) -> _PlaneKey:
         """One key for every draw of a plane layer: its
         resolved layer, and the output strings only where the layer holds a
         Text, the one thing on a plane they change. The Gerber writer's
@@ -2074,7 +2058,7 @@ class PcbFabView:
             return Drawn()
         items: list[DrawnHole] = []
         diagnostics: list[PcbFabDiagnostic] = []
-        stack = self._resolved_stack()
+        stack = self._layer_context()
         for candidate in candidates:
             item, diagnostic = _drawn_hole(
                 candidate,
@@ -2318,7 +2302,7 @@ class PcbFabView:
         """The extents of the keepout tracks, arcs, fills and regions on a
         mechanical layer, by their own shape: no film draws them."""
 
-        stack = self._resolved_stack()
+        stack = self._layer_context()
         pcbdoc = self._pcbdoc
         for collection in (pcbdoc.tracks, pcbdoc.arcs, pcbdoc.fills, pcbdoc.regions):
             for source in collection:
@@ -2347,7 +2331,7 @@ class PcbFabView:
         Text drawn as its layer draws Texts."""
 
         plane = layer_ref.family == PcbLayerFamily.INTERNAL_PLANE
-        stack = self._resolved_stack()
+        stack = self._layer_context()
         self._indexed_copper_sources(layer_ref)
         assert self._copper_sources_by_layer is not None
         for candidate in self._copper_sources_by_layer.get(layer_ref, ()):
@@ -2379,7 +2363,7 @@ class PcbFabView:
         Texts included."""
 
         selector = LayerSelection(layer_ref)
-        stack = self._resolved_stack()
+        stack = self._layer_context()
         layer, _ = _select_copper_layer(stack, selector)
         if layer is None:
             return ()
@@ -2402,7 +2386,7 @@ class PcbFabView:
     def _plane_recipe(
         self,
         selector: LayerSelection,
-        layer: ResolvedLayer,
+        layer: PcbContextLayer,
     ) -> Drawn[PcbPlaneOperation]:
         """A plane's ordered recipe (``_resolve_plane_recipe``), kept under
         the layer's one key (``_plane_key``)."""
@@ -2415,7 +2399,7 @@ class PcbFabView:
     def _draw_plane_recipe(
         self,
         selector: LayerSelection,
-        layer: ResolvedLayer,
+        layer: PcbContextLayer,
     ) -> Drawn[PcbPlaneOperation]:
         profile = self._profile()
         board = _plane_board(profile)
@@ -2444,7 +2428,7 @@ class PcbFabView:
         recipe = _resolve_plane_recipe(
             self._pcbdoc,
             selector=selector,
-            layer_stack=self._resolved_stack(),
+            layer_stack=self._layer_context(),
             board=board,
             clears=[*clears, *keepout_text_clears],
             diagnostics=diagnostics,
@@ -2467,7 +2451,7 @@ class PcbFabView:
     def _plane_layer_clears(
         self,
         selector: LayerSelection,
-        layer: ResolvedLayer,
+        layer: PcbContextLayer,
         *,
         outline_primitives: bool,
     ) -> tuple[list[BaseGeometry], list[BaseGeometry], list[PcbFabDiagnostic]]:
@@ -2496,7 +2480,7 @@ class PcbFabView:
                 continue
             try:
                 shape = _plane_primitive_clear(
-                    source, selector.layer_ref, self._resolved_stack()
+                    source, selector.layer_ref, self._layer_context()
                 )
             except (DegenerateGeometryError, _ClosedOpeningError):
                 # Altium's Gerber leaves out a primitive with no extent.
@@ -2543,7 +2527,7 @@ class PcbFabView:
         self,
         candidate: _CopperSourceCandidate,
         selector: LayerSelection,
-        layer: ResolvedLayer,
+        layer: PcbContextLayer,
         diagnostics: list[PcbFabDiagnostic],
     ) -> list[BaseGeometry]:
         """A text on a plane layer, drawn as the copper layers draw it."""
@@ -2619,13 +2603,8 @@ class PcbFabView:
             self._snapshot = self._deferred_source.snapshot()
         return self._snapshot
 
-    def _resolved_stack(self) -> ResolvedLayerStack:
-        if self._layer_stack is None:
-            stack = resolved_layer_stack_from_pcbdoc(self._pcbdoc)
-            if self._footprint is not None:
-                stack = _footprint_signal_layer_stack(stack)
-            self._layer_stack = _used_substacks_only(stack)
-        return self._layer_stack
+    def _layer_context(self) -> PcbLayerContext:
+        return self._pcbdoc.layers()
 
     def _indexed_copper_sources(
         self, layer_ref: PcbLayerRef
@@ -2789,14 +2768,13 @@ class PcbFabView:
 
     def _dimension_pad_size(self, index: int) -> int:
         """A pad's size as a dimension's extension line stops short of it
-        (Altium's dimension margin halves it): the largest
-        of its larger top size grown by its top solder mask expansion on both
-        sides, its hole, and, on a board with internal planes, its hole grown
-        by its PlaneClearance on both sides; source units. Altium's captures
-        (ADDevelop 26.10.1.6) separate them: a 20 or 33 mil PlaneClearance
-        rule moves the stop on 60 to 150 mil holes, the cached plane relief
-        and clearance and the PlaneConnect rule do not, and a board with no
-        plane stops at its hole."""
+        (Altium's dimension margin halves it): the largest of its larger top
+        size grown by its top solder mask expansion on both sides, its hole,
+        and, on a board with internal planes, its hole grown by its
+        PlaneClearance on both sides; source units. Altium's captures separate
+        them: a 20 or 33 mil PlaneClearance rule moves the stop on 60 to 150
+        mil holes, the cached plane relief and clearance and the PlaneConnect
+        rule do not, and a board with no plane stops at its hole."""
 
         try:
             pad = self._pcbdoc.pads[index]
@@ -2810,7 +2788,7 @@ class PcbFabView:
         return max(size, hole + 2 * self._pad_plane_clearance(pad))
 
     def _has_internal_planes(self) -> bool:
-        return _stack_has_internal_plane(resolved_layer_stack_from_pcbdoc(self._pcbdoc))
+        return _stack_has_internal_plane(self._layer_context())
 
     def _pad_plane_clearance(self, pad: AltiumPcbPad) -> int:
         """The PlaneClearance a pad takes, as its plane films resolve it."""
@@ -2833,12 +2811,22 @@ class PcbFabView:
             return _DEFAULT_PLANE_CLEARANCE
 
     def _undrawn_dimension_diagnostics(
-        self, layer_ref: PcbLayerRef
+        self,
+        layer_ref: PcbLayerRef,
+        *,
+        include_unknown: bool = True,
+        include_multilayer: bool = False,
     ) -> tuple[PcbFabDiagnostic, ...]:
         return tuple(
             _source_diagnostic("dimension_not_drawn", layer_ref, dimension, message)
             for dimension, dimension_layer, message in self._drawn_dimensions().undrawn
-            if dimension_layer is None or dimension_layer == layer_ref
+            if (dimension_layer is None and include_unknown)
+            or dimension_layer == layer_ref
+            or (
+                include_multilayer
+                and dimension_layer is not None
+                and dimension_layer.legacy_layer is PcbLayer.MULTI_LAYER
+            )
         )
 
     def _indexed_hole_sources(self) -> tuple[_HoleSourceCandidate, ...]:
@@ -2871,7 +2859,7 @@ class PcbFabView:
             self._left_out_region_notes_value = _left_out_region_notes(
                 self._pcbdoc,
                 self._regions_left_out(),
-                self._resolved_stack(),
+                self._layer_context(),
                 self._layer_scopes,
             )
         return self._left_out_region_notes_value.get(layer_ref, ())
@@ -2919,7 +2907,7 @@ class PcbFabView:
         """The view's vias' copper spans in its own stack, each found once."""
 
         if self._via_spans is None:
-            self._via_spans = _ViaSpans(self._resolved_stack())
+            self._via_spans = _ViaSpans(self._layer_context())
         return self._via_spans
 
     def _indexed_direct_aperture_sources(
@@ -2972,7 +2960,7 @@ class PcbFabView:
                 candidate,
                 self._texts_drawn_for(selector, candidate.source),
                 self._pcbdoc,
-                self._resolved_stack(),
+                self._layer_context(),
                 renderer,
                 resolver,
                 self._project_parameters_ci,
@@ -3050,7 +3038,7 @@ class PcbFabView:
                 source,
                 self._texts_drawn_for(selector, candidate.source),
                 self._pcbdoc,
-                self._resolved_stack(),
+                self._layer_context(),
                 renderer,
                 resolver,
                 self._project_parameters_ci,
@@ -3071,11 +3059,11 @@ class PcbFabView:
         candidates: tuple[_CopperSourceCandidate, ...],
         *,
         selector: LayerSelection,
-        layer: ResolvedLayer,
+        layer: PcbContextLayer,
     ) -> tuple[tuple[DrawnItem, ...], tuple[PcbFabDiagnostic, ...]]:
         items: list[DrawnItem] = []
         diagnostics: list[PcbFabDiagnostic] = []
-        layer_stack = self._resolved_stack()
+        layer_stack = self._layer_context()
         for candidate in candidates:
             truetype_renderer, truetype_font_resolver = self._truetype_services(
                 candidate.source
@@ -3206,7 +3194,7 @@ class PcbFabView:
         if layer_ref.legacy_layer == PcbLayer.KEEPOUT:
             return "Keep-Out Layer"
         if self._layer_names is None:
-            self._layer_names = _layer_names(self._resolved_stack())
+            self._layer_names = _layer_names(self._layer_context())
         name = self._layer_names.get(layer_ref)
         if name:
             return name
@@ -3353,8 +3341,8 @@ class PcbFabView:
         as Rust's builder counts the Texts of its one draw."""
         drawn = self._text_layers_drawn
         for occurrence in self._output_layers():
-            ref = occurrence.layer.layer_ref
-            if ref is None or ref.token in drawn:
+            ref = occurrence.layer.ref
+            if ref.token in drawn:
                 continue
             role = occurrence.material_role
             if role == "conductor":
@@ -4094,7 +4082,7 @@ def _drill_only_pad_land(
     if pad.pad_mode != 0 or pad.hole_shape not in {0, 2}:
         return None
     layer_ref = PcbLayerRef.top() if land_side == "top" else PcbLayerRef.bottom()
-    stack = view._resolved_stack()
+    stack = view._layer_context()
     layer, _ = _select_copper_layer(stack, LayerSelection(layer_ref=layer_ref))
     if layer is None:
         return None
@@ -4578,8 +4566,11 @@ def _smart_union_layer(record: object) -> PcbLayerRef | None:
 
 
 def _dimension_layer(dimension: object) -> PcbLayerRef | None:
-    token = getattr(dimension, "layer_v7_token", "") or getattr(
-        dimension, "layer_token", ""
+    token = (
+        getattr(dimension, "layer_v7_token", "")
+        or getattr(dimension, "dimension_layer_v7_token", "")
+        or getattr(dimension, "dimension_layer_token", "")
+        or getattr(dimension, "layer_token", "")
     )
     try:
         return PcbLayerRef.parse(token)
@@ -4981,7 +4972,7 @@ def _copper_source_order(
 def _left_out_region_notes(
     pcbdoc: AltiumPcbDoc,
     left_out: frozenset[int],
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     scopes: _LayerScopes,
 ) -> dict[PcbLayerRef, tuple[PcbFabDiagnostic, ...]]:
     """The notes of the Regions the view leaves out after a custom-pad body
@@ -5011,7 +5002,7 @@ def _left_out_region_notes(
 def _left_out_region_layer(
     collection_name: str,
     source: object,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     scopes: _LayerScopes,
 ) -> PcbLayerRef | None:
     """The first layer a Region would draw on: its own, or a Multi-Layer
@@ -5024,10 +5015,9 @@ def _left_out_region_layer(
         return layer_ref
     return next(
         (
-            layer.layer_ref
+            layer.ref
             for layer in stack.layers
-            if layer.layer_ref is not None
-            and _takes_multi_layer_sources(layer.layer_ref)
+            if layer.key and _takes_multi_layer_sources(layer.ref)
         ),
         None,
     )
@@ -5374,7 +5364,7 @@ def _pad_has_physical_hole(pad: AltiumPcbPad) -> bool:
 def _drawn_hole(
     candidate: _HoleSourceCandidate,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[DrawnHole | None, PcbFabDiagnostic | None]:
@@ -5430,7 +5420,7 @@ def _drawn_hole(
 
 def _pad_hole(
     pad: AltiumPcbPad,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[
@@ -5491,7 +5481,7 @@ def _pad_rect_hole_geometry(
 
 def _footprint_pad_hole_layer_refs(
     pad: AltiumPcbPad,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     source_ids: frozenset[int],
 ) -> tuple[PcbLayerRef, ...]:
     _require_footprint_pad_source(pad, source_ids)
@@ -5506,19 +5496,18 @@ def _footprint_pad_hole_layer_refs(
 
 
 def _footprint_hole_signal_layer_refs(
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> tuple[PcbLayerRef, ...]:
     refs: list[PcbLayerRef] = []
     for layer in layer_stack.layers:
-        ref = layer.layer_ref
-        if ref is None or ref.family is not PcbLayerFamily.SIGNAL:
+        if not layer.key or layer.ref.family is not PcbLayerFamily.SIGNAL:
             continue
-        if layer.family != "copper":
+        if not layer.kind.is_copper:
             raise PcbResolvedInputError(
                 "not_copper_layer",
                 "Library hole signal layer has contradictory classification.",
             )
-        refs.append(ref)
+        refs.append(layer.ref)
     if len(set(refs)) != len(refs):
         raise PcbResolvedInputError(
             "ambiguous_layer_context", "Library hole signal layers are ambiguous."
@@ -5560,7 +5549,7 @@ def _pad_slot_hole_geometry(
 
 def _via_hole(
     via: AltiumPcbVia,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> tuple[
     DrawnHoleGeometry,
     GeomAffine2D,
@@ -5640,7 +5629,7 @@ def _backdrill_relationships(
 
 def _backdrilled_away(
     via: AltiumPcbVia,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
     start_lands: BackdrillStartLands,
 ) -> bool:
@@ -5648,8 +5637,6 @@ def _backdrilled_away(
     drills but its stop layer, and but the face it starts from unless
     ``start_lands`` is ``"omit"``, as Altium's Gerber draws it."""
 
-    if layer.layer_ref is None:
-        return False
     context = pcbdoc.layers()
     if not any(pair.backdrill for pair in context.drill_pairs):
         return False
@@ -5663,7 +5650,7 @@ def _backdrilled_away(
         if start_lands == "draw":
             kept.add(hole.span[0] if top else hole.span[1])
         taken = {context.layer(item).ref for item in hole.layers if item not in kept}
-        if layer.layer_ref in taken:
+        if layer.ref in taken:
             return True
     return False
 
@@ -5790,14 +5777,12 @@ def _class_index(pcbdoc: AltiumPcbDoc, kind: PcbNetClassKind) -> RuleClassIndex:
 
 
 def _physical_copper_layer_refs(
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> tuple[PcbLayerRef, ...]:
     refs = tuple(
-        layer.layer_ref
+        layer.ref
         for layer in layer_stack.layers
-        if layer.family == "copper"
-        and layer.physical_row
-        and layer.layer_ref is not None
+        if layer.kind.is_copper and layer.physical
     )
     if not refs:
         raise PcbResolvedInputError(
@@ -5813,19 +5798,6 @@ def _skipped_cutout_info(region: object) -> PcbFabDiagnostic:
         message="Board cutout has no area and cuts nothing.",
         source_object=region,
     )
-
-
-def _used_substacks_only(stack: ResolvedLayerStack) -> ResolvedLayerStack:
-    """The stack without the substacks no board region uses. Layer Stack
-    Manager edits leave such substacks in the file; they cover no area of the
-    board, so they are not stack contexts. A stack whose regions name none of
-    its substacks is left as it is."""
-
-    used = {context.layerstack_id for context in stack.board_region_contexts}
-    kept = tuple(sub for sub in stack.substacks if sub.source_stackup_ref in used)
-    if not kept or len(kept) == len(stack.substacks):
-        return stack
-    return replace(stack, substacks=kept)
 
 
 def _profile_encloses_no_area(profile_ref: str) -> PcbFabDiagnostic:
@@ -6113,7 +6085,7 @@ def _resolve_plane_recipe(
     pcbdoc: AltiumPcbDoc,
     *,
     selector: LayerSelection,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     board: BaseGeometry | None,
     clears: Sequence[BaseGeometry],
     diagnostics: Sequence[PcbFabDiagnostic] = (),
@@ -6517,7 +6489,7 @@ def _plane_board(profile: PcbProfile) -> BaseGeometry | None:
     return board.difference(unary_union(cutouts)) if cutouts else board
 
 
-_V9_STACK_ROW_ID = re.compile(r"V9_STACK_LAYER(\d+)_ID", re.IGNORECASE)
+_V9_STACK_ROW_LAYER_ID = re.compile(r"V9_STACK_LAYER(\d+)_LAYERID", re.IGNORECASE)
 _LEGACY_PULLBACK_LAYER = re.compile(r"PLANE(\d+)PULLBACK\.LAYER", re.IGNORECASE)
 
 
@@ -6546,7 +6518,7 @@ def _advanced_plane_edges(
 def _pullback_clears(
     pcbdoc: AltiumPcbDoc,
     profile: PcbProfile,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     diagnostics: list[PcbFabDiagnostic],
     *,
     edges: list[list[tuple[float, float]]] | None = None,
@@ -6565,7 +6537,7 @@ def _pullback_clears(
                 code=exc.code,
                 severity="error",
                 message=f"Plane pullback: {exc}",
-                layer_ref=layer.layer_ref,
+                layer_ref=layer.ref,
             )
         )
         return []
@@ -6578,7 +6550,7 @@ def _pullback_clears(
                 severity="warning",
                 message="Neither the plane's stack row nor Board6 saves its "
                 "pullback; it is pulled back 20 mil, as Altium draws it.",
-                layer_ref=layer.layer_ref,
+                layer_ref=layer.ref,
             )
         )
         pullback = _DEFAULT_PLANE_PULLBACK
@@ -6597,7 +6569,7 @@ def _pullback_clears(
     ]
 
 
-def _plane_pullback(pcbdoc: AltiumPcbDoc, layer: ResolvedLayer) -> int | None:
+def _plane_pullback(pcbdoc: AltiumPcbDoc, layer: PcbContextLayer) -> int | None:
     """A plane's pullback from the board edge, source units: its V7 stack
     row's ``PULLBACKDISTANCE``, else the legacy Board6 ``PLANE<n>PULLBACK``
     whose ``PLANE<n>PULLBACK.LAYER`` names the plane (K20 saves PLANE2's
@@ -6614,18 +6586,20 @@ def _plane_pullback(pcbdoc: AltiumPcbDoc, layer: ResolvedLayer) -> int | None:
     return _rule_length_source_units(text, "Board6", "PULLBACK")
 
 
-def _v9_row_pullback(record: Mapping[str, object], layer: ResolvedLayer) -> str:
-    if not layer.source_record_id:
+def _v9_row_pullback(record: Mapping[str, object], layer: PcbContextLayer) -> str:
+    saved_id = layer.ref.v7_saved_layer_id
+    if saved_id is None:
         return ""
+    wanted = str(saved_id)
     for key, value in record.items():
-        match = _V9_STACK_ROW_ID.fullmatch(str(key).strip())
-        if match is not None and str(value).strip() == layer.source_record_id:
+        match = _V9_STACK_ROW_LAYER_ID.fullmatch(str(key).strip())
+        if match is not None and str(value).strip() == wanted:
             return str(record.get(f"V9_STACK_LAYER{match[1]}_PULLBACKDISTANCE", ""))
     return ""
 
 
-def _legacy_plane_pullback(record: Mapping[str, object], layer: ResolvedLayer) -> str:
-    token = layer.layer_ref.token if layer.layer_ref is not None else ""
+def _legacy_plane_pullback(record: Mapping[str, object], layer: PcbContextLayer) -> str:
+    token = layer.ref.token
     for key, value in record.items():
         match = _LEGACY_PULLBACK_LAYER.fullmatch(str(key).strip())
         if match is not None and str(value).strip().upper() == token:
@@ -6647,7 +6621,7 @@ _PLANE_OUTLINE_POLYGON_INDEX = 0xFFFE
 
 
 def _plane_primitive_clear(
-    source: object, layer_ref: PcbLayerRef, layer_stack: ResolvedLayerStack
+    source: object, layer_ref: PcbLayerRef, layer_stack: PcbLayerContext
 ) -> BaseGeometry | None:
     """A plane-layer primitive as the copper its film clears: tracks and arcs
     (split lines and plane outline primitives), fills, copper and
@@ -6662,7 +6636,7 @@ def _plane_primitive_clear(
 
 
 def _primitive_area(
-    source: object, layer_ref: PcbLayerRef, layer_stack: ResolvedLayerStack
+    source: object, layer_ref: PcbLayerRef, layer_stack: PcbLayerContext
 ) -> BaseGeometry | None:
     """A copper-layer primitive's own area, a keepout's included: a track's
     or arc's stroke, a fill, a copper or polygon-cutout region, or a pad on
@@ -6716,7 +6690,7 @@ def _placed_area_shape(geometry: object, transform: GeomAffine2D) -> BaseGeometr
 def _plane_primitives(
     pcbdoc: AltiumPcbDoc,
     layer_ref: PcbLayerRef,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     span_of: _SpanOf | None = None,
 ) -> Iterator[tuple[str, AltiumPcbPad | AltiumPcbVia]]:
     """Every drilled pad and via whose copper reaches the plane layer; each
@@ -6736,7 +6710,7 @@ def _plane_primitives(
 def _via_reaches_layer(
     via: AltiumPcbVia,
     layer_ref: PcbLayerRef,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     span_of: _SpanOf | None = None,
 ) -> bool:
     """Whether the via's copper span (``span_of``, else
@@ -6746,11 +6720,11 @@ def _via_reaches_layer(
         span = (span_of or resolve_via_copper_span)(via, layer_stack)
     except PcbResolvedInputError:
         return False
-    return any(layer.layer_ref == layer_ref for layer in span)
+    return any(layer.ref == layer_ref for layer in span)
 
 
 _SpanOf: TypeAlias = Callable[
-    [AltiumPcbVia, ResolvedLayerStack], tuple[ResolvedLayer, ...]
+    [AltiumPcbVia, PcbLayerContext], tuple[PcbContextLayer, ...]
 ]
 
 
@@ -6760,13 +6734,13 @@ class _ViaSpans:
     stack is found as asked, and a span that cannot be found is not kept, so
     it fails again as it did."""
 
-    def __init__(self, stack: ResolvedLayerStack) -> None:
+    def __init__(self, stack: PcbLayerContext) -> None:
         self._stack = stack
-        self._spans: dict[int, tuple[ResolvedLayer, ...]] = {}
+        self._spans: dict[int, tuple[PcbContextLayer, ...]] = {}
 
     def __call__(
-        self, via: AltiumPcbVia, stack: ResolvedLayerStack
-    ) -> tuple[ResolvedLayer, ...]:
+        self, via: AltiumPcbVia, stack: PcbLayerContext
+    ) -> tuple[PcbContextLayer, ...]:
         if stack is not self._stack:
             return resolve_via_copper_span(via, stack)
         span = self._spans.get(id(via))
@@ -7757,9 +7731,7 @@ def _gap_arcs(
     return arcs if arcs[1] > arcs[0] and arcs[2] > arcs[3] else None
 
 
-def _polar_point_nm(
-    center: Coordinate2D, radius: float, degrees: float
-) -> GeomPoint2D:
+def _polar_point_nm(center: Coordinate2D, radius: float, degrees: float) -> GeomPoint2D:
     angle = math.radians(degrees)
     return GeomPoint2D(
         int(round(center.x + radius * math.cos(angle))),
@@ -8160,9 +8132,9 @@ def _copper_items(
     candidate: _CopperSourceCandidate,
     *,
     selector: LayerSelection,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     truetype_renderer: TrueTypeTextRenderer | None,
     truetype_font_resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
@@ -8329,7 +8301,12 @@ def _used_mechanical_numbers(
             if scope == "exact":
                 refs.append(ref)
     for dimension in getattr(pcbdoc, "dimensions", ()) or ():
-        token = dimension.layer_v7_token or dimension.layer_token
+        token = (
+            dimension.layer_v7_token
+            or dimension.dimension_layer_v7_token
+            or dimension.dimension_layer_token
+            or dimension.layer_token
+        )
         try:
             refs.append(PcbLayerRef.parse(token) if token else None)
         except ValueError:
@@ -8423,7 +8400,7 @@ def _mechanical_graphical_items(
     candidate: _CopperSourceCandidate,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     renderer: TrueTypeTextRenderer | None,
     resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
@@ -8507,7 +8484,7 @@ def _keepout_graphical_items(
     candidate: _CopperSourceCandidate,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     renderer: TrueTypeTextRenderer | None,
     resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
@@ -8620,7 +8597,7 @@ def _keepout_region_items(
     source: AltiumPcbRegion | AltiumPcbShapeBasedRegion,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     renderer: TrueTypeTextRenderer | None,
     resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
@@ -8784,7 +8761,7 @@ def _mechanical_pour_items(
     candidate: _CopperSourceCandidate,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[tuple[DrawnItem, ...], PcbFabDiagnostic | None]:
@@ -9004,13 +8981,13 @@ def _legend_items(
     candidate: _CopperSourceCandidate,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     truetype_renderer: TrueTypeTextRenderer | None,
     truetype_font_resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
     *,
     graphical_inversion: bool = False,
-    graphical_arc_stack: ResolvedLayerStack | None = None,
+    graphical_arc_stack: PcbLayerContext | None = None,
     footprint_sources: frozenset[int] | None = None,
     respect_component_text_visibility: bool = True,
     barcode_renderer: BarcodeRenderer | None = None,
@@ -9274,7 +9251,7 @@ def _graphical_pad_items(
     source: AltiumPcbPad,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[tuple[DrawnItem, ...], PcbFabDiagnostic | None]:
@@ -9319,7 +9296,7 @@ def _legend_direct_item(
     pcbdoc: AltiumPcbDoc,
     *,
     footprint_sources: frozenset[int] | None = None,
-    graphical_arc_stack: ResolvedLayerStack | None = None,
+    graphical_arc_stack: PcbLayerContext | None = None,
 ) -> tuple[tuple[DrawnItem, ...], PcbFabDiagnostic | None]:
     source = candidate.source
     assert isinstance(source, (AltiumPcbTrack, AltiumPcbArc, AltiumPcbFill))
@@ -9355,7 +9332,7 @@ def _positive_graphical_direct_item(
     pcbdoc: AltiumPcbDoc,
     *,
     footprint_sources: frozenset[int] | None = None,
-    graphical_arc_stack: ResolvedLayerStack | None = None,
+    graphical_arc_stack: PcbLayerContext | None = None,
 ) -> tuple[tuple[DrawnItem, ...], PcbFabDiagnostic | None]:
     not_a_number = _arc_angle_not_a_number(source, selector.layer_ref)
     if not_a_number is not None:
@@ -9413,7 +9390,7 @@ def _graphical_arc_input(
     candidate: _CopperSourceCandidate,
     source: AltiumPcbArc,
     selector: LayerSelection,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     net: object | None,
     component: object | None,
 ) -> ResolvedArcInput:
@@ -9445,7 +9422,7 @@ def _graphical_arc_route(
     candidate: _CopperSourceCandidate,
     source: AltiumPcbArc,
     selector: LayerSelection,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     owners: tuple[object | None, object | None],
 ) -> tuple[
     GeomArc2D | GeomSweptPath2D | GeomAnnulus2D | GeomDisk2D, ResolvedArcInput | None
@@ -9515,9 +9492,9 @@ def _single_copper_item(
     candidate: _CopperSourceCandidate,
     *,
     selector: LayerSelection,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     footprint_sources: frozenset[int] | None = None,
     omit_drilled_away_inner_lands: bool = False,
     backdrill_start_lands: BackdrillStartLands = "draw",
@@ -9590,7 +9567,7 @@ def _classic_region_result(
     source: AltiumPcbRegion,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[DrawnItem | None, PcbFabDiagnostic | None] | None:
@@ -9650,7 +9627,7 @@ def _classic_region_item(
     source: AltiumPcbRegion,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[DrawnItem | None, PcbFabDiagnostic | None]:
@@ -9791,7 +9768,7 @@ def _text_items(
     source: AltiumPcbText,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     truetype_renderer: TrueTypeTextRenderer | None,
     truetype_font_resolver: _EmbeddedFontResolver | None,
     project_parameters_ci: Mapping[str, str],
@@ -9963,7 +9940,7 @@ def _admitted_text_source(
     candidate: _CopperSourceCandidate,
     source: AltiumPcbText,
     selector: LayerSelection,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     pcbdoc: AltiumPcbDoc,
     project_parameters_ci: Mapping[str, str],
     allow_component_text: bool,
@@ -10047,7 +10024,7 @@ def _clamped_stroke_font_text(
 
 
 # A TrueType text whose glyphs have no outline draws nothing, as Altium's
-# Gerber and IPC-2581 draw nothing for it (ADDevelop 26.10.1.6): an info, not an error.
+# Gerber and IPC-2581 draw nothing for it: an info, not an error.
 _TEXT_WITHOUT_INK = "text_without_ink"
 _TEXT_WITHOUT_INK_MESSAGE = (
     "The text's glyphs have no outline in its font, so it draws nothing, as"
@@ -10086,7 +10063,7 @@ def _project_resolved_text_source(
     source: AltiumPcbText,
     pcbdoc: AltiumPcbDoc,
     project_parameters_ci: Mapping[str, str],
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
     output_strings: PcbFabOutputStrings | None = None,
@@ -10114,26 +10091,33 @@ def _project_resolved_text_source(
     return result
 
 
-def _text_layer_name(
-    source: AltiumPcbText, layer_stack: ResolvedLayerStack
-) -> str | None:
+def _text_layer_name(source: AltiumPcbText, layer_stack: PcbLayerContext) -> str | None:
     """The name of a Text's own layer, as Altium writes its `.Layer_Name`.
 
     The Text's V7 layer names it: a Mechanical 17 to 32 Text saves the legacy
-    layer byte of Mechanical 16 (72), and Altium's Gerber writes
-    "M18 Embedded Assembly" for one on Mechanical 18, not Mechanical 16's
-    name (ADDevelop 26.10.1.6).
+    layer byte of Mechanical 16 (72), and Altium's Gerber writes "M18 Embedded
+    Assembly" for one on Mechanical 18, not Mechanical 16's name.
     """
 
-    v7_id = source.layer_ref().v7_saved_layer_id
-    layer = layer_stack.layer_by_v7_id(v7_id) if v7_id is not None else None
-    if layer is not None and layer.display_name:
-        return layer.display_name
-    return layer_stack.legacy_id_to_name.get(source.layer)
+    layer_id = layer_stack.resolve(source.layer_ref()).found
+    if layer_id is not None:
+        layer = layer_stack.layer(layer_id)
+        if layer.key and layer.name:
+            return layer.name
+    try:
+        legacy_ref = PcbLayerRef.from_legacy(source.layer)
+    except (ValueError, TypeError):
+        return None
+    legacy_id = layer_stack.resolve(legacy_ref).found
+    if legacy_id is not None:
+        layer = layer_stack.layer(legacy_id)
+        if layer.key and layer.name:
+            return layer.name
+    return None
 
 
 def _board_special_strings(
-    source: AltiumPcbText, pcbdoc: AltiumPcbDoc, layer_stack: ResolvedLayerStack
+    source: AltiumPcbText, pcbdoc: AltiumPcbDoc, layer_stack: PcbLayerContext
 ) -> dict[str, str]:
     """The board special strings Altium resolves without a project, keyed in
     lower case as project parameters are: the name of the text's own layer,
@@ -10364,16 +10348,18 @@ def _render_text_outlines(
         )
         if not isinstance(rendered, TextPolygonResult):
             raise ValueError("TrueType text did not resolve to planar regions.")
-        polygons = tuple(
-            polygon for character in rendered.characters for polygon in character
+        tagged_polygons = tuple(
+            (char_index, polygon)
+            for char_index, character in enumerate(rendered.characters)
+            for polygon in character
         )
-        if not polygons:
+        if not tagged_polygons:
             # Glyphs with an advance and no outline: Altium's Gerber and
             # IPC-2581 draw nothing for them.
             return (), (_TEXT_WITHOUT_INK, _TEXT_WITHOUT_INK_MESSAGE)
-        items = tuple(
-            item
-            for region_ordinal, polygon in enumerate(polygons)
+        tagged_items = tuple(
+            (char_index, item)
+            for region_ordinal, (char_index, polygon) in enumerate(tagged_polygons)
             if (
                 item := _text_outline_item(
                     candidate,
@@ -10381,14 +10367,17 @@ def _render_text_outlines(
                     selector,
                     polygon.outline,
                     polygon.holes,
-                    _ordinal_token(region_ordinal, len(polygons)),
+                    _ordinal_token(region_ordinal, len(tagged_polygons)),
                     net,
                     component,
                 )
             )
             is not None
         )
-        items = _valid_text_outlines(items)
+        items = _valid_text_outlines(
+            tagged_items,
+            union_glyphs=source.font_type != 2 and not source.is_inverted,
+        )
     # Font engines raise backend-specific ordinary exceptions (including
     # FreeType's FT_Exception). Keep that failure source-scoped at this boundary.
     except Exception as exc:
@@ -10405,7 +10394,7 @@ def _text_context_diagnostic(
     candidate: _CopperSourceCandidate,
     source: AltiumPcbText,
     selector: LayerSelection,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> PcbFabDiagnostic | None:
     detail = _text_context_pending_detail(candidate, layer_stack)
     if detail is None:
@@ -10427,15 +10416,15 @@ def _confirmed_matrix_barcode(source: AltiumPcbText) -> bool:
     )
 
 
-# Text kinds the one text rule draws before it is checked against an Altium capture for
-# them. Inverted and framed TrueType text is drawn by the shared knockout and frame rule
-# (the GDI glyph path). An inverted stroke-font Text is its plain
-# strokes: Altium's Gerber and IPC-2581 draw no knockout for it, with or without an
-# inverted rectangle or margin, in any stroke font (ADDevelop 26.10.1.6 and 25.8.1).
-# Framed stroke text in any stroke font is laid out as Altium's multiline text
-# (ADDevelop 26.10.1.6). With keepout_texts='draw' a keepout Text is drawn on its own
-# layer, as Altium's Gerber and IPC-2581 draw keepout text of either font, free or a
-# component's.
+# Text kinds the one text rule draws before it is checked against an Altium
+# capture for them. Inverted and framed TrueType text is drawn by the shared
+# knockout and frame rule (the GDI glyph path). An inverted stroke-font Text is
+# its plain strokes: Altium's Gerber and IPC-2581 draw no knockout for it, with
+# or without an inverted rectangle or margin, in any stroke font (Altium
+# Designer 25 and 26). Framed stroke text in any stroke font is laid out as
+# Altium's multiline text. With keepout_texts='draw' a keepout Text is drawn on
+# its own layer, as Altium's Gerber and IPC-2581 draw keepout text of either
+# font, free or a component's.
 _UNCONFIRMED_TEXT_KINDS: tuple[tuple[Callable[[AltiumPcbText], bool], str], ...] = (
     (
         lambda source: (
@@ -10578,16 +10567,15 @@ def _unconfirmed_text_kind(
 
 def _text_context_pending_detail(
     candidate: _CopperSourceCandidate,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> str | None:
     if candidate.layer_scope != "exact":
         return "Text layer identity is unresolved."
     return None
 
 
-# Special strings Altium resolves only when it writes an output (ADDevelop
-# 26.10.1.6): .Application_BuildNumber is the writing
-# build, .Plot_File_Name the output file's name and .Printout_Name the
+# Special strings Altium resolves only when it writes an output:
+# .Application_BuildNumber is the writing build, .Plot_File_Name the output
 # printout's (the Gerber writes the layer's name), .Print_Date and
 # .Print_Time the moment of output, and .Print_Scale the output's scale. A
 # product requested with a PcbFabOutputStrings draws the name, date and time
@@ -10888,24 +10876,63 @@ def _text_outline_item(
 
 
 def _valid_text_outlines(
-    items: tuple[DrawnItem, ...],
+    tagged_items: tuple[tuple[int, DrawnItem], ...],
+    *,
+    union_glyphs: bool = False,
 ) -> tuple[DrawnItem, ...]:
-    result: list[DrawnItem] = []
-    for item in items:
-        region = item.geometry
-        if not isinstance(region, GeomPlanarRegion):
+    validated: list[tuple[int, DrawnItem]] = []
+    for char_index, item in tagged_items:
+        for valid_item in _repair_drawn_text_item(item):
+            validated.append((char_index, valid_item))
+    if not union_glyphs:
+        return tuple(item for _, item in validated)
+    return _union_drawn_text_items(validated)
+
+
+def _repair_drawn_text_item(item: DrawnItem) -> list[DrawnItem]:
+    region = item.geometry
+    if not isinstance(region, GeomPlanarRegion):
+        raise ValueError("Text outline does not use planar region geometry.")
+    repaired = repair_text_region(region)
+    if len(repaired) == 1 and repaired[0] is region:
+        return [replace(item, geometry=_least_started_region(region))]
+    return [
+        replace(
+            item,
+            id=f"{item.id}.part.{_ordinal_token(index, len(repaired))}",
+            geometry=_least_started_region(part),
+        )
+        for index, part in enumerate(repaired)
+    ]
+
+
+def _union_drawn_text_items(
+    validated: Sequence[tuple[int, DrawnItem]],
+) -> tuple[DrawnItem, ...]:
+    tagged_regions: list[tuple[int, GeomPlanarRegion]] = []
+    for char_index, item in validated:
+        if not isinstance(item.geometry, GeomPlanarRegion):
             raise ValueError("Text outline does not use planar region geometry.")
-        repaired = repair_text_region(region)
-        if len(repaired) == 1 and repaired[0] is region:
-            result.append(replace(item, geometry=_least_started_region(region)))
-            continue
-        for index, part in enumerate(repaired):
-            replacement = replace(
-                item,
-                id=f"{item.id}.part.{_ordinal_token(index, len(repaired))}",
-                geometry=_least_started_region(part),
-            )
-            result.append(replacement)
+        tagged_regions.append((char_index, item.geometry))
+    merged = union_overlapping_glyph_regions(tagged_regions)
+    counts: dict[int, int] = {}
+    for first_index, _ in merged:
+        counts[first_index] = counts.get(first_index, 0) + 1
+    seen: dict[int, int] = {}
+    result: list[DrawnItem] = []
+    for first_index, region in merged:
+        template = validated[first_index][1]
+        total = counts[first_index]
+        part_index = seen.get(first_index, 0)
+        seen[first_index] = part_index + 1
+        item_id = (
+            template.id
+            if total == 1
+            else f"{template.id}.part.{_ordinal_token(part_index, total)}"
+        )
+        result.append(
+            replace(template, id=item_id, geometry=_least_started_region(region))
+        )
     return tuple(result)
 
 
@@ -11006,7 +11033,7 @@ def _unrealized_polygon_result(
         return None, None
     if _saved_cutout_covers_polygon(source, selector.layer_ref, pcbdoc):
         return None, None
-    # Owner decision: a definition saved without poured copper is a
+    # A polygon definition saved without poured copper is reported as a
     # warning, never a failure. The layer omits its copper; no pour is
     # computed.
     return None, PcbFabDiagnostic(
@@ -11111,7 +11138,7 @@ def _realized_polygon_item(
     source: AltiumPcbRegion | AltiumPcbShapeBasedRegion,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[DrawnItem | None, PcbFabDiagnostic | None]:
@@ -11330,7 +11357,7 @@ def _ordinary_region_item(
     source: AltiumPcbRegion | AltiumPcbShapeBasedRegion,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     arc_ingress_error_nm: float = _ARC_INGRESS_ERROR_NM,
     footprint_sources: frozenset[int] | None = None,
@@ -12506,7 +12533,7 @@ def _route_item(
     candidate: _CopperSourceCandidate,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
 ) -> tuple[DrawnItem | None, PcbFabDiagnostic | None]:
     source = candidate.source
     if isinstance(source, AltiumPcbRegion) and (
@@ -12676,7 +12703,7 @@ def _fill_item(
     source: AltiumPcbFill,
     selector: LayerSelection,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> tuple[DrawnItem | None, PcbFabDiagnostic | None]:
@@ -12739,7 +12766,7 @@ _SIMPLE_PAD_STACK = 0
 def _has_custom_pad_shape_on_layer(
     candidate: _CopperSourceCandidate,
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     *,
     board: bool = True,
 ) -> bool:
@@ -12764,7 +12791,7 @@ def _has_custom_pad_shape_on_layer(
         return True
     shape = cast(AltiumPcbCustomPadShape, pad.custom_shape)
     return (
-        shape.get_layer_shape(layer.legacy_id) is not None
+        shape.get_layer_shape(layer.ref.legacy_layer_id) is not None
         or shape.get_layer_shape(None) is not None
     )
 
@@ -12772,9 +12799,9 @@ def _has_custom_pad_shape_on_layer(
 def _pad_item(
     candidate: _CopperSourceCandidate,
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
     omit_drilled_away_inner_lands: bool = False,
@@ -13012,7 +13039,7 @@ def _raw_thermal_wedge(
 def _raw_thermal_land_items(
     candidate: _CopperSourceCandidate,
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     land: ResolvedPadLandInput,
     pcbdoc: AltiumPcbDoc,
     owners: tuple[object | None, object | None],
@@ -13096,16 +13123,12 @@ def _pad_shape_warning(
 
 
 def _pad_land_removed_note(
-    pad: AltiumPcbPad, layer: ResolvedLayer
+    pad: AltiumPcbPad, layer: PcbContextLayer
 ) -> PcbFabDiagnostic | None:
     """A pad whose unconnected land is removed on this copper layer draws
     none there: an info, as in the Rust view."""
 
-    legacy = layer.legacy_id
-    try:
-        copper = PcbLayer(legacy) if legacy is not None else None
-    except ValueError:
-        copper = None
+    copper = layer.ref.legacy_layer
     if copper is None or not copper.is_copper():
         return None
     if not pad.is_copper_land_removed(copper):
@@ -13120,8 +13143,8 @@ def _pad_land_removed_note(
 
 def _via_land_removed_note(
     via: AltiumPcbVia,
-    layer: ResolvedLayer,
-    layer_stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    layer_stack: PcbLayerContext,
     span_of: _SpanOf | None = None,
 ) -> PcbFabDiagnostic | None:
     """A via whose unconnected land is removed on a layer of its span draws
@@ -13131,7 +13154,7 @@ def _via_land_removed_note(
     if slot is None or slot >= len(via.is_pad_removed) or not via.is_pad_removed[slot]:
         return None
     span = (span_of or resolve_via_copper_span)(via, layer_stack)
-    if all(candidate.layer_key != layer.layer_key for candidate in span):
+    if all(candidate.ref != layer.ref for candidate in span):
         return None
     return _info_diagnostic(
         "via_land_removed",
@@ -13142,7 +13165,7 @@ def _via_land_removed_note(
 
 
 def _custom_pad_layer_body_note(
-    pad: AltiumPcbPad, layer: ResolvedLayer
+    pad: AltiumPcbPad, layer: PcbContextLayer
 ) -> PcbFabDiagnostic | None:
     """A custom pad that saves bodies but none for this copper layer is
     drawn with its stack's land there: a warning, as in the Rust view."""
@@ -13163,7 +13186,7 @@ def _custom_pad_layer_body_note(
 def _custom_pad_item(
     candidate: _CopperSourceCandidate,
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     land: ResolvedPadLandInput | None,
     pcbdoc: AltiumPcbDoc,
     *,
@@ -13174,7 +13197,9 @@ def _custom_pad_item(
     if not isinstance(shape, AltiumPcbCustomPadShape):
         detail = "Custom pad attachment has no supported shape model."
     elif (
-        layer_shape := _custom_pad_body_on(shape, layer.legacy_id, footprint_sources)
+        layer_shape := _custom_pad_body_on(
+            shape, layer.ref.legacy_layer_id, footprint_sources
+        )
     ) is None:
         detail = "Custom pad attachment has no exact layer body."
     else:
@@ -13317,7 +13342,7 @@ def _custom_pad_relationships(
 def _copper_free_land_result(
     pad: AltiumPcbPad,
     land: ResolvedPadLandInput,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     omit_drilled_away_inner_lands: bool,
 ) -> tuple[None, PcbFabDiagnostic | None] | None:
     """No land for a drilled pad with no copper, nor, on request, for an inner
@@ -13426,7 +13451,7 @@ def _film_object_unconfirmed(
 
 
 def _drilled_away_inner_land_omitted(
-    pad: AltiumPcbPad, layer: ResolvedLayer
+    pad: AltiumPcbPad, layer: PcbContextLayer
 ) -> PcbFabDiagnostic:
     return PcbFabDiagnostic(
         code="drilled_away_inner_land_omitted",
@@ -13526,9 +13551,9 @@ def _round_npth_hole_covers_land(pad: AltiumPcbPad, land: ResolvedPadLandInput) 
 def _via_item(
     candidate: _CopperSourceCandidate,
     via: AltiumPcbVia,
-    layer: ResolvedLayer,
+    layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
     backdrill_start_lands: BackdrillStartLands = "draw",
@@ -13546,7 +13571,7 @@ def _via_item(
                 _required_layer_ref(layer),
                 via,
                 "No layer of the via's span exists where it lies; its lands are "
-                "drawn through the span (Appz #695).",
+                "drawn through the span.",
             ),
             severity="warning",
         )
@@ -13608,39 +13633,35 @@ def _via_item(
 
 
 def _region_copper(
-    pcbdoc: AltiumPcbDoc, layer_stack: ResolvedLayerStack, x: int, y: int
+    pcbdoc: AltiumPcbDoc, layer_stack: PcbLayerContext, x: int, y: int
 ) -> frozenset[PcbLayerRef] | None:
     """The copper layers of the substack where a point (internal units) lies,
     on a board whose primitives use several substacks: its board region's
     substack, else the board's primary one
-    (``PcbLayerContext.substack_at``). On a board of one substack in use
-    (unused substacks are ignored, L6_851), that substack's copper when it
+    (``PcbLayerContext.substack_at``). On a board with one substack in use
+    (unused substacks are ignored), that substack's copper when it
     leaves a copper layer out, else None."""
 
-    if len(layer_stack.substacks) < 2:
-        if len(layer_stack.substacks) == 1:
-            listed = layer_stack.substacks[0].layers
+    substacks = active_substacks(layer_stack)
+    if len(substacks) < 2:
+        if len(substacks) == 1:
+            listed = substack_layers(layer_stack, substacks[0])
             if left_out_copper_layers(layer_stack, listed):
-                return frozenset(
-                    layer.layer_ref
-                    for layer in listed
-                    if layer.family == "copper" and layer.layer_ref is not None
-                )
+                return frozenset(layer.ref for layer in listed if layer.kind.is_copper)
         return None
-    context = pcbdoc.layers()
-    substack = context.substack_at(x / 10_000, y / 10_000)
+    substack = layer_stack.substack_at(x / 10_000, y / 10_000)
     if substack is None:
         return None
     return frozenset(
-        context.layer(layer_id).ref
-        for layer_id in context.substack(substack).layers
-        if context.layer(layer_id).kind.is_copper
+        layer_stack.layer(layer_id).ref
+        for layer_id in layer_stack.substack(substack).layers
+        if layer_stack.layer(layer_id).kind.is_copper
     )
 
 
 def _outside_region_substack(
     pcbdoc: AltiumPcbDoc,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     x: int,
     y: int,
     layer_ref: PcbLayerRef,
@@ -13656,7 +13677,7 @@ def _outside_region_substack(
 def _via_span_in_region(
     pcbdoc: AltiumPcbDoc,
     via: AltiumPcbVia,
-    layer_stack: ResolvedLayerStack,
+    layer_stack: PcbLayerContext,
     span_of: _SpanOf | None = None,
 ) -> bool:
     """Whether the substack where a via lies holds a layer of its span:
@@ -13667,17 +13688,17 @@ def _via_span_in_region(
         span = (span_of or resolve_via_copper_span)(via, layer_stack)
     except PcbResolvedInputError:
         return False
-    return any(layer.layer_ref in region for layer in span)
+    return any(layer.ref in region for layer in span)
 
 
 def _pad_face_copper(
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     pad: AltiumPcbPad,
-    board_face: ResolvedLayer,
+    board_face: PcbContextLayer,
     side: Literal["top", "bottom"],
     surface_ref: PcbLayerRef,
-) -> ResolvedLayer | None:
+) -> PcbContextLayer | None:
     """The copper whose land a pad's mask or paste opening on ``surface_ref``
     takes, on a board of several substacks: the outer copper of the substack where the
     pad lies on that side (``surface_layers``), the main film's or a numbered
@@ -13690,14 +13711,13 @@ def _pad_face_copper(
     films. ``board_face`` elsewhere, save on a board whose one substack leaves copper
     out (``_one_stack_face_copper``)."""
 
-    if len(stack.substacks) < 2:
+    if len(active_substacks(stack)) < 2:
         return _one_stack_face_copper(stack, pad, board_face, side)
-    context = pcbdoc.layers()
-    substack = context.substack_at(pad.x / 10_000, pad.y / 10_000)
+    substack = stack.substack_at(pad.x / 10_000, pad.y / 10_000)
     if substack is None:
         return board_face
     face = PcbLayerFace.TOP if side == "top" else PcbLayerFace.BOTTOM
-    surfaces = context.surface_layers(substack, face)
+    surfaces = stack.surface_layers(substack, face)
     if surfaces.copper is None:
         return None
     own = (
@@ -13705,25 +13725,22 @@ def _pad_face_copper(
         if surface_ref.legacy_layer in {PcbLayer.TOP_PASTE, PcbLayer.BOTTOM_PASTE}
         else surfaces.solder_mask
     )
-    if own is not None and context.layer(own).ref != surface_ref:
+    if own is not None and stack.layer(own).ref != surface_ref:
         return None
-    face_ref = context.layer(surfaces.copper).ref
+    face_ref = stack.layer(surfaces.copper).ref
     if (
         int(pad.layer) != int(PcbLayer.MULTI_LAYER)
         and pad.layer_state().ref != face_ref
     ):
         return None
-    if face_ref == board_face.layer_ref:
+    if face_ref == board_face.ref:
         return board_face
     layer, _ = _select_copper_layer(stack, LayerSelection(layer_ref=face_ref))
     return layer
 
 
-def _is_plane_layer(layer: ResolvedLayer) -> bool:
-    return (
-        layer.layer_ref is not None
-        and layer.layer_ref.family == PcbLayerFamily.INTERNAL_PLANE
-    )
+def _is_plane_layer(layer: PcbContextLayer) -> bool:
+    return layer.ref.family == PcbLayerFamily.INTERNAL_PLANE
 
 
 def _plane_face_pad_mask_opening(
@@ -13787,11 +13804,11 @@ def _plane_face_pad_mask_opening(
 
 
 def _one_stack_face_copper(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     pad: AltiumPcbPad,
-    board_face: ResolvedLayer,
+    board_face: PcbContextLayer,
     side: Literal["top", "bottom"],
-) -> ResolvedLayer | None:
+) -> PcbContextLayer | None:
     """A pad's face copper on a board of one stack: the stack's outer copper
     on that side, whose land the Multi-Layer pad's opening takes (with the
     Bottom Layer left out, the Top Layer is the bottom face, and Bottom
@@ -13804,24 +13821,28 @@ def _one_stack_face_copper(
     if copper is None:
         return board_face
     if int(pad.layer) != int(PcbLayer.MULTI_LAYER):
-        listed = {layer.layer_ref for layer in stack.substacks[0].layers}
-        return board_face if board_face.layer_ref in listed else None
+        substacks = active_substacks(stack)
+        listed = {layer.ref for layer in substack_layers(stack, substacks[0])}
+        return board_face if board_face.ref in listed else None
     return copper
 
 
 def _one_stack_outer_copper(
-    stack: ResolvedLayerStack, side: Literal["top", "bottom"]
-) -> ResolvedLayer | None:
+    stack: PcbLayerContext, side: Literal["top", "bottom"]
+) -> PcbContextLayer | None:
     """The outer copper on one side of a board's one substack; None with no
     or several substacks, or a substack that lists no copper."""
 
-    if len(stack.substacks) != 1:
+    substacks = active_substacks(stack)
+    if len(substacks) != 1:
         return None
     copper = sorted(
-        (layer for layer in stack.substacks[0].layers if layer.family == "copper"),
-        key=lambda layer: (
-            layer.stack_index if layer.stack_index is not None else 2**31 - 1
+        (
+            layer
+            for layer in substack_layers(stack, substacks[0])
+            if layer.kind.is_copper
         ),
+        key=lambda layer: layer.order,
     )
     if not copper:
         return None
@@ -14205,10 +14226,8 @@ def _positive_dimension_nm(source_units: int) -> int:
     return value
 
 
-def _required_layer_ref(layer: ResolvedLayer) -> PcbLayerRef:
-    if layer.layer_ref is None:
-        raise ValueError(f"{layer.layer_key} has no exact layer identity")
-    return layer.layer_ref
+def _required_layer_ref(layer: PcbContextLayer) -> PcbLayerRef:
+    return layer.ref
 
 
 def _indexed_relationship(
@@ -14863,7 +14882,7 @@ def _direct_paste_openings(
 
 def _paste_pad_openings(
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
     decisions: dict[int, _PasteDecision],
     custom_attachments: dict[int, tuple[tuple[int, int | None], ...]],
@@ -14931,8 +14950,8 @@ def _paste_pad_openings(
 def _paste_pad_source_opening(
     pad: AltiumPcbPad,
     ordinal: int,
-    copper_layer: ResolvedLayer,
-    stack: ResolvedLayerStack,
+    copper_layer: PcbContextLayer,
+    stack: PcbLayerContext,
     pcbdoc: AltiumPcbDoc,
     selector: LayerSelection,
     side: Literal["top", "bottom"],
@@ -15043,7 +15062,7 @@ def _direct_pad_paste_opening(
     pad: AltiumPcbPad,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     layer_ref: PcbLayerRef,
     *,
     footprint_sources: frozenset[int] | None = None,
@@ -15082,7 +15101,7 @@ def _direct_pad_component(
 
 
 def _direct_pad_geometry(
-    pad: AltiumPcbPad, ordinal: int, stack: ResolvedLayerStack, layer_ref: PcbLayerRef
+    pad: AltiumPcbPad, ordinal: int, stack: PcbLayerContext, layer_ref: PcbLayerRef
 ) -> tuple[GeomArea2D, GeomAffine2D]:
     """A pad placed on a paste or solder-mask layer draws its own land there.
 
@@ -15090,7 +15109,12 @@ def _direct_pad_geometry(
     applies neither a rule nor a manual expansion to it.
     """
 
-    layer = next((row for row in stack.layers if row.layer_ref == layer_ref), None)
+    layer_id = stack.resolve(layer_ref).found
+    layer = (
+        stack.layer(layer_id)
+        if layer_id is not None and stack.layer(layer_id).key
+        else None
+    )
     land = resolve_direct_pad_land(pad, layer, stack) if layer is not None else None
     if land is None:
         raise PcbResolvedInputError(
@@ -15137,7 +15161,7 @@ def _one_paste_pad_opening(
     pad: AltiumPcbPad,
     ordinal: int,
     land: ResolvedPadLandInput | None,
-    copper_layer: ResolvedLayer,
+    copper_layer: PcbContextLayer,
     pcbdoc: AltiumPcbDoc,
     selector: LayerSelection,
     side: Literal["top", "bottom"],
@@ -15250,7 +15274,7 @@ def _one_paste_pad_opening(
 def _paste_pad_land_opening(
     pad: AltiumPcbPad,
     ordinal: int,
-    on: tuple[ResolvedPadLandInput, ResolvedLayer],
+    on: tuple[ResolvedPadLandInput, PcbContextLayer],
     pcbdoc: AltiumPcbDoc,
     paste_layer_ref: PcbLayerRef,
     rule: tuple[AltiumPasteMaskExpansionRule | None, ResolvedPasteMaskSideInput],
@@ -15296,7 +15320,7 @@ def _custom_copper_paste_pad_opening(
     pad: AltiumPcbPad,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    copper_layer: ResolvedLayer,
+    copper_layer: PcbContextLayer,
     paste_layer_ref: PcbLayerRef,
     land: ResolvedPadLandInput,
     winner: AltiumPasteMaskExpansionRule | None,
@@ -15313,7 +15337,7 @@ def _custom_copper_paste_pad_opening(
         )
     layer_shape, body = _custom_pad_layer_body(
         pad,
-        copper_layer.legacy_id,
+        copper_layer.ref.legacy_layer_id,
         affected_ref,
         "paste_pad_geometry_pending",
         footprint_sources=footprint_sources,
@@ -15801,8 +15825,8 @@ def _require_footprint_pad_source(
 
 def _selected_pad_land(
     pad: AltiumPcbPad,
-    layer: ResolvedLayer,
-    stack: ResolvedLayerStack,
+    layer: PcbContextLayer,
+    stack: PcbLayerContext,
     *,
     footprint_sources: frozenset[int] | None = None,
 ) -> ResolvedPadLandInput | None:
@@ -16982,7 +17006,7 @@ def _primitive_paste_openings(
 
 def _pad_mask_openings(
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
     decisions: dict[int, _MaskDecision],
     *,
@@ -17087,7 +17111,7 @@ def _direct_solder_pad_opening(
     pad: AltiumPcbPad,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     layer_ref: PcbLayerRef,
     *,
     footprint_sources: frozenset[int] | None = None,
@@ -17237,12 +17261,11 @@ def _mask_shape_outcome(
 
     The slot removes the pad's own opening there, and a Region on the layer
     overlapping the pad's land, which the layer draws as any region, whoever
-    owns it, is the designer's shape (ADDevelop 26.10.1.6). With no Region, Altium's
-    outputs open nothing (forum 255764);
-    the view draws a simple shape with a size at its size and offset and
-    gives any other slot the pad's own opening, unless the option asks for
-    Altium's. That last warning is the caller's to give, only where the pad
-    has an opening of its own there.
+    owns it, is the designer's shape. With no Region, Altium's outputs open
+    nothing (forum 255764); the view draws a simple shape with a size at its
+    size and offset and gives any other slot the pad's own opening, unless the
+    option asks for Altium's. That last warning is the caller's to give, only
+    where the pad has an opening of its own there.
     """
 
     slot = pcbdoc.pad_mask_shape(ordinal, shapes.layer)
@@ -17323,7 +17346,7 @@ def _one_pad_mask_opening(
     side: Literal["top", "bottom"],
     has_plane: bool,
     decisions: dict[int, _MaskDecision],
-    copper_layer: ResolvedLayer,
+    copper_layer: PcbContextLayer,
     saved_custom_region_ids: frozenset[int],
     *,
     mask_shapes: _MaskShapeLayer | None = None,
@@ -17535,7 +17558,7 @@ def _selected_pad_mask_geometry(
     ordinal: int,
     land: ResolvedPadLandInput,
     pcbdoc: AltiumPcbDoc,
-    copper_layer: ResolvedLayer,
+    copper_layer: PcbContextLayer,
     mask_layer_ref: PcbLayerRef,
     expansion_source_units: int,
     saved_custom_region_ids: frozenset[int],
@@ -17625,7 +17648,7 @@ def _custom_pad_mask_opening_geometry(
     pad: AltiumPcbPad,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    copper_layer: ResolvedLayer,
+    copper_layer: PcbContextLayer,
     mask_layer_ref: PcbLayerRef,
     expansion_source_units: int,
     saved_custom_region_ids: frozenset[int],
@@ -17637,7 +17660,7 @@ def _custom_pad_mask_opening_geometry(
 ) -> tuple[GeomPlanarRegion, ...]:
     layer_shape, body = _custom_pad_layer_body(
         pad,
-        copper_layer.legacy_id,
+        copper_layer.ref.legacy_layer_id,
         affected_ref,
         "mask_pad_geometry_pending",
         footprint_sources=footprint_sources,
@@ -17857,10 +17880,9 @@ def _hole_edge_mask_geometry(
     return opening, source_to_board
 
 
-def _stack_has_internal_plane(stack: ResolvedLayerStack) -> bool:
+def _stack_has_internal_plane(stack: PcbLayerContext) -> bool:
     return any(
-        layer.layer_ref is not None
-        and layer.layer_ref.family == PcbLayerFamily.INTERNAL_PLANE
+        layer.key and layer.ref.family == PcbLayerFamily.INTERNAL_PLANE
         for layer in stack.layers
     )
 
@@ -17908,10 +17930,9 @@ def _full_stack_solder_row_closes(
     """Whether a full-stack pad's saved solder row on ``side`` closes its mask.
 
     A solder row with a shape opens nothing, and one with no shape leaves the
-    pad's own opening: ADDevelop drew a SCREW pad whose solder rows are
-    Rounded 68 mil with no opening on either side, and with no
-    shape drew the pad's own. The
-    last row naming the layer applies.
+    pad's own opening: Altium Designer draws a SCREW pad whose solder rows are
+    Rounded 68 mil with no opening on either side, and with no shape draws the
+    pad's own opening. The last row naming the layer applies.
     """
 
     if pad.pad_mode != 2:
@@ -17933,11 +17954,12 @@ _FULL_STACK_PASTE_CODES = {"top": 8, "bottom": 9}
 def _paste_row_closes(pad: AltiumPcbPad, side: Literal["top", "bottom"]) -> bool:
     """Whether a pad's saved paste row on ``side`` closes its paste.
 
-    A paste row with a shape and a size opens no paste, whatever the pad's mode; one
-    with no shape or no size leaves the pad's own paste. ADDevelop 26.10.1.6 pasted
-    nothing for six surface pads whose rows are rounded, round or rectangular and sized
-    (Rule, Manual +2 mil and disabled paste alike), and pasted its shapeless sized row's
-    pad as its own land. The last row naming the layer applies.
+    A paste row with a shape and a size opens no paste, whatever the pad's
+    mode; one with no shape or no size leaves the pad's own paste. Altium
+    Designer pasted nothing for six surface pads whose rows are rounded, round
+    or rectangular and sized (Rule, Manual +2 mil and disabled paste alike),
+    and pasted its shapeless sized row's pad as its own land. The last row
+    naming the layer applies.
     """
 
     code = _FULL_STACK_PASTE_CODES[side]
@@ -17986,7 +18008,7 @@ def _cached_pad_mask_decision(
 
 def _via_mask_openings(
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
     decisions: dict[int, _MaskDecision],
     *,
@@ -18038,32 +18060,33 @@ def _via_mask_openings(
     return tuple(items), tuple(diagnostics)
 
 
-def _solder_mask_unlisted(stack: ResolvedLayerStack, mask_ref: PcbLayerRef) -> bool:
+def _solder_mask_unlisted(stack: PcbLayerContext, mask_ref: PcbLayerRef) -> bool:
     """Whether the board's one saved substack does not list ``mask_ref``: the
     fixed mask stands in for pads, and Altium opens no via on it. A
     legacy board (no saved stack rows, no substack here) has Altium's
     default stack, which lists both masks."""
 
-    if len(stack.substacks) != 1:
+    substacks = active_substacks(stack)
+    if len(substacks) != 1:
         return False
-    return all(layer.layer_ref != mask_ref for layer in stack.substacks[0].layers)
+    return all(layer.ref != mask_ref for layer in substack_layers(stack, substacks[0]))
 
 
 @dataclass(frozen=True, slots=True)
 class _UnlistedMaskFace:
     """A via's substack face that lists no solder mask, and its copper."""
 
-    copper: ResolvedLayer
+    copper: PcbContextLayer
 
 
 def _via_face_copper(
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     via: AltiumPcbVia,
     side: Literal["top", "bottom"],
-    board_face: ResolvedLayer,
+    board_face: PcbContextLayer,
     surface_ref: PcbLayerRef,
-) -> ResolvedLayer | _UnlistedMaskFace | None:
+) -> PcbContextLayer | _UnlistedMaskFace | None:
     """The copper whose land a via's opening on ``surface_ref`` takes. On a
     board of several substacks the substack at the via's centre decides, as
     Rust's view does: its outer copper on that side, when it lists
@@ -18073,23 +18096,22 @@ def _via_face_copper(
     is answered as such with its copper (``_UnlistedMaskFace``).
     ``board_face`` elsewhere."""
 
-    if len(stack.substacks) < 2:
+    if len(active_substacks(stack)) < 2:
         return board_face
-    context = pcbdoc.layers()
-    substack = context.substack_at(via.x / 10_000, via.y / 10_000)
+    substack = stack.substack_at(via.x / 10_000, via.y / 10_000)
     if substack is None:
         return board_face
     face = PcbLayerFace.TOP if side == "top" else PcbLayerFace.BOTTOM
-    surfaces = context.surface_layers(substack, face)
+    surfaces = stack.surface_layers(substack, face)
     if surfaces.copper is None:
         return None
     if (
         surfaces.solder_mask is not None
-        and context.layer(surfaces.solder_mask).ref != surface_ref
+        and stack.layer(surfaces.solder_mask).ref != surface_ref
     ):
         return None
-    face_ref = context.layer(surfaces.copper).ref
-    if face_ref == board_face.layer_ref:
+    face_ref = stack.layer(surfaces.copper).ref
+    if face_ref == board_face.ref:
         copper = board_face
     else:
         copper, _ = _select_copper_layer(stack, LayerSelection(layer_ref=face_ref))
@@ -18101,11 +18123,11 @@ def _via_face_copper(
 def _via_mask_face(
     via: AltiumPcbVia,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
-    face: tuple[ResolvedLayer, PcbLayerRef],
+    stack: PcbLayerContext,
+    face: tuple[PcbContextLayer, PcbLayerRef],
     side: Literal["top", "bottom"],
     span_of: _SpanOf | None,
-) -> tuple[ResolvedLayer, bool] | None:
+) -> tuple[PcbContextLayer, bool] | None:
     """The copper of the face a via opens ``face``'s mask on, and whether
     its substack lists no solder mask there (``_via_face_copper``); None
     where the via opens nothing on that mask or does not reach the face."""
@@ -18117,7 +18139,7 @@ def _via_mask_face(
     unlisted = isinstance(found, _UnlistedMaskFace)
     copper = found.copper if isinstance(found, _UnlistedMaskFace) else found
     span = (span_of or resolve_via_copper_span)(via, stack)
-    if not any(layer.layer_ref == copper.layer_ref for layer in span):
+    if not any(layer.ref == copper.ref for layer in span):
         return None
     return copper, unlisted
 
@@ -18139,8 +18161,8 @@ def _try_via_mask_opening(
     via: AltiumPcbVia,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
-    copper_layer: ResolvedLayer,
+    stack: PcbLayerContext,
+    copper_layer: PcbContextLayer,
     selector: LayerSelection,
     side: Literal["top", "bottom"],
     decisions: dict[int, _MaskDecision],
@@ -18201,8 +18223,8 @@ def _one_via_mask_opening(
     via: AltiumPcbVia,
     ordinal: int,
     pcbdoc: AltiumPcbDoc,
-    stack: ResolvedLayerStack,
-    copper_layer: ResolvedLayer,
+    stack: PcbLayerContext,
+    copper_layer: PcbContextLayer,
     selector: LayerSelection,
     side: Literal["top", "bottom"],
     decisions: dict[int, _MaskDecision],
@@ -18313,8 +18335,8 @@ def _require_supported_via_mask(
 def _via_mask_base_diameter(
     via: AltiumPcbVia,
     resolved: ResolvedSolderMaskInput,
-    copper_layer: ResolvedLayer,
-    stack: ResolvedLayerStack,
+    copper_layer: PcbContextLayer,
+    stack: PcbLayerContext,
     affected_ref: str,
     plane_cut: Callable[[AltiumPcbVia, PcbLayerRef], int] | None = None,
     span_of: _SpanOf | None = None,
@@ -18328,8 +18350,7 @@ def _via_mask_base_diameter(
     if _mask_from_hole_edge(resolved):
         return int(via.hole_size)
     if _is_plane_layer(copper_layer) and plane_cut is not None:
-        assert copper_layer.layer_ref is not None
-        return plane_cut(via, copper_layer.layer_ref)
+        return plane_cut(via, copper_layer.ref)
     land = resolve_via_land_for_layer(via, copper_layer, stack, span_of)
     if land is None:
         raise PcbResolvedInputError(
@@ -18340,8 +18361,8 @@ def _via_mask_base_diameter(
 
 
 def _select_graphical_layer(
-    stack: ResolvedLayerStack, selector: LayerSelection
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+    stack: PcbLayerContext, selector: LayerSelection
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if selector.layer_ref.legacy_layer in {
         PcbLayer.TOP_OVERLAY,
         PcbLayer.BOTTOM_OVERLAY,
@@ -18365,7 +18386,7 @@ DRILL_LAYER_NAMES: Mapping[PcbLayer, str] = {
 
 def _select_drill_graphical_layer(
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     """The drill guide or drill drawing layer: primitives placed on it are
     artwork of every drill pair's guide or drawing film, as on a mechanical
     layer. No layer stack row lists
@@ -18383,18 +18404,27 @@ def _select_drill_graphical_layer(
         )
     ref = selector.layer_ref
     assert ref.legacy_layer is not None
-    return ResolvedLayer(
-        layer_key=f"L{ref.legacy_layer_id}",
-        display_name=DRILL_LAYER_NAMES[ref.legacy_layer],
-        legacy_id=ref.legacy_layer_id,
-        layer_ref=ref,
-        family="drill",
+    kind = (
+        PcbLayerKind.DRILL_GUIDE
+        if ref.legacy_layer is PcbLayer.DRILL_GUIDE
+        else PcbLayerKind.DRILL_DRAWING
+    )
+    return PcbContextLayer(
+        id=-1,
+        ref=ref,
+        kind=kind,
+        name=DRILL_LAYER_NAMES[ref.legacy_layer],
+        key=f"L{ref.legacy_layer_id}",
+        token=ref.token,
+        order=2**31 - 1,
+        side=None,
+        physical=False,
     ), None
 
 
 def _select_mechanical_graphical_layer(
-    stack: ResolvedLayerStack, selector: LayerSelection
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+    stack: PcbLayerContext, selector: LayerSelection
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if selector.layer_ref.family is not PcbLayerFamily.MECHANICAL:
         return None, _layer_diagnostic(
             "not_graphical_layer",
@@ -18410,10 +18440,13 @@ def _select_mechanical_graphical_layer(
             selector,
             "Mechanical registry rows have no proved physical context membership.",
         )
-    matches = _distinct_registry_rows(
-        layer for layer in stack.layers if layer.layer_ref == selector.layer_ref
+    layer_id = stack.resolve(selector.layer_ref).found
+    layer = (
+        stack.layer(layer_id)
+        if layer_id is not None and stack.layer(layer_id).key
+        else None
     )
-    if not matches:
+    if layer is None:
         # Primitives on a mechanical layer the stack does not list are drawn
         # on that layer; the missing registry row is reported.
         return unregistered_mechanical_layer(selector.layer_ref), PcbFabDiagnostic(
@@ -18423,43 +18456,16 @@ def _select_mechanical_graphical_layer(
             "stack row; its primitives are drawn on it as saved.",
             layer_ref=selector.layer_ref,
         )
-    if len(matches) != 1:
-        return None, _layer_diagnostic(
-            "ambiguous_layer_context",
-            selector,
-            f"Layer {selector.layer_ref.token!r} has {len(matches)} registry occurrences.",
-        )
-    # Older boards' mechanical rows carry no family name; Altium draws them.
-    if matches[0].family not in {"", "mechanical"}:
+    if layer.kind not in {PcbLayerKind.MECHANICAL, PcbLayerKind.COVERLAY}:
         return None, _layer_diagnostic(
             "not_graphical_layer", selector, "Selected registry row is not mechanical."
         )
-    return matches[0], None
-
-
-def _distinct_registry_rows(rows: Iterator[ResolvedLayer]) -> list[ResolvedLayer]:
-    """
-    The rows naming one layer, each registry identity once: a board's layer list can
-    name one layer twice, by its V7 key and its legacy key, from one source record (a
-    KiCad import can list its Keep-Out layer as both ``Edge.Cuts`` and
-    ``Keep-Out Layer``, both ``v7:16973837``), and Altium's ``.GKO`` draws that one
-    layer's primitives.
-    """
-
-    distinct: list[ResolvedLayer] = []
-    seen: set[tuple[object, object]] = set()
-    for row in rows:
-        key = (row.registry_ref, row.source_record_id)
-        if row.registry_ref is not None and key in seen:
-            continue
-        seen.add(key)
-        distinct.append(row)
-    return distinct
+    return layer, None
 
 
 def _select_keepout_graphical_layer(
-    stack: ResolvedLayerStack, selector: LayerSelection
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+    stack: PcbLayerContext, selector: LayerSelection
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if (
         selector.source_stackup_ref is not None
         or selector.board_region_stack_ref is not None
@@ -18469,28 +18475,31 @@ def _select_keepout_graphical_layer(
             selector,
             "Keepout registry rows have no proved physical context membership.",
         )
-    matches = _distinct_registry_rows(
-        layer for layer in stack.layers if layer.layer_ref == selector.layer_ref
+    layer_id = stack.resolve(selector.layer_ref).found
+    layer = (
+        stack.layer(layer_id)
+        if layer_id is not None and stack.layer(layer_id).key
+        else None
     )
-    if len(matches) != 1:
+    if layer is None:
         return None, _layer_diagnostic(
-            "unresolved_layer" if not matches else "ambiguous_layer_context",
+            "unresolved_layer",
             selector,
-            f"Layer {selector.layer_ref.token!r} has {len(matches)} registry occurrences.",
+            f"Layer {selector.layer_ref.token!r} has 0 registry occurrences.",
         )
-    if matches[0].family not in {"", "keepout"}:
+    if layer.kind is not PcbLayerKind.KEEP_OUT:
         return None, _layer_diagnostic(
             "not_graphical_layer",
             selector,
             "Selected Keepout row has conflicting family.",
         )
-    return matches[0], None
+    return layer, None
 
 
 def _select_copper_layer(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     candidates, diagnostic = _candidate_layers(stack, selector)
     if diagnostic is not None:
         return None, diagnostic
@@ -18498,9 +18507,9 @@ def _select_copper_layer(
 
 
 def _select_solder_mask_layer(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if selector.layer_ref.legacy_layer not in {
         PcbLayer.TOP_SOLDER,
         PcbLayer.BOTTOM_SOLDER,
@@ -18513,7 +18522,7 @@ def _select_solder_mask_layer(
     candidates, diagnostic = _candidate_layers(stack, selector)
     if diagnostic is not None:
         return None, diagnostic
-    matches = [layer for layer in candidates if layer.layer_ref == selector.layer_ref]
+    matches = [layer for layer in candidates if layer.ref == selector.layer_ref]
     if not matches:
         return None, _layer_diagnostic(
             "unresolved_layer",
@@ -18526,7 +18535,7 @@ def _select_solder_mask_layer(
             selector,
             f"Layer {selector.layer_ref.token!r} has {len(matches)} physical occurrences.",
         )
-    if matches[0].family != "solder_mask":
+    if matches[0].kind is not PcbLayerKind.SOLDER_MASK:
         return None, _layer_diagnostic(
             "not_solder_mask_layer",
             selector,
@@ -18536,9 +18545,9 @@ def _select_solder_mask_layer(
 
 
 def _select_legend_layer(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if selector.layer_ref.legacy_layer not in {
         PcbLayer.TOP_OVERLAY,
         PcbLayer.BOTTOM_OVERLAY,
@@ -18549,8 +18558,8 @@ def _select_legend_layer(
     candidates, diagnostic = _candidate_layers(stack, selector)
     if diagnostic is not None:
         return None, diagnostic
-    matches = [layer for layer in candidates if layer.layer_ref == selector.layer_ref]
-    if len(matches) != 1 or matches[0].family != "overlay":
+    matches = [layer for layer in candidates if layer.ref == selector.layer_ref]
+    if len(matches) != 1 or matches[0].kind is not PcbLayerKind.OVERLAY:
         return None, _layer_diagnostic(
             "unresolved_legend_layer",
             selector,
@@ -18560,9 +18569,9 @@ def _select_legend_layer(
 
 
 def _select_paste_layer(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
     if selector.layer_ref.legacy_layer not in {
         PcbLayer.TOP_PASTE,
         PcbLayer.BOTTOM_PASTE,
@@ -18575,7 +18584,7 @@ def _select_paste_layer(
     candidates, diagnostic = _candidate_layers(stack, selector)
     if diagnostic is not None:
         return None, diagnostic
-    matches = [layer for layer in candidates if layer.layer_ref == selector.layer_ref]
+    matches = [layer for layer in candidates if layer.ref == selector.layer_ref]
     if len(matches) != 1:
         code = "unresolved_layer" if not matches else "ambiguous_layer_context"
         return None, _layer_diagnostic(
@@ -18583,7 +18592,7 @@ def _select_paste_layer(
             selector,
             f"Layer {selector.layer_ref.token!r} has {len(matches)} physical occurrences.",
         )
-    if matches[0].family != "paste":
+    if matches[0].kind is not PcbLayerKind.SOLDER_PASTE:
         return None, _layer_diagnostic(
             "not_paste_layer", selector, "Selected layer is not physical paste."
         )
@@ -18591,19 +18600,51 @@ def _select_paste_layer(
 
 
 def _candidate_layers(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[tuple[ResolvedLayer, ...], PcbFabDiagnostic | None]:
+) -> tuple[tuple[PcbContextLayer, ...], PcbFabDiagnostic | None]:
     context_ref = selector.source_stackup_ref or selector.board_region_stack_ref
     if context_ref is None:
         return _unqualified_candidate_layers(stack, selector), None
     return _qualified_candidate_layers(stack, selector, context_ref)
 
 
+def _first_substack_match(
+    stack: PcbLayerContext,
+    substacks: tuple[PcbContextSubstack, ...],
+    layer_ref: PcbLayerRef,
+) -> tuple[PcbContextLayer, ...]:
+    ordered = sorted(
+        substacks,
+        key=lambda item: (0 if item.id == stack.primary else 1, item.id),
+    )
+    for substack in ordered:
+        for layer in substack_layers(stack, substack):
+            if layer.ref == layer_ref:
+                return (layer,)
+    return ()
+
+
+def _unlisted_matching_layers(
+    stack: PcbLayerContext,
+    listed: tuple[PcbContextLayer, ...],
+    layer_ref: PcbLayerRef,
+    *,
+    include_left_out: bool,
+) -> tuple[PcbContextLayer, ...]:
+    top, bottom = unlisted_surface_layers(stack, listed)
+    extras = (
+        (*top, *bottom, *left_out_copper_layers(stack, listed))
+        if include_left_out
+        else (*top, *bottom)
+    )
+    return tuple(layer for layer in extras if layer.ref == layer_ref)
+
+
 def _unqualified_candidate_layers(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
-) -> tuple[ResolvedLayer, ...]:
+) -> tuple[PcbContextLayer, ...]:
     """The layer a selector names with no stack context: on a board of
     several substacks, its occurrence in the first substack that lists it
     (the board's primary substack comes first).
@@ -18615,62 +18656,53 @@ def _unqualified_candidate_layers(
     substacks all leave them out (captured in 26.10.1.6).
     """
 
-    if not stack.substacks:
-        found = stack.layers
-    else:
-        found = next(
-            (
-                (layer,)
-                for substack in stack.substacks
-                for layer in substack.layers
-                if layer.layer_ref == selector.layer_ref
-            ),
-            (),
-        )
-    if any(layer.layer_ref == selector.layer_ref for layer in found):
+    substacks = active_substacks(stack)
+    stack_rows = tuple(layer for layer in stack.layers if layer.key)
+    found = (
+        _first_substack_match(stack, substacks, selector.layer_ref)
+        if substacks
+        else stack_rows
+    )
+    if any(layer.ref == selector.layer_ref for layer in found):
         return found
-    if len(stack.substacks) > 1:
+    if len(substacks) > 1:
         listed = tuple(
-            layer for substack in stack.substacks for layer in substack.layers
+            layer
+            for substack in substacks
+            for layer in substack_layers(stack, substack)
         )
-        top, bottom = unlisted_surface_layers(stack, listed)
-        return tuple(
-            layer for layer in (*top, *bottom) if layer.layer_ref == selector.layer_ref
+        return _unlisted_matching_layers(
+            stack, listed, selector.layer_ref, include_left_out=False
         )
     # A fixed surface layer the board's one stack does not list stands in on
     # its face, as the output walk lists it (unlisted_surface_layers), and a
     # copper layer it leaves out keeps its film (left_out_copper_layers).
-    listed = stack.substacks[0].layers if stack.substacks else stack.layers
-    top, bottom = unlisted_surface_layers(stack, listed)
-    left_out = left_out_copper_layers(stack, listed)
-    return found + tuple(
-        layer
-        for layer in (*top, *bottom, *left_out)
-        if layer.layer_ref == selector.layer_ref
+    listed = substack_layers(stack, substacks[0]) if substacks else stack_rows
+    return found + _unlisted_matching_layers(
+        stack, listed, selector.layer_ref, include_left_out=True
     )
 
 
 def _qualified_candidate_layers(
-    stack: ResolvedLayerStack,
+    stack: PcbLayerContext,
     selector: LayerSelection,
     context_ref: str,
-) -> tuple[tuple[ResolvedLayer, ...], PcbFabDiagnostic | None]:
+) -> tuple[tuple[PcbContextLayer, ...], PcbFabDiagnostic | None]:
+    substacks = active_substacks(stack)
     contexts = tuple(
-        substack
-        for substack in stack.substacks
-        if substack.source_stackup_ref == context_ref
+        substack for substack in substacks if substack.source_ref == context_ref
     )
     if len(contexts) == 1:
-        if len(stack.substacks) == 1:
+        if len(substacks) == 1:
             # The board's one stack: its occurrences include the fixed
             # surface layers standing in and the copper it leaves out, as
             # the output walk lists them.
             return _unqualified_candidate_layers(stack, selector), None
-        layers = contexts[0].layers
+        layers = substack_layers(stack, contexts[0])
         if not any(
-            layer.layer_ref == selector.layer_ref
-            for substack in stack.substacks
-            for layer in substack.layers
+            layer.ref == selector.layer_ref
+            for substack in substacks
+            for layer in substack_layers(stack, substack)
         ):
             # A fixed surface layer no substack lists stands in, whichever
             # context names it; the output walk lists it once, on its first
@@ -18684,36 +18716,11 @@ def _qualified_candidate_layers(
     )
 
 
-def _footprint_signal_layer(layer: ResolvedLayer) -> ResolvedLayer:
-    ref = layer.layer_ref
-    if not layer.family and ref is not None and ref.family is PcbLayerFamily.SIGNAL:
-        # Library electrical identity is independent of a placed board stack.
-        return replace(layer, family="copper")
-    return layer
-
-
-def _footprint_signal_layer_stack(stack: ResolvedLayerStack) -> ResolvedLayerStack:
-    return replace(
-        stack,
-        layers=tuple(_footprint_signal_layer(layer) for layer in stack.layers),
-        substacks=tuple(
-            replace(
-                substack,
-                layers=tuple(
-                    _footprint_signal_layer(layer) for layer in substack.layers
-                ),
-            )
-            for substack in stack.substacks
-        ),
-    )
-
-
 def _select_exact_copper_layer(
-    candidates: tuple[ResolvedLayer, ...],
+    candidates: tuple[PcbContextLayer, ...],
     selector: LayerSelection,
-) -> tuple[ResolvedLayer | None, PcbFabDiagnostic | None]:
-
-    matches = [layer for layer in candidates if layer.layer_ref == selector.layer_ref]
+) -> tuple[PcbContextLayer | None, PcbFabDiagnostic | None]:
+    matches = [layer for layer in candidates if layer.ref == selector.layer_ref]
     if not matches:
         return None, _layer_diagnostic(
             "unresolved_layer",
@@ -18728,11 +18735,11 @@ def _select_exact_copper_layer(
             "select an exact stack context.",
         )
     layer = matches[0]
-    if layer.family != "copper":
+    if not layer.kind.is_copper:
         return None, _layer_diagnostic(
             "not_copper_layer",
             selector,
-            f"Layer {selector.layer_ref.token!r} is {layer.family or 'unclassified'}, not copper.",
+            f"Layer {selector.layer_ref.token!r} is {layer.kind.value}, not copper.",
         )
     return layer, None
 

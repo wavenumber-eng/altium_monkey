@@ -44,6 +44,7 @@ class PcbRegionEncodingProfile(StrEnum):
 def build_authored_region(
     *,
     outline_points_mils: list[tuple[float, float]],
+    outline_points_iu: Sequence[tuple[int, int]] | None = None,
     layer: PcbLayerLike = PcbLayer.TOP,
     hole_points_mils: list[list[tuple[float, float]]] | None = None,
     net_index: int | None = None,
@@ -62,7 +63,12 @@ def build_authored_region(
     encoding_profile: PcbRegionEncodingProfile = PcbRegionEncodingProfile.LEAN,
 ) -> AltiumPcbRegion:
     """Create one shared source-free logical Region record."""
-    if len(outline_points_mils) < 3:
+    point_count = (
+        len(outline_points_iu)
+        if outline_points_iu is not None
+        else len(outline_points_mils)
+    )
+    if point_count < 3:
         raise ValueError("Region outline requires at least 3 points")
 
     layer_storage, explicit_v7_layer_token = _coerce_region_authoring_layer_storage(
@@ -108,7 +114,14 @@ def build_authored_region(
         semantic_kind=semantic_kind,
         cavity_height_mils=cavity_height_mils,
     )
-    region.outline_vertices = _region_vertices(outline_points_mils)
+    region.outline_vertices = (
+        [
+            RegionVertex(x_raw=float(int(x_iu)), y_raw=float(int(y_iu)))
+            for x_iu, y_iu in outline_points_iu
+        ]
+        if outline_points_iu is not None
+        else _region_vertices(outline_points_mils)
+    )
     region.hole_vertices = [_region_vertices(hole) for hole in (hole_points_mils or [])]
     region.outline_vertex_count = len(region.outline_vertices)
     region.hole_count = len(region.hole_vertices)

@@ -8,6 +8,7 @@ Decompose an Altium project into extracted SchLib/PcbLib outputs, BOM, netlist/d
 | --- | --- |
 | **Command** | `acr megamaid` *(or `altium-cruncher megamaid`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` |
 
 ## Usage
 

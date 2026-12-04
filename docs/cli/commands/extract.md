@@ -8,6 +8,7 @@ Extract embedded symbols from SchDoc/PrjPcb to SchLib files, footprints from Pcb
 | --- | --- |
 | **Command** | `acr extract` *(or `altium-cruncher extract`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Workflow Guide** | [Asset & Library Extraction](../../api_patterns/assets.md) |
 
 ## Usage

@@ -76,6 +76,10 @@
       ],
       "description": "Null when the board failed before its drill set."
     },
+    "odbpp": {
+      "$ref": "#/$defs/FabOdbpp",
+      "description": "The board's ODB++ output summary when enabled; omitted otherwise."
+    },
     "omitted": {
       "type": "array",
       "items": {
@@ -423,6 +427,114 @@
         "not": {}
       },
       "description": "The board's NC drill set."
+    },
+    "FabOdbpp": {
+      "type": "object",
+      "properties": {
+        "folder": {
+          "type": "string"
+        },
+        "units": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "inch"
+            },
+            {
+              "type": "string",
+              "const": "mm"
+            }
+          ]
+        },
+        "archive": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "tgz"
+            },
+            {
+              "type": "string",
+              "const": "zip"
+            },
+            {
+              "type": "string",
+              "const": "directory"
+            }
+          ]
+        },
+        "plane_mode": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "positive"
+            },
+            {
+              "type": "string",
+              "const": "negative"
+            }
+          ]
+        },
+        "status": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "written"
+            },
+            {
+              "type": "string",
+              "const": "partial"
+            },
+            {
+              "type": "string",
+              "const": "empty"
+            }
+          ]
+        },
+        "seconds": {
+          "$ref": "#/$defs/Seconds"
+        },
+        "file_count": {
+          "$ref": "#/$defs/Count"
+        },
+        "features": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FabOdbppFile"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FabDiagnostic"
+          }
+        }
+      },
+      "required": [
+        "folder",
+        "units",
+        "archive",
+        "plane_mode",
+        "status",
+        "seconds",
+        "file_count",
+        "features",
+        "files",
+        "diagnostics"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "The board's ODB++Design v8.1u4 output summary."
     },
     "FabOmitted": {
       "type": "object",
@@ -915,6 +1027,36 @@
         "not": {}
       },
       "description": "One NC drill file: a plating and drill span's holes, a side's counterholes, or the board-edge rout."
+    },
+    "FabOdbppFile": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "bytes": {
+          "$ref": "#/$defs/Count"
+        },
+        "features": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Count"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "file",
+        "bytes",
+        "features"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "One written ODB++ artifact (archive file or unpacked job file)."
     },
     "FabFontSource": {
       "type": "object",

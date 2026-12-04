@@ -50,6 +50,8 @@ def prewarm_opposite_direct(
             authored_side,
             illustrate,
             job._direct_projection_memo,
+            job.line_mode,
+            job.arc_tolerance_mm,
         )
         for component in candidates
     ]
@@ -128,12 +130,16 @@ def _prewarm_direct_with_client(
     side: Side,
     illustrate: bool,
     direct_projection_memo: DirectProjectionMemo,
+    line_mode: g.IllustrationLineModeC0 | None = None,
+    arc_tolerance_mm: float | None = None,
 ) -> None:
     from .altium_cruncher_pcb_illustration import IllustrationJob
 
     job = IllustrationJob(
         client,
         line_width_mm=line_width,
+        line_mode=line_mode,
+        arc_tolerance_mm=arc_tolerance_mm,
         direct_projection_memo=direct_projection_memo,
     )
     prewarm_direct_bounds(job, component, side, illustrate)

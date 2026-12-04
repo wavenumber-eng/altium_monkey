@@ -21,7 +21,9 @@ from altium_monkey.altium_sch_image_payload import (
 
 from ._errors import SchPaintLimitError, SchPaintRenderError
 from ._png import semantic_resource_id
-from ._wire import _MAX_DECODED_RESOURCE_BYTES, _MAX_ENCODED_RESOURCE_BYTES
+
+_UNCAPPED = (1 << 63) - 1
+_MAX_DIMENSION = 16_384
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,12 +42,12 @@ def prepare_rgba(
     width: int,
     height: int,
     *,
-    decoded_limit: int = _MAX_DECODED_RESOURCE_BYTES,
+    decoded_limit: int = _UNCAPPED,
 ) -> PreparedRaster:
     """Prepare one bounded RGBA image without decoding its final encoding."""
     from altium_monkey.altium_record_sch__image import _encode_rgba_png_pillow_style
 
-    if not (0 < width <= 16_384 and 0 < height <= 16_384):
+    if not (0 < width <= _MAX_DIMENSION and 0 < height <= _MAX_DIMENSION):
         raise ValueError("image dimensions exceed the Paint IR resource profile")
     decoded = width * height * 4
     _resource_limit(decoded, decoded_limit, "decoded_resource_limit")
@@ -53,12 +55,11 @@ def prepare_rgba(
         raise ValueError("image RGBA byte count does not match dimensions")
     resource_id = semantic_resource_id(width, height, rgba)
     encoded = _encode_rgba_png_pillow_style(rgba, width, height)
-    _resource_limit(len(encoded), _MAX_ENCODED_RESOURCE_BYTES, "encoded_resource_limit")
     return PreparedRaster(encoded, width, height, decoded, resource_id)
 
 
 def prepare_source_raster(
-    source: bytes, *, decoded_limit: int = _MAX_DECODED_RESOURCE_BYTES
+    source: bytes, *, decoded_limit: int = _UNCAPPED
 ) -> PreparedRaster:
     """Decode a source raster once and retain only its prepared PNG."""
     return prepare_rgba(
@@ -68,14 +69,14 @@ def prepare_source_raster(
 
 
 def _normalize_rgba_png(
-    source: bytes, *, decoded_limit: int = _MAX_DECODED_RESOURCE_BYTES
+    source: bytes, *, decoded_limit: int = _UNCAPPED
 ) -> tuple[bytes, int, int]:
     prepared = prepare_source_raster(source, decoded_limit=decoded_limit)
     return prepared.encoded_png, prepared.width_px, prepared.height_px
 
 
 def _decode_source_rgba(
-    source: bytes, *, decoded_limit: int = _MAX_DECODED_RESOURCE_BYTES
+    source: bytes, *, decoded_limit: int = _UNCAPPED
 ) -> tuple[bytes, int, int]:
     from PIL import Image
 
@@ -87,7 +88,7 @@ def _decode_source_rgba(
     try:
         with Image.open(io.BytesIO(source)) as image:
             width, height = image.size
-            if not (0 < width <= 16_384 and 0 < height <= 16_384):
+            if not (0 < width <= _MAX_DIMENSION and 0 < height <= _MAX_DIMENSION):
                 raise ValueError(
                     "image dimensions exceed the Paint IR resource profile"
                 )
@@ -108,13 +109,11 @@ def _decode_source_rgba(
 
 
 def _rasterize_svg_resource(
-    source: bytes, *, decoded_limit: int = _MAX_DECODED_RESOURCE_BYTES
+    source: bytes, *, decoded_limit: int = _UNCAPPED
 ) -> tuple[bytes, int, int]:
     from PIL import Image
     import skia
 
-    if len(source) > 2_000_000:
-        raise ValueError("SVG image resource exceeds the XML size limit")
     if b"<!DOCTYPE" in source.upper() or b"<!ENTITY" in source.upper():
         raise ValueError("SVG image resource cannot contain DTD or entity declarations")
     root = ET.fromstring(source)
@@ -123,7 +122,7 @@ def _rasterize_svg_resource(
     _validate_svg_resource_tree(root)
     source = _inline_svg_class_styles(root, source)
     width, height = _svg_resource_dimensions(root)
-    if not (0 < width <= 16_384 and 0 < height <= 16_384):
+    if not (0 < width <= _MAX_DIMENSION and 0 < height <= _MAX_DIMENSION):
         raise ValueError("SVG image dimensions exceed the Paint IR resource profile")
     _resource_limit(width * height * 4, decoded_limit, "decoded_resource_limit")
     dom = skia.SVGDOM.MakeFromStream(skia.MemoryStream(source))
@@ -192,12 +191,8 @@ def _inline_svg_class_styles(root: ET.Element, source: bytes) -> bytes:
 
 def _validate_svg_resource_tree(root: ET.Element) -> None:
     stack = [(root, 0)]
-    count = 0
     while stack:
         node, depth = stack.pop()
-        count += 1
-        if count > 10_000:
-            raise ValueError("SVG image resource exceeds the element limit")
         if depth > 256:
             raise ValueError("SVG image resource exceeds the nesting limit")
         # A small XML tree can expand without bound through nested <use> links.
@@ -287,7 +282,6 @@ class InspectedImage:
 
 def inspect_embedded_image(raw: bytes) -> InspectedImage:
     """Guard before the existing managed-wrapper selection or size lookup."""
-    _resource_limit(len(raw), _MAX_ENCODED_RESOURCE_BYTES, "encoded_resource_limit")
     svg = _embedded_svg_candidate(raw)
     root = _inspect_svg(svg) if svg is not None else None
     payload = decode_sch_embedded_image_payload(raw)
@@ -326,14 +320,10 @@ class _SvgTree:
     def __init__(self) -> None:
         self.builder = ET.TreeBuilder()
         self.depth = 0
-        self.count = 0
 
     def start(self, name: str, attributes: dict[str, str]) -> None:
         if self.depth > 256:
             raise ValueError("SVG image resource exceeds the depth limit")
-        self.count += 1
-        if self.count > 10_000:
-            raise ValueError("SVG image resource exceeds the element limit")
         self.builder.start(
             _expanded_xml_name(name),
             {_expanded_xml_name(key): value for key, value in attributes.items()},
@@ -358,8 +348,6 @@ def _refuse_xml_external(*arguments: object) -> int:
 
 
 def _inspect_svg(source: bytes) -> ET.Element | None:
-    if len(source) > 2_000_000:
-        raise ValueError("SVG image resource exceeds the XML size limit")
     tree = _SvgTree()
     parser = expat.ParserCreate(namespace_separator="}")
     parser.StartElementHandler = tree.start
@@ -409,11 +397,8 @@ def _managed_svg_axis(value: str) -> int:
 
 
 def _check_image_dimensions(width: int, height: int) -> None:
-    if not (0 < width <= 16_384 and 0 < height <= 16_384):
+    if not (0 < width <= _MAX_DIMENSION and 0 < height <= _MAX_DIMENSION):
         raise ValueError("image dimensions exceed the Paint IR resource profile")
-    _resource_limit(
-        width * height * 4, _MAX_DECODED_RESOURCE_BYTES, "decoded_resource_limit"
-    )
 
 
 def prepare_direct_image(source: InspectedImage) -> PreparedRaster:
@@ -469,5 +454,4 @@ def _prepare_direct_rgba(rgba: bytes, width: int, height: int) -> PreparedRaster
         raise ValueError("image RGBA byte count does not match dimensions")
     identity = semantic_resource_id(width, height, rgba)
     encoded = _encode_rgba_png(rgba, width, height)
-    _resource_limit(len(encoded), _MAX_ENCODED_RESOURCE_BYTES, "encoded_resource_limit")
     return PreparedRaster(encoded, width, height, decoded, identity)

@@ -270,8 +270,8 @@ def _comparison(expression: _ScopeBinary) -> _ScopeTerm:
     right = expression.right
     if isinstance(right, _ScopeName) and predicate.spelling == "Component":
         # Altium compares an unquoted name with a component's designator as
-        # written: `Component=U7` and `Component = U10` take their
-        # components' pads as `Component='U8'` does (ADDevelop 26.10.1.6).
+        # written: `Component=U7` and `Component = U10` take their components'
+        # pads as `Component='U8'` does.
         value = right.source_text.strip()
     elif isinstance(right, _ScopeString) and right.quote_style == "single":
         value = right.value

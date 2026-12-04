@@ -135,11 +135,14 @@ class PcbSvgRenderJob:
         self.region_envelope_indexes: dict[int, BoardRegionEnvelopeIndex] = {}
         self.surface_appearance_indexes: dict[int, BoardSurfaceAppearanceIndex] = {}
         self._fabs: dict[tuple[int, tuple[tuple[str, str], ...]], Fab] = {}
+        self._fab_projects: dict[int, Path] = {}
         self._shared_drawings: dict[int, SharedDrawing] = {}
         # The designators' pads of each query view, by its identity.
         self._designator_pads: dict[int, DesignatorPads] = {}
         # Each Fab's view as pcb-svg's layers and overlays read it.
         self._query_views: dict[int, FabView] = {}
+        self._query_view_projects: dict[int, Path] = {}
+        self._schematic_params_checked: set[int] = set()
         # The bytes of each model the overlays draw, by view, step and model,
         # read on first use (or why they could not be).
         self._overlay_models: dict[tuple[int, str | None, str], bytes | ValueError] = {}
@@ -225,7 +228,11 @@ class PcbSvgRenderJob:
         if key not in self._fabs:
             options: ContextOptions = {**(context or {}), "parameters": parameters}
             self._fabs[key] = source.fab(**options)
-        return self._fabs[key]
+        fab = self._fabs[key]
+        project = (context or {}).get("project")
+        if isinstance(project, (str, Path)) and str(project):
+            self._fab_projects.setdefault(id(fab), Path(project))
+        return fab
 
     def query_view(self, fab: Fab) -> FabView:
         """The Fab view pcb-svg's layers and overlays read, one per Fab, on
@@ -233,10 +240,28 @@ class PcbSvgRenderJob:
         flattened, the variant as for fabrication."""
         key = id(fab)
         if key not in self._query_views:
-            self._query_views[key] = fab.view(
-                geometry="plotted", copies="flatten", variant="fabrication"
-            )
+            view = fab.view(geometry="plotted", copies="flatten", variant="fabrication")
+            self._query_views[key] = view
+            project = self._fab_projects.get(key)
+            if project is not None:
+                self._query_view_projects[id(view)] = project
         return self._query_views[key]
+
+    def ensure_schematic_params(self, query: FabView) -> None:
+        """Populate ``query``'s compiled schematic params from disk cache when enabled."""
+        key = id(query)
+        if key in self._schematic_params_checked or self.model_cache is None:
+            return
+        self._schematic_params_checked.add(key)
+        draw = getattr(query, "_draw", None)
+        if getattr(draw, "_schematic_params", None) is not None:
+            return
+        project = self._query_view_projects.get(key)
+        if project is None:
+            return
+        from .pcb_svg_schematic_cache import ensure_cached_schematic_params
+
+        ensure_cached_schematic_params(query, project, self.model_cache)
 
     def designator_pads(self, query: FabView) -> DesignatorPads:
         """The pads of a query view's components as the designators fit
@@ -280,7 +305,10 @@ class PcbSvgRenderJob:
         # Fabs live as long as the job, so their identity is stable.
         key = id(fab)
         if key not in self._shared_drawings:
-            self._shared_drawings[key] = SharedDrawing()
+            self._shared_drawings[key] = SharedDrawing(
+                designator_pads=self.designator_pads(self.query_view(fab)),
+                ensure_schematic_params=self.ensure_schematic_params,
+            )
         return self._shared_drawings[key]
 
     def components(self, pcbdoc: AltiumPcbDoc) -> ComponentLayerSession:

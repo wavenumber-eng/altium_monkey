@@ -412,7 +412,7 @@ def inline_outline_from_properties(
             )
     except (ValueError, OverflowError):
         # A malformed or non-finite value (`inf`, `nan`, `1e999`) leaves the
-        # flattened binary contour standing alone (Appz #739).
+        # flattened binary contour standing alone.
         return None
     return vertices
 

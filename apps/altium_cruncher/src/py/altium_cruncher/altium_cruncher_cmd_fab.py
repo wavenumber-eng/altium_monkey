@@ -29,7 +29,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -48,6 +48,7 @@ from altium_cruncher.altium_cruncher_fab_config import (
     GerberSettings,
     Ipc2581Settings,
     NcDrillSettings,
+    OdbppSettings,
     OutputSettings,
     VirtualLayerSettings,
     build_virtual_layer_options,
@@ -63,6 +64,8 @@ from altium_cruncher.contracts.generated.fab_report import (
     FabFontUse,
     FabInstalledFonts,
     FabLayer,
+    FabOdbpp,
+    FabOdbppFile,
     FabOmitted,
     FabReportA0,
 )
@@ -87,6 +90,7 @@ log = logging.getLogger(__name__)
 
 GERBER_FOLDER = "gerbers"
 IPC2581_FOLDER = "ipc2581"
+ODBPP_FOLDER = "odbpp"
 REPORT_SUFFIX = ".fab-report.json"
 # The report's contract (src/tsp/altium_cruncher/outputs/fab-report.tsp).
 REPORT_SCHEMA = "fab.report.a0"
@@ -246,7 +250,7 @@ class _FabStyle:
             return self.paint(padded, Fore.MAGENTA, Style.BRIGHT)
         if kind == "drill":
             return self.paint(padded, Fore.YELLOW, Style.BRIGHT)
-        if kind == "ipc2581":
+        if kind in {"ipc2581", "odbpp"}:
             return self.paint(padded, Fore.BLUE, Style.BRIGHT)
         return self.paint(padded, Fore.CYAN)
 
@@ -281,6 +285,7 @@ class _BoardReport:
     error_codes: dict[str, int] = field(default_factory=dict)
     warning_codes: dict[str, int] = field(default_factory=dict)
     drill: FabDrill | None = None
+    odbpp: FabOdbpp | None = None
     omitted: list[FabOmitted] = field(default_factory=list)
     font_policy: FabFontPolicy = "altium"
     installed_fonts: FabInstalledFonts | None = None
@@ -310,6 +315,8 @@ class _BoardReport:
             "fonts": self.fonts,
             "font_diagnostics": self.font_diagnostics,
         }
+        if self.odbpp is not None:
+            report["odbpp"] = self.odbpp
         return decode_contract("fab_report", report)
 
 
@@ -541,16 +548,31 @@ def resolve_fab_board_inputs(
         cwd=cwd,
     )
     moment = getattr(args, "output_moment", None) or datetime.now()
-    boards = [
-        board
-        for path in inputs
-        for board in _boards_of(
-            path,
-            resolution.settings[path],
-            moment,
-            resolution.fab_settings.get(path),
+    parameter_source = getattr(args, "parameter_source", None)
+    boards = []
+    for path in inputs:
+        resolved_fab = resolution.fab_settings.get(path)
+        if parameter_source is not None:
+            base_fab = (
+                resolved_fab
+                if resolved_fab is not None
+                else FabSettings(resolution.settings[path])
+            )
+            resolved_fab = replace(
+                base_fab,
+                virtual_layers=replace(
+                    base_fab.virtual_layers,
+                    parameter_source=parameter_source,
+                ),
+            )
+        boards.extend(
+            _boards_of(
+                path,
+                resolution.settings[path],
+                moment,
+                resolved_fab,
+            )
         )
-    ]
     return boards, resolution
 
 
@@ -560,12 +582,13 @@ def _effective_outputs(
     force_gerbers: bool | None = None,
     force_drill: bool | None = None,
     force_ipc2581: bool | None = None,
+    force_odbpp: bool | None = None,
 ) -> OutputSettings:
     return OutputSettings(
         gerbers=base.gerbers if force_gerbers is None else force_gerbers,
         nc_drill=base.nc_drill if force_drill is None else force_drill,
         ipc2581=base.ipc2581 if force_ipc2581 is None else force_ipc2581,
-        odbpp=base.odbpp,
+        odbpp=base.odbpp if force_odbpp is None else force_odbpp,
     )
 
 
@@ -578,8 +601,10 @@ def _write_board_fab_outputs(
     force_gerbers: bool | None = None,
     force_drill: bool | None = None,
     force_ipc2581: bool | None = None,
+    force_odbpp: bool | None = None,
     altium_reference: bool = False,
     ipc2581_override: Ipc2581Settings | None = None,
+    odbpp_override: OdbppSettings | None = None,
     hlr_cache: AssemblyHlrCache | None = None,
     style: _FabStyle | None = None,
     ui: CruncherUI | None = None,
@@ -593,6 +618,7 @@ def _write_board_fab_outputs(
         force_gerbers=force_gerbers,
         force_drill=force_drill,
         force_ipc2581=force_ipc2581,
+        force_odbpp=force_odbpp,
     )
     gerber_dir = output_dir / GERBER_FOLDER
     if outputs.gerbers or outputs.nc_drill:
@@ -600,6 +626,9 @@ def _write_board_fab_outputs(
     ipc_dir = output_dir / IPC2581_FOLDER
     if outputs.ipc2581:
         ipc_dir.mkdir(parents=True, exist_ok=True)
+    odbpp_dir = output_dir / ODBPP_FOLDER
+    if outputs.odbpp:
+        odbpp_dir.mkdir(parents=True, exist_ok=True)
 
     gerber_cfg = resolved.gerbers
     if altium_reference:
@@ -630,6 +659,7 @@ def _write_board_fab_outputs(
         )
 
     ipc_cfg = ipc2581_override if ipc2581_override is not None else resolved.ipc2581
+    odbpp_cfg = odbpp_override if odbpp_override is not None else resolved.odbpp
 
     report = _BoardReport(
         board=str(board.pcbdoc),
@@ -646,10 +676,12 @@ def _write_board_fab_outputs(
             board,
             gerber_dir=gerber_dir,
             ipc_dir=ipc_dir,
+            odbpp_dir=odbpp_dir,
             outputs=outputs,
             gerber_cfg=gerber_cfg,
             nc_drill_cfg=resolved.nc_drill,
             ipc_cfg=ipc_cfg,
+            odbpp_cfg=odbpp_cfg,
             examples=examples,
             report=report,
             altium_reference=altium_reference,
@@ -662,10 +694,25 @@ def _write_board_fab_outputs(
         log.error("  not written: %s", report.error)
     report.seconds = round(time.perf_counter() - started, 2)
     _log_board_summary(report, st)
-    if outputs.gerbers or outputs.nc_drill:
-        report_path = gerber_dir / f"{board.pcbdoc.stem}{REPORT_SUFFIX}"
-        report_path.write_text(json.dumps(report.as_report(), indent=2) + "\n", "utf-8")
+    _write_fab_report_file(board, outputs, gerber_dir, odbpp_dir, report)
     return report
+
+
+def _write_fab_report_file(
+    board: _BoardInput,
+    outputs: OutputSettings,
+    gerber_dir: Path,
+    odbpp_dir: Path,
+    report: _BoardReport,
+) -> None:
+    if outputs.gerbers or outputs.nc_drill:
+        report_dir = gerber_dir
+    elif outputs.odbpp:
+        report_dir = odbpp_dir
+    else:
+        return
+    report_path = report_dir / f"{board.pcbdoc.stem}{REPORT_SUFFIX}"
+    report_path.write_text(json.dumps(report.as_report(), indent=2) + "\n", "utf-8")
 
 
 def _board_row(severity: str, code: str, message: str) -> FabDiagnostic:
@@ -731,37 +778,24 @@ class _FabAssemblyHlrCache:
         self._model_cache = model_cache
 
     @staticmethod
-    def _disk_key(
-        model_hash: str, side: str, pose_signature: tuple[float, ...]
-    ) -> str:
+    def _disk_key(model_hash: str, side: str, pose_signature: tuple[float, ...]) -> str:
         from altium_cruncher.altium_cruncher_pcb_svg_assembly_projection import (
+            AssemblyProjectionCache,
             AssemblyProjectionOptions,
-            _CACHE_POLICY,
             _disk_key,
         )
-        import json
 
         opts = AssemblyProjectionOptions(
             side="bottom" if side == "bottom" else "top",
             round_digits=3,
+            line_mode="arcs",
+            arc_tolerance_mm=0.005,
         )
-        # Keep key tuple identical to AssemblyProjectionCache.build_cache_key.
-        key = (
-            str(model_hash),
-            str(opts.side),
-            str(opts.projection_algorithm or ""),
-            str(opts.outline_algorithm or ""),
-            json.dumps(dict(opts.fast or {}), sort_keys=True, allow_nan=False),
-            int(max(0, opts.round_digits)),
-            bool(opts.include_visible),
-            bool(opts.include_outline),
-            None,
-            None,
-            None,
-            (),
-            tuple(float(v) for v in pose_signature),
+        key = AssemblyProjectionCache.build_cache_key(
+            model_hash=model_hash,
+            pose_signature=pose_signature,
+            options=opts,
         )
-        _ = _CACHE_POLICY
         return _disk_key(key)
 
     def load(
@@ -870,9 +904,7 @@ def _build_virtual_options(
         if interactive and spinner is not None:
             spinner.update(message)
         else:
-            log.info(
-                "  %s", style.geometer(message) if style is not None else message
-            )
+            log.info("  %s", style.geometer(message) if style is not None else message)
 
     return build_virtual_layer_options(
         settings,
@@ -947,15 +979,31 @@ def _selected_ipc2581_virtual_layers(
     return _merge_virtual_layer_keys(ipc_cfg.virtual_layers, enabled)
 
 
+def selected_odbpp_virtual_layers(
+    odbpp_cfg: OdbppSettings,
+    virtual_cfg: VirtualLayerSettings,
+) -> list[str]:
+    """Explicit `odbpp.virtual_layers` plus enabled virtual layers when
+    `odbpp.include_virtual_layers` is true."""
+    enabled = (
+        _enabled_virtual_layer_keys(virtual_cfg)
+        if odbpp_cfg.include_virtual_layers
+        else ()
+    )
+    return _merge_virtual_layer_keys(odbpp_cfg.virtual_layers, enabled)
+
+
 def _write_board_outputs(
     board: _BoardInput,
     *,
     gerber_dir: Path,
     ipc_dir: Path,
+    odbpp_dir: Path,
     outputs: OutputSettings,
     gerber_cfg: GerberSettings,
     nc_drill_cfg: NcDrillSettings,
     ipc_cfg: Ipc2581Settings,
+    odbpp_cfg: OdbppSettings,
     examples: int,
     report: _BoardReport,
     altium_reference: bool = False,
@@ -1091,7 +1139,21 @@ def _write_board_outputs(
         printed_header = True
 
     if outputs.odbpp:
-        log.info("  %s", st.dim("ODB++ output is reserved in fab.jsonc and not yet implemented"))
+        _write_odbpp(
+            fab,
+            board,
+            odbpp_dir,
+            odbpp_cfg,
+            virtual_cfg,
+            labels,
+            examples,
+            report,
+            hlr_cache=hlr_cache,
+            style=st,
+            print_header=not printed_header,
+            ui=console,
+        )
+        printed_header = True
 
     bake_cfg = board.resolved_settings().bake_to_pcbdoc
     if bake_cfg.enabled and not altium_reference:
@@ -1115,6 +1177,8 @@ def _write_board_outputs(
     diagnostics = [report.diagnostics, *(row["diagnostics"] for row in report.layers)]
     if report.drill is not None:
         diagnostics.append(report.drill["diagnostics"])
+    if report.odbpp is not None:
+        diagnostics.append(report.odbpp["diagnostics"])
     diagnostics.append(report.font_diagnostics)
     report.error_codes = _code_totals(diagnostics, "error")
     report.warning_codes = _code_totals(diagnostics, "warning")
@@ -1146,7 +1210,9 @@ def _run_bake_to_pcbdoc(
             if key in DEFAULT_VDOC_LAYER_MAP
         }
     if not layer_map:
-        log.info("  %s", style.dim("bake_to_pcbdoc enabled, but no virtual layers mapped"))
+        log.info(
+            "  %s", style.dim("bake_to_pcbdoc enabled, but no virtual layers mapped")
+        )
         return
 
     target_output = bake_cfg.output if bake_cfg.output is not None else board.pcbdoc
@@ -1282,6 +1348,130 @@ def _write_ipc2581(
         _log_diagnostics(_view_rows(file.diagnostics, labels), examples, st)
 
 
+def clean_odbpp_targets(target_dir: Path, output: FabOutput) -> None:
+    """Remove prior ODB++ archive file or unpacked job folder before writing."""
+    roots: set[str] = set()
+    for file in output.values():
+        if "/" in file.name:
+            roots.add(file.name.split("/", 1)[0])
+        else:
+            existing = target_dir / file.name
+            if existing.is_file():
+                existing.unlink()
+    for root in sorted(roots):
+        existing_dir = target_dir / root
+        if existing_dir.is_dir():
+            shutil.rmtree(existing_dir)
+
+
+def odbpp_kwargs_from_settings(
+    odbpp_cfg: OdbppSettings,
+    *,
+    virtual_layers: Sequence[str] = (),
+) -> dict[str, object]:
+    """Translate ``OdbppSettings`` into ``Fab.to_odbpp`` keyword arguments."""
+    kwargs: dict[str, object] = {
+        "units": odbpp_cfg.units,
+        "archive": odbpp_cfg.archive,
+        "plane_mode": odbpp_cfg.plane_mode,
+        "virtual_layers": list(virtual_layers),
+    }
+    if odbpp_cfg.job_name:
+        kwargs["job_name"] = odbpp_cfg.job_name
+    if odbpp_cfg.creation_date:
+        kwargs["creation_date"] = odbpp_cfg.creation_date
+    if odbpp_cfg.document_layers is not None:
+        kwargs["document_layers"] = list(odbpp_cfg.document_layers)
+    return kwargs
+
+
+def odbpp_output_feature_total(output: FabOutput) -> int | None:
+    """Sum non-None feature counts across an ODB++ ``FabOutput``."""
+    counts = [item.count for item in output.values() if item.count is not None]
+    return sum(counts) if counts else None
+
+
+def _write_odbpp(
+    fab: Fab,
+    board: _BoardInput,
+    odbpp_dir: Path,
+    odbpp_cfg: OdbppSettings,
+    virtual_cfg: VirtualLayerSettings,
+    labels: _SourceLabels,
+    examples: int,
+    report: _BoardReport,
+    *,
+    hlr_cache: AssemblyHlrCache | None = None,
+    style: _FabStyle | None = None,
+    print_header: bool = False,
+    ui: CruncherUI | None = None,
+) -> None:
+    """Write the board's ODB++Design v8.1u4 package into ``odbpp_dir``."""
+    st = style if style is not None else _FabStyle()
+    console = ui if ui is not None else CruncherUI(no_color=not st.color)
+    mark = time.perf_counter()
+    virtual_keys = selected_odbpp_virtual_layers(odbpp_cfg, virtual_cfg)
+    kwargs = odbpp_kwargs_from_settings(odbpp_cfg, virtual_layers=virtual_keys)
+    with console.spinner(
+        f"Writing ODB++ for {board.pcbdoc.name}...", log_when_plain=False
+    ) as spin:
+        virtual_opts = (
+            _build_virtual_options(
+                virtual_cfg,
+                hlr_cache=hlr_cache,
+                style=st,
+                spinner=spin,
+                interactive=console.interactive,
+            )
+            if virtual_keys
+            else None
+        )
+        output = fab.to_odbpp(
+            virtual_options=virtual_opts,  # type: ignore[arg-type]
+            **cast("dict[str, object]", kwargs),  # type: ignore[arg-type]
+        )
+        clean_odbpp_targets(odbpp_dir, output)
+        output.write(odbpp_dir, overwrite=True)
+    seconds = round(time.perf_counter() - mark, 3)
+    report.stages["odbpp"] = round(seconds, 2)
+    files: list[FabOdbppFile] = [
+        {"file": item.name, "bytes": len(item.data), "features": item.count}
+        for item in output.values()
+    ]
+    diag_rows = _view_rows(output.diagnostics, labels)
+    report.odbpp = {
+        "folder": str(odbpp_dir),
+        "units": odbpp_cfg.units,
+        "archive": odbpp_cfg.archive,
+        "plane_mode": odbpp_cfg.plane_mode,
+        "status": output.status,
+        "seconds": seconds,
+        "file_count": len(files),
+        "features": odbpp_output_feature_total(output),
+        "files": files,
+        "diagnostics": diag_rows,
+    }
+    if print_header:
+        hdr, rule = st.table_header()
+        log.info("%s", hdr)
+        log.info("%s", rule)
+    total_kb = sum(len(item.data) for item in output.values()) / 1024.0
+    label = f"ODB++ ({odbpp_cfg.archive}, {odbpp_cfg.units})"
+    log.info(
+        "  %s  %s  %s  %s  %s",
+        st.ext("ODB++", kind="odbpp"),
+        st.layer_name(label),
+        st.status(output.status),
+        f"{total_kb:11.1f} KB",
+        st.dim(f"{seconds:.2f} s"),
+    )
+    if len(files) == 1:
+        log.info("  %s  %s", " " * st.ext_w, st.dim(files[0]["file"]))
+    else:
+        log.info("  %s  %s", " " * st.ext_w, st.dim(f"{len(files)} files"))
+    _log_diagnostics(diag_rows, examples, st)
+
+
 def _board_notes(view: FabView, labels: _SourceLabels) -> list[FabDiagnostic]:
     """The view's diagnostics of the whole board (``diagnostics("board")``)
     that no file lists, which the report's board ``diagnostics`` holds after
@@ -1314,7 +1504,9 @@ def _add_fonts(
     report.installed_fonts = installed
     report.fonts = [_font_row(entry) for entry in fonts.entries]
     report.font_diagnostics = _view_rows(view.diagnostics("fonts"), labels)
-    log.info("  %s", style.dim(_fonts_line(installed, report.font_policy, report.fonts)))
+    log.info(
+        "  %s", style.dim(_fonts_line(installed, report.font_policy, report.fonts))
+    )
     for entry in fonts.entries:
         if entry.severity != "info":
             tag = (
@@ -1583,16 +1775,12 @@ def _code_totals(
     return dict(codes.most_common())
 
 
-def _log_layer(
-    row: FabLayer, extension: str, examples: int, style: _FabStyle
-) -> None:
+def _log_layer(row: FabLayer, extension: str, examples: int, style: _FabStyle) -> None:
     items = "-" if row["items"] is None else row["items"]
     is_empty = row["status"] == "empty"
     kind = "virtual" if str(row["role"]) in _VIRTUAL_ROLES else "physical"
     count_text = f"{items:>8} items"
-    note_text = (
-        f"  ({str(row['note']).split(';')[0]})" if row["note"] else ""
-    )
+    note_text = f"  ({str(row['note']).split(';')[0]})" if row["note"] else ""
     log.info(
         "  %s  %s  %s  %s%s",
         style.ext(extension, kind=kind),
@@ -1639,13 +1827,13 @@ def _log_board_summary(report: _BoardReport, style: _FabStyle) -> None:
     parts: list[str] = []
     if report.layers:
         statuses = Counter(str(layer["status"]) for layer in report.layers)
-        parts.extend(
-            f"{count} {status}" for status, count in sorted(statuses.items())
-        )
+        parts.extend(f"{count} {status}" for status, count in sorted(statuses.items()))
     if report.drill is not None and not report.layers:
         parts.append(f"NC drill {report.drill['status']}")
     if report.ipc2581_status is not None:
         parts.append(f"IPC-2581 {report.ipc2581_status}")
+    if report.odbpp is not None:
+        parts.append(f"ODB++ {report.odbpp['status']}")
     summary = ", ".join(parts) or "no outputs"
     done_text = f"done in {report.seconds:.2f} s: {summary}"
     if report.error_codes:
@@ -1662,7 +1850,9 @@ def _log_board_summary(report: _BoardReport, style: _FabStyle) -> None:
     ):
         if codes:
             text = ", ".join(f"{code} x{count}" for code, count in codes.items())
-            styled_title = style.error(title) if title == "left out" else style.warning(title)
+            styled_title = (
+                style.error(title) if title == "left out" else style.warning(title)
+            )
             log.info("  %s: %s", styled_title, text)
     _log_board_notes(report, style)
 
@@ -1682,7 +1872,9 @@ def _log_board_notes(report: _BoardReport, style: _FabStyle) -> None:
     for item in report.omitted:
         log.info(
             "  %s",
-            style.dim(f"not written: {item['output']} ({item['files']}): {item['reason']}"),
+            style.dim(
+                f"not written: {item['output']} ({item['files']}): {item['reason']}"
+            ),
         )
 
 
@@ -1735,7 +1927,9 @@ def run_fab_command(
     force_gerbers: bool | None = None,
     force_drill: bool | None = None,
     force_ipc2581: bool | None = None,
+    force_odbpp: bool | None = None,
     ipc2581_override: Ipc2581Settings | None = None,
+    odbpp_override: OdbppSettings | None = None,
     command_title: str = "Fabrication",
 ) -> int:
     """Shared execution entry point for `fab`, `gerbz`, and `ipc2581`."""
@@ -1756,22 +1950,19 @@ def run_fab_command(
     x1 = bool(getattr(args, "x1", False))
     x2_override: bool | None = False if x1 else None
     altium_reference = bool(getattr(args, "altium_reference", False))
-    if getattr(args, "no_gerbers", False):
-        force_gerbers = False
-    if getattr(args, "no_drill", False):
-        force_drill = False
-    if getattr(args, "ipc2581", False):
-        force_ipc2581 = True
+    force_gerbers, force_drill, force_ipc2581, force_odbpp = _apply_output_flags(
+        args,
+        force_gerbers=force_gerbers,
+        force_drill=force_drill,
+        force_ipc2581=force_ipc2581,
+        force_odbpp=force_odbpp,
+    )
     no_cache = bool(getattr(args, "no_cache", False))
     cache_dir_arg = getattr(args, "cache_dir", None)
     no_color = bool(getattr(args, "no_color", False))
     style = _FabStyle(color=_should_use_color(no_color))
     ui = CruncherUI(no_color=no_color)
-    subject = (
-        boards[0].pcbdoc.name
-        if len(boards) == 1
-        else f"{len(boards)} board(s)"
-    )
+    subject = boards[0].pcbdoc.name if len(boards) == 1 else f"{len(boards)} board(s)"
     ui.header(
         command_title,
         subject,
@@ -1785,15 +1976,14 @@ def run_fab_command(
             ("Output", str(output_dir)),
         ),
     )
-    model_cache = (
-        None if no_cache else PcbSvgModelCache(directory=cache_dir_arg)
-    )
+    model_cache = None if no_cache else PcbSvgModelCache(directory=cache_dir_arg)
     hlr_cache: AssemblyHlrCache | None = (
         _FabAssemblyHlrCache(model_cache) if model_cache is not None else None
     )
     failed = 0
     wrote_gerbers = False
     wrote_ipc2581 = False
+    wrote_odbpp = False
     try:
         for board in boards:
             eff = _effective_outputs(
@@ -1801,9 +1991,11 @@ def run_fab_command(
                 force_gerbers=force_gerbers,
                 force_drill=force_drill,
                 force_ipc2581=force_ipc2581,
+                force_odbpp=force_odbpp,
             )
             wrote_gerbers |= eff.gerbers or eff.nc_drill
             wrote_ipc2581 |= eff.ipc2581
+            wrote_odbpp |= eff.odbpp
             report = _write_board_fab_outputs(
                 board,
                 output_dir,
@@ -1812,8 +2004,10 @@ def run_fab_command(
                 force_gerbers=force_gerbers,
                 force_drill=force_drill,
                 force_ipc2581=force_ipc2581,
+                force_odbpp=force_odbpp,
                 altium_reference=altium_reference,
                 ipc2581_override=ipc2581_override,
+                odbpp_override=odbpp_override,
                 hlr_cache=hlr_cache,
                 style=style,
                 ui=ui,
@@ -1822,6 +2016,45 @@ def run_fab_command(
     finally:
         if model_cache is not None:
             model_cache.prune()
+    _log_output_folders(
+        output_dir,
+        wrote_gerbers=wrote_gerbers,
+        wrote_ipc2581=wrote_ipc2581,
+        wrote_odbpp=wrote_odbpp,
+        style=style,
+    )
+    return 1 if failed else 0
+
+
+def _apply_output_flags(
+    args: argparse.Namespace,
+    *,
+    force_gerbers: bool | None,
+    force_drill: bool | None,
+    force_ipc2581: bool | None,
+    force_odbpp: bool | None,
+) -> tuple[bool | None, bool | None, bool | None, bool | None]:
+    if getattr(args, "no_gerbers", False):
+        force_gerbers = False
+    if getattr(args, "no_drill", False):
+        force_drill = False
+    if getattr(args, "ipc2581", False):
+        force_ipc2581 = True
+    if getattr(args, "odbpp", False):
+        force_odbpp = True
+    if getattr(args, "no_odbpp", False):
+        force_odbpp = False
+    return force_gerbers, force_drill, force_ipc2581, force_odbpp
+
+
+def _log_output_folders(
+    output_dir: Path,
+    *,
+    wrote_gerbers: bool,
+    wrote_ipc2581: bool,
+    wrote_odbpp: bool,
+    style: _FabStyle,
+) -> None:
     if wrote_gerbers:
         log.info(
             "Gerbers and reports in %s",
@@ -1832,7 +2065,11 @@ def run_fab_command(
             "IPC-2581 packages in %s",
             style.path(str(output_dir / IPC2581_FOLDER)),
         )
-    return 1 if failed else 0
+    if wrote_odbpp:
+        log.info(
+            "ODB++ packages in %s",
+            style.path(str(output_dir / ODBPP_FOLDER)),
+        )
 
 
 def cmd_fab(args: argparse.Namespace) -> int:
@@ -1901,6 +2138,17 @@ def add_common_fab_arguments(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="draw the board's embedded fonts first, not Altium's rule (fonts.policy)",
     )
+    parser.add_argument(
+        "--parameter-source",
+        choices=("pcb_then_schematic", "pcb_only"),
+        default=None,
+        help=(
+            "component parameter source policy for virtual layers: "
+            "pcb_then_schematic (default; read .PcbDoc first and fall back to "
+            "compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only "
+            "(read .PcbDoc parameters only)"
+        ),
+    )
     add_model_cache_arguments(parser)
     parser.add_argument(
         "--no-color",
@@ -1916,19 +2164,20 @@ def add_common_fab_arguments(parser: argparse.ArgumentParser) -> None:
 def register_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
     fab_parser = subparsers.add_parser(
         "fab",
-        help="write configured fabrication outputs (Gerbers, NC drill, IPC-2581) from an Altium PcbDoc/PrjPcb",
+        help="write configured fabrication outputs (Gerbers, NC drill, IPC-2581, ODB++) from an Altium PcbDoc/PrjPcb",
         description=(
             "Write each board's fabrication outputs configured in fab.jsonc: "
             "Gerbers and NC drill into <output>/gerbers/ (default: copper, mask, "
             "paste, silkscreen, keep-out .GKO, and board profile .GM; pad masters, "
-            "drill guides/drawings, and mechanical layers off by default) and "
-            "optional IPC-2581B (.cvg) into <output>/ipc2581/. Use `gerbz` for "
-            "Gerbers/NC drill only and `ipc2581` for IPC-2581B only."
+            "drill guides/drawings, and mechanical layers off by default), "
+            "optional IPC-2581B (.cvg) into <output>/ipc2581/, and optional "
+            "ODB++Design v8.1u4 into <output>/odbpp/. Use `gerbz`, `ipc2581`, "
+            "or `odbpp` for a single output."
         ),
         epilog=(
             "Examples:\n"
             "  altium-cruncher fab board.PcbDoc\n"
-            "  altium-cruncher fab project.PrjPcb -o build/fab --ipc2581\n"
+            "  altium-cruncher fab project.PrjPcb -o build/fab --ipc2581 --odbpp\n"
             "  altium-cruncher fab board.PcbDoc --x1 --examples 10\n"
             "  altium-cruncher fab board.PcbDoc --init-config\n"
             "  altium-cruncher fab board.PcbDoc --font-folder fonts --standard-fonts-only"
@@ -1945,6 +2194,17 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
         "--ipc2581",
         action="store_true",
         help="also write an IPC-2581B (.cvg) package for this run",
+    )
+    odbpp_group = fab_parser.add_mutually_exclusive_group()
+    odbpp_group.add_argument(
+        "--odbpp",
+        action="store_true",
+        help="also write an ODB++Design v8.1u4 package into <output>/odbpp/ for this run",
+    )
+    odbpp_group.add_argument(
+        "--no-odbpp",
+        action="store_true",
+        help="skip ODB++ output for this run even when enabled in fab.jsonc",
     )
     fab_parser.add_argument(
         "--no-gerbers",
@@ -1969,11 +2229,16 @@ __all__ = [
     "APPLICATION_BUILD",
     "GERBER_FOLDER",
     "IPC2581_FOLDER",
+    "ODBPP_FOLDER",
     "REPORT_SUFFIX",
     "add_common_fab_arguments",
     "board_fab",
+    "clean_odbpp_targets",
     "cmd_fab",
+    "odbpp_kwargs_from_settings",
+    "odbpp_output_feature_total",
     "register_parser",
     "resolve_fab_board_inputs",
     "run_fab_command",
+    "selected_odbpp_virtual_layers",
 ]

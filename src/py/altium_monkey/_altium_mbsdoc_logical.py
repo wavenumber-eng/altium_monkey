@@ -550,9 +550,8 @@ class _Obj:
                 continue
             if not isinstance(items, list):
                 # Altium loads the whole MbsDoc empty when an object without
-                # $values stands in for an array (probe run
-                # 20260928T220438-reader-probes-multiboard-b5); the reader
-                # reports it and keeps the rest.
+                # $values stands in for an array; the reader reports it and
+                # keeps the rest.
                 self._reader.mismatch(self, name, topology=topology)
                 continue
             result = [(_pointer(base, index), item) for index, item in enumerate(items)]

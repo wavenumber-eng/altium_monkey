@@ -412,8 +412,7 @@ def stated_component(
         (str(name), str(value)) for name, value in (source.parameters or {}).items()
     )
     parameters = [
-        FabParameter(name=str(name), value=str(value))
-        for name, value in raw_rows
+        FabParameter(name=str(name), value=str(value)) for name, value in raw_rows
     ]
     fitted, variants = True, []
     if copy is None:
@@ -549,6 +548,36 @@ def view_variant(view: FabView) -> tuple[_Variant, tuple[PcbFabDiagnostic, ...]]
         view._context.inputs, view._context.variant == "fabrication"
     )
     return variant, tuple(notes)
+
+
+def variant_parameter_overrides_for(
+    view: FabView, component_id: str
+) -> Mapping[str, str] | None:
+    """Active variant parameter overrides applying to one own component_id,
+    respecting FabVariantUse and FabVariations (including parameters absent on PcbDoc)."""
+    if not component_id.startswith("component."):
+        return None
+    suffix = component_id[len("component.") :]
+    if not suffix.isdigit():
+        return None
+    ordinal = int(suffix)
+    variant, _ = view._part("variant", view_variant)
+    if not variant.parameters:
+        return None
+    by_designator = view._context.variations == "designator"
+    for record in view._placements_part().records:
+        if record.copy is not None or record.item.ordinal != ordinal:
+            continue
+        key = record.item.designator.strip().casefold()
+        overrides = variant.parameters.get(key)
+        if not overrides:
+            return None
+        raw = getattr(record.item.source_object, "raw_record", None) or {}
+        unique_id = altium_name_key(str(raw.get("SOURCEUNIQUEID", "") or ""))
+        if by_designator or variant.row_ids.get(key) == unique_id:
+            return overrides
+        return None
+    return None
 
 
 def listed_designators(

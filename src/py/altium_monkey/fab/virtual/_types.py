@@ -32,6 +32,7 @@ from altium_monkey.fab.geometry.placed import (
 )
 from altium_monkey.fab_view_contracts.generated import (
     FabArea,
+    FabDiagnostic,
     FabItemKind,
     FabLand,
     FabLayerItems,
@@ -61,6 +62,7 @@ DiodeColorMode = VirtualColorMode
 Pin1Style = Literal["dot", "square", "pad", "pin_label"]
 PadLabelOrientation = Literal["pad", "orthogonal", "upright"]
 VirtualDnpMode = Literal["omit", "crossout"]
+VirtualParameterSource = Literal["pcb_then_schematic", "pcb_only"]
 ResistorStyle = Literal["zigzag", "box"]
 DiodeType = Literal["normal", "led", "schottky", "zener", "tvs"]
 AssemblyOutlineDetail = Literal["simple", "detail", "bounding_box"]
@@ -256,9 +258,7 @@ def virtual_layer_spec(key: str) -> VirtualLayerSpec:
     canonical = canonical_virtual_layer_key(key)
     if canonical is None:
         known = ", ".join(sorted(VIRTUAL_LAYER_SPECS))
-        raise ValueError(
-            f"unknown virtual layer key {key!r}; supported keys: {known}"
-        )
+        raise ValueError(f"unknown virtual layer key {key!r}; supported keys: {known}")
     return VIRTUAL_LAYER_SPECS[canonical]
 
 
@@ -312,6 +312,7 @@ class Pin1LayerOptions:
     negative_parameter: str = "NEGATIVE_PAD"
     cap_polarity_labels: bool = True
     inductor_polarity_markers: bool = True
+    label_orientation: PadLabelOrientation = "pad"
     color_mode: VirtualColorMode = "shaded"
     visibility_mode: VirtualBasicVisibilityMode = "all"
 
@@ -485,6 +486,7 @@ class AssemblyDesignatorLayerOptions:
     min_font_size_mm: float = 0.08
     max_font_size_mm: float = 2.40
     fill_ratio: float = 0.78
+    oblique_min_aspect_ratio: float = 1.2
     overrides: Mapping[str, bool] = field(default_factory=dict)
     visibility_mode: VirtualBasicVisibilityMode = "all"
 
@@ -566,6 +568,7 @@ class VirtualLayerOptions:
     font_family: str = "Arial"
     font_bold: bool = True
     dnp_mode: VirtualDnpMode = "omit"
+    parameter_source: VirtualParameterSource = "pcb_then_schematic"
     visibility: ComponentVisibilityPolicy = field(
         default_factory=ComponentVisibilityPolicy
     )
@@ -578,9 +581,7 @@ class VirtualLayerOptions:
     assembly_designators: AssemblyDesignatorLayerOptions = field(
         default_factory=AssemblyDesignatorLayerOptions
     )
-    hlr_cache: AssemblyHlrCache | None = field(
-        default=None, repr=False, compare=False
-    )
+    hlr_cache: AssemblyHlrCache | None = field(default=None, repr=False, compare=False)
     progress: GeometerProgressCallback | None = field(
         default=None, repr=False, compare=False
     )
@@ -616,6 +617,7 @@ class VirtualLayerResult:
     styles: Mapping[str, VirtualItemStyle] = field(default_factory=dict)
     color_mode: VirtualColorMode = "monochrome"
     owners: Mapping[str, str] = field(default_factory=dict)
+    diagnostics: tuple[FabDiagnostic, ...] = ()
 
     def to_fab_layer_items(self) -> FabLayerItems:
         """Convert placed virtual items to a ``FabLayerItems`` contract payload."""
@@ -687,7 +689,9 @@ def _capsule_to_region(shape: PlacedCapsule) -> GeomPlanarRegion:
     r = max(1.0, shape.radius)
     if length <= 1e-6:
         pts = [
-            _geom_point((shape.start[0] + r * math.cos(a), shape.start[1] + r * math.sin(a)))
+            _geom_point(
+                (shape.start[0] + r * math.cos(a), shape.start[1] + r * math.sin(a))
+            )
             for a in (0.0, 0.5 * math.pi, math.pi, 1.5 * math.pi)
         ]
         return GeomPlanarRegion(
@@ -737,7 +741,11 @@ def _placed_shape_to_geom(
     assert isinstance(shape, PlacedOutline)
     outer = _placed_ring_to_geom(shape.pieces)
     holes = [_placed_ring_to_geom(hole) for hole in shape.holes]
-    return GeomPlanarRegion(outer=outer, holes=holes) if holes else GeomPlanarRegion(outer=outer)
+    return (
+        GeomPlanarRegion(outer=outer, holes=holes)
+        if holes
+        else GeomPlanarRegion(outer=outer)
+    )
 
 
 def _placed_stroke_to_fab(stroke: PlacedStroke) -> FabStroke:
@@ -751,7 +759,11 @@ def _placed_stroke_to_fab(stroke: PlacedStroke) -> FabStroke:
         end_a = math.atan2(
             stroke.end[1] - stroke.center[1], stroke.end[0] - stroke.center[0]
         )
-        sweep = (start_a - end_a) % (2.0 * math.pi) if stroke.clockwise else (end_a - start_a) % (2.0 * math.pi)
+        sweep = (
+            (start_a - end_a) % (2.0 * math.pi)
+            if stroke.clockwise
+            else (end_a - start_a) % (2.0 * math.pi)
+        )
         full_turn = math.dist(stroke.start, stroke.end) <= 1.0
         seg = GeomPathSegmentCircularArc(
             center=_geom_point(stroke.center),

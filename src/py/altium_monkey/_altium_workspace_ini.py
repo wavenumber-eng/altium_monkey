@@ -52,10 +52,9 @@ def decode_outjob_text(raw: bytes) -> tuple[str, str]:
 
     A byte order mark selects UTF-8, UTF-16, or UTF-32 as Altium's
     ``StreamReader`` does, so a BOM never lands in front of the first header.
-    Without one, valid UTF-8 reads as UTF-8 and anything else byte for byte
-    as Latin-1. Altium opens such a file and saves its bytes back unchanged,
-    which cannot tell its ANSI decode from Latin-1 (reader probe run
-    20260928T221849-reader-probes-projects-b6), so this branch is unsettled.
+    Without one, valid UTF-8 reads as UTF-8 and anything else byte for byte as
+    Latin-1. Altium opens such a file and saves its bytes back unchanged, which
+    cannot tell its ANSI decode from Latin-1, so this branch is unsettled.
     """
     text, encoding = decode_project_file(raw)
     if encoding != ANSI_ENCODING:

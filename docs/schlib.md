@@ -6,7 +6,7 @@ contains one or more `AltiumSymbol` objects.
 Use it when you need to:
 
 1. create schematic symbols
-2. mutate existing symbols
+2. edit existing symbols
 3. split or merge schematic libraries
 4. extract symbols from schematic documents
 5. render symbols and multipart symbols to SVG
@@ -25,8 +25,8 @@ of appending to or replacing a returned view.
 Rename a library-owned symbol with
 `schlib.rename_symbol(symbol_or_storage_name, storage_name,
 original_name=None)`. String selection is exact and case-sensitive and uses
-the current OLE storage key, not the semantic library reference. Omitting
-`original_name` preserves that semantic reference. The operation validates and
+the current OLE storage key, not the symbol's `LibReference`. Omitting
+`original_name` keeps the existing `LibReference`. The operation validates and
 serializes a candidate before changing live state, moves the complete symbol
 storage subtree, and returns the same owned symbol object.
 
@@ -40,7 +40,7 @@ extracted back to SchLib.
 
 In Altium `.SchLib` files, a symbol's default designator (such as `R?` or `U?`)
 is stored in a dedicated `AltiumSchDesignator` record, **not** as a normal
-`AltiumSchParameter`. Read or mutate it through `symbol.designators` (or add
+`AltiumSchParameter`. Read or edit it through `symbol.designators` (or add
 one with `symbol.add_designator("U?", ...)`) rather than adding a `Parameter`
 named `"Designator"` (which creates a separate custom parameter instead of
 changing the symbol's default designator).
@@ -88,7 +88,7 @@ you are doing serializer-level preservation work.
 
 ## Public Pattern
 
-Create or load a library, add or find a symbol, mutate the symbol, then save:
+Create or load a library, add or find a symbol, edit it, then save:
 
 ```python
 schlib = AltiumSchLib()
@@ -109,24 +109,39 @@ You can also set `schlib.show_comments_designators = True` before saving.
 For parsed libraries, prefer `AltiumSchLib.get_symbol(...)` and symbol views
 over scanning raw streams.
 
-## Legacy Auxiliary-Stream Compatibility
+Altium stores each symbol in an OLE stream whose key is capped at 31 characters
+and cannot contain `/`, so long or slash-containing `LibReference` names get
+shortened in the OLE key. Use `schlib.get_symbol_references()` to list every
+symbol's full `LibReference` in library order, and
+`schlib.get_symbol_by_reference(...)` to look up a symbol case-insensitively by
+its full `LibReference`:
 
-`AltiumSchLib` accepts bounded legacy `PinTextData` and embedded-image Storage
-streams that Altium itself imports even when their header termination, row
-names, or declared count is noncanonical. Selected rows are still checked for
-valid framing, compression, and payload shape; unrelated corruption remains an
-error. PinTextData aliases apply in source order, including later default rows
-that clear earlier custom settings. Storage validates and budgets every
-selected row, then retains the first case-insensitive name for image lookup.
-An unchanged PinTextData stream is preserved exactly. A semantic
-PinTextData synchronization writes the current canonical zero-based form and
-does not retain source rows that Altium ignored.
+```python
+refs = schlib.get_symbol_references()
+sym = schlib.get_symbol_by_reference("CONN/USB-C_RECEPTACLE_24PIN_TOP_MOUNT")
+```
+
+## Legacy PinTextData and Embedded-Image Streams
+
+`AltiumSchLib` reads older `PinTextData` and embedded-image `Storage` streams
+that Altium itself imports, even when their header termination, row names, or
+declared row counts do not follow Altium's newer layout:
+
+- **Validation:** Every read row is still checked for valid framing,
+  compression, and payload shape; unrelated corruption still raises an error.
+- **`PinTextData` aliases:** Entries apply in file order, including later
+  default rows that clear earlier custom settings.
+- **Embedded-image `Storage`:** Every selected row is validated up front; if a
+  name repeats (case-insensitively), the first entry wins for image lookup.
+- **Saving:** Unchanged `PinTextData` streams are preserved byte for byte.
+  When you update pin text data, `AltiumSchLib` writes Altium's standard
+  zero-based layout and drops source rows that Altium itself ignores.
 
 ## Extraction From SchDoc
 
 `AltiumSchDoc.extract_schlib(...)` returns an in-memory `AltiumSchLib` built
-from the placed component symbols in a schematic. Use it when another API wants
-to inspect, render, merge, or save the extracted library without first writing
+from the placed component symbols in a schematic. Use it when you want to
+inspect, render, merge, or save the extracted library without first writing
 split files.
 
 `AltiumSchDoc.extract_symbols(...)` remains the file-oriented helper for split
@@ -196,9 +211,9 @@ See the [Schematic Rendering & Paint IR guide](sch_paint_ir.md) (including
   `extract_schlib(...)` writes children back in placed order.
 - **Editor display option:** `AltiumSchLib(show_comments_designators=True)`
   writes `AlwaysShowCD=T` in `FileHeader`; the default remains `False`.
-- **Auxiliary streams:** `PinTextData` and embedded-image `Storage` use bounded
-  declared-prefix semantics; clean `PinTextData` saves preserve source bytes
-  unless explicitly synchronized.
+- **Auxiliary streams:** `PinTextData` and embedded-image `Storage` streams
+  read up to their declared row count with full framing and payload checks;
+  clean `PinTextData` saves preserve source bytes unless explicitly updated.
 
 ## Examples
 

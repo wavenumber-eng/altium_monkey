@@ -22,14 +22,13 @@ def parse_pcb_record_int(value: object) -> int:
     """
     Read a PCB record integer field; text that is not a decimal integer is 0.
 
-    No Altium evidence refuses a board over one field's text (issue 134), so
-    the typed value takes the default and the record keeps the raw text.
+    No Altium evidence refuses a board over one field's text, so the typed
+    value takes the default and the record keeps the raw text.
     """
     text = "" if value is None else str(value).strip()
     try:
         # Altium reads an integer field with ``$`` as a hex prefix: ``$10`` is
-        # 16, and ``1.0`` is not an integer (probe run
-        # 20260928T190000-reader-probes-pcbdoc-b).
+        # 16, and ``1.0`` is not an integer.
         if text.startswith("$"):
             return int(text[1:], 16)
         return int(text, 10)
@@ -55,8 +54,8 @@ def parse_pcb_component_kind(record: Mapping[str, object]) -> ComponentKind | in
     version3 = record.get("COMPONENTKINDVERSION3", record.get("ComponentKindVersion3"))
     if version3 is not None:
         # COMPONENTKINDVERSION3, when present, decides: net ties saved
-        # COMPONENTKIND=0|COMPONENTKINDVERSION3=4|COMPONENTKIND=4 load as kind 4
-        # (probe run 20260928T185144-reader-probes-pcbdoc-priority).
+        # COMPONENTKIND=0|COMPONENTKINDVERSION3=4|COMPONENTKIND=4 load as kind
+        # 4.
         value = parse_pcb_record_int(version3)
     elif version2 >= ComponentKind.STANDARD_NO_BOM:
         value = version2
@@ -298,7 +297,7 @@ class AltiumPcbComponent:
             Length in mils; 0.0 for absent or non-finite values.
         """
         # A coordinate that is absent or not a finite number reads as 0, as
-        # Altium reads Board6 ORIGINX=abc (PY_STACK-042; Appz #739).
+        # Altium reads Board6 ORIGINX=abc.
         from .altium_board import AltiumBoard
 
         return AltiumBoard._make_mils(s)

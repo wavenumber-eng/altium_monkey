@@ -7,11 +7,14 @@ pcb-svg's DOM ids (``pin1-<designator>-<pad>``) and ``data-*`` attributes.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 import html
 import re
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from altium_monkey.fab import FabView
 
 from altium_monkey.fab.svg import svg_virtual_layer_elements
 from altium_monkey.fab.virtual import (
@@ -22,6 +25,7 @@ from altium_monkey.fab.virtual import (
 from .altium_cruncher_pcb_svg_config import pcb_svg_virtual_family_enabled
 from .pcb_svg_engine import OverlayProvider, OverlayRequest, OverlayResult
 from .pcb_svg_helpers import (
+    fab_diagnostics_to_wire,
     fab_page,
     safe_svg_id,
     style_color,
@@ -32,7 +36,13 @@ from .pcb_svg_virtual_options import build_pcb_svg_virtual_options
 
 _SIDES: dict[str, tuple[Literal["top", "bottom"], str, int, str, str]] = {
     "PIN1_TOP": ("top", "PIN1_TOP", 9006, "pin1-markers-top", "Pin 1 Top"),
-    "PIN1_BOTTOM": ("bottom", "PIN1_BOTTOM", 9007, "pin1-markers-bottom", "Pin 1 Bottom"),
+    "PIN1_BOTTOM": (
+        "bottom",
+        "PIN1_BOTTOM",
+        9007,
+        "pin1-markers-bottom",
+        "Pin 1 Bottom",
+    ),
     "POLARITY_TOP": ("top", "PIN1_TOP", 9006, "pin1-markers-top", "Pin 1 Top"),
     "POLARITY_BOTTOM": (
         "bottom",
@@ -47,7 +57,9 @@ _DATA_ID_RE = re.compile(r'data-id="([^"]+)"')
 _DATA_KIND_RE = re.compile(r'data-kind="([^"]+)"')
 _TAG_PREFIX_RE = re.compile(r"^pin1\.([^.]+)\.([^.]+)\.(.+?)(?:\.\d+)?$")
 _DIRECT_ID_RE = re.compile(r"^pin1\.([^.]+)\.(.+?)(?:\.\d+)?$")
-_KNOWN_TAGS = frozenset({"diode_A", "diode_K", "cap_pos", "cap_neg", "pol_pos", "pol_neg", "sym"})
+_KNOWN_TAGS = frozenset(
+    {"diode_A", "diode_K", "cap_pos", "cap_neg", "pol_pos", "pol_neg", "sym"}
+)
 
 
 def _parse_pin1_item_id(
@@ -118,7 +130,11 @@ def _inject_circle_attrs(element: str, extra_attrs: str) -> str:
     return element
 
 
-def render_pin1_fragments(request: OverlayRequest) -> OverlayResult:
+def render_pin1_fragments(
+    request: OverlayRequest,
+    *,
+    ensure_schematic_params: Callable[[FabView], None] | None = None,
+) -> OverlayResult:
     """Render ``PIN1_TOP`` / ``PIN1_BOTTOM`` (and ``POLARITY_*`` aliases) via
     ``FabView`` / ``svg_virtual_layer_elements``."""
     styles = request.styles
@@ -132,9 +148,7 @@ def render_pin1_fragments(request: OverlayRequest) -> OverlayResult:
     session = request.session
     canonical = canonical_virtual_layer_key(request.token) or "PIN1_TOP"
     pin1_style_sec = styles.get("pin1") or styles.get("pin1_marker") or {}
-    fallback_color = style_color(
-        {"p": dict(pin1_style_sec)}, "p", "#FF0000bb"
-    )
+    fallback_color = style_color({"p": dict(pin1_style_sec)}, "p", "#FF0000bb")
     virtual_opts, style_overrides = build_pcb_svg_virtual_options(
         session.config,
         styles,
@@ -142,15 +156,30 @@ def render_pin1_fragments(request: OverlayRequest) -> OverlayResult:
         excluded_designators=session.excluded_designators,
         layer_key=canonical,
     )
+    if (
+        ensure_schematic_params is not None
+        and virtual_opts.parameter_source == "pcb_then_schematic"
+    ):
+        ensure_schematic_params(session.query_view)
     page_opts = replace(
         fab_page(request.context, fallback_color),
         annotate=True,
         virtual_options=virtual_opts,
         virtual_style_overrides=style_overrides,
     )
-    elements = svg_virtual_layer_elements(session.query_view, canonical, page_opts)
+    raw_diagnostics: list[object] = []
+    elements = svg_virtual_layer_elements(
+        session.query_view,
+        canonical,
+        page_opts,
+        diagnostics=raw_diagnostics,  # type: ignore[arg-type]
+    )
+    wire_diagnostics = fab_diagnostics_to_wire(
+        raw_diagnostics,  # type: ignore[arg-type]
+        layer_token=request.token,
+    )
     if not elements:
-        return OverlayResult()
+        return OverlayResult(diagnostics=wire_diagnostics)
 
     placements = session.query_view.placements()
     comp_by_id = {c.id: c for c in placements}
@@ -229,7 +258,7 @@ def render_pin1_fragments(request: OverlayRequest) -> OverlayResult:
             body = "\n".join(group_elems)
             fragments.append(f"<g {meta_attrs}>\n{body}\n</g>")
 
-    return OverlayResult(fragments=tuple(fragments))
+    return OverlayResult(fragments=tuple(fragments), diagnostics=wire_diagnostics)
 
 
 def pin1_overlays(job: PcbSvgRenderJob) -> Mapping[str, OverlayProvider]:
@@ -248,7 +277,10 @@ class Pin1Overlay:
         side = _SIDES[request.token][0]
         with self._job.measure("layer", layer=request.token, side=side) as timing:
             timing["cache"] = "built"
-            return render_pin1_fragments(request)
+            return render_pin1_fragments(
+                request,
+                ensure_schematic_params=self._job.ensure_schematic_params,
+            )
 
 
 __all__ = [

@@ -56,7 +56,10 @@ from altium_monkey.fab.geometry.placed import (
     PlacedStroke,
 )
 
+from altium_monkey.fab_view_contracts.generated import FabDiagnostic
+
 from ._assembly import FittedDesignator, fit_assembly_designators
+from ._params import VirtualDiagnosticCollector
 from ._text import DEFAULT_STROKE_WIDTH_RATIO
 from ._types import (
     AssemblyHlrCache,
@@ -201,6 +204,7 @@ class BakeVirtualLayersReport:
     footprints_processed: int
     warnings: tuple[str, ...]
     layers_removed: tuple[str, ...] = ()
+    diagnostics: tuple[FabDiagnostic, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,9 +253,7 @@ def _normalize_mechanical_layer_token(raw: str | int | PcbLayer) -> str:
     if isinstance(raw, PcbLayer):
         ref = PcbLayerRef.from_legacy(raw)
         if ref.family != PcbLayerFamily.MECHANICAL:
-            raise ValueError(
-                f"target layer {raw!r} is not a mechanical layer"
-            )
+            raise ValueError(f"target layer {raw!r} is not a mechanical layer")
         return ref.token
     cleaned = str(raw).strip()
     if not cleaned:
@@ -409,9 +411,7 @@ def _shape_to_region_rings_mils(
     if isinstance(shape, PlacedCapsule):
         if shape.radius <= 1.0:
             return None
-        angle = math.atan2(
-            shape.end[1] - shape.start[1], shape.end[0] - shape.start[0]
-        )
+        angle = math.atan2(shape.end[1] - shape.start[1], shape.end[0] - shape.start[0])
         ring: tuple[PlacedPiece, ...] = (
             PlacedArc(shape.end, shape.radius, angle - 0.5 * math.pi, math.pi),
             PlacedArc(shape.start, shape.radius, angle + 0.5 * math.pi, math.pi),
@@ -443,7 +443,10 @@ def _stroke_geometry_mils(
         radius = math.hypot(p0[0] - center[0], p0[1] - center[1])
         if radius <= 1e-4:
             return "skip", ()
-        if math.dist(stroke.start, stroke.end) <= COINCIDENT_NM or math.dist(p0, p1) <= 1e-4:
+        if (
+            math.dist(stroke.start, stroke.end) <= COINCIDENT_NM
+            or math.dist(p0, p1) <= 1e-4
+        ):
             start_deg, end_deg = 0.0, 360.0
         else:
             a0 = math.degrees(math.atan2(p0[1] - center[1], p0[0] - center[0])) % 360.0
@@ -475,9 +478,7 @@ def _item_owner_comp_id(item: PlacedItem, result: VirtualLayerResult) -> str | N
     return None
 
 
-def _build_comp_id_to_index(
-    view: FabView, pcbdoc: AltiumPcbDoc
-) -> dict[str, int]:
+def _build_comp_id_to_index(view: FabView, pcbdoc: AltiumPcbDoc) -> dict[str, int]:
     """Map ``FabComponent.id`` deterministically to its ``pcbdoc.components`` index."""
     by_designator: dict[str, int] = {}
     for idx, comp in enumerate(pcbdoc.components):
@@ -601,9 +602,7 @@ def _clear_pcbdoc_regions(
 
     removed_any = bool(removed_region_indices)
     if removed_region_indices:
-        _drop_guid_rows_batch(
-            b, PcbGuidType.REGION, removed_region_indices, orig_len
-        )
+        _drop_guid_rows_batch(b, PcbGuidType.REGION, removed_region_indices, orig_len)
         regions[:] = kept_regions
         if paired:
             sb_regions[:] = [
@@ -886,9 +885,7 @@ def _compute_view_virtual_layers(
             and target.virtual_key in _DESIGNATOR_VIRTUAL_KEYS
         ):
             side: Literal["top", "bottom"] = (
-                "top"
-                if target.virtual_key == "ASSEMBLY_DESIGNATORS_TOP"
-                else "bottom"
+                "top" if target.virtual_key == "ASSEMBLY_DESIGNATORS_TOP" else "bottom"
             )
             computed_native[target.virtual_key] = fit_assembly_designators(
                 view, side, virtual_options
@@ -1033,6 +1030,7 @@ def _compute_single_target_virtual_layer(
     target: _ResolvedTarget,
     options: BakeVirtualLayersOptions,
     virtual_options: VirtualLayerOptions,
+    diag_collector: VirtualDiagnosticCollector,
 ) -> tuple[VirtualLayerResult | None, tuple[FittedDesignator, ...] | None]:
     if (
         options.designator_mode == "native_text"
@@ -1041,11 +1039,14 @@ def _compute_single_target_virtual_layer(
         side: Literal["top", "bottom"] = (
             "top" if target.virtual_key == "ASSEMBLY_DESIGNATORS_TOP" else "bottom"
         )
-        return None, fit_assembly_designators(view, side, virtual_options)
-    return (
-        cast(VirtualLayerResult, view.virtual_layer(target.virtual_key, virtual_options)),
-        None,
+        return None, fit_assembly_designators(
+            view, side, virtual_options, collector=diag_collector
+        )
+    result = cast(
+        VirtualLayerResult, view.virtual_layer(target.virtual_key, virtual_options)
     )
+    diag_collector.extend(result.diagnostics)
+    return result, None
 
 
 def _clear_only_pcbdoc(
@@ -1136,6 +1137,7 @@ def _compute_pcbdoc_targets(
     effective_vopts: VirtualLayerOptions,
     existing_counts: Mapping[str, Mapping[str, int]],
     *,
+    diag_collector: VirtualDiagnosticCollector,
     on_stage: Callable[[str], None] | None,
     on_layer_done: Callable[[BakeLayerReport, float], None] | None,
 ) -> tuple[dict[str, VirtualLayerResult], dict[str, tuple[FittedDesignator, ...]]]:
@@ -1152,7 +1154,7 @@ def _compute_pcbdoc_targets(
             )
         t_layer = time.perf_counter()
         layer_result, native_result = _compute_single_target_virtual_layer(
-            view, target, options, effective_vopts
+            view, target, options, effective_vopts, diag_collector
         )
         layer_elapsed = time.perf_counter() - t_layer
         est_tracks = est_arcs = est_regions = est_texts = 0
@@ -1226,6 +1228,15 @@ def _finalize_pcbdoc_unions(
         )
 
 
+def _append_warning_diagnostics(
+    warnings: list[str],
+    diagnostics: tuple[FabDiagnostic, ...],
+) -> None:
+    for diag in diagnostics:
+        if diag.severity in ("warning", "error") and diag.message not in warnings:
+            warnings.append(diag.message)
+
+
 def bake_virtual_layers_to_pcbdoc(
     pcbdoc: AltiumPcbDoc,
     *,
@@ -1278,12 +1289,14 @@ def bake_virtual_layers_to_pcbdoc(
         if options.clear_existing
         else {}
     )
+    diag_collector = VirtualDiagnosticCollector()
     computed_results, computed_native_designators = _compute_pcbdoc_targets(
         view,
         targets,
         options,
         effective_vopts,
         existing_counts,
+        diag_collector=diag_collector,
         on_stage=on_stage,
         on_layer_done=on_layer_done,
     )
@@ -1306,9 +1319,7 @@ def bake_virtual_layers_to_pcbdoc(
 
     existing_union_names = {u.name for u in pcbdoc.user_unions}
     existing_union_member_ids = {
-        id(member.obj)
-        for u in pcbdoc.user_unions
-        for member in u.members
+        id(member.obj) for u in pcbdoc.user_unions for member in u.members
     }
     typed_smart_indexes = pcbdoc._typed_smart_union_indexes()
 
@@ -1370,6 +1381,9 @@ def bake_virtual_layers_to_pcbdoc(
         )
         for row in raw_layer_counts
     )
+    all_diagnostics = diag_collector.to_tuple()
+    _append_warning_diagnostics(warnings, all_diagnostics)
+
     total_cleared = sum(r.cleared for r in layer_reports)
     total_written = sum(r.tracks + r.arcs + r.regions + r.texts for r in layer_reports)
     total_unions = sum(r.unions_created for r in layer_reports)
@@ -1382,6 +1396,7 @@ def bake_virtual_layers_to_pcbdoc(
         unions_created=total_unions,
         footprints_processed=0,
         warnings=tuple(warnings),
+        diagnostics=all_diagnostics,
     )
 
 
@@ -1471,9 +1486,7 @@ def _create_designator_unions(
             )
             created += 1
         else:
-            union_view = pcbdoc.create_user_union(
-                union_name, [*comp_refs, *prim_refs]
-            )
+            union_view = pcbdoc.create_user_union(union_name, [*comp_refs, *prim_refs])
             existing_union_names.add(union_name)
             for m in union_view.members:
                 existing_union_member_ids.add(id(m.obj))
@@ -1539,9 +1552,7 @@ def _transient_pcbdoc_for_footprint(
     transient.arcs = list(footprint.arcs)
     transient.texts = list(footprint.texts)
     transient.fills = list(footprint.fills)
-    transient.regions = [
-        r for r in footprint.regions if isinstance(r, AltiumPcbRegion)
-    ]
+    transient.regions = [r for r in footprint.regions if isinstance(r, AltiumPcbRegion)]
     transient.shapebased_regions = [
         r for r in footprint.regions if isinstance(r, AltiumPcbShapeBasedRegion)
     ]
@@ -1864,9 +1875,7 @@ def bake_virtual_layers_to_pcblib(
         total_fps = len(selected_footprints)
         for fp_idx, footprint in enumerate(selected_footprints, start=1):
             if on_stage is not None:
-                on_stage(
-                    f"Baking footprint {fp_idx}/{total_fps} ({footprint.name})..."
-                )
+                on_stage(f"Baking footprint {fp_idx}/{total_fps} ({footprint.name})...")
             _bake_single_footprint(
                 pcblib,
                 footprint,
@@ -1969,7 +1978,9 @@ def _count_pcblib_layer_primitives(
     target_tokens: set[str],
     footprints: Collection[str] | None = None,
 ) -> dict[str, dict[str, int]]:
-    wanted = {n.strip().casefold() for n in footprints} if footprints is not None else None
+    wanted = (
+        {n.strip().casefold() for n in footprints} if footprints is not None else None
+    )
     counts: dict[str, dict[str, int]] = {tok: {} for tok in target_tokens}
     for fp in pcblib.footprints:
         if wanted is not None and fp.name.strip().casefold() not in wanted:

@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import logging
 import math
+import uuid
 import zlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Iterable
@@ -31,9 +32,9 @@ ResolvedBodyModelEntry = tuple[object, AltiumPcbModel, bytes]
 def _pose_angle(value: object) -> float | None:
     """
     A model or body rotation as a pose key; None when it is not a finite
-    number, which forms no exact key and never raises
-    (Appz #739). Altium's writer keeps a rotation three decimals cannot hold
-    exactly, so the written pose is the value itself.
+    number, which forms no exact key and never raises. Altium's writer keeps a
+    rotation three decimals cannot hold exactly, so the written pose is the
+    value itself.
     """
     angle = float(value)  # type: ignore[arg-type]
     return angle if math.isfinite(angle) else None
@@ -52,11 +53,8 @@ def _entries_with_payloads(
     """
     Pair each model record with its stored payload and inflate it.
 
-    A payload that is not zlib data makes Altium's Models section fail, so
-    no embedded model is loaded; Altium never uses the stored bytes as the
-    model (reader probe PY_MISC-020, runs
-    20260928T215740-reader-probes-pcbdoc-rerun and
-    20260928T215806-reader-probes-pcbdoc-models-fresh).
+    A payload that is not zlib data makes Altium's Models section fail, so no
+    embedded model is loaded; Altium never uses the stored bytes as the model.
     """
     entries: list[ModelEntry] = []
     for index, model in enumerate(model_records):
@@ -65,8 +63,7 @@ def _entries_with_payloads(
             continue
         try:
             # A stream that ends early, such as one missing only its adler32,
-            # inflates as far as it goes: Altium reads it (RS_PCBDOC-029 probe
-            # run 20260928T215806-reader-probes-pcbdoc-models-fresh).
+            # inflates as far as it goes, matching Altium's loader.
             model.embedded_data = zlib.decompressobj().decompress(payload)
         except zlib.error:
             log.warning("Models were not loaded: model %d is not zlib data", index)
@@ -79,7 +76,7 @@ def parse_model_records_from_bytes(data: bytes | None) -> list[AltiumPcbModel]:
     if not data:
         return []
     # A model record that cannot be read ends the list with the records before
-    # it; the edit never refuses the file (issue 134).
+    # it; the edit never refuses the file.
     return read_binary_record_stream(data, AltiumPcbModel)
 
 
@@ -175,12 +172,45 @@ def resolve_footprint_body_model_entries(
     return resolved
 
 
+def _existing_builder_model_state(
+    builder: "PcbLibBuilder",
+) -> tuple[dict[str, bytes], set[str]]:
+    payloads_by_id: dict[str, bytes] = {}
+    used_ids: set[str] = set()
+    for spec in getattr(builder, "_embedded_models", ()):
+        model_id = str(getattr(spec.model, "id", "") or "").upper()
+        if model_id:
+            used_ids.add(model_id)
+            payloads_by_id.setdefault(model_id, bytes(spec.embedded_payload))
+    return payloads_by_id, used_ids
+
+
+def _allocate_non_colliding_model_id(used_ids: set[str]) -> str:
+    while True:
+        candidate = "{" + str(uuid.uuid4()).upper() + "}"
+        if candidate not in used_ids:
+            used_ids.add(candidate)
+            return candidate
+
+
+def _rebind_body_model_id(body: object, new_model_id: str) -> None:
+    if hasattr(body, "model_id"):
+        setattr(body, "model_id", new_model_id)
+    properties = getattr(body, "properties", None)
+    if isinstance(properties, dict):
+        for key in list(properties):
+            if str(key).upper() == "MODELID":
+                properties[key] = new_model_id
+                break
+
+
 def copy_footprint_with_models_into_builder(
     builder: "PcbLibBuilder",
     footprint: "AltiumPcbFootprint",
     model_entries: list[ModelEntry],
     *,
     seen_model_signatures: set[tuple] | None = None,
+    remapped_ids: dict[tuple[str, bytes], str] | None = None,
     height: str | None = None,
     description: str | None = None,
     item_guid: str | None = None,
@@ -191,31 +221,50 @@ def copy_footprint_with_models_into_builder(
     resolved_entries = resolve_footprint_body_model_entries(
         owned_footprint, model_entries
     )
+    existing_payloads_by_id, used_model_ids = _existing_builder_model_state(builder)
+    shared_remapped_ids = remapped_ids if remapped_ids is not None else {}
 
     for body, model, payload in resolved_entries:
+        raw_model_id = str(getattr(body, "model_id", "") or "").upper()
+        payload_bytes = bytes(payload)
+        effective_model_id = raw_model_id
+        existing_payload = existing_payloads_by_id.get(raw_model_id)
+        if existing_payload is not None and existing_payload != payload_bytes:
+            remap_key = (raw_model_id, payload_bytes)
+            effective_model_id = shared_remapped_ids.get(
+                remap_key
+            ) or _allocate_non_colliding_model_id(used_model_ids)
+            shared_remapped_ids[remap_key] = effective_model_id
+            _rebind_body_model_id(body, effective_model_id)
+        rot_x = _pose_angle(getattr(body, "model_3d_rotx", 0.0))
+        rot_y = _pose_angle(getattr(body, "model_3d_roty", 0.0))
+        rot_z = _pose_angle(getattr(body, "model_3d_rotz", 0.0))
+        z_off = _pose_offset(getattr(body, "model_3d_dz", 0.0))
         signature = (
-            str(getattr(body, "model_id", "") or "").upper(),
-            _pose_angle(getattr(body, "model_3d_rotx", 0.0)),
-            _pose_angle(getattr(body, "model_3d_roty", 0.0)),
-            _pose_angle(getattr(body, "model_3d_rotz", 0.0)),
-            _pose_offset(getattr(body, "model_3d_dz", 0.0)),
+            effective_model_id,
+            rot_x,
+            rot_y,
+            rot_z,
+            z_off,
             str(getattr(model, "name", "") or ""),
             str(getattr(model, "model_source", "") or ""),
             int(getattr(model, "checksum", 0)) & 0xFFFFFFFF,
-            bytes(payload),
+            payload_bytes,
         )
         if seen_model_signatures is not None and signature in seen_model_signatures:
             continue
         if seen_model_signatures is not None:
             seen_model_signatures.add(signature)
+        existing_payloads_by_id[effective_model_id] = payload_bytes
+        used_model_ids.add(effective_model_id)
         builder.add_embedded_model(
             name=model.name,
-            model_data=payload,
-            model_id=model.id,
-            rotation_x_degrees=float(signature[1]),
-            rotation_y_degrees=float(signature[2]),
-            rotation_z_degrees=float(signature[3]),
-            z_offset_mil=float(signature[4]) / 10000.0,
+            model_data=payload_bytes,
+            model_id=effective_model_id or model.id,
+            rotation_x_degrees=0.0 if rot_x is None else float(rot_x),
+            rotation_y_degrees=0.0 if rot_y is None else float(rot_y),
+            rotation_z_degrees=0.0 if rot_z is None else float(rot_z),
+            z_offset_mil=0.0 if z_off is None else float(z_off) / 10000.0,
             checksum=int(model.checksum) & 0xFFFFFFFF,
             model_source=model.model_source,
             data_is_compressed=True,

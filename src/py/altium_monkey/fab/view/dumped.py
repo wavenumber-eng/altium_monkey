@@ -162,6 +162,27 @@ class DumpedFabView(FabView):
     def bom(self) -> tuple[FabBomLine, ...]:
         return self._data.bom
 
+    def attach_compiled_design(self, compiled: object) -> None:
+        """No-op on dump-backed views to preserve strict dump isolation."""
+        _ = compiled
+
+    def _schematic_param_lookup(self, component_id: str) -> None:
+        _ = component_id
+        return None
+
+    def _schematic_compile_count(self) -> int:
+        return 0
+
+    def _component_variant_param_overrides(self, component_id: str) -> None:
+        _ = component_id
+        return None
+
+    def _component_variant_param_override(
+        self, component_id: str, param_name: str
+    ) -> None:
+        _ = (component_id, param_name)
+        return None
+
     def to_json(self, layers: Sequence[str] | None = None) -> bytes:
         """The dump again: the board's with every step, a child's with its
         own step alone; with ``layers``, only those keys' rows, items and

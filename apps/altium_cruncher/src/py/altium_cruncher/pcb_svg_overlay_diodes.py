@@ -20,6 +20,7 @@ from altium_monkey.fab.virtual import (
 from .altium_cruncher_pcb_svg_config import pcb_svg_virtual_family_enabled
 from .pcb_svg_engine import OverlayProvider, OverlayRequest, OverlayResult
 from .pcb_svg_helpers import (
+    fab_diagnostics_to_wire,
     fab_page,
     style_color,
     style_enabled,
@@ -97,16 +98,26 @@ class DiodeOverlay:
             excluded_designators=session.excluded_designators,
             layer_key=request.token,
         )
+        if virtual_opts.parameter_source == "pcb_then_schematic":
+            self._job.ensure_schematic_params(session.query_view)
         page_opts = replace(
             fab_page(request.context, fallback_color),
             virtual_options=virtual_opts,
             virtual_style_overrides=style_overrides,
         )
+        raw_diagnostics: list[object] = []
         elements = svg_virtual_layer_elements(
-            session.query_view, request.token, page_opts
+            session.query_view,
+            request.token,
+            page_opts,
+            diagnostics=raw_diagnostics,  # type: ignore[arg-type]
+        )
+        wire_diagnostics = fab_diagnostics_to_wire(
+            raw_diagnostics,  # type: ignore[arg-type]
+            layer_token=request.token,
         )
         if not elements:
-            return OverlayResult()
+            return OverlayResult(diagnostics=wire_diagnostics)
 
         attrs = [f'id="{group_id}"']
         raw_opacity = style_section.get("opacity")
@@ -119,4 +130,4 @@ class DiodeOverlay:
                 )
             )
         fragment = "\n".join([f"<g {' '.join(attrs)}>", *elements, "</g>"])
-        return OverlayResult(fragments=(fragment,))
+        return OverlayResult(fragments=(fragment,), diagnostics=wire_diagnostics)

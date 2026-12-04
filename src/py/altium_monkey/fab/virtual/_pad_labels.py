@@ -29,6 +29,7 @@ from altium_monkey.fab.geometry.placed import (
     PlacedLayer,
 )
 
+from ._params import VirtualDiagnosticCollector
 from ._pin1 import (
     _hole_shapes_by_owner,
     _pin_pad_shape,
@@ -153,6 +154,7 @@ def _collect_component_pad_labels(
     styles: dict[str, VirtualItemStyle],
     owners: dict[str, str],
     labeled_owners: set[str],
+    collector: VirtualDiagnosticCollector,
 ) -> None:
     cfg = options.pad_labels
     visibility = cfg.visibility if cfg.visibility is not None else options.visibility
@@ -171,6 +173,8 @@ def _collect_component_pad_labels(
             override=ov,
             visibility_mode=cfg.visibility_mode,
             view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
         ):
             continue
         pins = comp.pins
@@ -189,7 +193,11 @@ def _collect_component_pad_labels(
                 labeled_owners.add(owner_id)
 
             land, hole, pad_shape = _pin_pad_shape(
-                comp, pin, lands_by_owner, lands_by_comp_pin, hole_shapes  # type: ignore[arg-type]
+                comp,
+                pin,
+                lands_by_owner,
+                lands_by_comp_pin,
+                hole_shapes,  # type: ignore[arg-type]
             )
             if pad_shape is None:
                 continue
@@ -307,6 +315,7 @@ def build_pad_labels_layer(
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
     labeled_owners: set[str] = set()
+    collector = VirtualDiagnosticCollector()
 
     # 1. Component-owned pads on a board (or transient footprint component)
     _collect_component_pad_labels(
@@ -323,6 +332,7 @@ def build_pad_labels_layer(
         styles=styles,
         owners=owners,
         labeled_owners=labeled_owners,
+        collector=collector,
     )
 
     # 2. Board-free pads AND direct `.PcbLib` `footprint_view(footprint)` pads
@@ -346,4 +356,5 @@ def build_pad_labels_layer(
         styles=styles,
         color_mode=cfg.color_mode,
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )

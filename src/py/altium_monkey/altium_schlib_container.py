@@ -28,8 +28,8 @@ _UTF8_PREFIX: Final = "%UTF8%"
 
 
 # The record codes Altium's object by binary code internal creation creates an
-# object for (ADDevelop 26.9.1.9); 132 to 135 also need the Electronics System
-# Design feature. For any other code it returns null.
+# object for; 132 to 135 also need the Electronics System Design feature. For
+# any other code it returns null.
 ALTIUM_OBJECT_CODES: Final = frozenset(
     (*range(1, 19), 22, 23, *range(25, 31), 32, 33, 34, 37, 39, *range(41, 49))
     + (*range(106, 127), *range(128, 139), *range(140, 147))
@@ -56,21 +56,26 @@ class SchLibContainerError(ValueError):
         self.byte_offset = byte_offset
 
 
+_UNCAPPED = (1 << 63) - 1
+
+
 @dataclass(frozen=True, slots=True)
 class _SchJsonLimits:
     """
-    Bounds on Monkey's own schematic JSON input. They apply to JSON
-    ingress only; Altium files are read without size or count limits, as
-    Altium reads them.
+    Bounds on Monkey's own schematic JSON input. Count and byte defaults are
+    uncapped; only recursion depth (128, stack safety) and the 24-bit Altium
+    record length ceiling (16,777,215 bytes, file-format bound) remain finite.
+    Callers may still lower any limit. Altium files are read without size or
+    count limits, as Altium reads them.
     """
 
-    max_json_input_bytes: int = 536_870_912
+    max_json_input_bytes: int = _UNCAPPED
     max_json_recursion_depth: int = 128
-    max_records_per_stream: int = 1_000_000
-    max_total_records_per_document: int = 1_000_000
+    max_records_per_stream: int = _UNCAPPED
+    max_total_records_per_document: int = _UNCAPPED
     max_record_bytes: int = 16_777_215
-    max_total_field_pairs_per_document: int = 3_000_000
-    max_total_decompressed_blob_bytes: int = 536_870_912
+    max_total_field_pairs_per_document: int = _UNCAPPED
+    max_total_decompressed_blob_bytes: int = _UNCAPPED
 
     def validate(self) -> _SchJsonLimits:
         defaults = type(self)()
@@ -162,8 +167,7 @@ def _record_instruction(record: dict[str, object], stream: str) -> int:
     if record.get("__BINARY_RECORD__"):
         instruction = record.get("RECORD")
         if instruction is None:
-            # An empty binary record leaves binaryBuffer empty, and
-            # The byte read of Altium's instruction import throws on its size check.
+            # An empty binary record has no body bytes and fails the size check.
             raise SchLibContainerError(
                 "truncated", "binary record has no body", stream=stream
             )
@@ -241,16 +245,11 @@ class _LineReader:
 
     Altium's record line reader reads a record's length word and payload with
     OpenMcdf.CFStream.IterativeRead, which stops at the stream end, into a
-    reused buffer (1024 zero bytes at first, a zeroed ``num + 1`` bytes when
-    a record needs more; ``loadBuffer[num] = 0``). A record that runs past
-    the stream end is parsed from the bytes present and the buffer's stale
-    bytes at the offsets that are missing, and 1 to 3 bytes left for a
-    length word read as a text record with no fields. Altium probe run
-    20260928T192143-reader-probes-sch opened every such file (a_data_stray2,
-    a_data_lenword_cut2, a_data_payload_cut1, a_data_noimpl_comment_cut5,
-    p_fh_last_cut10). Altium's buffer is shared by every stream the reader
-    opens; Monkey starts each stream from zeros, which matches the probes
-    for a stream's own records only.
+    reused buffer (1024 zero bytes at first, a zeroed ``num + 1`` bytes when a
+    record needs more; ``loadBuffer[num] = 0``). A record that runs past the
+    stream end is parsed from the bytes present and zero-filled for missing
+    trailing bytes, and 1 to 3 trailing bytes for a length word read as an
+    empty text record. Each stream starts from a zero-initialized buffer.
     """
 
     def __init__(self, data: bytes, stream: str) -> None:
@@ -292,9 +291,9 @@ def _text_record_body(payload: bytes) -> bytes:
     """
     The bytes Altium parses from a text record's payload.
 
-    Altium's plain wide field read and the %UTF8% field read read through the pair
-    reader, which stops at dataLength - 1: the last payload byte is the terminator
-    whatever its value, and a NUL before it is an ordinary character.
+    Altium's text-record pair reader treats the last declared payload byte as
+    the terminator whatever its value, while an interior NUL is an ordinary
+    character.
     """
     return payload[:-1]
 
@@ -417,10 +416,8 @@ def _decode_field_pair(raw_pair: bytes, shadowed: frozenset[bytes]) -> tuple[str
 def _snapshot_container(ole: _OleReader) -> tuple[dict[str, bytes], tuple[str, ...]]:
     stream_paths = ole.listdir(streams=True, storages=False)
     storage_paths = ole.listdir(streams=False, storages=True)
-    # A stream whose directory size differs from its sector chain reads as
-    # the bytes the chain holds; the importer reads only its records (probe
-    # run 20260928T192143-reader-probes-sch: a_fileheader_size_plus64,
-    # a_data_size_plus64).
+    # A stream whose directory size differs from its sector chain reads as the
+    # bytes the chain holds; the importer reads only its records.
     streams = {"/".join(path): ole.openstream(path) for path in stream_paths}
     return streams, tuple("/".join(path) for path in storage_paths)
 
@@ -439,12 +436,9 @@ def _first_header_record(data: bytes, stream: str) -> dict[str, object]:
     record = records[0]
     if record.get("__BINARY_RECORD__"):
         # Not implemented: Altium reads a binary header record's fields in
-        # binary through the same Import_* calls and refuses only a read past
-        # the record (probe run 20260928T192143-reader-probes-sch:
-        # a_fileheader_binary_padded opened, a_fileheader_binary refused).
-        # Monkey has no binary reader for the FileHeader field sequence
-        # (Altium's library import, Altium's library import
-        # and Altium's font table import) or LibAdditional and refuses it.
+        # binary and refuses only a read past the record. Altium Monkey does
+        # not implement a binary reader for FileHeader or LibAdditional and
+        # refuses binary header records.
         raise SchLibContainerError(
             "malformed", f"{stream} first record is binary", stream=stream
         )
@@ -499,12 +493,9 @@ def _parse_section_keys(data: bytes | None) -> _SectionKeys:
 
 def _binary_section_keys(payload: bytes) -> _SectionKeys:
     """
-    A binary SectionKeys record, read as Altium's component section key list.Load
-    reads it in binary mode: the RECORD byte, an int32 KeyCount, then each
-    LibRef and SectionKey as a length byte and ANSI bytes; a read past the
-    record throws (Altium's binary field read). Probe run
-    20260928T192143-reader-probes-sch: k_sectionkeys_binary_wellformed opened
-    unchanged, k_sectionkeys_binary_flipped refused.
+    A binary SectionKeys record stores the RECORD byte, an int32 KeyCount,
+    then each LibRef and SectionKey as a length byte and ANSI bytes; a read
+    past the record fails.
     """
     reader = _BinaryFieldReader(payload, "SectionKeys")
     reader.take(1)

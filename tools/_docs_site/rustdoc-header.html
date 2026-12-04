@@ -1,0 +1,52 @@
+<!-- Minimal Monkey Kit theme bridge for rustdoc (--html-in-header). -->
+<style>
+  :root,
+  :root[data-theme="dark"],
+  :root[data-theme="ayu"] {
+    --main-background-color: #050403;
+    --main-color: #f9d987;
+    --sidebar-background-color: #0c0904;
+    --sidebar-background-color-hover: #151005;
+    --code-block-background-color: #0c0904;
+    --border-color: #654500;
+    --link-color: #f0a400;
+    --sidebar-link-color: #f9d987;
+    --sidebar-current-link-background-color: #151005;
+    --headings-border-bottom-color: #654500;
+    --search-input-background-color: #090704;
+    --search-input-color: #f9d987;
+    --search-input-border-color: #654500;
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]):not([data-theme="ayu"]) {
+      --main-background-color: #ebe6dc;
+      --main-color: #38342e;
+      --sidebar-background-color: #e2dcd0;
+      --sidebar-background-color-hover: #f4f0e8;
+      --code-block-background-color: #f4f0e8;
+      --border-color: #c9c0b0;
+      --link-color: #8f4b10;
+      --sidebar-link-color: #38342e;
+      --sidebar-current-link-background-color: #f4f0e8;
+      --headings-border-bottom-color: #c9c0b0;
+    }
+  }
+  .mk-rustdoc-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.45rem 1rem;
+    background: #0c0904;
+    border-bottom: 1px solid #654500;
+    font: 600 0.85rem/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color: #f9d987;
+  }
+  .mk-rustdoc-banner a {
+    color: #f0a400;
+    text-decoration: none;
+  }
+  .mk-rustdoc-banner a:hover {
+    text-decoration: underline;
+  }
+</style>

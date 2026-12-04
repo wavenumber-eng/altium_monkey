@@ -183,13 +183,14 @@ def launch_altium(
 
 def discover_altium_profiles(
     *,
-    module_name: str = "ad-panel-monkey",
+    module_name: str | None = None,
     programdata_root: Path | None = None,
 ) -> list[AltiumProfile]:
-    """Find Altium ProgramData profile folders and selected extension state."""
+    """Find Altium ProgramData profile folders and optional extension state."""
     root = _resolve_programdata_root(programdata_root)
     if not root.exists():
         return []
+    selected_module = (module_name or "").strip()
     profiles: list[AltiumProfile] = []
     for child in sorted(root.iterdir(), key=lambda item: item.name.lower()):
         if not child.is_dir():
@@ -203,9 +204,20 @@ def discover_altium_profiles(
             continue
         extensions_root = child / "Extensions"
         registry_path = extensions_root / "ExtensionsRegistry.xml"
-        module_dir = extensions_root / module_name
-        dll_path = module_dir / f"{module_name}.dll"
-        registered, version = _read_extension_registry_item(registry_path, module_name)
+        if selected_module:
+            module_dir = extensions_root / selected_module
+            dll_path = module_dir / f"{selected_module}.dll"
+            module_dir_exists = module_dir.exists()
+            dll_exists = dll_path.exists()
+            registered, version = _read_extension_registry_item(
+                registry_path, selected_module
+            )
+        else:
+            module_dir = extensions_root
+            dll_path = extensions_root
+            module_dir_exists = False
+            dll_exists = False
+            registered, version = False, None
         profiles.append(
             AltiumProfile(
                 name=child.name,
@@ -214,13 +226,13 @@ def discover_altium_profiles(
                 extensions_root=extensions_root,
                 registry_path=registry_path,
                 registry_exists=registry_path.exists(),
-                module_name=module_name,
+                module_name=selected_module,
                 module_dir=module_dir,
-                module_dir_exists=module_dir.exists(),
+                module_dir_exists=module_dir_exists,
                 registered=registered,
                 registry_version=version,
                 dll_path=dll_path,
-                dll_exists=dll_path.exists(),
+                dll_exists=dll_exists,
                 last_write_time_utc=_mtime_utc(child),
             )
         )
@@ -242,6 +254,8 @@ def clean_altium_profiles(
     )
     actions: list[dict[str, object]] = []
     for profile in targets:
+        if not profile.module_name.strip():
+            raise ValueError("profiles clean requires --module <name>")
         removed_dir = False
         removed_registry = False
         if profile.module_dir.exists():

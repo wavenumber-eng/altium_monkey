@@ -8,6 +8,7 @@ Scan .SchLib and .PcbLib files under one or more roots and list the symbol and f
 | --- | --- |
 | **Command** | `acr libraries` *(or `altium-cruncher libraries`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` |
 
 ## Usage
 

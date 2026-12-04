@@ -29,13 +29,13 @@ from altium_monkey.fab.geometry.placed import (
 )
 
 from ._diodes import (
-    _component_params,
     _component_text_blob,
     _darken_hex,
     _has_word_token,
     _parse_color,
     _split_pins_by_name,
 )
+from ._params import EffectiveComponentParams, VirtualDiagnosticCollector
 from ._passives import (
     collect_side_lands_and_holes,
     compute_inter_pad_frame,
@@ -62,12 +62,19 @@ if TYPE_CHECKING:
         FabComponentPin,
     )
 
-_SUPPRESS_VALUES = frozenset(
-    {"none", "false", "off", "no", "0", "disable", "disabled"}
+_SUPPRESS_VALUES = frozenset({"none", "false", "off", "no", "0", "disable", "disabled"})
+_POLARIZED_TYPE_TOKENS = frozenset(
+    {"polarized", "polarised", "pol", "coupled", "dot", "start"}
 )
-_POLARIZED_TYPE_TOKENS = frozenset({"polarized", "polarised", "pol", "coupled", "dot", "start"})
 _NON_POLARIZED_TYPE_TOKENS = frozenset(
-    {"non_polarized", "non-polarized", "nonpolarized", "unpolarized", "standard", "normal"}
+    {
+        "non_polarized",
+        "non-polarized",
+        "nonpolarized",
+        "unpolarized",
+        "standard",
+        "normal",
+    }
 )
 
 _DEFAULT_COLOR = "#7C3AED"
@@ -148,6 +155,9 @@ def _resolve_polarity_pad(
 def resolve_inductor_component(
     component: FabComponent,
     options: VirtualLayerOptions,
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> ResolvedInductor | None:
     """Resolve whether ``component`` is an inductor and determine its polarity pad."""
     if not component.fitted:
@@ -169,10 +179,12 @@ def resolve_inductor_component(
         if isinstance(component.output_designator, str) and component.output_designator
         else component.designator
     ).strip()
-    params = _component_params(component)
-    blob_lower = _component_text_blob(component, params).lower()
+    effective = EffectiveComponentParams(
+        view, component, options.parameter_source, collector
+    )
+    blob_lower = _component_text_blob(component, effective).lower()
 
-    type_param = params.get(cfg.type_parameter.strip().casefold())
+    type_param = effective.raw_value(cfg.type_parameter)
     if (
         not has_semantic_override
         and type_param is not None
@@ -180,8 +192,7 @@ def resolve_inductor_component(
     ):
         return None
 
-    polarity_param = params.get(cfg.polarity_parameter.strip().casefold())
-    pin1_param = params.get(cfg.pin1_fallback_parameter.strip().casefold())
+    polarity_param = effective.raw_value(cfg.polarity_parameter)
     type_polarized = _parse_inductor_type_polarized(type_param)
 
     if not _is_inductor_family(
@@ -196,6 +207,7 @@ def resolve_inductor_component(
     ):
         return None
 
+    pin1_param = effective.raw_value(cfg.pin1_fallback_parameter)
     pad_spec, suppressed = _resolve_polarity_pad(
         override.polarity_pad if override is not None else None,
         polarity_param,
@@ -222,7 +234,7 @@ def resolve_inductor_component(
     else:
         return None
 
-    color_param = params.get(cfg.color_parameter.strip().casefold())
+    color_param = effective.raw_value(cfg.color_parameter)
     explicit_color = _parse_color(override.color if override else None) or _parse_color(
         color_param
     )
@@ -285,13 +297,16 @@ def build_inductors_layer(
     items: list[PlacedItem] = []
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
+    collector = VirtualDiagnosticCollector()
 
     for comp in view.placements():
         if comp.side != side or not is_component_fitted_for_assembly(
             comp, view, options.visibility
         ):
             continue
-        resolved = resolve_inductor_component(comp, options)
+        resolved = resolve_inductor_component(
+            comp, options, view=view, collector=collector
+        )
         if resolved is None:
             continue
         ov = lookup_designator_override(cfg.overrides, comp)
@@ -303,6 +318,8 @@ def build_inductors_layer(
             visibility_mode=cfg.effective_visibility_mode,
             is_polarized=resolved.polarized,
             view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
         ):
             continue
         start_len = len(items)
@@ -334,7 +351,9 @@ def build_inductors_layer(
         prefix_id = f"ind.{comp.id}"
 
         # Leads terminate at each terminal's pad center (+/-0.5 * full_len)
-        for lead_idx, (u0, u1) in enumerate(((-half_u, -half_coil), (half_coil, half_u))):
+        for lead_idx, (u0, u1) in enumerate(
+            ((-half_u, -half_coil), (half_coil, half_u))
+        ):
             for st in polyline_strokes(
                 [frame.point(u0, 0.0), frame.point(u1, 0.0)],
                 width_nm=line_w,
@@ -416,4 +435,5 @@ def build_inductors_layer(
         styles=styles,
         color_mode=cfg.color_mode,
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )

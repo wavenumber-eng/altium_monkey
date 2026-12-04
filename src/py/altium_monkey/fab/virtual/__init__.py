@@ -56,6 +56,7 @@ from ._inductors import (
     resolve_inductor_component,
 )
 from ._pad_labels import build_pad_labels_layer
+from ._params import EffectiveComponentParams, VirtualDiagnosticCollector
 from ._pin1 import (
     build_pin1_layer,
     choose_pin1_pad_designator,
@@ -108,6 +109,7 @@ from ._types import (
     VirtualLayerOptions,
     VirtualLayerResult,
     VirtualLayerSpec,
+    VirtualParameterSource,
     VirtualPolarityVisibilityMode,
     VirtualStrokeFont,
     VirtualVisibilityMode,
@@ -198,6 +200,7 @@ __all__ = (
     "DiodeLayerOptions",
     "DiodeOverride",
     "DiodeType",
+    "EffectiveComponentParams",
     "GeometerProgressCallback",
     "HlrProjectedArc",
     "HlrProjectedGeometry",
@@ -222,12 +225,14 @@ __all__ = (
     "VIRTUAL_LAYER_SPECS",
     "VirtualBasicVisibilityMode",
     "VirtualColorMode",
+    "VirtualDiagnosticCollector",
     "VirtualDnpMode",
     "VirtualFontMode",
     "VirtualItemStyle",
     "VirtualLayerOptions",
     "VirtualLayerResult",
     "VirtualLayerSpec",
+    "VirtualParameterSource",
     "VirtualPolarityVisibilityMode",
     "VirtualStrokeFont",
     "VirtualVisibilityMode",

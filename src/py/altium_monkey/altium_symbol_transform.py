@@ -515,13 +515,134 @@ def transform_text_like_attributes(
         _mirror_text(obj)
 
 
+def font_rotation_for_text_orientation(orientation: int) -> int:
+    """Return the font-table rotation in degrees for a text orientation (0 or 90)."""
+    return 90 if int(orientation) % 2 == 1 else 0
+
+
+def update_text_font_from_orientation(
+    obj: object,
+    font_manager: object | None,
+) -> None:
+    """Refresh a turned text record's font ID to match its orientation rotation."""
+    if font_manager is None or not _turns_with_component(obj):
+        return
+    font_id = getattr(obj, "font_id", None)
+    if not isinstance(font_id, int):
+        return
+    get_font_info = getattr(font_manager, "get_font_info", None)
+    get_or_create_font = getattr(font_manager, "get_or_create_font", None)
+    if not callable(get_font_info) or not callable(get_or_create_font):
+        return
+    font_info = get_font_info(font_id)
+    if not isinstance(font_info, dict):
+        return
+    target_rotation = font_rotation_for_text_orientation(
+        _orientation_to_int(getattr(obj, "orientation", 0))
+    )
+    if int(font_info.get("rotation", 0)) == target_rotation:
+        return
+    new_font_id = get_or_create_font(
+        font_name=str(font_info.get("name", "Times New Roman")),
+        font_size=int(font_info.get("size", 10)),
+        bold=bool(font_info.get("bold", False)),
+        italic=bool(font_info.get("italic", False)),
+        rotation=target_rotation,
+        underline=bool(font_info.get("underline", False)),
+        strikeout=bool(font_info.get("strikeout", False)),
+    )
+    setattr(obj, "font_id", int(new_font_id))
+
+
+def transform_ieee_symbol_orientation(
+    symbol_orient: int,
+    symbol_mirrored: bool,
+    comp_orient: int,
+    comp_mirrored: bool,
+    *,
+    to_symbol: bool,
+) -> tuple[int, bool]:
+    """Place or unplace an IEEE symbol's quarter-turn orientation and mirror flag.
+
+    An IEEE symbol applies its quarter-turn rotation before its horizontal mirror,
+    so component rotation composes with negated sign when the symbol is mirrored.
+    """
+    if to_symbol:
+        mirrored = symbol_mirrored ^ comp_mirrored
+        delta = comp_orient if mirrored else -comp_orient
+        return (symbol_orient + delta) % 4, mirrored
+    delta = -comp_orient if symbol_mirrored else comp_orient
+    return (symbol_orient + delta) % 4, symbol_mirrored ^ comp_mirrored
+
+
+def transform_ieee_symbol_attributes(
+    obj: object,
+    orientation: int,
+    is_mirrored: bool,
+    *,
+    to_symbol: bool,
+) -> None:
+    """Place or unplace a component child IEEE symbol in place."""
+    if getattr(obj, "record_type", None) != SchRecordType.IEEE_SYMBOL:
+        return
+    if not _has_orientation(obj):
+        return
+    from .altium_sch_enums import Rotation90
+
+    new_orient, new_mirrored = transform_ieee_symbol_orientation(
+        _orientation_to_int(obj.orientation),
+        bool(getattr(obj, "is_mirrored", False)),
+        orientation,
+        is_mirrored,
+        to_symbol=to_symbol,
+    )
+    obj.orientation = Rotation90(new_orient)
+    setattr(obj, "is_mirrored", new_mirrored)
+
+
+def transform_image_orientation(
+    image_orient: int,
+    comp_orient: int,
+    *,
+    to_symbol: bool,
+) -> int:
+    """Place or unplace a schematic image's quarter-turn orientation.
+
+    Horizontal component mirroring keeps the image's stored quarter-turn orientation.
+    """
+    delta = -comp_orient if to_symbol else comp_orient
+    return (image_orient + delta) % 4
+
+
+def transform_image_attributes(
+    obj: object,
+    orientation: int,
+    *,
+    to_symbol: bool,
+) -> None:
+    """Place or unplace a component child image's quarter-turn orientation in place."""
+    if getattr(obj, "record_type", None) != SchRecordType.IMAGE:
+        return
+    if not _has_orientation(obj):
+        return
+    from .altium_sch_enums import Rotation90
+
+    new_orient = transform_image_orientation(
+        _orientation_to_int(obj.orientation),
+        orientation,
+        to_symbol=to_symbol,
+    )
+    obj.orientation = Rotation90(new_orient)
+
+
 def normalize_rectangle_family_coords(obj: object) -> None:
-    """positive-slope normalization for a rectangle, round rectangle or text frame,
-    as Altium's rectangle quarter turn and Altium's rectangle mirror apply it."""
+    """positive-slope normalization for a rectangle, round rectangle, text frame or
+    image, as Altium's rectangle quarter turn and rectangle mirror apply it."""
     if getattr(obj, "record_type", None) in (
         SchRecordType.RECTANGLE,
         SchRecordType.ROUND_RECTANGLE,
         SchRecordType.TEXT_FRAME,
+        SchRecordType.IMAGE,
     ):
         normalize_rectangle_coords(obj)
 
@@ -633,6 +754,8 @@ def to_symbol_space(obj: T, component: _TransformComponent) -> T:
     _transform_pin_like_orientation(result, orient, mirror, transform_pin_orientation)
     transform_arc_like_geometry(result, orient, mirror, to_symbol=True)
     transform_text_like_attributes(result, orient, mirror, to_symbol=True)
+    transform_ieee_symbol_attributes(result, orient, mirror, to_symbol=True)
+    transform_image_attributes(result, orient, to_symbol=True)
     normalize_rectangle_family_coords(result)
     return cast(T, result)
 
@@ -754,5 +877,7 @@ def to_schematic_space(
     )
     transform_arc_like_geometry(result, orient, mirror, to_symbol=False)
     transform_text_like_attributes(result, orient, mirror, to_symbol=False)
+    transform_ieee_symbol_attributes(result, orient, mirror, to_symbol=False)
+    transform_image_attributes(result, orient, to_symbol=False)
     normalize_rectangle_family_coords(result)
     return cast(T, result)

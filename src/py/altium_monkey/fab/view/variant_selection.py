@@ -235,8 +235,7 @@ def resolve_project_variant_selection(
             "unknown_project_variant",
             f"no ProjectVariant named {variant_name!r}",
         )
-    # Of two variants with one name, Altium uses the first (reader probe runs
-    # 20260928T185010-reader-probes-projects-b3 and ...-b4).
+    # Of two variants with one name, Altium uses the first.
     section = sections[0]
     project_sha256 = hashlib.sha256(project_bytes).hexdigest()
     variant_unique_id = _variant_unique_id(config, section, project_sha256)
@@ -354,8 +353,7 @@ def _component_decisions(
     """
     Component decisions of one variant, as Altium's variant loader reads them.
 
-    Rows Variation1..VariationCount are read (reader probe runs
-    20260928T185010-reader-probes-projects-b3 and ...-b4 ignore rows past the
+    Rows Variation1..VariationCount are read (Altium ignores rows past the
     count); a count that is not an Int32 reads as 0. A missing row or a row
     with a blank UniqueId is skipped, a repeated UniqueId keeps the later row,
     and a Kind outside the variation kinds reads as 0.

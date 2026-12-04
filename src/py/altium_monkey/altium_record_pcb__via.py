@@ -27,7 +27,11 @@ from .altium_pcb_layer_ref import (
     PcbLayerResolutionError,
     coerce_pcb_layer_ref,
 )
-from .altium_record_pcb__pad import PcbPadThermalProfile, decode_pcb_thermal_profile
+from .altium_record_pcb__pad import (
+    PcbPadThermalProfile,
+    decode_pcb_thermal_profile,
+    encode_pcb_thermal_profile,
+)
 from .altium_record_types import (
     PCB_UNLINKED_INDEX,
     PcbGraphicalObject,
@@ -54,9 +58,17 @@ _VIA_DYNAMIC_SUFFIX_AFTER = 254
 # The zero-filled fixed prefix every via is read over.
 _VIA_PREFIX_LENGTH = 246
 # One stack-table row: a u32 saved V7 layer, an i32 size and a state byte; the
-# base alias row Altium saves for a via with a removed land.
+# rows Altium saves for a via with a removed land (one base-alias row for
+# SIMPLE vias; base alias = middle, Bottom = bottom, Top = top for LOCAL_STACK).
 _VIA_STACK_ROW_LENGTH = 9
 _VIA_STACK_ROW_BASE_ALIAS = 0x01800004
+_VIA_STACK_ROW_TOP_LAYER = 0x01000001
+_VIA_STACK_ROW_BOTTOM_LAYER = 0x0100FFFF
+_VIA_LOCAL_STACK_ROW_LAYERS = (
+    _VIA_STACK_ROW_BASE_ALIAS,
+    _VIA_STACK_ROW_BOTTOM_LAYER,
+    _VIA_STACK_ROW_TOP_LAYER,
+)
 
 
 def _removed_land_copper_indexes(layers: Sequence[PcbLayerLike]) -> list[int]:
@@ -346,7 +358,7 @@ class AltiumPcbVia(PcbGraphicalObject):
         self._raw_assy_testpoint_bottom_byte: int = 0x00
         self._raw_separate_mask_expansions_byte: int = 0x00
         # The bottom solder-mask expansion bytes as stored (None for an
-        # authored via); written back while the flag is off (Appz #739).
+        # authored via); written back while the flag is off.
         self._stored_bottom_mask_expansion: int | None = None
         self._raw_soldermask_from_hole_edge_byte: int = 0x00
         self._raw_drill_layer_pair_type_byte: int = 0x00
@@ -507,6 +519,46 @@ class AltiumPcbVia(PcbGraphicalObject):
             decode_pcb_thermal_profile(tail[at : at + _VIA_THERMAL_PROFILE_STRIDE])
             for at in range(9, 9 + length, _VIA_THERMAL_PROFILE_STRIDE)
         ]
+
+    def set_thermal_profile(self, profile: PcbPadThermalProfile | None) -> None:
+        """
+        Save one thermal relief profile in the via tail, or clear it.
+
+        A via's single saved profile uses legacy layer 0 (`NoLayer`) and moves
+        the final block past its 30-byte entry, matching Altium and Rust.
+        """
+        old_thermal = int(self._thermal_table_length)
+        existing_tail = bytes(self._tail_299_plus)
+        final_start = 9 + old_thermal
+        if len(existing_tail) >= final_start + 13:
+            final_block = existing_tail[final_start : final_start + 13]
+        else:
+            final_block = b"\x09" + b"\x00" * 11 + b"\x01"
+        if profile is None:
+            new_entries = b""
+            count = 0
+        else:
+            new_entries = encode_pcb_thermal_profile(profile, layer=0)
+            count = 1
+        header = b"\x00" + struct.pack("<II", count, _VIA_THERMAL_PROFILE_STRIDE)
+        self._tail_299_plus = header + new_entries + final_block
+        self.stackcr_pct_tokens = self._extract_tail_tokens(
+            self._tail_299_plus, _STACKCR_PCT_REL_OFFSETS
+        )
+        self.stackcr_use_percent_tokens = self._extract_tail_tokens(
+            self._tail_299_plus, _STACKCR_USE_PERCENT_REL_OFFSETS
+        )
+        self.stackcr_size_tokens = self._extract_tail_tokens(
+            self._tail_299_plus, _STACKCR_SIZE_REL_OFFSETS
+        )
+        self._thermal_table_length = len(new_entries)
+        base_len = (
+            int(self._subrecord_length or _VIA_SUBRECORD_DEFAULT_LENGTH) - old_thermal
+        )
+        self._subrecord_length = base_len + len(new_entries)
+        self._raw_subrecord1_content = None
+        self._raw_binary = None
+        self._raw_binary_signature = None
 
     @staticmethod
     def _thermal_table_length_at(
@@ -886,7 +938,7 @@ class AltiumPcbVia(PcbGraphicalObject):
 
         Altium stores a union id there in full: a via-stitching or
         via-shielding child holds its SmartUnion id (0x100002, 0x200002, ...).
-        `union_index` remains the low-byte compatibility view (issue #138).
+        `union_index` remains the low-byte compatibility view.
         """
         return (
             int(self._raw_union_index_byte)
@@ -1062,10 +1114,9 @@ class AltiumPcbVia(PcbGraphicalObject):
         Parse SubRecord 1 (main geometry).
         """
         # A short SubRecord 1, or one cut by the stream end, is read from the
-        # bytes present; Altium reads every field the record holds and zero
-        # for the rest (reader probes PY_RECORDS-046/047, run
-        # 20260928T184700-reader-probes-pcblib: a 28-byte via loads, and a
-        # 60-byte via keeps its thermal relief air gap and conductor width).
+        # bytes present; Altium reads every field the record holds and zero for
+        # the rest (for example, a 28-byte via loads, and a 60-byte via keeps
+        # its thermal relief air gap and conductor width).
         present, subrecord_end, _ = read_pcb_subrecord(data, offset)
         subrecord_length = len(present)
         self._subrecord_length = int(subrecord_length)
@@ -1266,8 +1317,8 @@ class AltiumPcbVia(PcbGraphicalObject):
         # Altium sets UseSeparateExpansions from a nonzero byte 241 and takes
         # the bottom expansion from bytes 242..245 only while it is set, the
         # top expansion otherwise. A via that ends before
-        # byte 241 therefore has one expansion for both sides, as ADDevelop
-        # 26.10.1.6 exports legacy 209-byte vias.
+        # byte 241 therefore has one expansion for both sides, matching how
+        # Altium Designer exports legacy 209-byte vias.
         separate_offset = _VIA_SEPARATE_MASK_EXPANSIONS_OFFSET
         self._raw_separate_mask_expansions_byte = int(prefix[separate_offset])
         self._uses_separate_mask_expansions = (
@@ -1364,11 +1415,11 @@ class AltiumPcbVia(PcbGraphicalObject):
 
         Altium's reader zeroes it for a record that ends before it, so a via
         saved before the final block held it (209, 246 and 316-byte records)
-        reads False and keeps its own tent flags. ADDevelop 26.10.1.6 covers a
+        reads False and keeps its own tent flags. Altium Designer covers a
         Rule-mode via with its tent flags set where this byte is 0, and opens
         it where the byte is 1 and no rule applies. Altium's writer saves 1;
-        setting False writes 0, which Altium reads as it reads a record
-        without the byte. An authored via follows the rule.
+        setting False writes 0, which Altium reads as it reads a record without
+        the byte. An authored via follows the rule.
         """
         return self._raw_tenting_form_byte != 0
 
@@ -1934,8 +1985,8 @@ class AltiumPcbVia(PcbGraphicalObject):
         )
         # While the flag is off Altium reads the top expansion for the bottom
         # and ignores bytes 242..245, so a read via writes back the bytes it
-        # stored there: an unchanged save stays byte for byte (Appz #739). An
-        # authored via, or one whose expansions now differ, writes its value.
+        # stored there: an unchanged save stays byte for byte. An authored via,
+        # or one whose expansions now differ, writes its value.
         bottom = int(self.soldermask_expansion_back)
         if not separate and self._stored_bottom_mask_expansion is not None:
             bottom = self._stored_bottom_mask_expansion
@@ -1985,14 +2036,66 @@ class AltiumPcbVia(PcbGraphicalObject):
             return hi == PcbLayer.BOTTOM.value and not self.is_tent_bottom
         return False
 
+    def _removed_land_stack_rows(self) -> list[tuple[int, int, int]]:
+        """
+        Return the stack-table rows Altium writes for a removed-land via:
+        three rows (base alias = middle, Bottom = bottom, Top = top) for a
+        local-stack via, or one base-alias row at the via diameter for SIMPLE.
+        """
+        if int(self.via_mode) == int(PcbViaMode.LOCAL_STACK):
+            if len(self.diameter_by_layer) >= 32:
+                top = int(self.diameter_by_layer[0])
+                middle = int(self.diameter_by_layer[1])
+                bottom = int(self.diameter_by_layer[31])
+            else:
+                top = middle = bottom = int(self.diameter)
+            return [
+                (_VIA_STACK_ROW_BASE_ALIAS, middle, 0),
+                (_VIA_STACK_ROW_BOTTOM_LAYER, bottom, 0),
+                (_VIA_STACK_ROW_TOP_LAYER, top, 0),
+            ]
+        return [(_VIA_STACK_ROW_BASE_ALIAS, int(self.diameter), 0)]
+
+    def _size_local_stack_removed_land_rows(self) -> None:
+        """Keep a local-stack removed-land via's 3-row stack table in sync."""
+        entries = self.external_stack_entries
+        rows = self._removed_land_stack_rows()
+        if (
+            len(entries) == len(_VIA_LOCAL_STACK_ROW_LAYERS)
+            and tuple(row[0] for row in entries) == _VIA_LOCAL_STACK_ROW_LAYERS
+        ):
+            self.external_stack_entries = [
+                (layer, size, entries[idx][2])
+                for idx, (layer, size, _state) in enumerate(rows)
+            ]
+            return
+        if (
+            len(entries) == 1
+            and entries[0][0] == _VIA_STACK_ROW_BASE_ALIAS
+            and getattr(self, "_raw_subrecord1_content", None) is None
+        ):
+            added = (len(rows) - 1) * _VIA_STACK_ROW_LENGTH
+            self.external_stack_entries = rows
+            self._external_stack_entry_count = len(rows)
+            self._external_stack_entry_stride = _VIA_STACK_ROW_LENGTH
+            self._subrecord_length = (
+                int(self._subrecord_length or _VIA_SUBRECORD_DEFAULT_LENGTH) + added
+            )
+            self._tail_layout_shift = int(self._tail_layout_shift) + added
+
     def _size_removed_land_row(self) -> None:
         """
-        Size a removed-land via's one base-alias stack row at the via's diameter, as
-        Altium saves every such row: the row `remove_copper_lands` added and one read
-        from a file alike, so a changed diameter leaves no stale row.
+        Keep a removed-land via's stack-table rows synced with its diameters:
+        three rows (middle, bottom, top) for LOCAL_STACK, or one base-alias row
+        at the via diameter for SIMPLE, so diameter edits leave no stale rows.
         """
+        if not any(self.is_pad_removed):
+            return
+        if int(self.via_mode) == int(PcbViaMode.LOCAL_STACK):
+            self._size_local_stack_removed_land_rows()
+            return
         entries = self.external_stack_entries
-        if len(entries) != 1 or not any(self.is_pad_removed):
+        if len(entries) != 1:
             return
         layer, _size, state = entries[0]
         if layer == _VIA_STACK_ROW_BASE_ALIAS:
@@ -2001,11 +2104,12 @@ class AltiumPcbVia(PcbGraphicalObject):
     def remove_copper_lands(self, layers: Sequence[PcbLayerLike]) -> None:
         """
         Remove the via's land on each copper layer, as Altium saves such a via:
-        one byte per legacy copper layer at 209..241 and one stack-table row,
-        the base alias (saved V7 layer 0x01800004) at the via's diameter with
-        state 0.
-        The row grows the record by its 9 bytes, and its size is the via's
-        diameter when the via is written.
+        one byte per legacy copper layer at 209..241 and the stack-table rows
+        (one base-alias row 0x01800004 at the via diameter for SIMPLE vias, or
+        three rows - 0x01800004 middle, 0x0100FFFF bottom, 0x01000001 top - for
+        LOCAL_STACK vias).
+        The rows grow the record by 9 bytes per row, and their sizes follow the
+        via's diameters when written.
 
         Args:
             layers: Copper layers, as `add_via` takes them. A layer that is
@@ -2021,16 +2125,15 @@ class AltiumPcbVia(PcbGraphicalObject):
             or self._external_stack_entry_count
         ):
             return
-        self.external_stack_entries = [
-            (_VIA_STACK_ROW_BASE_ALIAS, int(self.diameter), 0)
-        ]
-        self._external_stack_entry_count = 1
+        rows = self._removed_land_stack_rows()
+        shift = len(rows) * _VIA_STACK_ROW_LENGTH
+        self.external_stack_entries = rows
+        self._external_stack_entry_count = len(rows)
         self._external_stack_entry_stride = _VIA_STACK_ROW_LENGTH
         self._subrecord_length = (
-            int(self._subrecord_length or _VIA_SUBRECORD_DEFAULT_LENGTH)
-            + _VIA_STACK_ROW_LENGTH
+            int(self._subrecord_length or _VIA_SUBRECORD_DEFAULT_LENGTH) + shift
         )
-        self._tail_layout_shift = _VIA_STACK_ROW_LENGTH
+        self._tail_layout_shift = shift
 
     def __repr__(self) -> str:
         """

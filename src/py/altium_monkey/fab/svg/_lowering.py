@@ -76,7 +76,9 @@ from altium_monkey.fab._view_items import (
     layer_items,
     placed_view_item,
 )
+from altium_monkey.fab.virtual._params import VirtualDiagnosticCollector
 from altium_monkey.fab_view_contracts.generated import (
+    FabDiagnostic,
     FabSvgAnnotation,
     FabSvgOriginMarker,
     FabSvgPadLabels,
@@ -139,6 +141,7 @@ class SvgLayerImage:
     text: str
     written: int
     diagnostics: tuple[FabWriterDiagnostic, ...] = ()
+    virtual_diagnostics: tuple[FabDiagnostic, ...] = ()
 
 
 def _escape(text: str) -> str:
@@ -725,7 +728,9 @@ def _lower_virtual_layer(
     if frame is None:
         frame = _image_frame(
             options,
-            _shape_bounds(profile.outer) if profile is not None else _union(drawn.boxes),
+            _shape_bounds(profile.outer)
+            if profile is not None
+            else _union(drawn.boxes),
             origin,
         )
     elements = (
@@ -741,7 +746,7 @@ def _lower_virtual_layer(
     }
     over = _over({}, page, options, frame, origin)
     text = _document(page, frame, attributes, elements, over)
-    return SvgLayerImage(text, drawn.written, tuple(drawn.notes))
+    return SvgLayerImage(text, drawn.written, tuple(drawn.notes), result.diagnostics)
 
 
 def _lower_items(
@@ -826,7 +831,7 @@ def _layer_body(
         elements = _masked(
             [profile.outer],
             cutters + elements,
-            _mask_id(layer.name),
+            _mask_id(layer.key or layer.name),
             page,
             options.color,
         )
@@ -1109,6 +1114,8 @@ def svg_virtual_layer_elements(
     view: FabView,
     layer_key: str,
     options: SvgWriterOptions = SvgWriterOptions(),
+    *,
+    diagnostics: list[FabDiagnostic] | None = None,
 ) -> list[str]:
     """One virtual layer key's SVG elements on the options' page (shaded or
     monochrome according to ``options.virtual_options``), for a page that
@@ -1117,6 +1124,8 @@ def svg_virtual_layer_elements(
     from altium_monkey.fab.virtual import build_virtual_layer
 
     result = build_virtual_layer(view, layer_key, options.virtual_options)
+    if diagnostics is not None:
+        diagnostics.extend(result.diagnostics)
     return _drawn_virtual_items(result, _Page(options), options).elements
 
 
@@ -1238,9 +1247,11 @@ def write_svg_board(
     holes: str | None = "white",
 ) -> SvgLayerImage:
     """One document of a Fab view's layers, each ``(key, colour)`` a group in
-    the order given (``DRILLS`` the holes, in its colour), a plane as its
-    positive copper; then the holes in the ``holes`` paint (None: left out),
-    as knock-outs; then the options' annotations, each pad labelled once from
+    the order given (``DRILLS`` the holes, in its colour), a conductor plane
+    as its positive copper and a mask cover (``TOPSOLDERCOVER``,
+    ``BOTTOMSOLDERCOVER``) keeping its negative luminance mask over the board
+    profile; then the holes in the ``holes`` paint (None: left out), as
+    knock-outs; then the options' annotations, each pad labelled once from
     the last copper key drawn that has its lands. Without a profile the image
     is framed by what it draws. Rust's ``svg::write_svg_board`` is its
     twin."""
@@ -1261,7 +1272,12 @@ def write_svg_board(
     )
     over = _over(board.labels, page, options, shown, origin)
     text = _document(page, shown, {"data-layer": "Board"}, board.groups, over)
-    return SvgLayerImage(text, board.written, tuple(board.diagnostics))
+    return SvgLayerImage(
+        text,
+        board.written,
+        tuple(board.diagnostics),
+        board.virtual_diagnostics.to_tuple(),
+    )
 
 
 @dataclass
@@ -1277,6 +1293,9 @@ class _Board:
     boxes: list[Bounds] = field(default_factory=list)
     written: int = 0
     diagnostics: list[FabWriterDiagnostic] = field(default_factory=list)
+    virtual_diagnostics: VirtualDiagnosticCollector = field(
+        default_factory=VirtualDiagnosticCollector
+    )
     labels: dict[_PadKey, tuple[str, Bounds]] = field(default_factory=dict)
 
     def add_holes(self, colour: str) -> None:
@@ -1310,7 +1329,9 @@ class _Board:
                 f' {name}="{_escape(value)}"' for name, value in attributes.items()
             )
             elements = drawn.elements
-            if (options.clip_holes or options.clip_to_outline) and self.frame is not None:
+            if (
+                options.clip_holes or options.clip_to_outline
+            ) and self.frame is not None:
                 elements = _Clips(view, key).applied(
                     elements, page, options, self.frame, key
                 )
@@ -1320,6 +1341,7 @@ class _Board:
             self.boxes.extend(drawn.boxes)
             self.written += drawn.written
             self.diagnostics.extend(drawn.notes)
+            self.virtual_diagnostics.extend(result.diagnostics)
             return
         layer = layer_items(view, key, {})
         drawn = _label_boxes(_pad_lands(layer.items, layer.layer))
@@ -1328,10 +1350,16 @@ class _Board:
                 pad: label for pad, label in self.labels.items() if pad not in drawn
             }
             self.labels = {**kept, **drawn}
+        # Conductor planes lower as positive copper in composite board views;
+        # mask-cover films (TOPSOLDERCOVER / BOTTOMSOLDERCOVER) keep their
+        # negative luminance mask over the board profile.
+        plane_film: PlaneFilm = (
+            "positive" if layer.layer.role == "conductor" else options.plane_film
+        )
         body = _layer_body(
             layer.items,
             layer.layer,
-            replace(options, color=colour, plane_film="positive"),
+            replace(options, color=colour, plane_film=plane_film),
             page,
             self.profile,
             _plane_copper(view, key, layer) if layer.layer.plane else None,

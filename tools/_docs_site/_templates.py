@@ -123,6 +123,14 @@ def relative_prefix(page_rel_path: str) -> str:
     return "../" * depth
 
 
+def resolve_portal_href(url: str, page_rel_path: str) -> str:
+    """Resolve an external portal URL relative to the current page when not absolute."""
+    cleaned = url.strip()
+    if cleaned.startswith(("http://", "https://", "/", "//")):
+        return cleaned
+    return f"{relative_prefix(page_rel_path)}{cleaned}"
+
+
 def render_page(
     *,
     title: str,
@@ -133,26 +141,60 @@ def render_page(
     body_html: str,
     toc: tuple[TocEntry, ...] = (),
     codename: str = "",
+    channel: str = "stable",
     built_at: str | None = None,
+    rust_url: str | None = None,
+    site_brand: str = "altium monkey",
+    title_suffix: str = "altium-monkey",
+    footer_brand: str = "altium-monkey",
+    version_badge_override: str | None = None,
+    search_placeholder: str = "Search docs, examples, API...",
+    top_items: tuple[tuple[str, str, str], ...] | None = None,
+    portal_links: tuple[tuple[str, str, bool], ...] = (),
 ) -> str:
     prefix = relative_prefix(page_rel_path)
-    top_items = (
-        ("home", "Home", f"{prefix}index.html"),
-        ("guides", "Guides", f"{prefix}guides/index.html"),
-        ("cli", "CLI (acr)", f"{prefix}cli/index.html"),
-        ("examples", "Examples", f"{prefix}examples/index.html"),
-        ("api", "API Reference", f"{prefix}api/index.html"),
-        ("aod", "AOD Register", f"{prefix}aod.html"),
-        ("contracts", "Contracts", f"{prefix}contracts/index.html"),
-        ("releases", "Releases", f"{prefix}releases/index.html"),
-        ("fonts", "Fonts", f"{prefix}fonts/index.html"),
+    resolved_top_items = (
+        top_items
+        if top_items is not None
+        else (
+            ("home", "Home", f"{prefix}index.html"),
+            ("guides", "Guides", f"{prefix}guides/index.html"),
+            ("cli", "CLI (acr)", f"{prefix}cli/index.html"),
+            ("examples", "Examples", f"{prefix}examples/index.html"),
+            ("api", "API Reference", f"{prefix}api/index.html"),
+            ("aod", "AOD Register", f"{prefix}aod.html"),
+            ("contracts", "Contracts", f"{prefix}contracts/index.html"),
+            ("releases", "Releases", f"{prefix}releases/index.html"),
+            ("fonts", "Fonts", f"{prefix}fonts/index.html"),
+        )
     )
     topnav_html = "".join(
         f'<a href="{html.escape(href, quote=True)}"'
         f"{' data-active="true"' if key == active_section else ''}>"
         f"{html.escape(label)}</a>"
-        for key, label, href in top_items
+        for key, label, href in resolved_top_items
     )
+    if rust_url and rust_url.strip():
+        rust_href = resolve_portal_href(rust_url, page_rel_path)
+        topnav_html += (
+            f'<a class="mk-portal-link" data-external-portal="true" '
+            f'href="{html.escape(rust_href, quote=True)}">Rust Docs &#8599;</a>'
+        )
+    for portal_label, portal_target, is_external in portal_links:
+        cleaned = portal_target.strip()
+        if not cleaned:
+            continue
+        if is_external:
+            resolved_href = resolve_portal_href(cleaned, page_rel_path)
+            ext_attr = ' data-external-portal="true"'
+        else:
+            resolved_href = f"{prefix}{cleaned}"
+            ext_attr = ""
+        topnav_html += (
+            f'<a class="mk-portal-link"{ext_attr} '
+            f'href="{html.escape(resolved_href, quote=True)}">'
+            f"{html.escape(portal_label)} &#8599;</a>"
+        )
 
     sidebar_parts: list[str] = [
         '<div class="mk-drawer-head">'
@@ -161,7 +203,7 @@ def render_page(
         "</div>"
         f'<nav class="mk-drawer-topnav" aria-label="Sections">{topnav_html}</nav>'
         '<div class="mk-search-box">'
-        '<input type="search" id="mk-global-search" placeholder="Search docs, examples, API..." aria-label="Search documentation">'
+        f'<input type="search" id="mk-global-search" placeholder="{html.escape(search_placeholder, quote=True)}" aria-label="Search documentation">'
         '<div class="mk-search-results" id="mk-search-results"></div>'
         "</div>"
     ]
@@ -214,15 +256,50 @@ def render_page(
             "</details>"
         )
 
-    version_badge = (
-        f"v{html.escape(version)} &middot; {html.escape(codename)}"
-        if codename
-        else f"v{html.escape(version)}"
+    if channel not in {"prerelease", "stable"}:
+        raise ValueError(f"Unsupported docs channel: {channel!r}")
+    is_prerelease = channel == "prerelease"
+
+    if version_badge_override is not None:
+        version_badge = html.escape(version_badge_override)
+    else:
+        badge_parts = [f"v{html.escape(version)}"]
+        if codename:
+            badge_parts.append(html.escape(codename))
+        if is_prerelease:
+            badge_parts.append("pre-release")
+        version_badge = " &middot; ".join(badge_parts)
+
+    robots_meta = (
+        '<meta name="robots" content="noindex, nofollow">\n'
+        if is_prerelease
+        else ""
     )
+    prerelease_banner = ""
+    if is_prerelease:
+        ver_label = (
+            f"<code>v{html.escape(version)}</code> &middot; "
+            f"<code>{html.escape(codename)}</code>"
+            if codename
+            else f"<code>v{html.escape(version)}</code>"
+        )
+        prerelease_banner = (
+            '<div class="mk-prerelease-banner" role="status" '
+            'aria-label="Pre-release documentation notice">\n'
+            '  <div class="mk-prerelease-banner-inner">\n'
+            '    <span class="mk-badge" data-kind="warning">Pre-release</span>\n'
+            f"    <span><strong>Pre-release / Bleeding-edge ({ver_label})</strong> &mdash; "
+            "Work-in-progress documentation built from <code>main</code>. "
+            "Features documented here may not yet be published to PyPI and can change "
+            "before the next stable release.</span>\n"
+            "  </div>\n"
+            "</div>\n"
+        )
+
     build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
     footer_html = (
         '<footer class="mk-page-footer">'
-        f"<span>altium-monkey {version_badge}</span>"
+        f"<span>{html.escape(footer_brand)} {version_badge}</span>"
         f'<span class="mk-page-footer-sep">&middot;</span>'
         f"<span>Docs updated {build_stamp}</span>"
         "</footer>"
@@ -233,7 +310,8 @@ def render_page(
         "<head>\n"
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{html.escape(title)} — altium-monkey</title>\n"
+        f"{robots_meta}"
+        f"<title>{html.escape(title)} — {html.escape(title_suffix)}</title>\n"
         f'<link rel="stylesheet" href="{html.escape(prefix, quote=True)}assets/altium-monkey-docs.css">\n'
         "<script>"
         "(function(){try{"
@@ -251,7 +329,7 @@ def render_page(
         '    <button type="button" class="mk-nav-toggle" id="mk-sidebar-toggle" aria-controls="mk-sidebar" aria-expanded="false" title="Toggle navigation sidebar">&#9776; Nav</button>\n'
         f'    <a class="mk-brand" href="{html.escape(prefix, quote=True)}index.html">'
         f"{MINI_MONKEY_SVG}"
-        f"<span>altium monkey</span> <small>{version_badge}</small></a>\n"
+        f'<span>{html.escape(site_brand)}</span> <small class="mk-version-pill" data-channel="{channel}">{version_badge}</small></a>\n'
         "  </div>\n"
         f'  <nav class="mk-topnav" aria-label="Primary">{topnav_html}</nav>\n'
         '  <div class="mk-controls">\n'
@@ -266,6 +344,7 @@ def render_page(
         "    </div>\n"
         "  </div>\n"
         "</header>\n"
+        f"{prerelease_banner}"
         '<div class="mk-backdrop" id="mk-backdrop" hidden></div>\n'
         f'<div class="mk-shell"{no_toc_attr}>\n'
         f'  <aside class="mk-sidebar" id="mk-sidebar" aria-label="Documentation navigation">{"".join(sidebar_parts)}</aside>\n'

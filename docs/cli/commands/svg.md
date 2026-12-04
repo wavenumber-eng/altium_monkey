@@ -8,12 +8,13 @@ Run schematic SVG generation, PCB SVG generation, or both based on the input typ
 | --- | --- |
 | **Command** | `acr svg` *(or `altium-cruncher svg`)* |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Rendering & Design Review: acr svg](../rendering.md#acr-sch-svg-acr-sch-ir-and-acr-svg) |
 
 ## Usage
 
 ```text
-acr svg [-h] [-o OUTPUT] [--pcb] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [file]
+acr svg [-h] [-o OUTPUT] [--pcb] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [--parameter-source {pcb_then_schematic,pcb_only}] [file]
 ```
 
 ## Arguments And Options
@@ -37,6 +38,7 @@ acr svg [-h] [-o OUTPUT] [--pcb] [--config CONFIG] [--doc PCBDOC] [--views PCB_V
 | `--scale` `<PCB_SVG_SCALE>` | — | display scale multiplier for SVG width/height attrs (default: 10) |
 | `--clean-output`, `--pcb-clean-output` | `False` | reserved for output cleanup; current renderer overwrites configured outputs |
 | `--export`, `--pcb-export` `<PCB_EXPORT>` | `'board'` | legacy compatibility option; output selection is config-driven *(choices: `board`, `layers`, `bundle`, `outline`)* |
+| `--parameter-source` `<PARAMETER_SOURCE>` | — | component parameter source policy for virtual layers and visibility overlays: pcb_then_schematic (default; read .PcbDoc first and fall back to compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only (read .PcbDoc parameters only) *(choices: `pcb_then_schematic`, `pcb_only`)* |
 
 ## Examples
 

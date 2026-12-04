@@ -20,6 +20,7 @@ _KNOWN_OUTPUTS = (
     ("gerber", "Gerber"),
     ("nc drill", "NC drill"),
     ("ipc-2581", "IPC-2581"),
+    ("odb++", "ODB++"),
     ("svg", "SVG"),
     ("pick and place", "Pick and Place"),
     ("bom", "BOM"),
@@ -308,6 +309,7 @@ def render_aod_page(
         '<option value="gerber">Gerber</option>'
         '<option value="nc drill">NC drill</option>'
         '<option value="ipc-2581">IPC-2581</option>'
+        '<option value="odb++">ODB++</option>'
         '<option value="svg">SVG</option>'
         '<option value="pick and place">Pick and Place</option>'
         '<option value="bom">BOM</option>'

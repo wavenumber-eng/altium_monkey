@@ -71,6 +71,12 @@ type FabMount = Annotated[Literal["smd", "through_hole", "mixed", "none"], Meta(
 
 type FabNegativeStandoffs = Annotated[Literal["zero", "as_saved"], Meta(description="A component standoff below zero in IPC-2581: `zero`, written as 0 so the\ndocument validates against the schema (AOD-021); `as_saved` reproduces\nAltium, whose document then fails the schema.")]
 
+type FabOdbppArchive = Annotated[Literal["tgz", "zip", "directory"], Meta(description="The output container of an ODB++ job: `tgz` (default, AOD-089), `zip`, or an unpacked `directory` tree.")]
+
+type FabOdbppPlaneMode = Annotated[Literal["positive", "negative"], Meta(description="How internal power/ground planes are emitted in ODB++: `positive` (default, positive copper surfaces) or `negative` (`POLARITY=NEGATIVE` negative plane film with `FID L`).")]
+
+type FabOdbppUnits = Annotated[Literal["inch", "mm"], Meta(description="The unit system of an ODB++ job: `inch` (imperial, Altium's default) or `mm` (metric, AOD-080).")]
+
 type FabOutlineArcs = Annotated[Literal["exact", "altium_chords"], Meta(description="How slot cavity outlines are stated: `exact`, true arcs; `altium_chords`, Altium's chords.")]
 
 type FabOwnerKind = Annotated[Literal["pad", "via"], Meta(description="Pad or via.")]
@@ -113,7 +119,7 @@ type Ordinal = Annotated[int, Meta(description="A place counted from 1.", le=922
 
 type SignedLengthNm = Annotated[int, Meta(description="A height in board nanometres, below the board when negative, as Altium saves it.", ge=-9223372036854775808, le=9223372036854775807)]
 
-class FabAppearance(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabAppearance(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The board's authored display colours (Board6 3D configuration), each where the board saves it."""
     core: FabColour | UnsetType = UNSET
     prepreg: FabColour | UnsetType = UNSET
@@ -123,7 +129,7 @@ class FabAppearance(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     top_silkscreen: FabColour | UnsetType = UNSET
     bottom_silkscreen: FabColour | UnsetType = UNSET
 
-class FabArea(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabArea(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A filled area other than a land."""
     kind: FabItemKind
     net: str | UnsetType = UNSET
@@ -134,13 +140,13 @@ class FabArea(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     shape: GeomArea2D
     placement: GeomAffine2D | UnsetType = UNSET
 
-class FabBackdrill(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBackdrill(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A back drill."""
     face: Annotated[FabFace, Meta(description="The face it is drilled from.")]
     stop_key: Annotated[FabLayerKey, Meta(description="The layer that must not be cut.")]
     max_stub: LengthNm
 
-class FabBend(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBend(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A bend of a flex region, its line in the step's frame."""
     start: Coordinate2D
     end: Coordinate2D
@@ -149,14 +155,14 @@ class FabBend(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     fold: Annotated[Count, Meta(description="The fold's place in the bending order, as saved.")] | UnsetType = UNSET
     area: Annotated[GeomPlanarRegion, Meta(description="The bend's area (ODB++ `BEND_AREA`).")] | UnsetType = UNSET
 
-class FabBoard(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBoard(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """This view's step."""
     step: Annotated[Id, Meta(description="`s0`; a child view's own.")]
     name: Annotated[str, Meta(description="The board file's stem, a label.")]
     file: FabFileIdentity
     origin: Annotated[Coordinate2D, Meta(description="The user origin in the step's frame.")]
 
-class FabBoardRegion(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBoardRegion(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A rigid-flex board region."""
     id: Id
     name: str
@@ -167,7 +173,7 @@ class FabBoardRegion(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     component: Annotated[Id, Meta(description="A cavity's part, the component the region's record names.")] | UnsetType = UNSET
     cavity_height: Annotated[SignedLengthNm, Meta(description="The saved `CAVITYHEIGHT`, where the record saves one.")] | UnsetType = UNSET
 
-class FabBody(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBody(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One ComponentBody: a component's, or a free body no component owns."""
     id: Annotated[Id, Meta(description="`body.<index>`, prefixed for a copy.")]
     copy: str | UnsetType = UNSET
@@ -187,7 +193,7 @@ class FabBody(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     radius: Annotated[LengthNm, Meta(description="A cylinder's or sphere's radius.")] | UnsetType = UNSET
     height: Annotated[LengthNm, Meta(description="A cylinder's height.")] | UnsetType = UNSET
 
-class FabBodyPose(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBodyPose(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A body's 3D pose on the board, as Altium saves it, and its resolved turn
 about Z: a GeomAffine2D cannot hold its X and Y turns."""
     origin: Annotated[Coordinate2D, Meta(description="MODEL.2D.X and Y: the body's origin on the board.")]
@@ -199,7 +205,7 @@ about Z: a GeomAffine2D cannot hold its X and Y turns."""
     side: Annotated[FabSide, Meta(description="The side it is mounted on.")]
     resolved_rotation_z: Annotated[Millidegrees, Meta(description="The body's turn about Z in its own frame as it is drawn, in (-180, 180] degrees.")]
 
-class FabBomLine(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBomLine(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One BOM line, grouped by the context's BOM rules."""
     id: Id
     components: Annotated[tuple[Id, ...], Meta(description="The line's component ids.")]
@@ -210,7 +216,7 @@ class FabBomLine(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, 
     characteristics: tuple[FabParameter, ...]
     fitted: bool
 
-class FabBomOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBomOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_bom`: the BOM CSV."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_bom_options.a0"
@@ -218,7 +224,7 @@ class FabBomOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     bom_rules: Annotated[FabBomRules, Meta(description="The BOM's grouping and field map; Altium's by default.", extra={"x-fab-route": "view", "x-wn-schema-default": {}})] = field(default_factory=lambda: FabBomRules())
     panel: Annotated[FabPanelOptions, Meta(description="The panel's Pick and Place and BOM settings; Altium's by default.", extra={"x-fab-route": "view", "x-wn-schema-default": {}})] = field(default_factory=lambda: FabPanelOptions())
 
-class FabBomRules(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabBomRules(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """BOM rules: grouping and field map, Altium's by default. A template is literal
 text and `$Name` keywords: a component property (`$DesignItemId`, its
 library reference; `$LibraryName`, the file name of its footprint's library
@@ -236,13 +242,13 @@ without case. A line's values come from its first component."""
     bom: Annotated[bool, Meta(description="Whether the output writes a BOM.", extra={"x-wn-schema-default": True})] = True
     populate: Annotated[bool, Meta(description="Whether the output marks each component populated or not.", extra={"x-wn-schema-default": False})] = False
 
-class FabCatalogEntry(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabCatalogEntry(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One catalogued code: closed for producers, open for readers."""
     code: str
     severity: FabSeverity
     rule: Annotated[str, Meta(description="The rule in one line; it names its AOD id where one applies.")]
 
-class FabClear(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabClear(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A plane film's dark flash: no copper."""
     shape: GeomArea2D
     placement: GeomAffine2D | UnsetType = UNSET
@@ -251,12 +257,12 @@ class FabClear(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, om
     source: Id | UnsetType = UNSET
     copy: str | UnsetType = UNSET
 
-class FabColour(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabColour(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One authored display colour and its opacity."""
     colour: Annotated[str, Meta(description="`#rrggbb`.")]
     opacity: Annotated[float, Meta(description="0 to 1.")]
 
-class FabComponent(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabComponent(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One placed component, resolved for the context's variant."""
     id: Annotated[Id, Meta(description="`component.<index>`, prefixed for a copy.")]
     designator: Annotated[str, Meta(description="The trimmed designator, a label.")]
@@ -282,14 +288,14 @@ class FabComponent(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True
     mount: FabMount
     parameters: Annotated[tuple[FabParameter, ...], Meta(description="Every component parameter from the board, resolved for the variant.")]
 
-class FabComponentPin(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabComponentPin(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A component's pin."""
     name: str
     owner: Id | UnsetType = UNSET
     net: str | UnsetType = UNSET
     package_pin: Annotated[Count, Meta(description="Its index in its package's pins.")]
 
-class FabContextOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabContextOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """Tier 1, `board.fab(...)`: the board's inputs and the view options every output of one `Fab` shares."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_context_options.a0"
@@ -305,7 +311,7 @@ class FabContextOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only
     keepout_texts: Annotated[FabDrawOrOmit, Meta(description="Keepout Texts off the Keep-Out layer: `omit` (AOD-042); `draw` reproduces Altium.", extra={"x-fab-route": "draw", "x-wn-schema-default": "omit"})] = "omit"
     omit_drilled_away_inner_lands: Annotated[bool, Meta(description="Leave out the inner land of a non-plated pad whose round hole is at least as wide as its round land; Altium keeps it.", extra={"x-fab-route": "draw", "x-wn-schema-default": False})] = False
 
-class FabCounterhole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabCounterhole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A pad's counterbore or countersink."""
     id: Id
     net: str | UnsetType = UNSET
@@ -321,12 +327,12 @@ class FabCounterhole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     drill_pair: Annotated[Ordinal, Meta(description="The drill pair of its side's own span.")]
     span_keys: Annotated[tuple[FabLayerKey, FabLayerKey], Meta(description="The end layers in stack order, by key.")]
 
-class FabCutout(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabCutout(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One cutout of the board's outline."""
     ring: Annotated[GeomRing2D, Meta(description="The cutout's ring as Altium stores it.")]
     source: Annotated[Id, Meta(description="The cutout's record (`region.<n>`, `shapebased_region.<n>`): what names its presentation. Absent for a hole the fold of the edge cutouts leaves.")] | UnsetType = UNSET
 
-class FabDiagnostic(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabDiagnostic(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One diagnostic; its code is in the `altium_monkey.fab_diagnostics.a0` catalog, open for readers."""
     role: FabDiagnosticRole
     layer_key: FabLayerKey | UnsetType = UNSET
@@ -337,25 +343,25 @@ class FabDiagnostic(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     copy: str | UnsetType = UNSET
     message: Annotated[str, Meta(description="The readable line; carried, not judged.")]
 
-class FabDiagnosticsCatalogA0(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabDiagnosticsCatalogA0(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """Every code the view and the writers report."""
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_diagnostics.a0"
     schema: Literal["altium_monkey.fab_diagnostics.a0"]
     entries: tuple[FabCatalogEntry, ...]
 
-class FabDielectric(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabDielectric(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The dielectric data a row saves: its type, constant and loss tangent."""
     type: FabDielectricType
     constant: float
     loss_tangent: float
 
-class FabDrill(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabDrill(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A hole's drill: its form, its tool, and a slot's or rectangle's rout."""
     form: FabDrillForm
     tool: LengthNm
     rout: Annotated[tuple[Coordinate2D, Coordinate2D], Meta(description="The tool centre's rout from and to, in the step's frame.")] | UnsetType = UNSET
 
-class FabDrillPair(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabDrillPair(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One drill pair, numbered as Altium numbers `.GG<n>`, `.GD<n>` and `.TX<n>`."""
     id: Ordinal
     kind: FabDrillPairKind
@@ -363,12 +369,12 @@ class FabDrillPair(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True
     span_keys: Annotated[tuple[FabLayerKey, FabLayerKey], Meta(description="The same layers by key.")]
     direction: FabDrillDirection | UnsetType = UNSET
 
-class FabFileIdentity(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabFileIdentity(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A file by name and content."""
     file_name: Annotated[str, Meta(description="The file name, no path.")]
     sha256: Annotated[str, Meta(description="SHA-256 of the bytes read, 64 lowercase hex digits.")]
 
-class FabFontOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabFontOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The TrueType font settings of the Fab view."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     policy: Annotated[FabFontPolicy, Meta(description="`altium` (Altium's rule) or `embedded_first` (not Altium's rule).", extra={"x-wn-schema-default": "altium"})] = "altium"
@@ -376,18 +382,18 @@ class FabFontOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     folders: Annotated[tuple[str, ...], Meta(description="Folders whose font files, subfolders included, count as installed fonts.", extra={"x-wn-schema-default": []})] = ()
     standard_only: Annotated[bool, Meta(description="The standard Windows fonts alone, without this machine's, for the same output on every machine.", extra={"x-wn-schema-default": False})] = False
 
-class FabFontReport(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabFontReport(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The board's font report."""
     installed_fonts: FabInstalledFonts
     entries: tuple[FabFontUse, ...]
 
-class FabFontSource(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabFontSource(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A font's first Text."""
     source: Id | UnsetType = UNSET
     designator: Annotated[str, Meta(description="Its component's designator, empty for a free Text.")]
     location: Coordinate2D | UnsetType = UNSET
 
-class FabFontUse(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabFontUse(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One font and style the board's TrueType Texts and barcode captions use."""
     family: str
     bold: bool
@@ -424,7 +430,7 @@ class FabFontUse(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, 
     advice: str | UnsetType = UNSET
     policy_reason: str | UnsetType = UNSET
 
-class FabGerberOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabGerberOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_gerbers`: one file per layer key of the Gerber file set."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_gerber_options.a0"
@@ -448,7 +454,7 @@ class FabGerberOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=
     virtual_layers: Annotated[tuple[FabLayerKey, ...], Meta(description="Additional board-derived virtual layers to lower as Gerber files:\n`\"CUTOUTS\"`, `\"PIN1_TOP\"`, `\"PIN1_BOTTOM\"`, `\"DIODES_TOP\"`, `\"DIODES_BOTTOM\"`,\n`\"ASSEMBLY_OUTLINES_TOP\"`, `\"ASSEMBLY_OUTLINES_BOTTOM\"`,\n`\"ASSEMBLY_DESIGNATORS_TOP\"`, `\"ASSEMBLY_DESIGNATORS_BOTTOM\"`.", extra={"x-fab-route": "writer", "x-wn-schema-default": []})] = ()
     profile_cutouts: Annotated[bool, Meta(description="Draw cutout hatching and `\"CUTOUT\"` callout labels directly on the board\nprofile film (`.GM`) instead of solid-filling interior cutouts.", extra={"x-fab-route": "writer", "x-wn-schema-default": False})] = False
 
-class FabHole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabHole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A drilled hole."""
     id: Annotated[Id, Meta(description="`via.3`; a back drill's `via.3.backdrill.top`.")]
     shape: Annotated[GeomArea2D, Meta(description="The drilled outline: a disk, a capsule (slot) or a rectangle.")]
@@ -466,13 +472,13 @@ class FabHole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     backdrills: Annotated[tuple[FabBackdrill, ...], Meta(description="The back drills of this via's hole.")] | UnsetType = UNSET
     via_protection: Annotated[FabViaProtection, Meta(description="A via's IPC-4761 protection, where the via saves a type; absent otherwise.")] | UnsetType = UNSET
 
-class FabInstalledFonts(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabInstalledFonts(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The installed-font list the fonts were judged by."""
     kind: FabInstalledFontsKind
     font_files: tuple[str, ...]
     font_folders: tuple[str, ...]
 
-class FabIpc2581Options(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabIpc2581Options(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_ipc2581`: one IPC-2581 document."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_ipc2581_options.a0"
@@ -489,7 +495,7 @@ class FabIpc2581Options(Struct, forbid_unknown_fields=True, frozen=True, kw_only
     document_layers: Annotated[tuple[FabLayerKey, ...], Meta(description="Non-electrical document layers (`KEEPOUT`, `MECHANICAL<n>`, `DRILLDRAWING<n>`) written as IPC-2581 `Layer` (`DOCUMENT`) and `LayerFeature`: absent writes every non-empty document layer; `[]` writes none; an explicit list writes only those non-empty keys.", extra={"x-fab-route": "writer"})] | UnsetType = UNSET
     virtual_layers: Annotated[tuple[FabLayerKey, ...], Meta(description="Additional board-derived virtual layers written as IPC-2581 `Layer` and `LayerFeature`\n(excluded from `<StackupGroup>`): `\"CUTOUTS\"` (`DOCUMENT`, side `ALL`),\n`\"PIN1_TOP\"`, `\"PIN1_BOTTOM\"`, `\"DIODES_TOP\"`, `\"DIODES_BOTTOM\"`,\n`\"ASSEMBLY_OUTLINES_TOP\"`, `\"ASSEMBLY_OUTLINES_BOTTOM\"`,\n`\"ASSEMBLY_DESIGNATORS_TOP\"`, `\"ASSEMBLY_DESIGNATORS_BOTTOM\"` (`ASSEMBLY`, side `TOP`/`BOTTOM`).", extra={"x-fab-route": "writer", "x-wn-schema-default": []})] = ()
 
-class FabLand(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabLand(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A pad or via land, or its mask or paste opening."""
     kind: FabItemKind
     net: str | UnsetType = UNSET
@@ -502,7 +508,7 @@ class FabLand(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     role: FabLandRole | UnsetType = UNSET
     pin: Annotated[str, Meta(description="The pad's designator (X2 .P).")] | UnsetType = UNSET
 
-class FabLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One layer key of the layer matrix."""
     key: Annotated[FabLayerKey, Meta(description="The layer's identity.")]
     name: Annotated[str, Meta(description="Altium's name for the layer, a label.")]
@@ -517,7 +523,7 @@ class FabLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, om
     flex: Annotated[bool, Meta(description="The layer is a flex layer.")] | UnsetType = UNSET
     colour: Annotated[str, Meta(description="The display colour, `#rrggbb`.")] | UnsetType = UNSET
 
-class FabLayerItems(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabLayerItems(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The answer of one layer key."""
     key: FabLayerKey
     lands: tuple[FabLand, ...] | UnsetType = UNSET
@@ -528,14 +534,14 @@ class FabLayerItems(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     routs: Annotated[tuple[FabRout, ...], Meta(description="`ROUT` only.")] | UnsetType = UNSET
     plane: Annotated[FabPlaneParts, Meta(description="Plane films only.")] | UnsetType = UNSET
 
-class FabModel(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabModel(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One embedded STEP model the bodies draw; its bytes stay in the board."""
     id: Annotated[Id, Meta(description="`model.<index>`.")]
     name: str
     checksum: Annotated[int, Meta(description="Altium's checksum (MODEL.CHECKSUM).", ge=-9223372036854775808, le=9223372036854775807)]
     sha256: Annotated[str, Meta(description="The SHA-256 of the decompressed STEP payload, lower-case hex.")]
 
-class FabNcDrillOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabNcDrillOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_nc_drill`: the board's NC drill set."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_nc_drill_options.a0"
@@ -547,7 +553,7 @@ class FabNcDrillOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only
     board_edge_rout: Annotated[bool, Meta(description="Write the board-edge rout (`ROUT`), as Altium's GenerateBoardEdgeRout.", extra={"x-fab-route": "writer", "x-wn-schema-default": True})] = True
     board_edge_rout_tool: Annotated[LengthNm, Meta(description="The board-edge rout tool's diameter, Altium's BoardEdgeRoutToolDia default of 200 mil.", extra={"x-fab-route": "view", "x-wn-schema-default": 5080000})] = 5080000
 
-class FabNet(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabNet(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One net."""
     name: Annotated[str, Meta(description="Unique in its step; a copy's names are prefixed.")]
     classes: tuple[str, ...]
@@ -555,25 +561,32 @@ class FabNet(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit
     merged: Annotated[str, Meta(description="With `merge_net_ties`: the merged net's name.")] | UnsetType = UNSET
     unique_id: Annotated[str, Meta(description="Altium's UniqueId as the net's record saves it; absent where none is saved. A copy's is its child board's net's.")] | UnsetType = UNSET
 
-class FabOdbppOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabOdbppOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_odbpp`: one ODB++ job."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_odbpp_options.a0"
-    __fab_routes__: ClassVar[dict[str, str]] = {"unconnected_inner_lands": "draw"}
+    __fab_routes__: ClassVar[dict[str, str]] = {"units": "writer", "archive": "writer", "plane_mode": "writer", "job_name": "writer", "creation_date": "writer", "document_layers": "writer", "virtual_layers": "writer", "unconnected_inner_lands": "draw"}
+    units: Annotated[FabOdbppUnits, Meta(description="The unit system of the ODB++ job: `inch` (default) or `mm` (AOD-080).", extra={"x-fab-route": "writer", "x-wn-schema-default": "inch"})] = "inch"
+    archive: Annotated[FabOdbppArchive, Meta(description="The output container: `tgz` (default, AOD-089), `zip`, or `directory`.", extra={"x-fab-route": "writer", "x-wn-schema-default": "tgz"})] = "tgz"
+    plane_mode: Annotated[FabOdbppPlaneMode, Meta(description="How internal power/ground planes are emitted: `positive` (default) or `negative` (`POLARITY=NEGATIVE`).", extra={"x-fab-route": "writer", "x-wn-schema-default": "positive"})] = "positive"
+    job_name: Annotated[str, Meta(description="The sanitized ODB++ job name (top-level archive root and `misc/info` `PRODUCT_MODEL_NAME`); absent: derived from the board file's stem.", extra={"x-fab-route": "writer"})] | UnsetType = UNSET
+    creation_date: Annotated[str, Meta(description="The `misc/info` `CREATION_DATE` and `SAVE_DATE` timestamp; absent: deterministic epoch fallback.", extra={"x-fab-route": "writer"})] | UnsetType = UNSET
+    document_layers: Annotated[tuple[FabLayerKey, ...], Meta(description="Non-electrical document layers (`KEEPOUT`, `MECHANICAL<n>`, `DRILLDRAWING<n>`) written as ODB++ `DOCUMENT` layers: absent writes every non-empty document layer; `[]` writes none; an explicit list writes only those non-empty keys.", extra={"x-fab-route": "writer"})] | UnsetType = UNSET
+    virtual_layers: Annotated[tuple[FabLayerKey, ...], Meta(description="Additional board-derived virtual layers written as ODB++ `DOCUMENT` layers\n(`CONTEXT=MISC`, `TYPE=DOCUMENT`, `POLARITY=POSITIVE`, excluded from the\nphysical `BOARD` stackup and `eda/data` nets): `\"CUTOUTS\"`,\n`\"PIN1_TOP\"`, `\"PIN1_BOTTOM\"`, `\"DIODES_TOP\"`, `\"DIODES_BOTTOM\"`,\n`\"CAPACITORS_TOP\"`, `\"CAPACITORS_BOTTOM\"`, `\"INDUCTORS_TOP\"`,\n`\"INDUCTORS_BOTTOM\"`, `\"RESISTORS_TOP\"`, `\"RESISTORS_BOTTOM\"`,\n`\"ASSEMBLY_OUTLINES_TOP\"`, `\"ASSEMBLY_OUTLINES_BOTTOM\"`,\n`\"ASSEMBLY_DESIGNATORS_TOP\"`, `\"ASSEMBLY_DESIGNATORS_BOTTOM\"`,\n`\"PAD_LABELS_TOP\"`, `\"PAD_LABELS_BOTTOM\"`.", extra={"x-fab-route": "writer", "x-wn-schema-default": []})] = ()
     unconnected_inner_lands: Annotated[FabDrawOrOmit, Meta(description="Inner-layer lands with no connection: `draw`, Altium's default; `omit` leaves them out with the copper layers they leave empty and their dielectrics.", extra={"x-fab-route": "draw", "x-wn-schema-default": "draw"})] = "draw"
 
-class FabOutputString(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabOutputString(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One output-time special string as resolved."""
     name: Annotated[str, Meta(description="The string as written, such as `.Plot_File_Name`.")]
     layer_key: Annotated[FabLayerKey, Meta(description="The layer it was resolved for, where the value depends on the layer.")] | UnsetType = UNSET
     value: str
 
-class FabOutputStrings(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabOutputStrings(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The moment of the output and each layer key's output-time strings."""
     moment: Annotated[str, Meta(description="ISO 8601 local date and time the strings were resolved at; absent when the inputs give none.")] | UnsetType = UNSET
     strings: tuple[FabOutputString, ...]
 
-class FabOwner(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabOwner(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One pad or via instance; items join it by `source`."""
     id: Annotated[Id, Meta(description="The record id (`pad.12`), prefixed for a copy.")]
     kind: FabOwnerKind
@@ -586,7 +599,7 @@ class FabOwner(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, om
     padstack_name: Annotated[str, Meta(description="Altium's padstack name, PlaneClearance included.")]
     test_point: FabTestPoint | UnsetType = UNSET
 
-class FabPackage(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPackage(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One footprint as a package."""
     id: Id
     name: Annotated[str, Meta(description="The footprint's name, numbered where components of it differ.")]
@@ -596,7 +609,7 @@ class FabPackage(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, 
     pitch: LengthNm | UnsetType = UNSET
     box: GeomBounds2D | UnsetType = UNSET
 
-class FabPackagePin(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPackagePin(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A package's pin, in the package's frame."""
     name: str
     placement: Annotated[GeomAffine2D, Meta(description="From the pad's frame to the package's.")]
@@ -604,20 +617,20 @@ class FabPackagePin(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     mount: FabMount
     shape: Annotated[GeomArea2D, Meta(description="The pin's extent in the package frame, as Altium's IPC-2581 package pin\nstates it; absent for a pin that shows no copper or opening (Altium\nwrites a 0 x 0 rectangle).")] | UnsetType = UNSET
 
-class FabPadstack(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPadstack(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One pad or via definition, shared by owners with equal definitions."""
     id: Id
     name: Annotated[str, Meta(description="A descriptive label.")]
     layers: tuple[FabPadstackLayer, ...]
     hole: FabPadstackHole | UnsetType = UNSET
 
-class FabPadstackHole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPadstackHole(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A padstack's hole, in the pad's frame."""
     shape: Annotated[GeomArea2D, Meta(description="The drilled outline in its own frame.")]
     placement: Annotated[GeomAffine2D, Meta(description="A rigid placement from the shape's frame to the pad's; absent for identity.")] | UnsetType = UNSET
     plated: bool
 
-class FabPadstackLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPadstackLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A padstack's shape on one layer, in the pad's frame."""
     layer_key: FabLayerKey
     use: FabPadstackUse
@@ -625,25 +638,25 @@ class FabPadstackLayer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=
     placement: Annotated[GeomAffine2D, Meta(description="A rigid placement from the shape's frame to the pad's; absent for identity.")] | UnsetType = UNSET
     relief: FabRelief | UnsetType = UNSET
 
-class FabPanelOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPanelOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """Panel settings applied by Pick and Place and the BOM; the defaults reproduce Altium."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     copies_in_pnp: Annotated[bool, Meta(description="Whether Pick and Place lists the copies' components; Altium's: true.", extra={"x-wn-schema-default": True})] = True
     copies_in_bom: Annotated[bool, Meta(description="Whether the BOM counts the copies' components; Altium's: false.", extra={"x-wn-schema-default": False})] = False
     copy_designators: Annotated[str, Meta(description="`same` (Altium's: each copy keeps the child's designators), or a format such as `$Component-P$CopyIndex`.", extra={"x-wn-schema-default": "same"})] = "same"
 
-class FabParameter(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabParameter(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One name and its value, in source order."""
     name: str
     value: str
 
-class FabPlaneParts(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPlaneParts(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """What a plane film is made of, with identity and resolved shapes."""
     strokes: Annotated[tuple[FabStroke, ...], Meta(description="Split lines (`plane_split`), the pullback along each board edge (`plane_pullback`) and stroke text.")] | UnsetType = UNSET
     areas: Annotated[tuple[FabArea, ...], Meta(description="Fills, regions and outline text on the plane.")] | UnsetType = UNSET
     reliefs: Annotated[tuple[FabReliefFlash, ...], Meta(description="One per thermal relief.")] | UnsetType = UNSET
 
-class FabPnpOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabPnpOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_pnp`: the Pick and Place CSV."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_pnp_options.a0"
@@ -651,25 +664,25 @@ class FabPnpOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     units: Annotated[FabPnpUnits, Meta(description="The centres' units: `mm`, Altium's Metric; `mil`, its Imperial.", extra={"x-fab-route": "writer", "x-wn-schema-default": "mm"})] = "mm"
     panel: Annotated[FabPanelOptions, Meta(description="The panel's Pick and Place and BOM settings; Altium's by default.", extra={"x-fab-route": "view", "x-wn-schema-default": {}})] = field(default_factory=lambda: FabPanelOptions())
 
-class FabProducer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabProducer(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """What produced the answers."""
     language: FabProducerLanguage
     version: Annotated[str, Meta(description="The package version.")]
     revision: Annotated[str, Meta(description="The source revision, where the package knows it.")] | UnsetType = UNSET
 
-class FabProfile(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabProfile(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The board's outline, as saved."""
     outer: Annotated[GeomRing2D, Meta(description="The outer ring as Altium stores it.")]
     cutouts: Annotated[tuple[FabCutout, ...], Meta(description="Each cutout as Altium stores it.")]
 
-class FabProject(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabProject(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The PrjPcb the board is read in."""
     file_name: Annotated[str, Meta(description="The file name, no path.")]
     parameters: Annotated[tuple[FabParameter, ...], Meta(description="The project parameters as applied.")]
     variant: Annotated[str, Meta(description="The variant; absent for Altium's [No Variations].")] | UnsetType = UNSET
     variant_allows_fabrication: Annotated[bool, Meta(description="Whether the variant allows fabrication outputs (its AllowFabrication); absent with no variant.")] | UnsetType = UNSET
 
-class FabRelief(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabRelief(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A thermal relief's shapes and parameters, in the relief's frame."""
     void: Annotated[GeomArea2D, Meta(description="The outer edge: a disk, a capsule or a rectangle.")]
     core: Annotated[GeomArea2D, Meta(description="The copper core.")]
@@ -677,7 +690,7 @@ class FabRelief(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, o
     spoke_width: LengthNm
     angle: Millidegrees
 
-class FabReliefFlash(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabReliefFlash(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One thermal relief on a plane."""
     source: Annotated[Id, Meta(description="The hole's pad or via.")]
     net: str | UnsetType = UNSET
@@ -685,7 +698,7 @@ class FabReliefFlash(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     placement: Annotated[GeomAffine2D, Meta(description="The relief's centre and turn.")]
     relief: FabRelief
 
-class FabRepeat(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabRepeat(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One copy of a child step on this step."""
     id: Annotated[Id, Meta(description="`e<record>[<row>,<column>]`.")]
     step: Id
@@ -695,29 +708,29 @@ class FabRepeat(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, o
     flattened: Annotated[bool, Meta(description="This step's answers carry the copy's content (`flatten`, one level, AOD-043).")]
     layers: Annotated[tuple[FabLayerKey, ...], Meta(description="The keys the copy transmits.")] | UnsetType = UNSET
 
-class FabRepeatArray(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabRepeatArray(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """An embedded board record's array."""
     rows: Ordinal
     columns: Ordinal
     row_pitch: LengthNm
     column_pitch: LengthNm
 
-class FabRout(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabRout(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One closed board-edge rout path."""
     path: Annotated[GeomRing2D, Meta(description="The tool centre's path in the board frame, a copy's already placed.")]
     copy: Annotated[str, Meta(description="The repeat whose outline it routs.")] | UnsetType = UNSET
 
-class FabRowColour(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabRowColour(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A substack's colour for one of its rows."""
     row: Id
     colour: Annotated[str, Meta(description="`#rrggbb`.")]
 
-class FabSidePair(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabSidePair(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """Test point flags of one side pair."""
     top: bool
     bottom: bool
 
-class FabStackRow(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabStackRow(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One row of a stackup, in stack order."""
     id: Id
     kind: FabStackRowKind
@@ -729,14 +742,14 @@ class FabStackRow(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True,
     copper_weight: Annotated[float, Meta(description="Ounces per square foot.")] | UnsetType = UNSET
     colour: Annotated[str, Meta(description="The row's saved material colour, `#rrggbb`.")] | UnsetType = UNSET
 
-class FabStackup(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabStackup(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A step's stackup."""
     thickness: LengthNm
     rows: tuple[FabStackRow, ...]
     substacks: tuple[FabSubstack, ...]
     service_substacks: Annotated[tuple[FabSubstack, ...], Meta(description="Altium's service stackups, such as a cavity's, numbered after `substacks`; their rows are among `rows`.")] | UnsetType = UNSET
 
-class FabStepData(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabStepData(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One view's answers: its board's step."""
     board: FabBoard
     layers: Annotated[tuple[FabLayer, ...], Meta(description="The layer matrix, in Altium's IPC-2581 order, dielectric rows interleaved.")]
@@ -760,7 +773,7 @@ class FabStepData(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True,
     fonts: FabFontReport
     diagnostics: Annotated[tuple[FabDiagnostic, ...], Meta(description="Every scope's: layers in matrix order, then the parts. A layer's notes\nare what its answer leaves out, then its records' notes in their draw\norder, each record's together (by the record a note names: polygons,\npads, vias, tracks, arcs, fills, texts, Regions, then what the view\nbuilds for dimensions and layer stack tables, each kind in record\norder), then the notes its draw adds after them.")]
 
-class FabStroke(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabStroke(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One stroked segment in the board frame, whole nanometres."""
     kind: FabItemKind
     net: str | UnsetType = UNSET
@@ -771,7 +784,7 @@ class FabStroke(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, o
     shape: Annotated[GeomSweptPath2D, Meta(description="One line or circular arc, swept with its width and cap; round caps when plotted.")]
     full_turn: Annotated[bool, Meta(description="The arc is a full turn; its ends are equal.")] | UnsetType = UNSET
 
-class FabSubstack(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabSubstack(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One substack: its rows by id."""
     id: Id
     name: str
@@ -782,7 +795,7 @@ class FabSubstack(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True,
     primary: Annotated[bool, Meta(description="The board's own substack, outside every board region.")] | UnsetType = UNSET
     colours: Annotated[tuple[FabRowColour, ...], Meta(description="Colours this substack saves for its rows over theirs.")] | UnsetType = UNSET
 
-class FabSvgOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabSvgOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`to_svg` and `to_layer_svgs`: the board's SVG images."""
     __wn_annotations__: ClassVar[dict[str, object]] = {"x-fab-options": True}
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_svg_options.a0"
@@ -798,22 +811,22 @@ class FabSvgOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tru
     metadata: Annotated[bool, Meta(description="Each element names its item (`data-kind`, `data-id`, `data-net`, `data-source`).", extra={"x-fab-route": "writer", "x-wn-schema-default": False})] = False
     annotations: Annotated[tuple[FabSvgAnnotation, ...], Meta(description="What each image draws over its layers, by kind, each once; none by default.", extra={"x-fab-route": "writer", "x-wn-schema-default": []})] = ()
 
-class FabSvgOriginMarker(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True, tag="origin_marker", tag_field="kind"):
+class FabSvgOriginMarker(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, tag="origin_marker", tag_field="kind"):
     """A circle and cross at the board's user origin (`board().origin`; a footprint's is (0, 0)), drawn over the layers; its box joins the image's frame."""
     kind: ClassVar[str] = "origin_marker"
     pass
 
-class FabSvgPadLabels(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True, tag="pad_labels", tag_field="kind"):
+class FabSvgPadLabels(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, tag="pad_labels", tag_field="kind"):
     """Each copper land's pad designator (`pin`), centred on the land and fitted inside it, drawn over the layers."""
     kind: ClassVar[str] = "pad_labels"
     pass
 
-class FabTestPoint(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabTestPoint(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A pad's or via's test point flags."""
     fabrication: FabSidePair
     assembly: FabSidePair
 
-class FabText(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabText(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """One Text record drawn on this layer; its glyph items name it by `source`."""
     source: Id
     copy: str | UnsetType = UNSET
@@ -822,23 +835,23 @@ class FabText(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omi
     role: FabTextRole
     component: Id | UnsetType = UNSET
 
-class FabTolerance(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabTolerance(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A hole tolerance in nanometres."""
     minus: LengthNm
     plus: LengthNm
 
-class FabViaProtection(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabViaProtection(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A via's IPC-4761 protection: its saved type."""
     type: FabViaProtectionType
 
-class FabViewA0(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabViewA0(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """A Fab view's dump: its context and each view's answers."""
     __wn_schema_id__: ClassVar[str] = "altium_monkey.fab_view.a0"
     schema: Literal["altium_monkey.fab_view.a0"]
     context: FabViewContext
     steps: Annotated[tuple[FabStepData, ...], Meta(description="`s0`, then each child view once.", min_length=1)]
 
-class FabViewContext(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabViewContext(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """The view's context, fixed at build: its switches, options and board inputs; the dump's header."""
     geometry: FabGeometry
     copies: FabCopies
@@ -851,7 +864,7 @@ class FabViewContext(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     output_strings: Annotated[FabOutputStrings, Meta(description="The moment and each key's output-time strings.")]
     producer: FabProducer
 
-class FabViewOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabViewOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """Every view option that changes the answers, as the view was built with them."""
     mask_shapes_without_region: Annotated[FabDrawOrOmit, Meta(description="A pad's own mask or paste shape with no region under it (AOD-008).")]
     backdrill_start_lands: Annotated[FabDrawOrOmit, Meta(description="A back drill's start land and its mask opening (AOD-014).")]
@@ -867,7 +880,7 @@ class FabViewOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=Tr
     outline_arcs: Annotated[FabOutlineArcs, Meta(description="How slot cavity outlines are stated.")]
     edge_cutouts: Annotated[FabEdgeCutouts, Meta(description="How cutouts that touch the outline or lie outside it are stated (`profile()`).")]
 
-class FabViewRequestOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True, omit_defaults=True):
+class FabViewRequestOptions(Struct, forbid_unknown_fields=True, frozen=True, kw_only=True):
     """`fab.view()`: the view a lowering of the caller's own reads, by the
 switches each `to_*` sets for itself and the view options it would take.
 Not the dump's `FabViewOptions`, which records the options a view was
@@ -978,6 +991,13 @@ class NcDrillOptions(TypedDict, total=False):
 class OdbppOptions(TypedDict, total=False):
     """The keywords of ``FabOdbppOptions``, each optional."""
 
+    units: FabOdbppUnits
+    archive: FabOdbppArchive
+    plane_mode: FabOdbppPlaneMode
+    job_name: str
+    creation_date: str
+    document_layers: Sequence[FabLayerKey]
+    virtual_layers: Sequence[FabLayerKey]
     unconnected_inner_lands: FabDrawOrOmit
 
 class PanelOptions(TypedDict, total=False):
@@ -1039,4 +1059,4 @@ WN_SCHEMA_ROOTS: dict[object, str] = {
     FabViewRequestOptions: "altium_monkey.fab_view_request_options.a0",
 }
 
-__all__ = ("Count", "FabAppearance", "FabArea", "FabBackdrill", "FabBend", "FabBoard", "FabBoardRegion", "FabBody", "FabBodyKind", "FabBodyPose", "FabBodyProjection", "FabBomLine", "FabBomOptions", "FabBomRules", "FabCatalogEntry", "FabClear", "FabClearFunction", "FabColour", "FabComponent", "FabComponentKind", "FabComponentPin", "FabContextOptions", "FabCopies", "FabCounterhole", "FabCounterholeKind", "FabCutout", "FabDatum", "FabDecimalDigits", "FabDiagnostic", "FabDiagnosticRole", "FabDiagnosticsCatalogA0", "FabDielectric", "FabDielectricType", "FabDrawnFrom", "FabDrawOrOmit", "FabDrill", "FabDrillDirection", "FabDrillForm", "FabDrillPair", "FabDrillPairKind", "FabEdgeCutouts", "FabFace", "FabFileIdentity", "FabFilmStart", "FabFontAltium", "FabFontOptions", "FabFontPolicy", "FabFontReport", "FabFontSource", "FabFontUse", "FabGeometry", "FabGerberOptions", "FabHole", "FabHoleRole", "FabInstalledFonts", "FabInstalledFontsKind", "FabIpc2581Options", "FabItemKind", "FabLand", "FabLandRole", "FabLayer", "FabLayerItems", "FabLayerKey", "FabLayerRole", "FabLayerSide", "FabModel", "FabMount", "FabNcDrillOptions", "FabNegativeStandoffs", "FabNet", "FabOdbppOptions", "FabOutlineArcs", "FabOutputString", "FabOutputStrings", "FabOwner", "FabOwnerKind", "FabPackage", "FabPackagePin", "FabPadstack", "FabPadstackHole", "FabPadstackLayer", "FabPadstackUse", "FabPanelOptions", "FabParameter", "FabPlaneParts", "FabPnpOptions", "FabPnpUnits", "FabPolarity", "FabProducer", "FabProducerLanguage", "FabProfile", "FabProject", "FabRelief", "FabReliefFlash", "FabRepeat", "FabRepeatArray", "FabReplacedReason", "FabRout", "FabRowColour", "FabSeverity", "FabSide", "FabSidePair", "FabStackRow", "FabStackRowKind", "FabStackup", "FabStepData", "FabStroke", "FabSubstack", "FabSubstackForm", "FabSvgAnnotation", "FabSvgOptions", "FabSvgOriginMarker", "FabSvgPadLabels", "FabTestPoint", "FabText", "FabTextRole", "FabTolerance", "FabVariantUse", "FabVariations", "FabViaProtection", "FabViaProtectionType", "FabViewA0", "FabViewContext", "FabViewOptions", "FabViewRequestOptions", "Id", "LengthNm", "Millidegrees", "Ordinal", "SignedLengthNm", "BomOptions", "BomRules", "ContextOptions", "FontOptions", "GerberOptions", "Ipc2581Options", "NcDrillOptions", "OdbppOptions", "PanelOptions", "PnpOptions", "SvgOptions", "ViewRequestOptions", "WN_MODEL_OPS", "WN_SCHEMA_ROOTS",)
+__all__ = ("Count", "FabAppearance", "FabArea", "FabBackdrill", "FabBend", "FabBoard", "FabBoardRegion", "FabBody", "FabBodyKind", "FabBodyPose", "FabBodyProjection", "FabBomLine", "FabBomOptions", "FabBomRules", "FabCatalogEntry", "FabClear", "FabClearFunction", "FabColour", "FabComponent", "FabComponentKind", "FabComponentPin", "FabContextOptions", "FabCopies", "FabCounterhole", "FabCounterholeKind", "FabCutout", "FabDatum", "FabDecimalDigits", "FabDiagnostic", "FabDiagnosticRole", "FabDiagnosticsCatalogA0", "FabDielectric", "FabDielectricType", "FabDrawnFrom", "FabDrawOrOmit", "FabDrill", "FabDrillDirection", "FabDrillForm", "FabDrillPair", "FabDrillPairKind", "FabEdgeCutouts", "FabFace", "FabFileIdentity", "FabFilmStart", "FabFontAltium", "FabFontOptions", "FabFontPolicy", "FabFontReport", "FabFontSource", "FabFontUse", "FabGeometry", "FabGerberOptions", "FabHole", "FabHoleRole", "FabInstalledFonts", "FabInstalledFontsKind", "FabIpc2581Options", "FabItemKind", "FabLand", "FabLandRole", "FabLayer", "FabLayerItems", "FabLayerKey", "FabLayerRole", "FabLayerSide", "FabModel", "FabMount", "FabNcDrillOptions", "FabNegativeStandoffs", "FabNet", "FabOdbppArchive", "FabOdbppOptions", "FabOdbppPlaneMode", "FabOdbppUnits", "FabOutlineArcs", "FabOutputString", "FabOutputStrings", "FabOwner", "FabOwnerKind", "FabPackage", "FabPackagePin", "FabPadstack", "FabPadstackHole", "FabPadstackLayer", "FabPadstackUse", "FabPanelOptions", "FabParameter", "FabPlaneParts", "FabPnpOptions", "FabPnpUnits", "FabPolarity", "FabProducer", "FabProducerLanguage", "FabProfile", "FabProject", "FabRelief", "FabReliefFlash", "FabRepeat", "FabRepeatArray", "FabReplacedReason", "FabRout", "FabRowColour", "FabSeverity", "FabSide", "FabSidePair", "FabStackRow", "FabStackRowKind", "FabStackup", "FabStepData", "FabStroke", "FabSubstack", "FabSubstackForm", "FabSvgAnnotation", "FabSvgOptions", "FabSvgOriginMarker", "FabSvgPadLabels", "FabTestPoint", "FabText", "FabTextRole", "FabTolerance", "FabVariantUse", "FabVariations", "FabViaProtection", "FabViaProtectionType", "FabViewA0", "FabViewContext", "FabViewOptions", "FabViewRequestOptions", "Id", "LengthNm", "Millidegrees", "Ordinal", "SignedLengthNm", "BomOptions", "BomRules", "ContextOptions", "FontOptions", "GerberOptions", "Ipc2581Options", "NcDrillOptions", "OdbppOptions", "PanelOptions", "PnpOptions", "SvgOptions", "ViewRequestOptions", "WN_MODEL_OPS", "WN_SCHEMA_ROOTS",)

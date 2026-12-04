@@ -107,7 +107,7 @@ def _en_us_collator() -> _IcuCollator:
 
 
 def managed_en_us_compare(left: str, right: str) -> int:
-    """Compare text with the pinned AD26 en-US current-culture contract."""
+    """Compare text with the pinned Altium Designer en-US current-culture contract."""
     # codec: UTF-8 input to the ICU collator API
     left_bytes = left.encode("utf-8")
     # codec: UTF-8 input to the ICU collator API

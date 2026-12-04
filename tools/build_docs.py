@@ -44,7 +44,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_ROOT = REPO_ROOT / "docs"
 ASSETS_ROOT = REPO_ROOT / "assets"
 EXAMPLES_ROOT = REPO_ROOT / "examples"
-RELEASE_CODENAME = "gobblerito"
+RELEASE_CODENAME = "santy-claws"
+RELEASE_CHANNEL = "prerelease"
+VALID_RELEASE_CHANNELS = ("prerelease", "stable")
+VALID_CLI_CHANNELS = ("auto", "prerelease", "stable")
 
 _VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.MULTILINE)
 _HREF_RE = re.compile(r'href="([^"]+)"')
@@ -137,6 +140,28 @@ def _read_version(repo_root: Path) -> str:
             if match is not None:
                 return match.group(1)
     return "dev"
+
+
+def resolve_release_channel(
+    channel: str,
+    *,
+    version: str,
+    releases: list[ReleaseNoteEntry],
+    default_channel: str = RELEASE_CHANNEL,
+) -> str:
+    """Resolve CLI/build channel ('auto' | 'prerelease' | 'stable') to 'prerelease' or 'stable'."""
+    if channel not in VALID_CLI_CHANNELS:
+        raise ValueError(f"Unsupported channel: {channel!r}")
+    if default_channel not in VALID_RELEASE_CHANNELS:
+        raise ValueError(f"Unsupported default RELEASE_CHANNEL: {default_channel!r}")
+    if channel in VALID_RELEASE_CHANNELS:
+        return channel
+    if default_channel == "prerelease":
+        return "prerelease"
+    known_versions = {entry.version for entry in releases}
+    if version not in known_versions:
+        return "prerelease"
+    return "stable"
 
 
 def _str_tuple(value: object) -> tuple[str, ...]:
@@ -406,6 +431,9 @@ def _build_sidebar(
         NavLink("PCB Layers & Stackups", "guides/pcb_layer_stacks.html"),
         NavLink("PcbLib", "guides/pcblib.html"),
         NavLink("Fab & FabView", "guides/fab.html"),
+        NavLink("Gerber & NC Drill", "guides/gerber.html"),
+        NavLink("IPC-2581B", "guides/ipc2581.html"),
+        NavLink("ODB++ (v8.1u4)", "guides/odbpp.html"),
         NavLink("Virtual Fab Layers", "guides/virtual_layers.html"),
     ]
     sch_links = [
@@ -532,6 +560,8 @@ def _render_home_body(
     api_groups: tuple[ApiGroup, ...],
     releases: list[ReleaseNoteEntry],
     aod_count: int,
+    *,
+    rust_url: str | None = None,
 ) -> str:
     total_symbols = sum(len(g.symbols) for g in api_groups)
     latest_ver = releases[0].version if releases else version
@@ -562,10 +592,21 @@ def _render_home_body(
         "svg = schdoc.to_svg(options=SchPaintSvgOptions())\n\n"
         'board = AltiumPcbDoc.from_file("board.PcbDoc")\n'
         "fab = board.fab()\n"
-        'fab.to_gerbers().write("out/gerber")\n',
+        'fab.to_gerbers().write("out/gerber")\n'
+        'fab.to_odbpp().write("out/odbpp")\n',
         "python",
         label="Python Quick Start",
     )
+
+    rust_card = ""
+    if rust_url and rust_url.strip():
+        rust_card = (
+            f'<a class="mk-card" data-external-portal="true" href="{html.escape(rust_url.strip(), quote=True)}">'
+            '<span class="mk-badge" data-kind="new">Rust Portal &#8599;</span>'
+            "<h3>Rust Crates &amp; API Docs</h3>"
+            "<p>Separate native Rust workspace guide, crate cookbook, and <code>rustdoc</code> API reference.</p>"
+            "</a>"
+        )
 
     pillars = (
         "<h2>Documentation Architecture</h2>"
@@ -578,7 +619,7 @@ def _render_home_body(
         '<a class="mk-card" href="cli/index.html">'
         '<span class="mk-badge" data-kind="new">CLI · acr</span>'
         "<h3>Altium Cruncher CLI</h3>"
-        "<p>Turnkey command-line workflows (<code>acr fab</code>, <code>pcb-svg</code>, <code>toon</code>, <code>bom</code>, <code>pnp</code>, <code>design</code>, and more).</p>"
+        "<p>Turnkey command-line workflows (<code>acr fab</code>, <code>gerbz</code>, <code>ipc2581</code>, <code>odbpp</code>, <code>pcb-svg</code>, <code>bom</code>, <code>pnp</code>, and more).</p>"
         "</a>"
         '<a class="mk-card" href="examples/index.html">'
         f'<span class="mk-badge" data-kind="info">{len(examples)} Samples</span>'
@@ -590,6 +631,7 @@ def _render_home_body(
         "<h3>Python API Reference</h3>"
         "<p>Auto-generated signatures, docstrings, enums, and class members straight from the Python package.</p>"
         "</a>"
+        f"{rust_card}"
         '<a class="mk-card" href="contracts/index.html">'
         '<span class="mk-badge" data-kind="recorded">Specs</span>'
         "<h3>Output &amp; Wire Contracts</h3>"
@@ -598,7 +640,7 @@ def _render_home_body(
         '<a class="mk-card" href="aod.html">'
         f'<span class="mk-badge" data-kind="aod">{aod_count} AOD Entries</span>'
         "<h3>AOD Register</h3>"
-        "<p>Standalone interactive register of Altium output differences for Gerber, NC drill, IPC-2581, SVG, and PnP/BOM.</p>"
+        "<p>Standalone interactive register of Altium output differences for Gerber, NC drill, IPC-2581, ODB++, SVG, and PnP/BOM.</p>"
         "</a>"
         "</div>"
     )
@@ -606,10 +648,10 @@ def _render_home_body(
     subsystems = (
         "<h2>Domains</h2>"
         '<div class="mk-card-grid">'
-        '<a class="mk-card" href="guides/pcbdoc.html"><h3>PCB Domain</h3><p>PcbDoc, PCB Layers &amp; Stackups, PcbLib, unified FabView (Gerber, NC drill, IPC-2581B, SVG, PnP/BOM), and Virtual Fab Layers.</p></a>'
+        '<a class="mk-card" href="guides/pcbdoc.html"><h3>PCB Domain</h3><p>PcbDoc, PCB Layers &amp; Stackups, PcbLib, unified FabView (Gerber, NC drill, IPC-2581B, ODB++ v8.1u4, SVG, PnP/BOM), and Virtual Fab Layers.</p></a>'
         '<a class="mk-card" href="guides/schdoc.html"><h3>Schematic Domain</h3><p>SchDoc ObjectCollection authoring, SchLib symbol workflows, and Schematic Paint IR A0 SVG/PNG rendering.</p></a>'
-        '<a class="mk-card" href="guides/altium_design.html"><h3>Projects, Design &amp; Multi-Board</h3><p>PrjPcb, compiled Design b0 &amp; C0 graphs, Multi-Board Systems (.PrjMbd/.MbsDoc), and IntLib extraction.</p></a>'
-        '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized board view for Gerber X2/X1, NC drill, IPC-2581B, PCB SVG, PnP, BOM, and planned ODB++ support.</p></a>'
+        '<a class="mk-card" href="guides/altium_design.html"><h3>Projects, Design &amp; Multi-Board</h3><p>PrjPcb, compiled Design b0 &amp; C0 graphs, Multi-Board Systems (.PrjMbd/.MbsDoc/.MbaDoc), and IntLib extraction.</p></a>'
+        '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized board view for Gerber X2/X1, NC drill, IPC-2581B, ODB++ v8.1u4, PCB SVG, PnP, and BOM.</p></a>'
         '<a class="mk-card" href="cli/index.html"><h3>CLI (altium-cruncher)</h3><p>Config-driven fabrication (fab.jsonc), PCB/schematic rendering, BOM/PnP, asset extraction, and desktop launch.</p></a>'
         '<a class="mk-card" href="guides/install.html"><h3>Installation &amp; Packages</h3><p>Install altium-monkey and altium-cruncher from PyPI across Python 3.12–3.14 with uv or pip.</p></a>'
         '<a class="mk-card" href="guides/patterns-assets.html"><h3>Asset &amp; Library Extraction</h3><p>High-level asset_inventory, single-item extraction, embedded 3D models/fonts, and library split/merge.</p></a>'
@@ -716,8 +758,6 @@ def _render_example_detail(
         default_canvas = (
             "dark" if set(ex.areas) & {"pcbdoc", "pcblib", "fab"} else "paper"
         )
-        paper_active = ' data-active="true"' if default_canvas == "paper" else ""
-        dark_active = ' data-active="true"' if default_canvas == "dark" else ""
         by_name = {p.name: p for p in ex.preview_svgs}
         paired_dark_names: set[str] = set()
         for p in ex.preview_svgs:
@@ -733,13 +773,12 @@ def _render_example_detail(
             dark_name = f"{svg_path.stem}_dark.svg"
             dark_path = by_name.get(dark_name)
             if dark_path is not None:
+                frame_canvas = "dark"
                 shutil.copy2(dark_path, preview_dir / dark_name)
                 dark_url = f"previews/{ex.example_id}/{dark_name}"
-                active_url = dark_url if default_canvas == "dark" else paper_url
-                active_name = dark_name if default_canvas == "dark" else rel_name
-                ink_mode = _svg_ink_mode(
-                    dark_path if default_canvas == "dark" else svg_path
-                )
+                active_url = dark_url
+                active_name = dark_name
+                ink_mode = _svg_ink_mode(dark_path)
                 variant_attrs = (
                     f' data-paper-src="{html.escape(paper_url, quote=True)}"'
                     f' data-paper-name="{html.escape(rel_name, quote=True)}"'
@@ -747,12 +786,15 @@ def _render_example_detail(
                     f' data-dark-name="{html.escape(dark_name, quote=True)}"'
                 )
             else:
+                frame_canvas = default_canvas
                 active_url = paper_url
                 active_name = rel_name
                 ink_mode = _svg_ink_mode(svg_path)
                 variant_attrs = ""
+            paper_active = ' data-active="true"' if frame_canvas == "paper" else ""
+            dark_active = ' data-active="true"' if frame_canvas == "dark" else ""
             parts.append(
-                f'<div class="mk-svg-frame" data-canvas="{default_canvas}" data-svg-ink="{ink_mode}"{variant_attrs}>'
+                f'<div class="mk-svg-frame" data-canvas="{frame_canvas}" data-svg-ink="{ink_mode}"{variant_attrs}>'
                 '<div class="mk-svg-bar">'
                 f"<span>{html.escape(active_name)}</span>"
                 "<div>"
@@ -916,10 +958,13 @@ def _render_markdown_pages(
     out_dir: Path,
     version: str,
     codename: str,
+    channel: str,
     routes: dict[str, str],
     sidebar: tuple[NavSection, ...],
     search_records: list[SearchRecord],
     symbol_targets: dict[str, str],
+    *,
+    rust_url: str | None = None,
 ) -> None:
     skip = {
         "README.md",
@@ -956,11 +1001,13 @@ def _render_markdown_pages(
             title=title,
             version=version,
             codename=codename,
+            channel=channel,
             page_rel_path=dest_rel,
             active_section=section_key,
             sidebar=sidebar,
             body_html=body_html,
             toc=rendered.toc,
+            rust_url=rust_url,
         )
         _write_html(out_dir, dest_rel, page_html)
         search_section = section_key.title()
@@ -983,7 +1030,10 @@ def _render_license_page(
     out_dir: Path,
     version: str,
     codename: str,
+    channel: str,
     sidebar: tuple[NavSection, ...],
+    *,
+    rust_url: str | None = None,
 ) -> None:
     lic = repo_root / "LICENSE"
     if not lic.is_file():
@@ -998,10 +1048,12 @@ def _render_license_page(
             title="License",
             version=version,
             codename=codename,
+            channel=channel,
             page_rel_path="guides/license.html",
             active_section="guides",
             sidebar=sidebar,
             body_html=body,
+            rust_url=rust_url,
         ),
     )
 
@@ -1010,11 +1062,14 @@ def _render_release_pages(
     out_dir: Path,
     version: str,
     codename: str,
+    channel: str,
     releases: list[ReleaseNoteEntry],
     routes: dict[str, str],
     sidebar: tuple[NavSection, ...],
     search_records: list[SearchRecord],
     symbol_targets: dict[str, str],
+    *,
+    rust_url: str | None = None,
 ) -> None:
     _write_html(
         out_dir,
@@ -1023,10 +1078,12 @@ def _render_release_pages(
             title="Release Notes",
             version=version,
             codename=codename,
+            channel=channel,
             page_rel_path="releases/index.html",
             active_section="releases",
             sidebar=sidebar,
             body_html=_render_releases_index_page(releases),
+            rust_url=rust_url,
         ),
     )
     for idx, entry in enumerate(releases):
@@ -1064,11 +1121,13 @@ def _render_release_pages(
                 title=f"Release {entry.version}",
                 version=version,
                 codename=codename,
+                channel=channel,
                 page_rel_path=dest_rel,
                 active_section="releases",
                 sidebar=sidebar,
                 body_html=body,
                 toc=rendered.toc,
+                rust_url=rust_url,
             ),
         )
         search_records.append(
@@ -1287,16 +1346,24 @@ def build_site(
     repo_root: Path = REPO_ROOT,
     out_dir: Path | None = None,
     include_api: bool = True,
+    rust_url: str | None = None,
     codename: str = RELEASE_CODENAME,
+    channel: str = "auto",
 ) -> Path:
     dest = out_dir or (repo_root / "site")
     if dest.exists():
         shutil.rmtree(dest)
     dest.mkdir(parents=True, exist_ok=True)
 
+    normalized_rust_url = rust_url.strip() if rust_url and rust_url.strip() else None
     version = _read_version(repo_root)
     examples = _load_examples(repo_root)
     releases = load_release_notes(repo_root / "docs" / "releases")
+    resolved_channel = resolve_release_channel(
+        channel,
+        version=version,
+        releases=releases,
+    )
     api_groups = collect_api_groups(repo_root) if include_api else ()
     routes = _build_route_map(repo_root, examples)
     sidebar = _build_sidebar(repo_root, api_groups, releases)
@@ -1314,11 +1381,13 @@ def build_site(
             title="Altium Stroke Fonts & Downloads",
             version=version,
             codename=codename,
+            channel=resolved_channel,
             page_rel_path="fonts/index.html",
             active_section="fonts",
             sidebar=sidebar,
             body_html=fonts_html,
             toc=fonts_toc,
+            rust_url=normalized_rust_url,
         ),
     )
     search_records.append(
@@ -1358,11 +1427,13 @@ def build_site(
                 title="Altium Output Differences (AOD)",
                 version=version,
                 codename=codename,
+                channel=resolved_channel,
                 page_rel_path="aod.html",
                 active_section="aod",
                 sidebar=sidebar,
                 body_html=aod_html,
                 toc=aod_toc,
+                rust_url=normalized_rust_url,
             ),
         )
         for entry in aod_doc.entries:
@@ -1382,12 +1453,19 @@ def build_site(
             title="Home",
             version=version,
             codename=codename,
+            channel=resolved_channel,
             page_rel_path="index.html",
             active_section="home",
             sidebar=sidebar,
             body_html=_render_home_body(
-                version, examples, api_groups, releases, aod_count
+                version,
+                examples,
+                api_groups,
+                releases,
+                aod_count,
+                rust_url=normalized_rust_url,
             ),
+            rust_url=normalized_rust_url,
         ),
     )
 
@@ -1396,21 +1474,33 @@ def build_site(
         dest,
         version,
         codename,
+        resolved_channel,
         routes,
         sidebar,
         search_records,
         symbol_targets,
+        rust_url=normalized_rust_url,
     )
-    _render_license_page(repo_root, dest, version, codename, sidebar)
+    _render_license_page(
+        repo_root,
+        dest,
+        version,
+        codename,
+        resolved_channel,
+        sidebar,
+        rust_url=normalized_rust_url,
+    )
     _render_release_pages(
         dest,
         version,
         codename,
+        resolved_channel,
         releases,
         routes,
         sidebar,
         search_records,
         symbol_targets,
+        rust_url=normalized_rust_url,
     )
 
     _write_html(
@@ -1420,10 +1510,12 @@ def build_site(
             title="Examples Showcase",
             version=version,
             codename=codename,
+            channel=resolved_channel,
             page_rel_path="examples/index.html",
             active_section="examples",
             sidebar=sidebar,
             body_html=_render_examples_gallery(examples),
+            rust_url=normalized_rust_url,
         ),
     )
     for ex in examples:
@@ -1438,11 +1530,13 @@ def build_site(
                 title=ex.title,
                 version=version,
                 codename=codename,
+                channel=resolved_channel,
                 page_rel_path=dest_rel,
                 active_section="examples",
                 sidebar=sidebar,
                 body_html=detail_html,
                 toc=detail_toc,
+                rust_url=normalized_rust_url,
             ),
         )
         search_records.append(
@@ -1461,10 +1555,12 @@ def build_site(
             title="Python API Reference",
             version=version,
             codename=codename,
+            channel=resolved_channel,
             page_rel_path="api/index.html",
             active_section="api",
             sidebar=sidebar,
             body_html=_render_api_index_page(api_groups),
+            rust_url=normalized_rust_url,
         ),
     )
     for group in api_groups:
@@ -1477,11 +1573,13 @@ def build_site(
                 title=f"API: {group.title}",
                 version=version,
                 codename=codename,
+                channel=resolved_channel,
                 page_rel_path=dest_rel,
                 active_section="api",
                 sidebar=sidebar,
                 body_html=group_html,
                 toc=group_toc,
+                rust_url=normalized_rust_url,
             ),
         )
         for sym in group.symbols:
@@ -1517,6 +1615,14 @@ def build_site(
     return dest
 
 
+def _is_skipped_link_check_html(site_dir: Path, html_file: Path) -> bool:
+    if html_file.name == "demo.html":
+        return True
+    rel = html_file.relative_to(site_dir).as_posix()
+    # rustdoc -D warnings already verifies all Rust API doc links.
+    return rel.startswith("api/rust/")
+
+
 def check_internal_links(site_dir: Path) -> list[str]:
     broken: list[str] = []
     root = site_dir.resolve()
@@ -1525,7 +1631,7 @@ def check_internal_links(site_dir: Path) -> list[str]:
     html_files = sorted(site_dir.rglob("*.html"))
     texts_by_file: dict[Path, str] = {}
     for html_file in html_files:
-        if html_file.name == "demo.html":
+        if _is_skipped_link_check_html(site_dir, html_file):
             continue
         resolved_file = html_file.resolve()
         text = html_file.read_text(encoding="utf-8")
@@ -1533,13 +1639,22 @@ def check_internal_links(site_dir: Path) -> list[str]:
         ids_by_file[resolved_file] = set(id_re.findall(text))
 
     for html_file in html_files:
-        if html_file.name == "demo.html":
+        if _is_skipped_link_check_html(site_dir, html_file):
             continue
         resolved_self = html_file.resolve()
         text = texts_by_file[resolved_self]
+        rel_self = html_file.relative_to(site_dir)
         for match in _HREF_RE.finditer(text):
             href = match.group(1).strip()
             if not href or href.startswith(("http://", "https://", "mailto:", "javascript:")):
+                continue
+            tag_start = text.rfind("<", 0, match.start())
+            tag_end = text.find(">", match.end())
+            if (
+                tag_start != -1
+                and tag_end != -1
+                and 'data-external-portal="true"' in text[tag_start : tag_end + 1]
+            ):
                 continue
             if "#" in href:
                 target_part, fragment = href.split("#", 1)
@@ -1550,10 +1665,10 @@ def check_internal_links(site_dir: Path) -> list[str]:
                 try:
                     resolved.relative_to(root)
                 except ValueError:
-                    broken.append(f"{html_file.relative_to(site_dir)} -> {href}")
+                    broken.append(f"{rel_self} -> {href}")
                     continue
                 if not resolved.exists():
-                    broken.append(f"{html_file.relative_to(site_dir)} -> {href}")
+                    broken.append(f"{rel_self} -> {href}")
                     continue
             else:
                 resolved = resolved_self
@@ -1564,9 +1679,8 @@ def check_internal_links(site_dir: Path) -> list[str]:
                     ids_by_file[resolved] = target_ids
                 if fragment not in target_ids:
                     broken.append(
-                        f"{html_file.relative_to(site_dir)} -> {href} (missing anchor #{fragment})"
+                        f"{rel_self} -> {href} (missing anchor #{fragment})"
                     )
-        rel_self = html_file.relative_to(site_dir)
         for match in _ASSET_SRC_RE.finditer(text):
             src = match.group(1).strip()
             if not src or src.startswith(("http://", "https://", "data:", "//")):
@@ -1620,11 +1734,28 @@ def main(argv: list[str]) -> int:
     parser.add_argument(
         "--no-api", action="store_true", help="Skip Python API reference introspection."
     )
+    parser.add_argument(
+        "--rust-url",
+        type=str,
+        default=None,
+        help="Optional URL (absolute or relative, e.g. ../site_rust/index.html) for the standalone Rust docs portal link.",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=VALID_CLI_CHANNELS,
+        default="auto",
+        help="Release channel treatment: 'auto' (default), 'prerelease', or 'stable'.",
+    )
     args = parser.parse_args(argv)
 
     if args.check:
         with tempfile.TemporaryDirectory(prefix="am_docs_check_") as tmp:
-            built = build_site(out_dir=Path(tmp) / "site", include_api=not args.no_api)
+            built = build_site(
+                out_dir=Path(tmp) / "site",
+                include_api=not args.no_api,
+                rust_url=args.rust_url,
+                channel=args.channel,
+            )
             broken = check_internal_links(built)
             if broken:
                 print("Broken internal links found:", file=sys.stderr)
@@ -1635,7 +1766,12 @@ def main(argv: list[str]) -> int:
             print(f"OK: built {page_count} HTML pages with 0 broken internal links.")
             return 0
 
-    built = build_site(out_dir=args.out, include_api=not args.no_api)
+    built = build_site(
+        out_dir=args.out,
+        include_api=not args.no_api,
+        rust_url=args.rust_url,
+        channel=args.channel,
+    )
     page_count = sum(1 for _ in built.rglob("*.html"))
     print(f"Built {page_count} HTML pages into {built}")
     if args.serve:

@@ -28,7 +28,7 @@
   "unevaluatedProperties": {
     "not": {}
   },
-  "description": "Cruncher-owned interface inventory consumed by documentation signoff; command_manifest remains wn-dev-std-owned.",
+  "description": "Cruncher-owned interface inventory consumed by documentation checks.",
   "$defs": {
     "NamedInterface": {
       "type": "object",

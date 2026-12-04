@@ -8,6 +8,7 @@ Inspect and edit project variants in an Altium .PrjPcb file. With no subcommand,
 | --- | --- |
 | **Command** | `acr variants` *(or `altium-cruncher variants`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [PrjPcb Guide: Variants](../../prjpcb.md) |
 
 ## Usage

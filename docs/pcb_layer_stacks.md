@@ -2,7 +2,7 @@
 
 Altium Designer evolved across several file generations, so a single `.PcbDoc`
 can simultaneously carry legacy 1-byte layer numbers, 32-bit V7 saved layer IDs,
-runtime `TV7_Layer` mechanical-kind IDs, legacy `LAYERnNEXT` chains, V8 Layer
+runtime V7 mechanical-kind IDs, legacy `LAYERnNEXT` chains, V8 Layer
 Stack Manager rows, V9 Board6 stack/cache rows, and an embedded `.stackupx` XML
 payload.
 
@@ -20,7 +20,7 @@ and gotchas.
 | Author a new rigid or rigid-flex board stack | `AltiumLayerStackDocument.from_rigid_layer_rows(...)` (rigid) or multi-substack `AltiumLayerStackDocument` with `board_regions` (rigid-flex), plus `builder.set_layer_stack_document(...)` | `altium_monkey` |
 | Read or write `.stackup` / `.stackupx` interchange files | `AltiumStackupDocument`, `AltiumStackupXDocument` | `altium_monkey` |
 | Audit raw Board6 stack declaration keys without inflating embedded XML | `pcbdoc.board_stack_declaration_evidence()` | `altium_monkey.altium_layer_stack_document` |
-| Select layers for Gerber, IPC-2581, or PCB SVG output | FabView string layer keys (`"TOP"`, `"MID31"`, `"MECHANICAL33"`, `"PROFILE"`, `"DRILLS"`) | `board.fab().view().layers()` |
+| Select layers for Gerber, NC drill, IPC-2581, ODB++, or PCB SVG output | FabView string layer keys (`"TOP"`, `"MID31"`, `"MECHANICAL33"`, `"PROFILE"`, `"DRILLS"`) | `board.fab().view().layers()` |
 
 > **Deprecated:** `ResolvedLayerStack` (`altium_monkey.altium_resolved_layer_stack`,
 > `resolved_layer_stack_from_pcbdoc`, `AltiumLayerStackDocument.to_resolved_layer_stack`)
@@ -34,7 +34,7 @@ and gotchas.
 Understanding which ID scheme a number belongs to prevents the most common
 PCB layer bugs.
 
-### A. Legacy `PcbLayer` (`TV6_Layer`, 1..75)
+### A. Legacy `PcbLayer` (V6 1-byte layer IDs, 1..75)
 
 `PcbLayer` represents Altium's classic 1-byte layer enumeration:
 
@@ -69,7 +69,7 @@ Board6 stack/cache rows, configuration tables, and V7 primitive side fields
 | Bottom sentinel | `0x0100FFFF` (`16842751`) | Bottom copper |
 | Internal Plane (`1..16`) | `0x01010000 + n` | `0x01010001` = Plane 1, `0x01010010` = Plane 16 |
 | Mechanical (`1..65535`) | `0x01020000 + n` | `0x01020011` = Mech 17, `0x01020021` = Mech 33 |
-| Misc / System (`TLayerPartition` 6..26) | `0x01030000 + partition` | `0x01030006` = Top Overlay, `0x0103000F` = Multi-Layer, `0x01030000` = surface-finish stack row |
+| Misc / System (layer partition 6..26) | `0x01030000 + partition` | `0x01030006` = Top Overlay, `0x0103000F` = Multi-Layer, `0x01030000` = surface-finish stack row |
 | Stack Dielectric (`1..n`) | `0x01040000 + n` | Physical dielectric stack rows only (never primitive layers) |
 
 Reserved mechanical numbers in Altium include `32767` (route guide) and
@@ -88,15 +88,15 @@ precedence over the legacy byte.
 Never pass raw 32-bit V7 saved IDs as `layer=`; construct a `PcbLayerRef`
 instead (`PcbLayerRef.from_v7_saved_layer_id(0x01000020)`).
 
-### C. Runtime `TV7_Layer` IDs in `LayerKindMapping/Data`
+### C. Runtime V7 Layer IDs in `LayerKindMapping/Data`
 
 `LayerKindMapping/Data` (mechanical layer semantic kinds such as 3D Body,
-Assembly, Courtyard) uses Altium's runtime `TV7_Layer` encoding rather than
+Assembly, Courtyard) uses Altium's runtime V7 layer encoding rather than
 serialized V7 saved IDs:
 
 ```text
 Mechanical 1..16  -> 57..72                          (classic V6 byte)
-Mechanical 17..32 -> 0x04000000 | mechanical_number  (runtime TV7_Layer family 4)
+Mechanical 17..32 -> 0x04000000 | mechanical_number  (runtime V7 family 4)
 ```
 
 For example, Mechanical 17 is `0x04000011` in `LayerKindMapping/Data` but
@@ -430,12 +430,12 @@ maps, non-standard Board6 framing, or projected fallback boards report
 2. **`AltiumDielectricLayerKind.CORE` (`0`) vs. readback `dielectric_type` (`1`):**
    The authoring enum defines `CORE = 0`, `PREPREG = 2`, `COVERLAY = 4`, whereas
    parsed `AltiumStackLayer.dielectric_type` and `PcbDielectricType` expose
-   Altium's native `TDielectricType` (`0 = NO_DIELECTRIC`, `1 = CORE`,
+   Altium's native dielectric type enum (`0 = NO_DIELECTRIC`, `1 = CORE`,
    `2 = PREPREG`, `3 = SURFACE_MATERIAL`, `4 = FILM`). Never compare
    `layer.dielectric_type == AltiumDielectricLayerKind.CORE`.
 3. **Different `layer` conventions on `set_mechanical_layer*` vs. `add_*`:**
    Primitive helpers accept `PcbLayerRef` and treat any bare `int` as a legacy
-   `TV6_Layer` ID (`1` = Top, `13` = Mid12, `57` = Mech 1). By contrast,
+   V6 layer ID (`1` = Top, `13` = Mid12, `57` = Mech 1). By contrast,
    `set_mechanical_layer`, `set_mechanical_layer_pair`,
    `get_mechanical_layer_kind`, and `set_mechanical_layer_kind` do **not**
    accept `PcbLayerRef` objects (pass `ref.token`, e.g. `"MECHANICAL13"`) and
@@ -464,7 +464,7 @@ maps, non-standard Board6 framing, or projected fallback boards report
 
 - [PcbDoc Guide](pcbdoc.md) — board authoring, mechanical layer kinds, and vias
 - [PcbLib Guide](pcblib.md) — footprint layer authoring and mechanical layer kinds
-- [Fab & FabView](fab.md) — FabView layer keys, Gerber X2/X1, IPC-2581B, and PCB SVG
+- [Fab & FabView](fab.md) — FabView layer keys, Gerber X2/X1, NC drill, IPC-2581B, ODB++, and PCB SVG
 - [SVG Format Contract](format_contracts/svg.md) — `data-key`, `data-layer`, `data-role`, `data-side`, and `data-polarity` attributes on emitted SVG layers
 - Examples: [`pcbdoc_inspect_layer_heights`](../examples/pcbdoc_inspect_layer_heights/README.md),
   [`pcbdoc_create_jlcpcb_rigid_stack`](../examples/pcbdoc_create_jlcpcb_rigid_stack/README.md),

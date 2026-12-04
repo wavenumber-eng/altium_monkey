@@ -84,8 +84,8 @@ def get_records_in_section(
                 )
             )
         else:
-            # Altium's pair reader stops at dataLength - 1: the last payload byte
-            # is the terminator whatever its value.
+            # Altium's pair reader treats the last payload byte as the
+            # terminator whatever its value.
             records.append(_text_record_fields(payload[:-1]))
     return records
 
@@ -602,11 +602,22 @@ def parse_byte_record(record: bytes) -> list[bytes]:
     return result
 
 
+def _decode_ansi_bytes(data: bytes) -> str:
+    try:
+        # Strict Windows-1252 is the fast path; it fails only on the five
+        # undefined bytes, which decode_altium_ansi reads as Altium does.
+        return data.decode("cp1252")
+    except UnicodeDecodeError:
+        return decode_altium_ansi(data)
+
+
 def decode_byte_array(byte_array: bytes, *, shadowed: bool = False) -> str:
     """
     Decode one raw record pair the way Altium reads it.
 
-    A pair starting with %UTF8% is UTF-8, with U+FFFD for malformed bytes.
+    A pair starting with %UTF8% decodes its key (up to the first '=') as
+    Windows-1252 with pipe escapes and its value as UTF-8, with U+FFFD for
+    malformed bytes; a bare %UTF8% slice without '=' decodes as UTF-8.
     Any other pair has its pipe escapes resolved at the byte level first (see
     `_process_pipe_escapes_bytes`), then decodes as Windows-1252 with the five
     bytes that code page leaves undefined read as the matching C1 code points,
@@ -621,14 +632,15 @@ def decode_byte_array(byte_array: bytes, *, shadowed: bool = False) -> str:
     if not byte_array:
         return ""
     if byte_array.startswith(b"%UTF8%"):
+        if b"=" in byte_array:
+            raw_key, _, raw_value = byte_array.partition(b"=")
+            decoded_key = _decode_ansi_bytes(
+                _replace_delimiter_bytes(raw_key, designator_rule=True)
+            )
+            return f"{decoded_key}={raw_value.decode('utf-8', errors='replace')}"
         return byte_array.decode("utf-8", errors="replace")
     processed = _process_pipe_escapes_bytes(byte_array, designator_rule=not shadowed)
-    try:
-        # Strict Windows-1252 is the fast path; it fails only on the five
-        # undefined bytes, which decode_altium_ansi reads as Altium does.
-        return processed.decode("cp1252")
-    except UnicodeDecodeError:
-        return decode_altium_ansi(processed)
+    return _decode_ansi_bytes(processed)
 
 
 # Altium's designator-text test: a range holding either text reads a doubled

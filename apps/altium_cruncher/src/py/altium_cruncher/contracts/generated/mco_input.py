@@ -758,6 +758,7 @@ VirtualLayersConfig = TypedDict("VirtualLayersConfig", {
     "font_family": NotRequired["str"],
     "font_bold": NotRequired["bool"],
     "dnp_mode": NotRequired["VirtualDnpMode"],
+    "parameter_source": NotRequired["VirtualParameterSource"],
     "visibility": NotRequired["VirtualVisibilityConfig"],
     "cutouts": NotRequired["VirtualCutoutsConfig"],
     "pin1": NotRequired["VirtualPin1Config"],
@@ -893,6 +894,7 @@ VirtualPin1Config = TypedDict("VirtualPin1Config", {
     "max_dot_diameter_mm": NotRequired["float"],
     "cap_polarity_labels": NotRequired["bool"],
     "inductor_polarity_markers": NotRequired["bool"],
+    "label_orientation": NotRequired["VirtualPadLabelOrientation"],
     "color_mode": NotRequired["VirtualColorMode"],
     "overrides": NotRequired["RecordVirtualPin1Override"],
 }, closed=True)
@@ -970,6 +972,7 @@ VirtualAssemblyDesignatorsConfig = TypedDict("VirtualAssemblyDesignatorsConfig",
     "min_font_size_mm": NotRequired["float"],
     "max_font_size_mm": NotRequired["float"],
     "fill_ratio": NotRequired["float"],
+    "oblique_min_aspect_ratio": NotRequired["float"],
     "overrides": NotRequired["RecordBoolean"],
 }, closed=True)
 
@@ -1078,11 +1081,13 @@ WirePoints = list[PointMils]
 VirtualFontMode = Literal["stroke", "truetype"]
 VirtualStrokeFont = Literal["sans_serif", "serif", "default"]
 VirtualDnpMode = Literal["omit", "crossout"]
+VirtualParameterSource = Literal["pcb_then_schematic", "pcb_only"]
 RecordVirtualVisibilityOverride = dict[str, VirtualVisibilityOverride]
 VirtualCutoutScope = Literal["interior", "all"]
 VirtualColorMode = Literal["monochrome", "shaded"]
 VirtualBasicVisibilityMode = Literal["all", "explicit"]
 VirtualPin1Style = Literal["dot", "square", "pad", "pin_label"]
+VirtualPadLabelOrientation = Literal["pad", "orthogonal", "upright"]
 RecordVirtualPin1Override = dict[str, VirtualPin1Override]
 RecordVirtualDiodeOverride = dict[str, VirtualDiodeOverride]
 VirtualPolarityVisibilityMode = Literal["all", "polarized_only", "explicit"]
@@ -1093,5 +1098,4 @@ RecordVirtualResistorOverride = dict[str, VirtualResistorOverride]
 VirtualAssemblyOutlineDetail = Literal["simple", "detail", "bounding_box"]
 RecordVirtualAssemblyOutlineOverride = dict[str, VirtualAssemblyOutlineOverride]
 RecordBoolean = dict[str, bool]
-VirtualPadLabelOrientation = Literal["pad", "orthogonal", "upright"]
 NonemptyString = str

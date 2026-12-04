@@ -8,6 +8,7 @@ Generate a JLCPCB BOM XLSX and CPL XLSX from one PrjPcb. The command reuses the 
 | --- | --- |
 | **Command** | `acr jlc` *(or `altium-cruncher jlc`)* |
 | **Category** | Fabrication & Manufacturing Outputs |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `bom.config` / `bom-pnp.jsonc` (`altium_cruncher.bom.config.a0`) |
 | **Workflow Guide** | [Fabrication & Outputs: acr jlc](../fab.md#acr-bom-acr-pnp-acr-jlc-and-bomconfig) |
 

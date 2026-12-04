@@ -252,8 +252,7 @@ def _read_embedded_font_payload(data: bytes, offset: int) -> tuple[bytes | None,
     compressed_len = struct.unpack_from("<I", data, offset)[0]
     offset += length_size
     # A payload whose length runs past the stream keeps the bytes present:
-    # Altium opens it and keeps the font (probe run
-    # 20260928T220314x-reader-probes-pcbdoc-fonts-fresh).
+    # Altium opens it and keeps the font.
     record_end = min(len(data), offset + compressed_len)
     return data[offset:record_end], record_end
 
@@ -452,14 +451,12 @@ def parse_embedded_fonts(data: bytes) -> list[EmbeddedFont]:
     """
     Parse embedded font records from an ``EmbeddedFonts6/Data`` stream.
 
-    Each record is framed by its field and payload lengths. An empty full
-    name is still a stored record, and a payload is inflated only on request
-    (`EmbeddedFont.decompress`). As Altium loads the section (Altium probe
-    runs 20260928T215740-reader-probes-pcbdoc-rerun and
-    20260928T220314x-reader-probes-pcbdoc-fonts-fresh): a record identical to
-    an earlier one loads as that font; a font whose zlib header is corrupt
-    fails the section there, keeping the fonts before it; and the walk stops
-    where a name or style length runs past the stream.
+    Each record is framed by its field and payload lengths. An empty full name
+    is still a stored record, and a payload is inflated only on request
+    (`EmbeddedFont.decompress`). As Altium loads the section: a record
+    identical to an earlier one loads as that font; a font whose zlib header is
+    corrupt fails the section there, keeping the fonts before it; and the walk
+    stops where a name or style length runs past the stream.
     """
 
     fonts: list[EmbeddedFont] = []

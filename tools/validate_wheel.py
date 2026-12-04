@@ -13,6 +13,14 @@ import zipfile
 
 
 OPTIONAL_DISTRIBUTIONS = ("cadquery", "casadi", "cascadio", "trimesh")
+REQUIRED_WHEEL_LICENSE_FILES = (
+    "LICENSE",
+    "NOTICE.md",
+    "licenses/freetype/FTL.TXT",
+    "licenses/arimo/OFL.txt",
+    "licenses/tinos/OFL.txt",
+    "licenses/cousine/OFL.txt",
+)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -134,6 +142,30 @@ def _wheel_tags(wheel_path: Path) -> tuple[str, ...]:
     )
 
 
+def verify_wheel_licenses(wheel_path: Path) -> list[str]:
+    """Return sorted dist-info license member paths and fail if any required file is missing."""
+
+    with zipfile.ZipFile(wheel_path) as archive:
+        names = set(archive.namelist())
+    dist_info_prefix = next(
+        (name.removesuffix("WHEEL") for name in names if name.endswith(".dist-info/WHEEL")),
+        None,
+    )
+    if dist_info_prefix is None:
+        raise SystemExit(f"wheel is missing .dist-info/WHEEL: {wheel_path}")
+    license_prefix = f"{dist_info_prefix}licenses/"
+    missing = [
+        rel
+        for rel in REQUIRED_WHEEL_LICENSE_FILES
+        if f"{license_prefix}{rel}" not in names
+    ]
+    if missing:
+        raise SystemExit(
+            f"wheel {wheel_path.name} is missing required license files: {', '.join(missing)}"
+        )
+    return sorted(name for name in names if name.startswith(license_prefix))
+
+
 def _installed_wheel_check_code(expected_version: str | None) -> str:
     version_assertion = (
         ""
@@ -219,9 +251,11 @@ def validate_wheel(
         raise SystemExit(f"public tests directory does not exist: {tests_root}")
 
     digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    license_members = verify_wheel_licenses(wheel_path)
     print(f"wheel: {wheel_path.name}")
     print(f"sha256: {digest}")
     print(f"tags: {', '.join(_wheel_tags(wheel_path))}")
+    print(f"licenses: {len(license_members)} verified")
 
     environment = _clean_environment()
     with tempfile.TemporaryDirectory(prefix=f"altium_monkey_{mode}_wheel_") as tmp:

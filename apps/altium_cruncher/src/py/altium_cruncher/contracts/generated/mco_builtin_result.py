@@ -97,6 +97,8 @@ PcbdocBakeResult = TypedDict("PcbdocBakeResult", {
     "total_written": "int",
     "unions_created": "int",
     "warnings": "list[str]",
+    "layers_removed": NotRequired["list[str]"],
+    "diagnostics": NotRequired["list[BakeDiagnostic]"],
 }, closed=True)
 
 PcblibBakeResult = TypedDict("PcblibBakeResult", {
@@ -106,6 +108,7 @@ PcblibBakeResult = TypedDict("PcblibBakeResult", {
     "total_cleared": "int",
     "total_written": "int",
     "warnings": "list[str]",
+    "layers_removed": NotRequired["list[str]"],
 }, closed=True)
 
 StepExport = TypedDict("StepExport", {
@@ -133,6 +136,13 @@ BakeLayerCounts = TypedDict("BakeLayerCounts", {
     "texts": "int",
     "skipped": "int",
     "unions_created": "int",
+}, closed=True)
+
+BakeDiagnostic = TypedDict("BakeDiagnostic", {
+    "code": "str",
+    "severity": "Literal[\"info\"] | Literal[\"warning\"] | Literal[\"error\"]",
+    "message": "str",
+    "source": NotRequired["str | None"],
 }, closed=True)
 
 ImportedVariantsList = TypedDict("ImportedVariantsList", {

@@ -46,7 +46,6 @@ from ._altium_sch_component_bounds import (
 )
 from .altium_record_sch__arc import AltiumSchArc
 from .altium_record_sch__bezier import AltiumSchBezier
-from .altium_record_sch__blanket import AltiumSchBlanket
 from .altium_record_sch__component import AltiumSchComponent, AltiumSchHarnessComponent
 from .altium_record_sch__image import AltiumSchImage
 from .altium_record_sch__label import AltiumSchLabel
@@ -88,17 +87,19 @@ class _BoundsParameterSetText:
     display_string: str
 
 
+_UNCAPPED = (1 << 63) - 1
+
+
 @dataclass(frozen=True)
 class _BoundsQueryLimits:
-    max_queries: int = 1_000_000
-    max_visits: int = 1_000_000
-    max_vertices: int = 1_000_000
-    max_angle_steps: int = 4096
-    max_text_characters: int = 1_000_000
-    max_dependency_sources: int = 1_000_000
-    max_dependency_references: int = 1_000_000
-    max_model_evaluations: int = 1_000_000
-    max_blanket_edge_tests: int = 1_000_000
+    max_queries: int = _UNCAPPED
+    max_visits: int = _UNCAPPED
+    max_vertices: int = _UNCAPPED
+    max_angle_steps: int = _UNCAPPED
+    max_text_characters: int = _UNCAPPED
+    max_dependency_sources: int = _UNCAPPED
+    max_dependency_references: int = _UNCAPPED
+    max_model_evaluations: int = _UNCAPPED
 
     def __post_init__(self) -> None:
         values = (
@@ -110,7 +111,6 @@ class _BoundsQueryLimits:
             self.max_dependency_sources,
             self.max_dependency_references,
             self.max_model_evaluations,
-            self.max_blanket_edge_tests,
         )
         # Equality-based counters cannot enforce fractional or non-finite limits.
         if any(type(value) is not int or value < 0 for value in values):
@@ -193,7 +193,6 @@ class _ComponentBoundsQueries:
         self._dependency_sources = 0
         self._dependency_references = references
         self._model_evaluations = 0
-        self._blanket_edge_tests = 0
         self._bundle_indexes: dict[int | None, _HarnessConnectionBundleIndex] = {}
         self._connection_bounds: dict[int, _NativeSchBounds] = {}
         self._physical_models: _BoundsPhysicalModelIndex | None = None
@@ -480,17 +479,7 @@ class _ComponentBoundsQueries:
         if vertices > remaining:
             raise ValueError("component bounds request vertex limit exceeded")
         self._vertices += vertices
-        edge_tests_remaining = (
-            self._limits.max_blanket_edge_tests - self._blanket_edge_tests
-        )
-        if type(record) is AltiumSchBlanket and record.is_collapsed:
-            edge_tests = 4 * vertices * vertices
-            if edge_tests > edge_tests_remaining:
-                raise ValueError("blanket edge-test limit exceeded")
-            self._blanket_edge_tests += edge_tests
-        return _primitive_own_bounds(
-            record, max_vertices=remaining, max_blanket_edge_tests=edge_tests_remaining
-        )
+        return _primitive_own_bounds(record, max_vertices=remaining)
 
     def _prepared_covering_bounds(self, index: int) -> _NativeSchBounds:
         if self._cold_coverings is not None:

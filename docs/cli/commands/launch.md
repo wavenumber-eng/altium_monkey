@@ -10,6 +10,7 @@ Launch Altium Designer using altium-monkey's launcher path. By default the newes
 | --- | --- |
 | **Command** | `acr launch` *(or `altium-cruncher launch`)* |
 | **Category** | Windows Altium Designer Automation & Utilities |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Launcher & OutJobs Guide](../../launcher_outjob.md) |
 
 ## Usage

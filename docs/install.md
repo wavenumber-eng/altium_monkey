@@ -105,6 +105,20 @@ Both packages live in the same public GitHub repository
 (`https://github.com/wavenumber-eng/altium_monkey`): `altium-monkey` at the
 repository root and `altium-cruncher` under `apps/altium_cruncher`.
 
+### When to Use PyPI / Release Tags vs. `main`
+
+| Channel | Source | Use When | Trade-Offs |
+| --- | --- | --- | --- |
+| **PyPI release (recommended)** | `pip install altium-monkey` / `uv tool install altium-cruncher` | Production automation, team environments, CI pipelines, and repeatable scripts | Versioned, immutable wheels with published release notes; waits for the next release cut |
+| **Pinned release tag** | `git+https://...@v2026.11.26` | Auditing a release from source or matching a tagged release outside PyPI | Same stability as PyPI, requires `git` |
+| **Bleeding edge (`main`)** | `git+https://...@main` | Testing an unreleased fix or verifying a pre-release feature before the next PyPI cut | Receives fixes ahead of PyPI; may move between runs unless you pin a commit SHA |
+| **Pinned commit SHA** | `git+https://...@<commit-sha>` | Temporarily adopting a specific fix from `main` inside CI or a team project | Reproducible while waiting for the next PyPI release |
+
+For day-to-day work and CI, prefer **PyPI releases** (or a **pinned release
+tag**). Switch to **`main`** (or a **pinned commit SHA** on `main`) when you
+need an unreleased fix immediately or want to test a change before the next
+release is published.
+
 ### Bleeding Edge (`main` Branch)
 
 When testing unreleased `altium-cruncher` changes on `main`, include
@@ -147,6 +161,40 @@ uv tool install --force `
   --with "altium-monkey @ git+https://github.com/wavenumber-eng/altium_monkey.git@<commit-sha>" `
   "altium-cruncher @ git+https://github.com/wavenumber-eng/altium_monkey.git@<commit-sha>#subdirectory=apps/altium_cruncher"
 ```
+
+## Standalone Native CLI (`x3`)
+
+In addition to the Python `altium-cruncher` wheel (`acr`, `altium-cruncher`, `ad`), a standalone
+native Rust CLI archive (`x3` / `x3.exe`) is built for **Windows (`windows-x64`)** and
+**macOS (`macos-arm64`)** with **zero Python runtime required**. It shares the same command flags,
+JSONC config files (`fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `mate.a0.jsonc`), and
+`CruncherUI` terminal formatting (progress/diagnostics on `stderr`, machine-readable JSON on
+`stdout`).
+
+### Verify Archive Checksum & Build Provenance
+
+Every native release archive ships with a sibling `.sha256` checksum file and a `licenses/`
+directory containing complete third-party notices for every compiled Rust crate:
+
+```powershell
+# Windows (PowerShell): verify SHA-256 against the sibling .sha256 file
+Get-FileHash .\altium-cruncher-<version>-windows-x64-<commit>-<hash>.zip -Algorithm SHA256
+Get-Content  .\altium-cruncher-<version>-windows-x64-<commit>-<hash>.zip.sha256
+
+# Inspect embedded version, commit, target triple, and lockfile provenance
+.\x3.exe --version
+.\x3.exe --build-info
+```
+
+```bash
+# macOS (arm64): verify SHA-256 and inspect provenance
+shasum -a 256 -c altium-cruncher-<version>-macos-arm64-<commit>-<hash>.zip.sha256
+./x3 --version
+./x3 --build-info
+```
+
+Check the **Runtime** column in the [Full Command Reference](cli/commands.md) to see which
+commands are already available in both `Python (acr)` and the native binary.
 
 ## Next Steps
 

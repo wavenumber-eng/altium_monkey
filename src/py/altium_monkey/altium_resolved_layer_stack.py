@@ -1196,7 +1196,7 @@ def _legacy_prev_next_physical_stack(
         # A simple top/bottom chain is already handled well by the generic
         # legacy fallback; keep this path for boards that expose real inner
         # conductive ordering, and for a chain cut before Bottom, whose stack
-        # is the layers reached (reader probe PY_STACK-017).
+        # is the layers reached.
         return []
 
     dielectric_numbers = _legacy_dielectric_numbers(raw_record)
@@ -2027,10 +2027,8 @@ def _dedupe_layer_names(
     """
     Layer names once each, except a name several V9 stack rows share.
 
-    Altium keeps two physical rows with the same name, such as two
-    dielectrics named ``Dielectric 2`` (reader probe PY_STACK-016, run
-    20260928T190001-reader-probes-pcbdoc-c), so such a name appears once per
-    row.
+    Altium keeps two physical rows with the same name, such as two dielectrics
+    named ``Dielectric 2``, so such a name appears once per row.
     """
     deduped_layer_names: list[str] = []
     seen: Counter[str] = Counter()

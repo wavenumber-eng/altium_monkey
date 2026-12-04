@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import math
+from typing import Literal, cast
 
 from .altium_cruncher_pcb_svg_assembly_projection import AssemblyProjectionOptions
 from .altium_cruncher_pcb_svg_config import (
@@ -173,6 +175,34 @@ def assembly_edge_flags(style: dict[str, object]) -> dict[str, bool] | None:
     } or None
 
 
+_CURVE_LINE_MODES = frozenset({"lines", "arcs", "curves"})
+
+
+def _assembly_hlr_line_mode(
+    style: dict[str, object],
+) -> Literal["lines", "arcs", "curves"] | None:
+    raw = style.get("line_mode")
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("Invalid pcb-svg assembly_hlr.line_mode")
+    normalized = raw.strip().lower()
+    if normalized not in _CURVE_LINE_MODES:
+        raise ValueError("Invalid pcb-svg assembly_hlr.line_mode")
+    return cast(Literal["lines", "arcs", "curves"], normalized)
+
+
+def _assembly_hlr_arc_tolerance_mm(style: dict[str, object]) -> float | None:
+    value = optional_assembly_hlr_float(style, "arc_tolerance_mm")
+    if value is None:
+        return None
+    if not math.isfinite(value) or not (1e-6 <= value <= 1.0):
+        raise ValueError(
+            "pcb-svg assembly_hlr.arc_tolerance_mm must be between 0.000001 and 1.0"
+        )
+    return value
+
+
 def assembly_projection_options_from_style(
     *, side: str, style: dict[str, object]
 ) -> AssemblyProjectionOptions:
@@ -197,4 +227,6 @@ def assembly_projection_options_from_style(
         ),
         mesh_relative=optional_assembly_hlr_bool(style, "mesh_relative"),
         edge_flags=assembly_edge_flags(style),
+        line_mode=_assembly_hlr_line_mode(style),
+        arc_tolerance_mm=_assembly_hlr_arc_tolerance_mm(style),
     )

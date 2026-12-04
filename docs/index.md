@@ -36,8 +36,18 @@ Build the Monkey-themed static HTML site locally at any time with
 - [PcbLib](pcblib.md) — PCB footprint libraries, pads, vias, 3D models, and
   footprint SVG rendering
 - [Fab & FabView](fab.md) — unified PCB fabrication layer for Gerber X2/X1, NC
-  drill, IPC-2581B, PCB SVG, Pick & Place, PCB BOM, panels, custom `FabView`
-  queries, and planned ODB++ support
+  drill, IPC-2581B, ODB++ v8.1u4, PCB SVG, Pick & Place, PCB BOM, panels, and
+  custom `FabView` queries
+- [Gerber & NC Drill](gerber.md) — Ucamco 2026.05 Gerber X2/X1, Excellon 2:4
+  metric NC drill, board-edge rout, custom extensions, virtual layers, and
+  `acr gerbz` / `fab.jsonc`
+- [IPC-2581B](ipc2581.md) — single-file schema-valid `.cvg` fabrication &
+  assembly packages (`<StackupGroup>`, `<Bom>`/`<Avl>`, `merge_net_ties`,
+  `edge_cutouts`, virtual layers, and `acr ipc2581` / `fab.jsonc`)
+- [ODB++ (v8.1u4)](odbpp.md) — Siemens ODB++Design v8.1 Update 4 packages in
+  Python and `acr odbpp` / `fab.jsonc` (`inch`/`mm`, `tgz`/`zip`/`directory`,
+  positive/negative planes, virtual layers, `STEP-REPEAT`, rigid-flex `zones`,
+  and `AOD-077`–`AOD-090` fixes)
 - [Virtual Fab Layers](virtual_layers.md) — board-derived cutouts, Pin 1
   markers, diode polarity glyphs, passive symbols (capacitors, inductors,
   resistors), 3D assembly outlines, fitted designators, pad designator labels,
@@ -59,9 +69,9 @@ Build the Monkey-themed static HTML site locally at any time with
 - [AltiumDesign & Compiled Design](altium_design.md) — project compilation
   (`design.b0` vs. C0 `AltiumCompilation` / `AltiumCompiledView`), compiled
   schematic graphs, netlists, BOM, and PnP
-- [Multi-Board Systems](multiboard.md) — experimental read-only `.PrjMbd`,
-  `.MbsDoc`, cross-board system netlists, and `AltiumSystem` C0 compilation &
-  scoped schematic graphics
+- [Multi-Board Systems](multiboard.md) — experimental `.PrjMbd`, `.MbsDoc`,
+  `.MbaDoc` physical assembly poses, cross-board system netlists, and
+  `AltiumSystem` C0 compilation & scoped schematic graphics
 - [IntLib](intlib.md) — integrated library extraction and transactional
   authoring
 
@@ -76,8 +86,8 @@ Build the Monkey-themed static HTML site locally at any time with
 - [CLI Quick Start & Configuration](cli/index.md) — `acr`, `altium-cruncher`,
   `ad`, `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`, `toon.config`,
   `pcb-layer-step.jsonc`, and `bom.config`
-- [Fabrication & Outputs](cli/fab.md) — `acr fab`, `gerbz`, `ipc2581`, `vdoc`,
-  `bom`, `pnp`, `jlc`, and `pcb-layer-step`
+- [Fabrication & Outputs](cli/fab.md) — `acr fab`, `gerbz`, `ipc2581`, `odbpp`,
+  `vdoc`, `bom`, `pnp`, `jlc`, and `pcb-layer-step`
 - [Rendering & Design Review](cli/rendering.md) — `acr pcb-svg`, `toon`,
   `sch-svg`, `sch-ir`, `svg`, and `design` (`dr`)
 - [Monkey Change Orders (MCO)](cli/mco.md) — declarative JSONC CAD automation

@@ -3141,7 +3141,7 @@ class AltiumNetlistSingleSheetCompiler:
     def _wire_object_sort_key(
         self, element_id: str
     ) -> tuple[int, int, int, int, int, int, int, int, str]:
-        """Order source wires like AD's compiled ``LineAdapter`` collection."""
+        """Order source wires to match Altium's compiled wire collection."""
         maximum = 2**63 - 1
         return self._wire_sort_keys_by_element_id.get(
             element_id,

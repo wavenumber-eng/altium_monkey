@@ -2034,7 +2034,7 @@ tags = ["schdoc", "schlib", "svg", "rendering", "symbol-extraction", "multipart"
 [[examples]]
 id = "fab_release_package"
 title = "Generate a complete variant-aware PCB fab release package"
-summary = "Open Hydroscope.PrjPcb, build variant-scoped Fab sessions, emit Gerber X2/X1, NC Drill, IPC-2581, PnP, and BOM for Variant A (J6 DNP), and compare bare-board SVGs plus No Variant, Variant A (dnp_mode='omit' and 'crossout'), and Variant B virtual overlays."
+summary = "Open Hydroscope.PrjPcb, build variant-scoped Fab sessions, emit Gerber X2/X1, NC Drill, IPC-2581, ODB++ (v8.1u4), PnP, and BOM for Variant A (J6 DNP) with shared virtual layers, and compare bare-board SVGs plus No Variant, Variant A (dnp_mode='omit' and 'crossout'), and Variant B virtual overlays."
 areas = ["fab", "pcbdoc", "svg"]
 status = "ready"
 entrypoint = "fab_release_package/fab_release_package.py"
@@ -2055,11 +2055,12 @@ outputs = [
   "fab_release_package/output/gerbers_x1/",
   "fab_release_package/output/nc_drill/",
   "fab_release_package/output/ipc2581/",
+  "fab_release_package/output/odbpp/",
   "fab_release_package/output/assembly/",
   "fab_release_package/output/fab_release_manifest.json",
 ]
 requires_extra = []
-tags = ["fab", "gerber", "virtual-layers", "dnp", "nc-drill", "ipc2581", "pnp", "bom", "variant", "svg"]
+tags = ["fab", "gerber", "virtual-layers", "dnp", "nc-drill", "ipc2581", "odbpp", "pnp", "bom", "variant", "svg"]
 
 [[examples]]
 id = "sch_paint_ir_views_and_png"

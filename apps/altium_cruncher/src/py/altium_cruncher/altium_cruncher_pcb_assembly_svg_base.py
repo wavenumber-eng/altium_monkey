@@ -26,8 +26,10 @@ from .altium_cruncher_pcb_assembly_model_helper import PcbAssemblyModelHelper
 from .altium_cruncher_pcb_svg_assembly_projection import (
     AssemblyProjectedArc,
     AssemblyProjectedGeometry,
+    AssemblyProjectedPath,
     Segment,
 )
+from .pcb_illustration_geometry_svg import svg_subpath_from_c0_path
 from .pcb_svg_board_copies import (
     BoardCopy,
     CopyAnchor,
@@ -760,21 +762,33 @@ def _symbol_defs(
     for (key, mode), geometry in sorted(
         used.items(), key=lambda item: (symbol_ids[item[0][0]], item[0][1] == "detail")
     ):
-        segments, arcs = _mode_linework(geometry, mode)
+        segments, arcs, paths = _mode_linework(geometry, mode)
         lines.append(f'<g id="{symbol_ids[key]}-{mode}" data-assembly-symbol="{mode}">')
-        lines.extend(_linework_elements(context, segments, arcs))
+        lines.extend(_linework_elements(context, segments, arcs, paths))
         lines.append("</g>")
     return lines
 
 
 def _mode_linework(
     geometry: AssemblyProjectedGeometry, mode: SymbolMode
-) -> tuple[tuple[Segment, ...], tuple[AssemblyProjectedArc, ...]]:
+) -> tuple[
+    tuple[Segment, ...],
+    tuple[AssemblyProjectedArc, ...],
+    tuple[AssemblyProjectedPath, ...],
+]:
     """A mode's linework, falling back to the other mode when one is empty."""
-    simple = (geometry.simple_line_segments, geometry.simple_arcs)
-    detail = (geometry.detail_line_segments, geometry.detail_arcs)
+    simple = (
+        geometry.simple_line_segments,
+        geometry.simple_arcs,
+        geometry.simple_paths,
+    )
+    detail = (
+        geometry.detail_line_segments,
+        geometry.detail_arcs,
+        geometry.detail_paths,
+    )
     first, second = (simple, detail) if mode == "simple" else (detail, simple)
-    return first if first[0] or first[1] else second
+    return first if first[0] or first[1] or first[2] else second
 
 
 def _instance_lines(
@@ -834,13 +848,29 @@ def _component_metadata_attrs(context: SvgFrame, index: int | None) -> list[str]
     return attrs
 
 
+def _c0_path_elements(
+    fmt: Callable[[float], str],
+    paths: Iterable[AssemblyProjectedPath],
+) -> list[str]:
+    chunks = [
+        sub
+        for path in paths
+        if (sub := svg_subpath_from_c0_path(path.points, path.segs, fmt=fmt))
+    ]
+    return [f'<path d="{"".join(chunks)}"/>'] if chunks else []
+
+
 def _linework_elements(
     context: SvgFrame,
     segments: Iterable[Segment],
     arcs: Iterable[AssemblyProjectedArc],
+    paths: Iterable[AssemblyProjectedPath] = (),
 ) -> list[str]:
     """Local Y-up linework as SVG Y-down elements."""
     fmt = context.fmt
+    path_list = tuple(paths)
+    if path_list:
+        return _c0_path_elements(fmt, path_list)
     lines = [
         f'<line x1="{fmt(x1)}" y1="{fmt(-y1)}" x2="{fmt(x2)}" y2="{fmt(-y2)}"/>'
         for (x1, y1), (x2, y2) in segments

@@ -120,7 +120,9 @@
         "illustration": {
           "enabled": true,
           "line_width_mm": 0.025,
-          "opacity": 1
+          "opacity": 1,
+          "line_mode": "arcs",
+          "arc_tolerance_mm": 0.005
         }
       }
     },
@@ -215,13 +217,16 @@
         "illustration": {
           "enabled": true,
           "line_width_mm": 0.025,
-          "opacity": 0.25
+          "opacity": 0.25,
+          "line_mode": "arcs",
+          "arc_tolerance_mm": 0.005
         },
         "assembly_designators": {
           "enabled": true,
           "fill_ratio": 0.8,
           "min_font_size_mm": 0,
           "max_font_size_mm": 5,
+          "oblique_min_aspect_ratio": 1.2,
           "font_family": "sans-serif",
           "font_weight": "700",
           "opacity": 1,
@@ -246,21 +251,23 @@
         },
         "board_outline": {
           "enabled": true,
-          "color": "#000000",
+          "color": "#00000080",
           "line_width_mm": 0.1
         },
         "board_cutouts": {
           "enabled": true,
           "scope": "all",
-          "color": "#880000EE",
+          "color": "#EE1717",
           "hatch": true,
+          "hatch_color": "#FF0000",
           "hatch_spacing_mm": 0.5,
           "hatch_angle_deg": 45,
           "hatch_line_width_mm": 0.08,
           "hatch_opacity": 0.55,
-          "outline_opacity": 0.1,
+          "outline_opacity": 0.44,
           "label": "CUTOUT",
-          "label_opacity": 0.1,
+          "label_color": "#E20808",
+          "label_opacity": 0.48,
           "label_max_font_size_mm": 3,
           "label_fill_ratio": 0.72,
           "label_rotation_min_gain": 0.25,
@@ -268,7 +275,7 @@
           "font_weight": "700",
           "outline_style": "dashed",
           "outline_dash_mm": 0.5,
-          "outline_width_mm": 0.05
+          "outline_width_mm": 0.1
         },
         "drills": {
           "enabled": true,
@@ -340,7 +347,9 @@
           "enabled": true,
           "color": "#009EFF",
           "line_width_mm": 0.08,
-          "round_digits": 3
+          "round_digits": 3,
+          "line_mode": "arcs",
+          "arc_tolerance_mm": 0.005
         }
       }
     },
@@ -548,6 +557,7 @@
     "label_max_font_size_mm": "Maximum fitted cutout label font size in millimeters.",
     "label_fill_ratio": "Fraction of cutout width/height available to the fitted label (0 to 1).",
     "min_font_size_mm": "Minimum fitted designator font size in millimeters (0 disables the floor).",
+    "oblique_min_aspect_ratio": "Minimum component aspect ratio (long / short) required before an oblique component rotates its designator; squarish oblique parts below this stay orthogonal (default 1.2; 1.0 rotates all).",
     "font_family": "CSS font-family for rendered text labels.",
     "font_weight": "CSS font-weight for rendered text labels (e.g. '400', '700', 'bold').",
     "outline_style": "Outline stroke style. Options: solid, dashed.",
@@ -557,7 +567,9 @@
     "dot_diameter_mm": "Pin-1 marker dot diameter in millimeters.",
     "min_dot_diameter_mm": "Minimum pin-1 marker dot diameter in millimeters.",
     "diode_label_opacity": "Opacity of diode A/K pad labels on PIN1 layers (0.0 to 1.0).",
-    "round_digits": "Decimal places retained in generated SVG path coordinates."
+    "round_digits": "Decimal places retained in generated SVG path coordinates.",
+    "line_mode": "Geometer C0 curve output mode: lines, arcs (default), or curves.",
+    "arc_tolerance_mm": "Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers (0.000001 to 1.0, default 0.005)."
   },
   "jsonc-comments": {
     "schema": "PCB SVG config contract id.",
@@ -574,8 +586,8 @@
     "global.svg_scale": "Multiplier for SVG width and height attributes.",
     "global.clean_output": "Reserved cleanup flag for generated output directories.",
     "global.styles": "Default style table for physical and synthetic layers.",
-    "global.styles.illustration": "Component illustration enabled, line_width_mm and opacity. Views inherit global values and override only the supplied fields.",
-    "global.styles.assembly_designators": "Projected labels: enabled, color (assembly.designator_color fallback), opacity, fill_ratio, min_font_size_mm, max_font_size_mm, font_family, font_weight, stroke_color and stroke_width_mm.",
+    "global.styles.illustration": "Component illustration enabled, line_width_mm, opacity, line_mode and arc_tolerance_mm. Views inherit global values and override only the supplied fields.",
+    "global.styles.assembly_designators": "Projected labels: enabled, color (assembly.designator_color fallback), opacity, fill_ratio, min_font_size_mm, max_font_size_mm, oblique_min_aspect_ratio, font_family, font_weight, stroke_color and stroke_width_mm.",
     "global.styles.assembly_designators.stroke_color": "Text outline CSS color, painted behind the fill. Default: #FFFFFF.",
     "global.styles.assembly_designators.stroke_width_mm": "Full outline stroke width in board millimetres; 0 disables it. Label fitting is unchanged.",
     "global.styles.board_substrate": "Bare board fill for BOARD_SUBSTRATE. Place before copper and film; physical bores and scoped cutouts remain open.",

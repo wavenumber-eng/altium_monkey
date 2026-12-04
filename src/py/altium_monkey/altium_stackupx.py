@@ -1378,32 +1378,65 @@ def _span_layer_token(layer: StackupXLayer | None) -> str:
     return _standard_token_from_layer_name(layer.name) or layer.name
 
 
+_SURFACE_TOKENS_BY_SIDE: dict[tuple[str, str], str] = {
+    ("top", "solder_mask"): "TOPSOLDER",
+    ("top", "overlay"): "TOPOVERLAY",
+    ("top", "paste"): "TOPPASTE",
+    ("bottom", "solder_mask"): "BOTTOMSOLDER",
+    ("bottom", "overlay"): "BOTTOMOVERLAY",
+    ("bottom", "paste"): "BOTTOMPASTE",
+}
+
+
+def _surface_token_by_position(
+    family: str,
+    *,
+    index: int,
+    first_copper_index: int,
+    last_copper_index: int,
+) -> str | None:
+    if first_copper_index < 0:
+        return None
+    if index < first_copper_index:
+        return _SURFACE_TOKENS_BY_SIDE.get(("top", family))
+    if index > last_copper_index:
+        return _SURFACE_TOKENS_BY_SIDE.get(("bottom", family))
+    return None
+
+
+def _copper_bounds(layers: tuple[StackupXLayer, ...]) -> tuple[int, int]:
+    copper_indices = [i for i, layer in enumerate(layers) if layer.family == "copper"]
+    if not copper_indices:
+        return -1, -1
+    return copper_indices[0], copper_indices[-1]
+
+
 def _layer_tokens_by_stack_order(
     layers: tuple[StackupXLayer, ...],
 ) -> dict[str, str]:
-    copper_layers = [layer for layer in layers if layer.family == "copper"]
-    first_copper_id = copper_layers[0].id if copper_layers else ""
-    last_copper_id = copper_layers[-1].id if copper_layers else ""
+    first_copper, last_copper = _copper_bounds(layers)
     signal_index = 0
     plane_index = 0
     tokens: dict[str, str] = {}
-    for layer in layers:
+    for index, layer in enumerate(layers):
         if layer.family != "copper":
-            tokens[layer.id] = _span_layer_token(layer)
-            continue
-        normalized = _normalized_layer_name(layer.name)
-        if layer.id == first_copper_id or "TOPLAYER" in normalized:
+            surface = _surface_token_by_position(
+                layer.family,
+                index=index,
+                first_copper_index=first_copper,
+                last_copper_index=last_copper,
+            )
+            tokens[layer.id] = surface or _span_layer_token(layer)
+        elif index == first_copper:
             tokens[layer.id] = "TOP"
-            continue
-        if layer.id == last_copper_id or "BOTTOMLAYER" in normalized:
+        elif index == last_copper:
             tokens[layer.id] = "BOTTOM"
-            continue
-        if layer.type_id.lower() in _INTERNAL_PLANE_TYPE_IDS:
+        elif layer.type_id.lower() in _INTERNAL_PLANE_TYPE_IDS:
             plane_index += 1
             tokens[layer.id] = f"PLANE{plane_index}"
-            continue
-        signal_index += 1
-        tokens[layer.id] = f"MID{signal_index}"
+        else:
+            signal_index += 1
+            tokens[layer.id] = f"MID{signal_index}"
     return tokens
 
 

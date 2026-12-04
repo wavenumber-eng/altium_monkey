@@ -13,7 +13,6 @@ from .altium_pcb_mask_paste_rules import should_force_pad_copper_render
 from .altium_record_pcb__pad import AltiumPcbPad
 from .altium_record_pcb__via import AltiumPcbVia
 from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
-from .altium_resolved_layer_stack import resolved_layer_stack_from_pcbdoc
 
 if TYPE_CHECKING:
     from .altium_pcbdoc import AltiumPcbDoc
@@ -1079,21 +1078,17 @@ def _actual_copper_layers(pcbdoc: "AltiumPcbDoc") -> tuple[PcbLayer, ...]:
 
 def _stackup_copper_layers(pcbdoc: "AltiumPcbDoc") -> tuple[PcbLayer, ...]:
     try:
-        stack = resolved_layer_stack_from_pcbdoc(pcbdoc)
+        context = pcbdoc.layers()
     except Exception:
         return ()
 
     layers: list[PcbLayer] = []
-    for resolved_layer in getattr(stack, "layers", []) or []:
-        legacy_id = getattr(resolved_layer, "legacy_id", None)
-        if legacy_id is None:
+    for item in getattr(context, "layers", ()) or ():
+        if not item.key or not item.kind.is_copper:
             continue
-        try:
-            layer = PcbLayer(int(legacy_id))
-        except (TypeError, ValueError):
-            continue
-        if layer.is_copper() and layer not in layers:
-            layers.append(layer)
+        legacy = item.ref.legacy_layer
+        if legacy is not None and legacy.is_copper() and legacy not in layers:
+            layers.append(legacy)
     return tuple(layers)
 
 

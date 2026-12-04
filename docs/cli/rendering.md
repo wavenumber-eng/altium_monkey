@@ -50,10 +50,18 @@ Notable defaults and overlay features:
   parameters), and `acr pcb-svg`, `acr toon`, and `acr dr` automatically
   inherit a sibling `fab.jsonc`'s `"virtual_layers"` rules read-only without
   letting Gerber-only `*.enabled: false` flags hide SVG views. See
-  [Virtual Fab Layers](../virtual_layers.md#component-visibility-policy-componentvisibilitypolicy-and-strict-orthogonality).
+  [Virtual Fab Layers](../virtual_layers.md#component-visibility-policy-componentvisibilitypolicy-semantics-vs-visibility).
 - **Unclipped framing (`global.canvas.bounds`)**: Choose `"all_geometry"` (with
   `margin_mm`) to keep overhanging connectors and 3D STEP silhouettes uncropped,
   or `"board_outline"` to frame tightly to the board profile.
+- **Geometer C0 curve output (`line_mode`, `arc_tolerance_mm`)**: Both
+  `styles.illustration` (`ILLUSTRATION_*`, `acr toon`) and `styles.assembly_hlr`
+  (`ASSEMBLY_HLR_*`, plus per-part `components.<ref>.assembly_hlr`) accept
+  `line_mode` (`"lines"`, `"arcs"`, or `"curves"`, default `"arcs"`) and
+  `arc_tolerance_mm` (`0.000001`–`1.0`, default `0.005` mm). `"arcs"` emits
+  grouped SVG `<path>` elements with circular `A` arcs instead of per-segment
+  `<line>` elements, cutting SVG file size and DOM count on curved 3D parts;
+  views inherit global values and override only the fields they set.
 - **Runtime controls**:
   - `--workers <N>`: worker count for STEP tessellation and HLR projection
     (default `4`).

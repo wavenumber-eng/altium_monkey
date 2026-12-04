@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Collection
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
+
+_PARAM_TOKEN_RE = re.compile(r"=([A-Za-z_][A-Za-z0-9_]*)")
+_SIMPLE_ALIAS_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_LEADING_PARAM_RE = re.compile(r"^=([A-Za-z_][A-Za-z0-9_]*)")
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -134,8 +139,6 @@ def _substitute_parameters(
     *,
     native_fallbacks: Callable[[], Collection[str]],
 ) -> str:
-    import re
-
     system_defaults = {"variantname": "[No Variations]"}
     schematic_parameters = self._paint_ir_schematic_parameters()
 
@@ -152,11 +155,9 @@ def _substitute_parameters(
         )
 
     def build_expression_parameters() -> dict[str, str]:
-        resolved: dict[str, str] = (
-            {key.lower(): value for key, value in self.project_parameters.items()}
-            if self._paint_ir_staging
-            else {}
-        )
+        resolved: dict[str, str] = {
+            key.lower(): value for key, value in self.project_parameters.items()
+        }
         for key, value in schematic_parameters.items():
             key_lower = key.lower()
             if value == "*" and allow_star_project_fallback(key_lower):
@@ -166,6 +167,8 @@ def _substitute_parameters(
                 if project_value:
                     resolved[key_lower] = project_value
                     continue
+            if value == "" and key_lower in resolved:
+                continue
             resolved[key_lower] = value
         for key, value in system_defaults.items():
             resolved.setdefault(key, value)
@@ -186,41 +189,70 @@ def _substitute_parameters(
         return direct_value
 
     def replace_param(match: re.Match[str]) -> str:
-        param_name = match.group(1)
-        param_lower = param_name.lower()
-        schematic_value = lookup_case_insensitive(schematic_parameters, param_lower)
-        if schematic_value == "*":
+        return _replace_param_match(
+            self,
+            match,
+            schematic_parameters,
+            system_defaults,
+            lookup_case_insensitive,
+            allow_star_project_fallback,
+        )
 
-            def star_value() -> str:
-                if allow_star_project_fallback(param_lower) and self.project_parameters:
-                    project_value = lookup_case_insensitive(
-                        self.project_parameters, param_lower
-                    )
-                    if project_value:
-                        return project_value
-                if self._paint_ir_staging and param_lower == "modifieddate":
-                    return match.group(0)
-                return "*"
+    return _PARAM_TOKEN_RE.sub(replace_param, text)
 
-            return star_value()
-        if schematic_value is not None:
-            if schematic_value == match.group(0):
-                schematic_value = None
-            else:
-                resolved_value = self._substitute_parameter_alias(schematic_value)
-                if resolved_value != schematic_value:
-                    return resolved_value
-        if schematic_value is not None:
-            return schematic_value
-        project_value = lookup_case_insensitive(self.project_parameters, param_lower)
+
+def _replace_param_match(
+    self: SubstitutionContext,
+    match: re.Match[str],
+    schematic_parameters: dict[str, str],
+    system_defaults: dict[str, str],
+    lookup: Callable[[dict[str, str], str], str | None],
+    allow_star: Callable[[str], bool],
+) -> str:
+    param_lower = match.group(1).lower()
+    schematic_value = lookup(schematic_parameters, param_lower)
+    if schematic_value == "*":
+        return _replace_star_param(self, match, param_lower, lookup, allow_star)
+    if schematic_value is not None and schematic_value != match.group(0):
+        return _follow_inline_alias(
+            self,
+            schematic_value,
+            schematic_parameters,
+            system_defaults,
+            lookup,
+            allow_star,
+        )
+    project_value = lookup(self.project_parameters, param_lower)
+    if project_value:
+        if project_value != match.group(0):
+            return _follow_inline_alias(
+                self,
+                project_value,
+                schematic_parameters,
+                system_defaults,
+                lookup,
+                allow_star,
+            )
+        return project_value
+    if param_lower in system_defaults:
+        return system_defaults[param_lower]
+    return match.group(0)
+
+
+def _replace_star_param(
+    self: SubstitutionContext,
+    match: re.Match[str],
+    param_lower: str,
+    lookup: Callable[[dict[str, str], str], str | None],
+    allow_star: Callable[[str], bool],
+) -> str:
+    if allow_star(param_lower) and self.project_parameters:
+        project_value = lookup(self.project_parameters, param_lower)
         if project_value:
             return project_value
-        if param_lower in system_defaults:
-            return system_defaults[param_lower]
+    if self._paint_ir_staging and param_lower == "modifieddate":
         return match.group(0)
-
-    result = re.sub("=([A-Za-z_][A-Za-z0-9_]*)", replace_param, text)
-    return result
+    return "*"
 
 
 def _is_simple_parameter_reference(text: str) -> bool:
@@ -229,6 +261,8 @@ def _is_simple_parameter_reference(text: str) -> bool:
         and "=" not in text[1:]
         and ("+" not in text)
         and ("'" not in text)
+        and ("\r" not in text)
+        and ("\n" not in text)
     )
 
 
@@ -238,6 +272,22 @@ def _direct_parameter_name(self: SubstitutionContext, text: str) -> str | None:
     name = text[1:].strip()
     if name and (not self._paint_ir_staging or text == f"={name}"):
         return name.lower()
+    return None
+
+
+def _alias_target(self: SubstitutionContext, value: str) -> tuple[str, str] | None:
+    """Return ``(lowercase_name, literal_suffix)`` for a simple ``=...`` alias."""
+    if not self._is_simple_parameter_reference(value):
+        return None
+    direct = self._direct_parameter_name(value)
+    if direct is not None:
+        return direct, ""
+    stripped = value[1:].strip()
+    if stripped and _SIMPLE_ALIAS_NAME_RE.fullmatch(stripped):
+        return stripped.lower(), ""
+    leading = _LEADING_PARAM_RE.match(value)
+    if leading is not None:
+        return leading.group(1).lower(), value[leading.end() :]
     return None
 
 
@@ -274,6 +324,76 @@ class _Alias:
     value: str
 
 
+def _follow_inline_alias(
+    self: SubstitutionContext,
+    value: str,
+    schematic: dict[str, str],
+    defaults: dict[str, str],
+    lookup: Callable[[dict[str, str], str], str | None],
+    allow_star: Callable[[str], bool],
+) -> str:
+    """Resolve an alias reached from inline token substitution without recursion."""
+    if not self._is_simple_parameter_reference(value):
+        return value
+    active = set(_ACTIVE_ALIASES.get())
+    if value.upper() in active:
+        raise _AliasLoop
+    active.add(value.upper())
+    target = _alias_target(self, value)
+    if target is None:
+        return value
+    name, suffix = target
+    suffixes = [suffix] if suffix else []
+    result, followed = _follow_alias_loop(
+        self,
+        value,
+        name,
+        schematic,
+        defaults,
+        lookup,
+        allow_star,
+        active,
+        suffixes,
+    )
+    resolved = value if result is None else result
+    if suffixes:
+        resolved = f"{resolved}{''.join(reversed(suffixes))}"
+    unwound = _unwind_aliases(self, resolved, followed)
+    if unwound is None:
+        return value
+    return unwound if unwound != value else value
+
+
+def _follow_alias_loop(
+    self: SubstitutionContext,
+    text: str,
+    name: str,
+    schematic: dict[str, str],
+    defaults: dict[str, str],
+    lookup: Callable[[dict[str, str], str], str | None],
+    allow_star: Callable[[str], bool],
+    active: set[str],
+    suffixes: list[str],
+) -> tuple[str | None, list[str]]:
+    followed: list[str] = []
+    while True:
+        row = _direct_row(self, text, name, schematic, defaults, lookup, allow_star)
+        value = row.value if isinstance(row, _Alias) else None
+        if value is None or not self._is_simple_parameter_reference(value):
+            return _unfollowed_row(self, row, text, followed, active), followed
+        if value.upper() in active:
+            raise _AliasLoop
+        active.add(value.upper())
+        followed.append(value)
+        target = _alias_target(self, value)
+        if target is None:
+            return value, followed
+        next_name, suffix = target
+        if suffix:
+            suffixes.append(suffix)
+        text, name = value, next_name
+
+
 def _substitute_direct_parameter(
     self: SubstitutionContext,
     text: str,
@@ -285,26 +405,25 @@ def _substitute_direct_parameter(
     """A whole "=Name" text. Altium recurses once per "=Other" link; this
     loop follows the links in turn, so a chain of any length takes no stack
     (twin of Rust ``template_value``)."""
-    name = self._direct_parameter_name(text)
-    if name is None:
+    target = _alias_target(self, text)
+    if target is None or target[1]:
         return None
+    name = target[0]
     active = set(_ACTIVE_ALIASES.get())
-    followed: list[str] = []
-    while True:
-        row = _direct_row(self, text, name, schematic, defaults, lookup, allow_star)
-        value = row.value if isinstance(row, _Alias) else None
-        if value is None or not self._is_simple_parameter_reference(value):
-            result = _unfollowed_row(self, row, text, followed, active)
-            break
-        if value.upper() in active:
-            raise _AliasLoop
-        active.add(value.upper())
-        followed.append(value)
-        next_name = self._direct_parameter_name(value)
-        if next_name is None:
-            result = _substitute_with_aliases(self, value, active)
-            break
-        text, name = value, next_name
+    suffixes: list[str] = []
+    result, followed = _follow_alias_loop(
+        self,
+        text,
+        name,
+        schematic,
+        defaults,
+        lookup,
+        allow_star,
+        active,
+        suffixes,
+    )
+    if result is not None and suffixes:
+        result = f"{result}{''.join(reversed(suffixes))}"
     return _unwind_aliases(self, result, followed)
 
 
@@ -319,8 +438,7 @@ def _unfollowed_row(
     if isinstance(row, _Alias):
         return row.value
     if row is None and followed:
-        # A followed name no row answers is substituted token by token.
-        return _substitute_with_aliases(self, text, active)
+        return text
     return row
 
 
@@ -366,7 +484,7 @@ def _direct_row(
         return _Alias(value)
     project_value = lookup(self.project_parameters, name)
     if project_value is not None:
-        return project_value
+        return None if project_value == text else _Alias(project_value)
     return defaults.get(name)
 
 
@@ -421,42 +539,57 @@ _ITEM_SPECIAL_STRINGS = {
 }
 
 
+def _project_override(self: SubstitutionContext, name: str) -> str | None:
+    for key, value in self.project_parameters.items():
+        if key.lower() == name and value:
+            return value
+    return None
+
+
+def _paint_ir_system_row_value(
+    self: SubstitutionContext, name: str, row_value: str | None
+) -> str | None:
+    if row_value is not None and name in ("documentname", "modifieddate"):
+        value = self._paint_ir_star_parameter(name)
+        return None if value == "*" else value
+    if row_value == "" and name in ("currentdate", "currenttime"):
+        override = _project_override(self, name)
+        if override is not None:
+            return override
+        value = self._paint_ir_star_parameter(name)
+        return None if value == "*" else value
+    return None
+
+
 def _paint_ir_special_value(
     self: SubstitutionContext, name: str, row_value: str | None
 ) -> str | None:
     """Altium's special strings that win over a document row, for a whole
     "=Name" text in paint (inline tokens keep their existing rules).
 
+    - Item special strings and DocumentFullPathAndName use an explicit
+      project parameter when supplied, otherwise Altium's free-document text.
     - Altium's version-control revision strings: with no version control
       manager and no resolver value these read "Not in version control".
-    - Altium's document parameter override: a same-named
-      document row of DocumentName or ModifiedDate shows the file's name or
-      its last write date (UTC), whatever the row holds.
-    Both follow an Altium capture.
+    - Altium's document parameter override: a same-named document row of
+      DocumentName or ModifiedDate (or an empty CurrentDate/CurrentTime row)
+      shows the runtime value rather than staying literal.
     """
     if not self._paint_ir_staging:
         return None
-    if not self.project_parameters:
-        # A free document has no item: each Item special string reads
-        # "<Name> not interpreted" and DocumentFullPathAndName the path the
-        # document was opened from (capture of a free sheet).
-        item = _ITEM_SPECIAL_STRINGS.get(name)
-        if item is not None:
-            return f"{item} not interpreted"
-        if name == "documentfullpathandname" and self.document_path:
-            from .altium_schdoc import _display_document_path
+    item = _ITEM_SPECIAL_STRINGS.get(name)
+    if item is not None:
+        return _project_override(self, name) or f"{item} not interpreted"
+    if name == "documentfullpathandname" and self.document_path:
+        override = _project_override(self, name)
+        if override is not None:
+            return override
+        from .altium_schdoc import _display_document_path
 
-            return _display_document_path(self.document_path)
+        return _display_document_path(self.document_path)
     if name in _VCS_SPECIAL_STRINGS:
-        for key, value in self.project_parameters.items():
-            if key.lower() == name and value:
-                return value
-        return "Not in version control"
-    if row_value is not None and name in ("documentname", "modifieddate"):
-        value = self._paint_ir_star_parameter(name)
-        if value != "*":
-            return value
-    return None
+        return _project_override(self, name) or "Not in version control"
+    return _paint_ir_system_row_value(self, name, row_value)
 
 
 def _paint_ir_star_parameter(

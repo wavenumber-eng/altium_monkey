@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 import hashlib
 import json
 import logging
+import math
 from typing import TYPE_CHECKING, Literal, Protocol, cast
 
 if TYPE_CHECKING:
@@ -55,7 +56,9 @@ class _ProjectedArc(Protocol):
 
 _CACHE_KIND = "assembly-hlr"
 # Part of every persistent key: change it when the request or parsing changes.
-_CACHE_POLICY = "assembly-hlr.a2"
+_CACHE_POLICY = "assembly-hlr.c0"
+DEFAULT_ASSEMBLY_LINE_MODE: Literal["lines", "arcs", "curves"] = "arcs"
+DEFAULT_ASSEMBLY_ARC_TOLERANCE_MM: float = 0.005
 # View direction and preferred up vector; the bottom view looks up through the
 # board with board X kept as view up, so bottom symbols need no extra flip.
 _VIEWS: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
@@ -77,6 +80,21 @@ class AssemblyProjectionOptions:
     mesh_angular_deflection: float | None = None
     mesh_relative: bool | None = None
     edge_flags: Mapping[str, bool] | None = None
+    line_mode: Literal["lines", "arcs", "curves"] | None = None
+    arc_tolerance_mm: float | None = None
+
+
+type AssemblyPathSegment = (
+    tuple[Literal["line"]]
+    | tuple[Literal["arc"], float, Literal["cw", "ccw"], bool]
+    | tuple[Literal["bezier"], tuple[Point, ...]]
+)
+
+
+@dataclass(frozen=True)
+class AssemblyProjectedPath:
+    points: tuple[Point, ...]
+    segs: tuple[AssemblyPathSegment, ...]
 
 
 @dataclass(frozen=True)
@@ -96,14 +114,18 @@ class AssemblyProjectedGeometry:
     simple_arcs: tuple[AssemblyProjectedArc, ...]
     detail_line_segments: tuple[Segment, ...]
     detail_arcs: tuple[AssemblyProjectedArc, ...]
+    simple_paths: tuple[AssemblyProjectedPath, ...] = ()
+    detail_paths: tuple[AssemblyProjectedPath, ...] = ()
 
     @property
     def is_empty(self) -> bool:
         return (
             not self.simple_line_segments
             and not self.simple_arcs
+            and not self.simple_paths
             and not self.detail_line_segments
             and not self.detail_arcs
+            and not self.detail_paths
         )
 
 
@@ -127,8 +149,8 @@ class AssemblyProjectionCache:
         self._model_cache = model_cache
         self._projection_by_key: dict[ProjectionKey, _Pending] = {}
 
+    @staticmethod
     def build_cache_key(
-        self,
         *,
         model_hash: str,
         pose_signature: tuple[float, ...],
@@ -153,6 +175,8 @@ class AssemblyProjectionCache:
             tuple(
                 sorted((str(k), bool(v)) for k, v in (options.edge_flags or {}).items())
             ),
+            _resolved_line_mode(options),
+            _resolved_arc_tolerance_mm(options),
             tuple(float(v) for v in pose_signature),
         )
 
@@ -218,7 +242,12 @@ class AssemblyProjectionCache:
     def _load(self, key: ProjectionKey) -> AssemblyProjectedGeometry | None:
         if self._model_cache is None:
             return None
-        return self._model_cache.load(_CACHE_KIND, _disk_key(key), _decode_geometry)
+        cached = self._model_cache.load(_CACHE_KIND, _disk_key(key), _decode_geometry)
+        if cached is None:
+            return None
+        if not cached.is_empty and not cached.simple_paths and not cached.detail_paths:
+            return None
+        return cached
 
     def _store(self, key: ProjectionKey, geometry: AssemblyProjectedGeometry) -> None:
         if self._model_cache is not None:
@@ -235,8 +264,8 @@ def project_step_hlr(
 ) -> AssemblyProjectedGeometry:
     """Project one transformed STEP model through one persistent Geometer client."""
     side = "bottom" if options.side == "bottom" else "top"
-    result = client.model_hlr_projection(
-        step_bytes, _hlr_options(options, side, transform_matrix)
+    result = client.model_hlr_projection_c0(
+        step_bytes, _hlr_request_c0(options, side, transform_matrix)
     )
     view = next(view for view in result.views if view.id == side)
     round_digits = int(max(0, options.round_digits))
@@ -247,18 +276,40 @@ def project_step_hlr(
         simple_arcs=_dedupe_arcs(view.modes.outline.arcs, round_digits),
         detail_line_segments=_dedupe_segments(view.modes.detail.segments, round_digits),
         detail_arcs=_dedupe_arcs(view.modes.detail.arcs, round_digits),
+        simple_paths=_normalize_paths(view.modes.outline.paths, round_digits),
+        detail_paths=_normalize_paths(view.modes.detail.paths, round_digits),
     )
 
 
-def _hlr_options(
+def _resolved_line_mode(options: AssemblyProjectionOptions) -> str:
+    if options.line_mode is None:
+        return DEFAULT_ASSEMBLY_LINE_MODE
+    normalized = str(options.line_mode).strip().lower()
+    if normalized not in {"lines", "arcs", "curves"}:
+        raise ValueError(f"Invalid assembly_hlr.line_mode: {options.line_mode!r}")
+    return normalized
+
+
+def _resolved_arc_tolerance_mm(options: AssemblyProjectionOptions) -> float:
+    if options.arc_tolerance_mm is None:
+        return DEFAULT_ASSEMBLY_ARC_TOLERANCE_MM
+    value = float(options.arc_tolerance_mm)
+    if not math.isfinite(value) or not (1e-6 <= value <= 1.0):
+        raise ValueError(
+            "assembly_hlr.arc_tolerance_mm must be between 0.000001 and 1.0"
+        )
+    return value
+
+
+def _hlr_request_c0(
     options: AssemblyProjectionOptions, side: str, transform_matrix: Matrix4
-) -> g.HlrProjectionOptionsA0:
+) -> g.ModelHlrProjectionRequestC0:
     import geometer as g
 
     algorithm = _projection_algorithm(options)
     direction, up = _VIEWS[side]
     try:
-        return g.HlrProjectionOptionsA0(
+        return g.ModelHlrProjectionRequestC0(
             views=(g.HlrViewSpec(id=side, direction=direction, up=up),),
             output_outline=True,
             output_detail=True,
@@ -271,6 +322,10 @@ def _hlr_options(
             mesh_angular_deflection=_optional_float(options.mesh_angular_deflection),
             mesh_relative=options.mesh_relative,
             fast=_fast_options(options.fast),
+            curves=g.IllustrationCurveOptionsC0(
+                line_mode=g.IllustrationLineModeC0(_resolved_line_mode(options)),
+                arc_tolerance_mm=_resolved_arc_tolerance_mm(options),
+            ),
         )
     except TypeError as error:
         raise ValueError(f"Invalid assembly_hlr projection option: {error}") from error
@@ -382,12 +437,108 @@ def _disk_key(key: ProjectionKey) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
+def _normalize_paths(
+    paths: Iterable[object], round_digits: int
+) -> tuple[AssemblyProjectedPath, ...]:
+    out: list[AssemblyProjectedPath] = []
+    for path in paths:
+        raw_pts = getattr(path, "points", ())
+        raw_segs = getattr(path, "segs", ())
+        if len(raw_pts) < 2 or len(raw_segs) + 1 != len(raw_pts):
+            continue
+        pts = tuple(_round_point(pt, round_digits) for pt in raw_pts)
+        segs = tuple(_normalize_path_segment(seg, round_digits) for seg in raw_segs)
+        out.append(AssemblyProjectedPath(points=pts, segs=segs))
+    return tuple(out)
+
+
+def _normalize_path_segment(seg: object, round_digits: int) -> AssemblyPathSegment:
+    kind = str(getattr(seg, "kind", "line"))
+    if kind == "circular_arc_by_radius":
+        direction = getattr(seg, "direction", "ccw")
+        dir_str = str(getattr(direction, "value", direction))
+        return (
+            "arc",
+            round(float(getattr(seg, "radius")), max(round_digits, 4)),
+            "cw" if dir_str == "cw" else "ccw",
+            bool(getattr(seg, "major_arc")),
+        )
+    if kind == "bezier":
+        controls = tuple(
+            _round_point(pt, round_digits)
+            for pt in getattr(seg, "control_points", ())
+        )
+        return ("bezier", controls)
+    return ("line",)
+
+
+def _encode_path(path: AssemblyProjectedPath) -> dict[str, object]:
+    encoded_segs: list[object] = []
+    for seg in path.segs:
+        if seg[0] == "line":
+            encoded_segs.append(["line"])
+        elif seg[0] == "arc":
+            encoded_segs.append(["arc", seg[1], seg[2], seg[3]])
+        else:
+            encoded_segs.append(["bezier", [list(pt) for pt in seg[1]]])
+    return {
+        "points": [list(pt) for pt in path.points],
+        "segs": encoded_segs,
+    }
+
+
+def _decode_paths(values: object) -> tuple[AssemblyProjectedPath, ...]:
+    if values is None:
+        return ()
+    if not isinstance(values, Sequence):
+        raise ValueError("invalid cached assembly projection paths")
+    out: list[AssemblyProjectedPath] = []
+    for item in values:
+        if not isinstance(item, Mapping):
+            raise ValueError("invalid cached assembly projection path entry")
+        pts = tuple(_decode_point(pt) for pt in cast(Sequence[object], item["points"]))
+        segs = tuple(
+            _decode_path_segment(seg) for seg in cast(Sequence[object], item["segs"])
+        )
+        if len(pts) < 2 or len(segs) + 1 != len(pts):
+            raise ValueError("invalid cached assembly projection path counts")
+        out.append(AssemblyProjectedPath(points=pts, segs=segs))
+    return tuple(out)
+
+
+def _decode_arc_segment(seg: Sequence[object]) -> AssemblyPathSegment:
+    if len(seg) != 4 or seg[2] not in ("cw", "ccw"):
+        raise ValueError("invalid cached assembly projection arc segment")
+    return ("arc", _number(seg[1]), cast(Literal["cw", "ccw"], seg[2]), bool(seg[3]))
+
+
+def _decode_bezier_segment(seg: Sequence[object]) -> AssemblyPathSegment:
+    if len(seg) != 2 or not isinstance(seg[1], Sequence):
+        raise ValueError("invalid cached assembly projection bezier segment")
+    return ("bezier", tuple(_decode_point(pt) for pt in seg[1]))
+
+
+def _decode_path_segment(seg: object) -> AssemblyPathSegment:
+    if not isinstance(seg, Sequence) or not seg:
+        raise ValueError("invalid cached assembly projection path segment")
+    kind = seg[0]
+    if kind == "line":
+        return ("line",)
+    if kind == "arc":
+        return _decode_arc_segment(seg)
+    if kind == "bezier":
+        return _decode_bezier_segment(seg)
+    raise ValueError("invalid cached assembly projection path segment")
+
+
 def _encode_geometry(geometry: AssemblyProjectedGeometry) -> dict[str, object]:
     return {
         "simple_segments": [[*a, *b] for a, b in geometry.simple_line_segments],
         "simple_arcs": [asdict(arc) for arc in geometry.simple_arcs],
+        "simple_paths": [_encode_path(path) for path in geometry.simple_paths],
         "detail_segments": [[*a, *b] for a, b in geometry.detail_line_segments],
         "detail_arcs": [asdict(arc) for arc in geometry.detail_arcs],
+        "detail_paths": [_encode_path(path) for path in geometry.detail_paths],
     }
 
 
@@ -399,6 +550,8 @@ def _decode_geometry(payload: object) -> AssemblyProjectedGeometry:
         simple_arcs=_decode_arcs(payload["simple_arcs"]),
         detail_line_segments=_decode_segments(payload["detail_segments"]),
         detail_arcs=_decode_arcs(payload["detail_arcs"]),
+        simple_paths=_decode_paths(payload.get("simple_paths")),
+        detail_paths=_decode_paths(payload.get("detail_paths")),
     )
 
 
@@ -438,11 +591,14 @@ def _number(value: object) -> float:
 
 
 __all__ = [
+    "AssemblyPathSegment",
     "AssemblyProjectedArc",
     "AssemblyProjectedGeometry",
+    "AssemblyProjectedPath",
     "AssemblyProjectionCache",
     "AssemblyProjectionOptions",
-    "CurveMode",
+    "DEFAULT_ASSEMBLY_ARC_TOLERANCE_MM",
+    "DEFAULT_ASSEMBLY_LINE_MODE",
     "ProjectionSide",
     "Segment",
     "project_step_hlr",

@@ -656,10 +656,8 @@ class AltiumOleFile:
         """
         Read stream data following FAT or MiniFAT chain.
 
-        A chain shorter than ``size`` reads what the chain holds: Altium
-        opened a stream whose directory size is one mini sector larger than
-        its chain (probe run 20260928T192143-reader-probes-sch,
-        a_fileheader_size_plus64 and a_data_size_plus64).
+        A chain shorter than ``size`` reads what the chain holds: Altium opens
+        a stream whose directory size is larger than its sector chain.
         """
         read = self._read_sector if use_fat else self._read_mini_sector
         chain = self._get_sector_chain(

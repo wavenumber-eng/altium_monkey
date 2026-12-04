@@ -13,7 +13,11 @@ from .altium_record_sch__label import AltiumSchLabel
 from .altium_record_sch__pin import AltiumSchPin
 from .altium_record_sch__text_frame import AltiumSchTextFrame
 from .altium_record_types import CoordPoint
-from .altium_symbol_transform import generate_unique_id, to_schematic_space
+from .altium_symbol_transform import (
+    generate_unique_id,
+    to_schematic_space,
+    update_text_font_from_orientation,
+)
 
 if TYPE_CHECKING:
     from .altium_font_manager import FontIDManager
@@ -306,6 +310,7 @@ def _clone_symbol_child(
     *,
     designator: str,
     font_id_map: dict[int, int],
+    target_font_manager: "FontIDManager | None" = None,
 ) -> object:
     if kind == "image":
         transformed_image = to_schematic_space(
@@ -321,6 +326,11 @@ def _clone_symbol_child(
         component,
         font_id_map=font_id_map,
     )
+    if (
+        target_font_manager is not None
+        and int(getattr(component.orientation, "value", component.orientation)) % 4 != 0
+    ):
+        update_text_font_from_orientation(transformed, target_font_manager)
     if kind == "pin":
         setattr(transformed, "_source_is_binary", False)
     elif kind == "parameter" and _is_designator_child(source_child):
@@ -357,6 +367,7 @@ def clone_symbol_children(
     *,
     designator: str,
     font_id_map: dict[int, int],
+    target_font_manager: "FontIDManager | None" = None,
 ) -> ClonedSymbolChildren:
     """
     Clone and transform library symbol children into schematic space.
@@ -380,6 +391,7 @@ def clone_symbol_children(
             component,
             designator=designator,
             font_id_map=font_id_map,
+            target_font_manager=target_font_manager,
         )
         buckets.append(kind, transformed)
 

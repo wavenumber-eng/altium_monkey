@@ -103,7 +103,7 @@ class AltiumSchPowerPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         self.show_net_name: bool = True
         self._has_show_net_name: bool = False
 
-        # Inherited from ISch_Label interface
+        # Inherited text-label properties
         self.justification: int = 0  # 0=BottomLeft through 8=TopRight
         self.is_mirrored: bool = False  # Text mirrored
         self.override_display_string: str = ""  # Override display text

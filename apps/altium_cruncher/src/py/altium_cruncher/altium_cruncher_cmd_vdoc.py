@@ -1,4 +1,4 @@
-"""``acr vdoc`` — bake FabView virtual layers onto Altium mechanical layers.
+"""``acr vdoc`` - bake FabView virtual layers onto Altium mechanical layers.
 
 Executes ``pcbdoc.bake_virtual_layers`` or ``pcblib.bake_virtual_layers`` via
 the Monkey Change Order (MCO) engine. By default creates a ``<input>.bak``
@@ -157,7 +157,9 @@ def _vdoc_config_from_fab_bake(bake: BakeToPcbdocSettings) -> VdocConfig:
     defaults = VdocConfig()
     return VdocConfig(
         layers=dict(bake.layers) if bake.layers else dict(defaults.layers),
-        pcblib_layers=dict(bake.layers) if bake.layers else dict(defaults.pcblib_layers),
+        pcblib_layers=dict(bake.layers)
+        if bake.layers
+        else dict(defaults.pcblib_layers),
         backup=bake.backup,
         clear_existing=bake.clear_existing,
         set_layer_names=bake.set_layer_names,
@@ -179,7 +181,9 @@ def _is_fab_config_payload(data: object) -> bool:
     return "bake_to_pcbdoc" in data or "gerbers" in data or "ipc2581" in data
 
 
-def _load_sibling_fab_settings(input_path: Path) -> tuple[FabSettings | None, Path | None]:
+def _load_sibling_fab_settings(
+    input_path: Path,
+) -> tuple[FabSettings | None, Path | None]:
     sibling = input_path.parent / FAB_CONFIG_FILENAME
     if not sibling.is_file():
         return None, None
@@ -199,7 +203,9 @@ def _resolve_vdoc_configs(
     """
     sibling_fab, sibling_fab_path = _load_sibling_fab_settings(input_path)
     base_virtual = (
-        sibling_fab.virtual_layers if sibling_fab is not None else VirtualLayerSettings()
+        sibling_fab.virtual_layers
+        if sibling_fab is not None
+        else VirtualLayerSettings()
     )
 
     if explicit_config is not None:
@@ -219,7 +225,13 @@ def _resolve_vdoc_configs(
                 resolved_fab.virtual_layers,
                 cfg_path,
             )
-        return load_vdoc_config(cfg_path), cfg_path, False, base_virtual, sibling_fab_path
+        return (
+            load_vdoc_config(cfg_path),
+            cfg_path,
+            False,
+            base_virtual,
+            sibling_fab_path,
+        )
 
     sibling_vdoc = input_path.parent / VDOC_CONFIG_FILENAME
     if sibling_vdoc.is_file():
@@ -380,6 +392,37 @@ def _emit_layer_report_line(
     )
 
 
+def _emit_bake_diagnostics(
+    ui: CruncherUI,
+    warnings: Sequence[str],
+    diagnostics: Sequence[Mapping[str, object]],
+) -> None:
+    """Emit warning lines and concise info summaries for schematic-backup diagnostics."""
+    for warning in warnings:
+        ui.step_warn("Warning", warning)
+    fallback_count = sum(
+        1
+        for row in diagnostics
+        if str(row.get("code", "")) == "sch_param_fallback_used"
+    )
+    if fallback_count > 0:
+        ui.step_info(
+            "Schematic fallback",
+            f"{fallback_count} unsynced parameter(s) resolved from .SchDoc backup "
+            "(run Update PCB Document to synchronize)",
+        )
+    mismatch_count = sum(
+        1
+        for row in diagnostics
+        if str(row.get("code", "")) == "sch_param_pcb_sch_mismatch"
+    )
+    if mismatch_count > 0:
+        ui.step_info(
+            "PCB/SchDoc drift",
+            f"{mismatch_count} parameter(s) differ between .PcbDoc and .SchDoc (.PcbDoc used)",
+        )
+
+
 def _bake_single_pcbdoc(
     *,
     pcbdoc_path: Path,
@@ -441,7 +484,9 @@ def _bake_single_pcbdoc(
 
     started = time.perf_counter()
     if clear_only:
-        label = "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
+        label = (
+            "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
+        )
         verb = "from"
     else:
         label = "Previewing virtual layers" if dry_run else "Baking virtual layers"
@@ -454,7 +499,11 @@ def _bake_single_pcbdoc(
             nonlocal streamed_any
             if event == "stage" and isinstance(payload, str):
                 spin.update(payload)
-            elif event == "layer_done" and isinstance(payload, tuple) and len(payload) == 2:
+            elif (
+                event == "layer_done"
+                and isinstance(payload, tuple)
+                and len(payload) == 2
+            ):
                 rep, layer_elapsed = payload
                 streamed_any = True
                 _emit_layer_report_line(
@@ -500,6 +549,7 @@ def _bake_single_pcbdoc(
     unions_created = int(cast(int, outputs.get("unions_created", 0)))
     layers_removed = cast(list[str], outputs.get("layers_removed", []))
     warnings = cast(list[str], outputs.get("warnings", []))
+    diagnostics = cast(list[dict[str, object]], outputs.get("diagnostics", []))
 
     if not streamed_any:
         for row in layers:
@@ -515,8 +565,7 @@ def _bake_single_pcbdoc(
                 clear_only=clear_only,
             )
 
-    for warning in warnings:
-        ui.step_warn("Warning", warning)
+    _emit_bake_diagnostics(ui, warnings, diagnostics)
 
     mode_badge = "dry-run" if dry_run else ("cleared" if clear_only else "")
     removed_suffix = (
@@ -592,7 +641,9 @@ def _bake_pcblib(
 
     started = time.perf_counter()
     if clear_only:
-        label = "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
+        label = (
+            "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
+        )
         verb = "from"
     else:
         label = "Previewing virtual layers" if dry_run else "Baking virtual layers"
@@ -605,7 +656,11 @@ def _bake_pcblib(
             nonlocal streamed_any
             if event == "stage" and isinstance(payload, str):
                 spin.update(payload)
-            elif event == "layer_done" and isinstance(payload, tuple) and len(payload) == 2:
+            elif (
+                event == "layer_done"
+                and isinstance(payload, tuple)
+                and len(payload) == 2
+            ):
                 rep, layer_elapsed = payload
                 streamed_any = True
                 _emit_layer_report_line(
@@ -651,6 +706,7 @@ def _bake_pcblib(
     footprints_processed = int(cast(int, outputs.get("footprints_processed", 0)))
     layers_removed = cast(list[str], outputs.get("layers_removed", []))
     warnings = cast(list[str], outputs.get("warnings", []))
+    diagnostics = cast(list[dict[str, object]], outputs.get("diagnostics", []))
 
     if not streamed_any:
         for row in layers:
@@ -666,8 +722,7 @@ def _bake_pcblib(
                 clear_only=clear_only,
             )
 
-    for warning in warnings:
-        ui.step_warn("Warning", warning)
+    _emit_bake_diagnostics(ui, warnings, diagnostics)
 
     mode_badge = "dry-run" if dry_run else ("cleared" if clear_only else "")
     removed_suffix = (
@@ -780,6 +835,9 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
     virtual_layers_raw = _merge_virtual_layer_dict(
         base_virtual, vdoc_cfg.virtual_layers_overrides
     )
+    parameter_source_arg = getattr(args, "parameter_source", None)
+    if parameter_source_arg is not None:
+        virtual_layers_raw["parameter_source"] = str(parameter_source_arg)
 
     designator_mode_arg = getattr(args, "designator_mode", None)
     designator_mode: Literal["strokes", "native_text"] = (
@@ -792,7 +850,9 @@ def cmd_vdoc(args: argparse.Namespace) -> int:
     clear_existing = (
         True
         if clear_only
-        else (False if bool(getattr(args, "no_clear", False)) else vdoc_cfg.clear_existing)
+        else (
+            False if bool(getattr(args, "no_clear", False)) else vdoc_cfg.clear_existing
+        )
     )
     set_layer_names = (
         False
@@ -966,6 +1026,17 @@ def register_parser(subparsers: argparse._SubParsersAction) -> None:
         choices=["strokes", "native_text"],
         default=None,
         help="Assembly designator baking mode (default: strokes).",
+    )
+    parser.add_argument(
+        "--parameter-source",
+        choices=["pcb_then_schematic", "pcb_only"],
+        default=None,
+        help=(
+            "Component parameter source policy for virtual layers: "
+            "pcb_then_schematic (default; read .PcbDoc first and fall back to "
+            "compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only "
+            "(read .PcbDoc parameters only)."
+        ),
     )
     parser.add_argument(
         "--clear",

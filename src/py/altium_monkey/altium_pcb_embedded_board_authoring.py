@@ -218,8 +218,8 @@ def _viewport_fields(spec: PcbEmbeddedBoardArraySpec) -> dict[str, str]:
 
 def _transmit_fields(spec: PcbEmbeddedBoardArraySpec) -> dict[str, str]:
     # Altium saves each FALSE flag, in this order, after VISIBLELAYERS and
-    # before TRANSMITLAYERS, and drops TRUE ones (an authored record opened
-    # and saved again by ADDevelop 26.10.1.6).
+    # before TRANSMITLAYERS, and drops TRUE ones (an authored record opened and
+    # saved again by Altium Designer).
     fields: dict[str, str] = {}
     flags = (
         ("TRANSMITDRILLTABLE", spec.transmit_drill_table),

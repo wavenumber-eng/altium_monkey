@@ -19,13 +19,16 @@ from .altium_pcb_mask_expansion import (
     resolve_pcb_mask_expansion_with_manual_alias,
 )
 from .altium_pcb_text_codec import encode_pcb_ansi
-from .altium_record_pcb__pad import AltiumPcbPad
+from .altium_record_pcb__pad import AltiumPcbPad, _validate_pad_jumper_id
 from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer
 
 ROUNDED_RECTANGLE_ALT_SHAPE = 9
 ROUNDED_RECTANGLE_FULL_STACK_LAYER_CODE = 4
 ROUNDED_RECTANGLE_FULL_STACK_MODE_FLAGS = 0x0180
 ROUNDED_RECTANGLE_FULL_STACK_SHAPE_VALUE = 9
+LOCAL_STACK_COPPER_MODE_FLAGS = 0x0100
+LOCAL_STACK_TOP_LAYER_CODE = 1
+LOCAL_STACK_BOTTOM_LAYER_CODE = -1
 DEFAULT_ROUNDED_RECTANGLE_CORNER_RADIUS_PERCENT = 50
 ROUND_HOLE_SHAPE = int(PadHoleShape.ROUND)
 SQUARE_HOLE_SHAPE = int(PadHoleShape.SQUARE)
@@ -51,11 +54,11 @@ def validate_pad_designator_number(designator: str) -> None:
 
     Altium reads the last run of digits in the stored designator, whether or
     not letters follow it, as a signed 32-bit integer; earlier runs are not
-    read, a minus sign is not part of the number, and leading zeros are fine.
-    A value above 2147483647 makes Altium refuse to add a PcbDoc pad, makes
-    Altium drop the pad and every later pad when it loads the board, and
-    loses a PcbLib footprint's pad and every later pad once the footprint is
-    shown or saved (capture runs 20260928T183655-I and 20260928T212846-I).
+    read, a minus sign is not part of the number, and leading zeros are fine. A
+    value above 2147483647 makes Altium refuse to add a PcbDoc pad, makes
+    Altium drop the pad and every later pad when it loads the board, and loses
+    a PcbLib footprint's pad and every later pad once the footprint is shown or
+    saved.
     """
     runs = _DIGIT_RUN.findall(encode_pcb_ansi(str(designator)))
     if runs and int(runs[-1]) > PAD_DESIGNATOR_NUMBER_MAX:
@@ -107,6 +110,7 @@ def build_authored_pad(
     is_assy_testpoint_top: bool = False,
     is_assy_testpoint_bottom: bool = False,
     solder_mask_expansion_bottom_mils: float | None = None,
+    jumper_id: int = 0,
 ) -> AltiumPcbPad:
     """Create the shared modern source-free Pad record.
 
@@ -123,6 +127,7 @@ def build_authored_pad(
     validate_finite(height_mils, "height_mils")
     validate_non_negative(hole_size_mils, "hole_size_mils")
     validate_non_negative(slot_length_mils, "slot_length_mils")
+    validate_finite(slot_rotation_degrees, "slot_rotation_degrees")
     width_iu = mil_to_internal_units(width_mils)
     height_iu = mil_to_internal_units(height_mils)
     hole_iu = mil_to_internal_units(hole_size_mils)
@@ -215,6 +220,7 @@ def build_authored_pad(
     pad.is_test_fab_bottom = bool(is_test_fab_bottom)
     pad.is_assy_test_point_top = bool(is_assy_testpoint_top)
     pad.is_assy_test_point_bottom = bool(is_assy_testpoint_bottom)
+    pad.jumper_id = _validate_pad_jumper_id(jumper_id)
     if solder_mask_expansion_bottom_mils is not None:
         validate_finite(
             solder_mask_expansion_bottom_mils, "solder_mask_expansion_bottom_mils"
@@ -234,19 +240,21 @@ def _resolve_authored_hole_shape(
 ) -> PadHoleShape:
     if slot_size_iu > 0 and hole_size_iu <= 0:
         raise ValueError("slot_length_mils requires a positive hole_size_mils")
-    if slot_size_iu > 0 and slot_size_iu < hole_size_iu:
-        raise ValueError(
-            "slot_length_mils must be greater than or equal to hole_size_mils"
-        )
+    if slot_size_iu > 0x7FFFFFFF:
+        raise ValueError("slot_length_mils does not fit signed 32-bit storage")
     resolved = normalize_pad_hole_shape(hole_shape)
+    if resolved == PadHoleShape.SQUARE:
+        if hole_size_iu <= 0:
+            raise ValueError("non-round hole_shape requires a positive hole_size_mils")
+        return PadHoleShape.SQUARE
     if slot_size_iu > 0:
-        if resolved not in (PadHoleShape.ROUND, PadHoleShape.SLOT):
-            raise ValueError("slotted pads cannot use square hole_shape")
+        if slot_size_iu < hole_size_iu:
+            raise ValueError(
+                "slot_length_mils must be greater than or equal to hole_size_mils"
+            )
         return PadHoleShape.SLOT
     if resolved == PadHoleShape.SLOT:
         raise ValueError("hole_shape='slot' requires a positive slot_length_mils")
-    if hole_size_iu <= 0 and resolved != PadHoleShape.ROUND:
-        raise ValueError("non-round hole_shape requires a positive hole_size_mils")
     return resolved
 
 
@@ -300,12 +308,14 @@ def _apply_authored_pad_hole_shape(
     slot_size_iu: int,
     slot_rotation_degrees: float,
 ) -> None:
-    if slot_size_iu > 0:
+    if resolved_hole_shape == PadHoleShape.SLOT:
         pad.hole_shape = SLOT_HOLE_SHAPE
         pad.slot_size = slot_size_iu
         pad.slot_rotation = float(slot_rotation_degrees)
     elif resolved_hole_shape == PadHoleShape.SQUARE:
         pad.hole_shape = SQUARE_HOLE_SHAPE
+        pad.slot_size = slot_size_iu
+        pad.slot_rotation = float(slot_rotation_degrees)
     else:
         pad.hole_shape = ROUND_HOLE_SHAPE
 
@@ -379,6 +389,8 @@ def normalize_pad_hole_shape(value: PadHoleShapeInput) -> PadHoleShape:
         "circle": PadHoleShape.ROUND,
         "1": PadHoleShape.SQUARE,
         "square": PadHoleShape.SQUARE,
+        "rect": PadHoleShape.SQUARE,
+        "rectangular": PadHoleShape.SQUARE,
         "2": PadHoleShape.SLOT,
         "slot": PadHoleShape.SLOT,
         "slotted": PadHoleShape.SLOT,
@@ -586,14 +598,91 @@ def apply_authored_pad_local_stack(
     pad.inner_size_y = [mid_body.height_iu] * 29
     pad.inner_shape = [pad.mid_shape] * 29
 
-    if has_local_stack_override:
-        pad.alt_shape = [0] * 32
-        pad.corner_radius = [0] * 32
-        pad.full_stack_layer_entries = []
-
+    pad.alt_shape = [0] * 32
+    pad.corner_radius = [0] * 32
     _apply_rounded_layer_markers(pad, top_body.shape, (0,), corner_pct)
     _apply_rounded_layer_markers(pad, mid_body.shape, range(1, 30), corner_pct)
     _apply_rounded_layer_markers(pad, bottom_body.shape, (31,), corner_pct)
+    _apply_local_stack_table(pad, top_body, mid_body, bottom_body, corner_pct)
+
+
+def _apply_local_stack_table(
+    pad: AltiumPcbPad,
+    top_body: _PadLayerBody,
+    mid_body: _PadLayerBody,
+    bottom_body: _PadLayerBody,
+    corner_pct: int,
+) -> None:
+    if any(
+        body.shape == PadShape.ROUNDED_RECTANGLE
+        for body in (top_body, mid_body, bottom_body)
+    ):
+        pad.full_stack_layer_entries = _local_stack_rounded_table_entries(
+            top_body,
+            bottom_body,
+            corner_pct,
+        )
+    else:
+        pad.full_stack_layer_entries = []
+
+
+def _local_stack_table_row(
+    layer_code: int,
+    mode_flags: int,
+    body: _PadLayerBody,
+    corner_pct: int,
+    *,
+    is_base_alias: bool,
+) -> tuple[int, int, int, int, int, int]:
+    if body.shape == PadShape.ROUNDED_RECTANGLE:
+        shape_value = ROUNDED_RECTANGLE_FULL_STACK_SHAPE_VALUE
+        row_corner = corner_pct
+    else:
+        shape_value = _native_layer_shape(body.shape)
+        row_corner = (
+            0
+            if not is_base_alias and body.width_iu == 0 and body.height_iu == 0
+            else DEFAULT_ROUNDED_RECTANGLE_CORNER_RADIUS_PERCENT
+        )
+    return (
+        layer_code,
+        mode_flags,
+        shape_value,
+        body.width_iu,
+        body.height_iu,
+        row_corner,
+    )
+
+
+def _local_stack_rounded_table_entries(
+    top_body: _PadLayerBody,
+    bottom_body: _PadLayerBody,
+    corner_pct: int,
+) -> list[tuple[int, int, int, int, int, int]]:
+    """Build Altium's 3-row full-stack table for a local-stack pad with rounded side(s)."""
+    return [
+        _local_stack_table_row(
+            ROUNDED_RECTANGLE_FULL_STACK_LAYER_CODE,
+            ROUNDED_RECTANGLE_FULL_STACK_MODE_FLAGS,
+            top_body,
+            corner_pct,
+            is_base_alias=True,
+        ),
+        _local_stack_table_row(
+            LOCAL_STACK_TOP_LAYER_CODE,
+            LOCAL_STACK_COPPER_MODE_FLAGS,
+            top_body,
+            corner_pct,
+            is_base_alias=False,
+        ),
+        _local_stack_table_row(
+            LOCAL_STACK_BOTTOM_LAYER_CODE,
+            LOCAL_STACK_COPPER_MODE_FLAGS,
+            bottom_body,
+            corner_pct,
+            is_base_alias=False,
+        ),
+    ]
 
 
 class _PadLayerBody:

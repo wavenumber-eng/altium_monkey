@@ -1,19 +1,17 @@
 """Back-drill holes of vias.
 
 A via under a BackDrilling rule is drilled from an outer face when it starts
-(ends) on that face's signal layer, the rule drills that side, and the face
-is not one of the layers the via connects on: Altium's NC drill writes the
-hole, the via's hole grown by the rule's oversize and non-plated, under the
-board's back-drill pair from that face whose other end is the deepest layer
-not past the via's outermost connected layer, when the unused stub, from the
-face to that connected layer, is longer than the rule's maximum stub (the
-Vias6 record notes, "Which vias Altium back drills"; how Altium measures
-the stub is not analysed). A via connects on a layer
-where a track or arc of its net ends on its land, a fill or region of its
-net covers its centre, or a plane is of its net. ADDevelop 26.10.1.6
-captures show the maximum stub and the deepest pair not past the connected
-layer, both faces.
-"""
+(ends) on that face's signal layer, the rule drills that side, and the face is
+not one of the layers the via connects on: Altium's NC drill writes the hole,
+the via's hole grown by the rule's oversize and non-plated, under the board's
+back-drill pair from that face whose other end is the deepest layer not past
+the via's outermost connected layer, when the unused stub, from the face to
+that connected layer, is longer than the rule's maximum stub (the Vias6 record
+notes, "Which vias Altium back drills"; how Altium measures the stub is not
+analysed). A via connects on a layer where a track or arc of its net ends on
+its land, a fill or region of its net covers its centre, or a plane is of its
+net. Altium Designer captures show the maximum stub and the deepest pair not
+past the connected layer, both faces."""
 
 from __future__ import annotations
 

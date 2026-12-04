@@ -373,14 +373,15 @@ def _source_path_for_project(project: "AltiumPrjPcb | None") -> str | None:
 def _skipped_variation_diagnostics(
     project: "AltiumPrjPcb | None",
 ) -> list[AltiumCompileDiagnostic]:
-    """A warning for each project variation row Altium logs as an error and skips
-    (Altium's project reader (collect variations and parameters)); the variant's rows
-    are built from the rows it keeps. Twin of Rust ``skipped_variation_diagnostics``."""
+    """A warning for each project variation row or variant parameter section
+    Altium logs as an error and skips; the variant's rows are built from the
+    rows it keeps. Twin of Rust ``skipped_variation_diagnostics``."""
     if project is None:
         return []
+    lines = project._parameter_lines() if hasattr(project, "_parameter_lines") else None
     return [
         AltiumCompileDiagnostic(severity="warning", code=code, message=message)
-        for code, message in _skipped_variation_rows(project.config)
+        for code, message in _skipped_variation_rows(project.config, lines)
     ]
 
 
@@ -638,10 +639,10 @@ def _sheet_numbers_by_logical_id(
     top_document = _primary_top_level_document(logical_documents, sheet_symbols)
     if top_document is None:
         top_document = (root_documents or list(logical_documents))[0]
-    # AD26 sheet numbering seeds the flat pass with the top schematic
-    # plus every schematic unreachable from it (Altium's project structure:
-    # the schematics off the main path), ordered by project-document position, so
-    # children of detached parents are numbered flatly as well.
+    # Altium Designer sheet numbering seeds the flat pass with the top
+    # schematic plus every schematic unreachable from it (Altium's project
+    # structure: the schematics off the main path), ordered by project-document
+    # position, so children of detached parents are numbered flatly as well.
     reachable_ids: set[str] = set()
     pending_ids = [top_document.id]
     while pending_ids:
@@ -1071,9 +1072,9 @@ def _local_multipart_designators(schdoc: "AltiumSchDoc") -> set[str]:
 def _component_pin_part_id(pin: object, component_part_id: int) -> int:
     """Return the part whose full designator a placed pin copy reports.
 
-    AD26 ``NetItemPinAdapter.DM_FullPhysicalPartDesignator`` returns its
-    owning part's ``DM_FullPhysicalDesignator``: a common (part-zero) pin is
-    drawn on every placed part, and each copy reports the part it is drawn on.
+    Altium reports each placed pin copy's full part designator from its
+    owning part: a common (part-zero) pin is drawn on every placed part,
+    and each copy reports the part it is drawn on.
     """
     owner_part_id = _pin_owner_part_id_for_component_view(pin)
     return owner_part_id if owner_part_id > 0 else max(component_part_id, 1)
@@ -1371,6 +1372,89 @@ def _ordered_evaluated_component_parameters(
     return tuple(evaluated)
 
 
+def _scan_expression_identifier_end(expr: str, start: int) -> int:
+    end = start + 1
+    while end < len(expr) and (expr[end].isalnum() or expr[end] == "_"):
+        end += 1
+    return end
+
+
+def _component_expression_dependency_keys(
+    raw: str,
+    values: Mapping[str, tuple[str, str]],
+) -> list[str]:
+    if not raw.startswith("="):
+        return []
+    expr = raw[1:]
+    dependencies: list[str] = []
+    seen: set[str] = set()
+    index = 0
+    while index < len(expr):
+        ch = expr[index]
+        if ch == "'":
+            end = expr.find("'", index + 1)
+            index = len(expr) if end == -1 else end + 1
+        elif ch.isalpha() or ch == "_":
+            end = _scan_expression_identifier_end(expr, index)
+            dep_key = altium_name_key(expr[index:end])
+            if dep_key in values and dep_key not in seen:
+                seen.add(dep_key)
+                dependencies.append(dep_key)
+            index = end
+        else:
+            index += 1
+    return dependencies
+
+
+def _evaluate_component_expression_stack(
+    start_key: str,
+    values: Mapping[str, tuple[str, str]],
+    formula_keys: tuple[str, ...],
+    resolved: dict[str, str],
+) -> None:
+    stack = [start_key]
+    stack.extend(
+        candidate
+        for candidate in formula_keys
+        if candidate != start_key and candidate not in resolved
+    )
+    while stack:
+        current = stack.pop()
+        raw = values[current][1]
+        deps = _component_expression_dependency_keys(raw, values)
+        context = {
+            values[dep][0]: resolved.get(dep, values[dep][1])
+            for dep in deps
+            if dep != current
+        }
+        resolved[current] = _evaluate_altium_expression(
+            raw[1:],
+            context,
+            preserve_unresolved_formula=True,
+        )
+
+
+def _resolve_component_expression_key(
+    start_key: str,
+    values: Mapping[str, tuple[str, str]],
+    formula_keys: tuple[str, ...],
+    resolved: dict[str, str],
+) -> str:
+    if start_key in resolved:
+        return resolved[start_key]
+    _, start_raw = values[start_key]
+    if not start_raw.startswith("="):
+        resolved[start_key] = start_raw
+        return start_raw
+    if len(formula_keys) == 1 and formula_keys[0] == start_key:
+        direct_value = _direct_component_expression_value(start_raw, start_key, values)
+        if direct_value is not None:
+            resolved[start_key] = direct_value
+            return direct_value
+    _evaluate_component_expression_stack(start_key, values, formula_keys, resolved)
+    return resolved[start_key]
+
+
 def _evaluated_component_parameter_candidates(
     component: "SchComponentInfo",
     parameters: tuple[_CompiledComponentParameter, ...],
@@ -1390,48 +1474,29 @@ def _evaluated_component_parameter_candidates(
         hierarchy_parameters=hierarchy_parameters,
         expression_base_values=expression_base_values,
     )
-
+    formula_keys = tuple(key for key, (_, raw) in values.items() if raw.startswith("="))
     resolved: dict[str, str] = {}
-    active: set[str] = set()
-
-    def resolve(key: str) -> str:
-        if key in resolved:
-            return resolved[key]
-        name, raw = values[key]
-        if key in active:
-            return raw
-        if not raw.startswith("="):
-            resolved[key] = raw
-            return raw
-        direct_value = _direct_component_expression_value(raw, key, values)
-        if direct_value is not None:
-            resolved[key] = direct_value
-            return direct_value
-        active.add(key)
-        context = {
-            candidate_name: resolve(candidate_key)
-            for candidate_key, (candidate_name, _) in values.items()
-            if candidate_key != key
-        }
-        active.remove(key)
-        resolved[key] = _evaluate_altium_expression(
-            raw[1:],
-            context,
-            preserve_unresolved_formula=True,
-        )
-        return resolved[key]
-
-    context = {name: resolve(key) for key, (name, _) in values.items()}
     evaluated_candidates: list[_CompiledComponentParameter] = []
     for parameter in parameters:
         key = parameter.identity_key
         if key not in _COMPONENT_DIRECTIVE_PARAMETER_KEYS:
+            value = _resolve_component_expression_key(
+                key, values, formula_keys, resolved
+            )
             evaluated_candidates.append(
-                _CompiledComponentParameter(parameter.name, resolve(key), key)
+                _CompiledComponentParameter(parameter.name, value, key)
             )
             continue
         text = parameter.text
         if text.startswith("="):
+            if formula_keys:
+                _resolve_component_expression_key(
+                    formula_keys[0], values, formula_keys, resolved
+                )
+            deps = _component_expression_dependency_keys(text, values)
+            context = {
+                values[dep][0]: resolved.get(dep, values[dep][1]) for dep in deps
+            }
             text = _evaluate_altium_expression(
                 text[1:],
                 context,
@@ -2121,6 +2186,48 @@ def _collapse_multipart_component_rows(
     return [_merge_compiled_component_group(group) for group in groups]
 
 
+def _multipart_component_evidence(
+    group: Sequence[AltiumCompiledComponent],
+    collapsed_uid_path: str,
+) -> tuple[tuple[str, ...], tuple[tuple[str, tuple[tuple[int, str], ...]], ...]]:
+    """Collect constituent UID paths and conflicting non-empty part parameters."""
+    ordered = sorted(group, key=lambda row: row.current_part_id)
+    uid_paths: list[str] = []
+    seen_paths: set[str] = set()
+    for component in ordered:
+        path = component.source_unique_id_path
+        if path and path not in seen_paths:
+            seen_paths.add(path)
+            uid_paths.append(path)
+    if collapsed_uid_path and collapsed_uid_path not in seen_paths:
+        uid_paths.append(collapsed_uid_path)
+
+    values_by_key: dict[str, list[tuple[int, str]]] = {}
+    for component in ordered:
+        seen_in_part: set[str] = set()
+        for name, text in component.parameters:
+            trimmed_name = name.strip()
+            trimmed_text = text.strip()
+            if (
+                not trimmed_name
+                or not trimmed_text
+                or _is_component_directive_parameter(trimmed_name)
+            ):
+                continue
+            key = altium_name_key(trimmed_name)
+            if key not in seen_in_part:
+                seen_in_part.add(key)
+                values_by_key.setdefault(key, []).append(
+                    (component.current_part_id, text)
+                )
+    conflicts = tuple(
+        (key, tuple(entries))
+        for key, entries in sorted(values_by_key.items())
+        if len({value.strip() for _, value in entries}) > 1
+    )
+    return tuple(uid_paths), conflicts
+
+
 def _merge_compiled_component_group(
     group: list[AltiumCompiledComponent],
 ) -> AltiumCompiledComponent:
@@ -2141,6 +2248,10 @@ def _merge_compiled_component_group(
     source_unique_id_path = _unique_id_path_join(
         identity_parent,
         identity.source_object_id,
+    )
+    constituent_uid_paths, multipart_conflicts = _multipart_component_evidence(
+        group,
+        source_unique_id_path,
     )
     return replace(
         definition,
@@ -2165,6 +2276,8 @@ def _merge_compiled_component_group(
             for component in group
             for occurrence in component._managed_source_component_occurrences
         ),
+        _constituent_source_unique_id_paths=constituent_uid_paths,
+        _multipart_parameter_conflicts=multipart_conflicts,
     )
 
 
@@ -2410,9 +2523,9 @@ def _physical_channel_net_name(
             channel_global_indices=channel_global_indices,
             channel_differentiate_values=channel_differentiate_values,
             compile_options=compile_options,
-            # AD26 reads the same room for nets as for components
-            # (Altium's channel designator keywords): the
-            # occurrence's designator, as the component path passes it.
+            # Altium Designer reads the same room for nets as for components
+            # (Altium's channel designator keywords): the occurrence's
+            # designator, as the component path passes it.
             sheet_designator=physical_document.room_name,
         )
     else:
@@ -3344,10 +3457,10 @@ def _physical_child_instances(
                 instance_offset,
                 sheet_designator=symbol.designator,
             )
-            # AD26 sheet/document-number path levels for Repeat() channels use
-            # the raw repeat VALUE at this expansion position under new
-            # indexing (not the expansion ordinal), or 1 for the first
-            # position under old indexing.
+            # Altium Designer sheet/document-number path levels for Repeat()
+            # channels use the raw repeat VALUE at this expansion position
+            # under new indexing (not the expansion ordinal), or 1 for the
+            # first position under old indexing.
             sheets_index = (
                 repeat_value
                 if new_indexing
@@ -3480,7 +3593,7 @@ def _repeat_channel_values(
     new_indexing: bool,
     parent_rank_by_logical_id: Mapping[str, int] | None = None,
 ) -> dict[tuple[str, str, int], int]:
-    """Apply the AD26 channel-details updater to repeat parent entries."""
+    """Apply the Altium Designer channel-details updater to repeat parent entries."""
 
     result: dict[tuple[str, str, int], int] = {}
     for child_id, parent_rows in _repeat_parent_rows_by_child(
@@ -3629,9 +3742,9 @@ def _repeat_channel_alpha_room_name(
     *,
     compile_options: AltiumProjectCompileOptions,
 ) -> str | None:
-    """AD26 alpha swap for unique-designator ``Repeat()`` channel rooms.
+    """Altium Designer alpha swap for unique-designator ``Repeat()`` channel rooms.
 
-    Altium's room name: when the bottom channel value is set (Repeat
+    Altium's room name: when the bottom channel value is set (Repeat()
     expansion) and the swap-to-alphanumeric option holds at the bottom
     hierarchy depth, the room is the designator prefix plus the channel
     value's alphanumeric index (plus one under the new sheet symbol
@@ -3853,9 +3966,9 @@ def _room_details_for_compiled_naming(
         channel_index=str(rank),
         channel_alpha=_compiled_alpha_index(rank),
     )
-    # AD26 channel-prefix resolution: discrete channels use the bottom
-    # designator, but Repeat() channels use the repeat base name, which the
-    # physical document already carries as channel_prefix.
+    # Altium Designer channel-prefix resolution: discrete channels use the
+    # bottom designator, but Repeat() channels use the repeat base name, which
+    # the physical document already carries as channel_prefix.
     if not _is_repeat_channel_document(document, physical_document_by_id):
         room = replace(
             room,
@@ -4238,7 +4351,7 @@ def _compile_options_from_netlist_options(
         new_indexing_of_sheet_symbols=_project_design_bool(
             project,
             "NewIndexingOfSheetSymbols",
-            project._new_indexing_of_sheet_symbols_default
+            bool(getattr(project, "_new_indexing_of_sheet_symbols_default", True))
             if project is not None
             else True,
         ),
@@ -4557,13 +4670,19 @@ def _direct_contact_local_nets(
     direct: list[tuple[RootPoint, object]] = []
     for net in local_nets:
         for endpoint in cast(Sequence[NetEndpoint], getattr(net, "endpoints", ())):
-            if endpoint.role not in {"pin", "power_port", "port", "sheet_entry"}:
+            if endpoint.role not in {
+                "pin",
+                "power_port",
+                "port",
+                "sheet_entry",
+                "net_label",
+            }:
                 continue
             precise: RootPoint | None = None
             if endpoint.role == "pin":
-                precise = pin_point_by_key.get(endpoint.object_id) or pin_point_by_key.get(
-                    endpoint.element_id
-                )
+                precise = pin_point_by_key.get(
+                    endpoint.object_id
+                ) or pin_point_by_key.get(endpoint.element_id)
             if precise is None and endpoint.connection_point is not None:
                 precise = (
                     int(endpoint.connection_point[0]),
@@ -4619,7 +4738,9 @@ def _direct_contact_power_port_local_net(
             continue
         net = Net(
             name=power_name,
-            graphical=NetGraphical(power_ports=[power_port_id] if power_port_id else []),
+            graphical=NetGraphical(
+                power_ports=[power_port_id] if power_port_id else []
+            ),
             auto_named=False,
             source_sheets=[source_sheet] if source_sheet else [],
             endpoints=[
@@ -4634,9 +4755,130 @@ def _direct_contact_power_port_local_net(
                 )
             ],
             _name_source_kind="power_port",
-            _name_source_priority=_compiled_source_object_priority("power_port", options),
+            _name_source_priority=_compiled_source_object_priority(
+                "power_port", options
+            ),
             _name_source_raw_name=power_name,
             _scalar_merge_name_sources=(("power_port", power_name),),
+        )
+        raw_nets = getattr(local_netlist, "nets", None)
+        if isinstance(raw_nets, list):
+            raw_nets.append(net)
+        local_nets.append(net)
+        direct_contact_nets.append((precise, net))
+        return net
+    return None
+
+
+def _direct_contact_net_label_local_net(
+    connection_point: tuple[int, int, int, int],
+    *,
+    schdoc: "AltiumSchDoc",
+    local_netlist: object,
+    local_nets: list[object],
+    direct_contact_nets: list[tuple[RootPoint, object]],
+    internal_tolerance: int,
+    compile_masks: Sequence[tuple[int, int, int, int]],
+    options: NetlistOptions | None,
+) -> object | None:
+    represented_ids = {
+        str(getattr(endpoint, "element_id", "") or "")
+        for net in getattr(local_netlist, "nets", ())
+        for endpoint in getattr(net, "endpoints", ())
+        if getattr(endpoint, "role", "") == "net_label"
+    }
+    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    connector_primary_points = tuple(
+        _harness_connector_master_entry_point(connector.record)
+        for connector in schdoc.get_harness_connectors()
+    )
+    source_sheet = schdoc.filepath.name if getattr(schdoc, "filepath", None) else ""
+    for label in schdoc.get_net_labels():
+        label_id = _source_object_key(label)
+        label_name = str(getattr(label, "text", "") or "").strip()
+        if not label_name:
+            continue
+        if label_id and label_id in represented_ids:
+            continue
+        if getattr(getattr(label, "record", None), "parent", None) is not None:
+            continue
+        precise = cast(RootPoint, label._precise_connection_point)
+        if _compiled_point_inside_any_mask(precise, compile_masks):
+            continue
+        if not precise_points_connected(connection_point, precise, internal_tolerance):
+            continue
+        if (
+            analyser_net_item_kind(
+                label_name,
+                locations=(precise,),
+                signal_harnesses=signal_harnesses,
+                harness_connector_primary_points=connector_primary_points,
+                internal_tolerance=internal_tolerance,
+            )
+            is not AnalyserNetItemKind.WIRE
+        ):
+            continue
+        label_key = _compiled_case_insensitive_key(label_name)
+        existing_net = next(
+            (
+                candidate
+                for candidate in local_nets
+                if any(
+                    getattr(ep, "role", "") == "net_label"
+                    and _compiled_case_insensitive_key(
+                        str(getattr(ep, "name", "") or "")
+                    )
+                    == label_key
+                    for ep in getattr(candidate, "endpoints", ())
+                )
+                or any(
+                    src_kind == "net_label"
+                    and _compiled_case_insensitive_key(str(src_name or "")) == label_key
+                    for src_kind, src_name in getattr(
+                        candidate, "_scalar_merge_name_sources", ()
+                    )
+                )
+            ),
+            None,
+        )
+        if existing_net is not None:
+            if label_id:
+                graphical = getattr(existing_net, "graphical", None)
+                if graphical is not None and label_id not in graphical.labels:
+                    graphical.labels.append(label_id)
+            _append_local_net_endpoint(
+                existing_net,
+                endpoint_id=f"net_label:{label_id or label_name}",
+                role="net_label",
+                element_id=label_id,
+                object_id=label_id,
+                name=label_name,
+                connection_point=label.connection_point,
+            )
+            direct_contact_nets.append((precise, existing_net))
+            return existing_net
+        net = Net(
+            name=label_name,
+            graphical=NetGraphical(labels=[label_id] if label_id else []),
+            auto_named=False,
+            source_sheets=[source_sheet] if source_sheet else [],
+            endpoints=[
+                NetEndpoint(
+                    endpoint_id=f"net_label:{label_id or label_name}",
+                    role="net_label",
+                    element_id=label_id,
+                    object_id=label_id,
+                    name=label_name,
+                    source_sheet=source_sheet,
+                    connection_point=label.connection_point,
+                )
+            ],
+            _name_source_kind="net_label",
+            _name_source_priority=_compiled_source_object_priority(
+                "net_label", options
+            ),
+            _name_source_raw_name=label_name,
+            _scalar_merge_name_sources=(("net_label", label_name),),
         )
         raw_nets = getattr(local_netlist, "nets", None)
         if isinstance(raw_nets, list):
@@ -4683,6 +4925,15 @@ def _local_net_for_harness_entry(
         and direct_contact_nets is not None
     ):
         return _direct_contact_power_port_local_net(
+            connection_point,
+            schdoc=schdoc,
+            local_netlist=local_netlist,
+            local_nets=local_nets,
+            direct_contact_nets=direct_contact_nets,
+            internal_tolerance=internal_tolerance,
+            compile_masks=compile_masks,
+            options=options,
+        ) or _direct_contact_net_label_local_net(
             connection_point,
             schdoc=schdoc,
             local_netlist=local_netlist,
@@ -5048,6 +5299,9 @@ class _HarnessSourceContext:
     interfaces: tuple[_TypedHarnessInterface, ...]
     direct_contacts: tuple[_DirectHarnessContact, ...]
     port_bridges: tuple[frozenset[int], ...] = ()
+    children: dict[tuple[int, ...], list[tuple[object, object, tuple[int, ...]]]] = (
+        field(default_factory=dict)
+    )
 
 
 def _harness_source_port_bridges(
@@ -5159,10 +5413,10 @@ def _harness_source_parent_entries(context: _HarnessSourceContext) -> None:
         context.schdoc.get_harness_connectors()
     ):
         connector = info.record
-        if _compiled_point_inside_any_mask(
-            _harness_connector_master_entry_point(connector), context.masks
-        ):
+        master_point = _harness_connector_master_entry_point(connector)
+        if _compiled_point_inside_any_mask(master_point, context.masks):
             continue
+        master_network = _harness_source_network(context, (master_point,))
         for ordinal, entry in _compiler_entry_rows(info, info.entries):
             point = _harness_entry_connection_point(connector, entry)
             if not entry.name or _compiled_point_inside_any_mask(point, context.masks):
@@ -5173,6 +5427,10 @@ def _harness_source_parent_entries(context: _HarnessSourceContext) -> None:
             network = _harness_source_network(context, (point,))
             if network:
                 context.parents.setdefault(network, []).append((connector, entry))
+                if master_network:
+                    context.children.setdefault(master_network, []).append(
+                        (connector, entry, network)
+                    )
 
 
 def _harness_source_labels(context: _HarnessSourceContext) -> None:
@@ -5263,6 +5521,11 @@ def _harness_source_next_routes(
         )
         if output:
             yield output, pushed
+    if len(path) > 1:
+        outer_key = altium_name_key(path[-1].value)
+        for _connector, entry, entry_network in context.children.get(network, ()):
+            if altium_name_key(str(getattr(entry, "name", "") or "")) == outer_key:
+                yield entry_network, path[:-1]
 
 
 def _harness_source_route_candidates(
@@ -5937,6 +6200,8 @@ def _net_has_harness_member(
     net: object,
     port_names: set[str],
     connected_harness_ids: frozenset[str],
+    *,
+    power_object_id: str = "",
 ) -> bool:
     endpoints = cast(list[NetEndpoint], getattr(net, "endpoints", []))
     structural_name_match = any(
@@ -5944,13 +6209,21 @@ def _net_has_harness_member(
         and endpoint.name.partition(".")[0] in port_names
         for endpoint in endpoints
     )
+    candidates = cast(
+        Iterable[_SignalHarnessNameCandidate],
+        getattr(net, "_signal_harness_name_candidates", ()),
+    )
     candidate_link_match = any(
-        candidate.source_connection_link_id in connected_harness_ids
-        for candidate in cast(
-            Iterable[_SignalHarnessNameCandidate],
-            getattr(net, "_signal_harness_name_candidates", ()),
+        (
+            bool(candidate.source_connection_link_id)
+            and candidate.source_connection_link_id in connected_harness_ids
         )
-        if candidate.source_connection_link_id
+        or (
+            bool(power_object_id)
+            and candidate.source_kind == "power_port"
+            and candidate.source_element_id == power_object_id
+        )
+        for candidate in candidates
     )
     return structural_name_match or candidate_link_match
 
@@ -5978,7 +6251,12 @@ def _annotate_harness_power_object(
     object_id = _source_object_key(power_object)
     object_name = str(getattr(power_object, "text", "") or "")
     for net in local_nets:
-        if not _net_has_harness_member(net, port_names, connected_harness_ids):
+        if not _net_has_harness_member(
+            net,
+            port_names,
+            connected_harness_ids,
+            power_object_id=object_id,
+        ):
             continue
         _append_local_net_endpoint(
             net,
@@ -7148,7 +7426,7 @@ def _typed_harness_name_candidates_with_priorities(
             candidates.append(candidate)
             continue
         priority = _managed_name_priority(candidate.source_kind, resolved_options)
-        if priority > 0:
+        if priority > 0 or candidate.source_kind == "port":
             candidates.append(replace(candidate, source_priority=priority))
     return tuple(candidates)
 
@@ -9354,7 +9632,7 @@ def _managed_hierarchy_root_state(
     logical_documents: tuple[AltiumCompiledLogicalDocument, ...],
     sheet_symbols: tuple[AltiumCompiledSheetSymbol, ...],
 ) -> tuple[set[str], dict[str, int]]:
-    """Apply AD26 project structure root and child-count semantics."""
+    """Apply Altium Designer project structure root and child-count semantics."""
     edges_by_parent, parent_counts = _managed_hierarchy_edges(
         logical_documents,
         sheet_symbols,
@@ -10365,14 +10643,13 @@ def _instantiate_physical_child(
             source_object_id=symbol.source_object_id,
             logical_designator=child_instance.sheet_symbol_designator,
             physical_designator=child_instance.sheet_symbol_designator,
-            # AD26 reports the resolved child document file name here,
+            # Altium reports the resolved child document file name here,
             # so extension-less symbol references still surface the
             # child's real file name; the raw symbol filename is only a
             # fallback for unresolved symbols, which never reach
-            # physical instantiation (SheetSymbolAdapter
-            # DM_SheetSymbolFileName / DM_RawSheetSymbolFileName).
+            # physical instantiation.
             # A multi-sheet symbol is one placement whose FileName names
-            # several documents: AD26 reports that stored FileName
+            # several documents: Altium reports that stored FileName
             # (`GA.SchDoc;GB.SchDoc`) on the placement, so each of its
             # child rows carries it.
             sheet_symbol_file_name=(
@@ -12447,7 +12724,9 @@ def _compile_local_connectivity(
     harness_candidate_groups = _project_harness_definition_candidate_groups(schdocs)
     harness_definitions = resolve_project_harness_definitions(harness_candidate_groups)
     local_harness_definitions = {
-        id(schdoc): resolve_harness_definitions(group)
+        id(schdoc): resolve_harness_definitions(
+            group, nested_definitions=harness_definitions
+        )
         for schdoc, group in zip(schdocs, harness_candidate_groups, strict=True)
     }
     inferred_port_harness_types = _project_inferred_port_harness_types(
@@ -15401,7 +15680,9 @@ def _build_inter_sheet_link_nets(
     harness_candidate_groups = _project_harness_definition_candidate_groups(schdocs)
     harness_definitions = resolve_project_harness_definitions(harness_candidate_groups)
     local_harness_definitions = {
-        id(schdoc): resolve_harness_definitions(group)
+        id(schdoc): resolve_harness_definitions(
+            group, nested_definitions=harness_definitions
+        )
         for schdoc, group in zip(schdocs, harness_candidate_groups, strict=True)
     }
     inferred_port_harness_types = _project_inferred_port_harness_types(
@@ -16772,16 +17053,16 @@ def _compiled_hierarchical_channel_terminal_name_candidate(
             for document_id in net.physical_document_ids
         )
         # Channel-expanded spellings win over root sheet-entry-named nets
-        # independent of ChannelDesignatorFormatString token order: AD26
-        # selects the source object by priority before expanding
+        # independent of ChannelDesignatorFormatString token order: Altium
+        # Designer selects the source object by priority before expanding
         # (Altium's naming functions rank a sheet entry below a port; its new
         # signal name test compares object priority first, and only the
-        # winner's full name is expanded). The
-        # original_name clause detects expansion when the format does not
-        # lead with the base net name (e.g. $RoomName_$Component). This is
-        # an approximation: equal-priority (sheet-entry vs sheet-entry)
-        # candidates fall to alphanumeric comparison in AD26, so a renamed
-        # (not channel-expanded) child spelling could match here too.
+        # winner's full name is expanded). The original_name clause detects
+        # expansion when the format does not lead with the base net name (e.g.
+        # $RoomName_$Component). This is an approximation: equal-priority
+        # (sheet-entry vs sheet-entry) candidates fall to alphanumeric
+        # comparison in Altium Designer, so a renamed (not channel-expanded)
+        # child spelling could match here too.
         and any(
             net.name.lower() != root_name
             and (
@@ -17718,6 +17999,7 @@ def _compiled_source_harness_entry_merge_pairs(
     label_roots: dict[
         tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str
     ] = {}
+    port_roots: dict[tuple[str, tuple[str, ...], int | None, tuple[str, ...]], str] = {}
     pairs: list[tuple[str, str]] = []
     for net in physical_by_id.values():
         doc_key = tuple(net.physical_document_ids)
@@ -17738,7 +18020,7 @@ def _compiled_source_harness_entry_merge_pairs(
                 and route.harness_entries_path
             ):
                 # Same-sheet NetLabels on distinct SignalHarness carriers join
-                # matching harness member traces (Altium NetLabelsTrace).
+                # matching harness member traces.
                 label_key = (
                     _compiled_case_insensitive_key(route.value_from_source_object),
                     _harness_path_key(route.harness_entries_path),
@@ -17746,6 +18028,22 @@ def _compiled_source_harness_entry_merge_pairs(
                     doc_key,
                 )
                 existing = label_roots.setdefault(label_key, net.id)
+                if existing != net.id:
+                    pairs.append((existing, net.id))
+            elif (
+                route.source_kind == "port"
+                and route.value_from_source_object
+                and route.harness_entries_path
+            ):
+                # Same-sheet Ports with equal names on distinct SignalHarness
+                # carriers join matching harness member traces.
+                port_key = (
+                    _compiled_case_insensitive_key(route.value_from_source_object),
+                    _harness_path_key(route.harness_entries_path),
+                    route.bus_signal_index,
+                    doc_key,
+                )
+                existing = port_roots.setdefault(port_key, net.id)
                 if existing != net.id:
                     pairs.append((existing, net.id))
     return pairs

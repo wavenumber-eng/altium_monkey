@@ -8,6 +8,7 @@ Create and mutate Altium .PcbLib files through generated MCO operations. The ini
 | --- | --- |
 | **Command** | `acr pcblib` *(or `altium-cruncher pcblib`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [PcbLib Guide](../../pcblib.md) |
 
 ## Usage

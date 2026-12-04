@@ -8,6 +8,7 @@ Generate Pick-and-Place (PnP) from Altium PrjPcb files. Requires PcbDoc in proje
 | --- | --- |
 | **Command** | `acr pnp` *(or `altium-cruncher pnp`)* |
 | **Category** | Fabrication & Manufacturing Outputs |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `bom.config` / `bom-pnp.jsonc` (`altium_cruncher.bom.config.a0`) |
 | **Workflow Guide** | [Fabrication & Outputs: acr pnp](../fab.md#acr-bom-acr-pnp-acr-jlc-and-bomconfig) |
 

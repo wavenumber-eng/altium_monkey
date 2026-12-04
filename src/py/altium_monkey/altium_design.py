@@ -124,9 +124,8 @@ def _load_member_schdoc(
     Load one project sheet, or None when it cannot be read.
 
     Altium compiles a project whose member sheet is truncated: there is no
-    dialog, the broken sheet contributes nothing, and the other sheets compile
-    (reader probe run 20260928T185010-reader-probes-projects-b2), so a sheet
-    that fails to load is left out instead of refusing the project.
+    dialog, the broken sheet contributes nothing, and the other sheets compile,
+    so a sheet that fails to load is left out instead of refusing the project.
     """
     resolved = path.resolve()
     if resolved not in cache:

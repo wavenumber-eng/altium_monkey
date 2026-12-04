@@ -8,6 +8,7 @@ Dump parsed SchDoc, SchLib, PcbDoc, and PcbLib documents to JSON. PrjPcb inputs 
 | --- | --- |
 | **Command** | `acr json-dump` *(or `altium-cruncher json-dump`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 
 ## Usage
 

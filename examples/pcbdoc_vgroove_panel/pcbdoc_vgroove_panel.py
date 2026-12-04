@@ -305,7 +305,7 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
         layers=(
             "PROFILE",
             "TOP",
-            "TOPSOLDER",
+            "TOPSOLDERCOVER",
             "TOPOVERLAY",
             "MECHANICAL1",
             "MECHANICAL2",
@@ -313,9 +313,9 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
             "DRILLS",
         ),
         layer_colours={
-            "PROFILE": "#14171C",
-            "TOP": "#2C333D",
-            "TOPSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "TOP": "#EBC14A",
+            "TOPSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "TOPOVERLAY": "#F5F7FA",
             "MECHANICAL1": "#F5C542",
             "MECHANICAL2": "#FF5E7E",
@@ -323,6 +323,7 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
             "DRILLS": "#FFFFFF",
         },
         clip_to_outline=True,
+        clip_holes=True,
         metadata=True,
     )
     top_svg_path.write_bytes(top_svg["board.svg"].data)
@@ -332,7 +333,7 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
         layers=(
             "PROFILE",
             "BOTTOM",
-            "BOTTOMSOLDER",
+            "BOTTOMSOLDERCOVER",
             "BOTTOMOVERLAY",
             "MECHANICAL1",
             "MECHANICAL2",
@@ -340,9 +341,9 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
             "DRILLS",
         ),
         layer_colours={
-            "PROFILE": "#14171C",
-            "BOTTOM": "#2C333D",
-            "BOTTOMSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "BOTTOM": "#EBC14A",
+            "BOTTOMSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "BOTTOMOVERLAY": "#F5F7FA",
             "MECHANICAL1": "#F5C542",
             "MECHANICAL2": "#FF5E7E",
@@ -351,6 +352,7 @@ def build_vgroove_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, obje
         },
         mirror=True,
         clip_to_outline=True,
+        clip_holes=True,
         metadata=True,
     )
     bottom_svg_path.write_bytes(bottom_svg["board.svg"].data)

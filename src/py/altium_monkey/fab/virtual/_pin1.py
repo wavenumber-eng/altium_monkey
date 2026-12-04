@@ -68,6 +68,7 @@ from ._capacitors import resolve_capacitor_component
 from ._cutouts import shape_to_polygon
 from ._diodes import _split_pins_by_name, resolve_diode_component
 from ._inductors import resolve_inductor_component
+from ._params import VirtualDiagnosticCollector
 from ._text import (
     DEFAULT_STROKE_WIDTH_RATIO,
     centered_text_items,
@@ -81,6 +82,7 @@ from ._types import (
     VirtualItemStyle,
     VirtualLayerOptions,
     VirtualLayerResult,
+    VirtualParameterSource,
     VirtualStrokeFont,
 )
 from ._visibility import (
@@ -199,9 +201,7 @@ def choose_pin1_pad_designator(
         return None
 
     other_rows = {row for row, _, _, _ in raw_matches if row != "M"}
-    filtered = [
-        item for item in raw_matches if item[0] != "M" or len(other_rows) >= 4
-    ]
+    filtered = [item for item in raw_matches if item[0] != "M" or len(other_rows) >= 4]
     if not filtered:
         return None
 
@@ -295,7 +295,9 @@ def _shape_orientation_rad(shape: PlacedShape, comp: FabComponent) -> float:
     return math.atan2(comp.placement.b, comp.placement.a)
 
 
-def _rotated_square(center: PlacedPoint, half_side: float, angle_rad: float) -> PlacedRect:
+def _rotated_square(
+    center: PlacedPoint, half_side: float, angle_rad: float
+) -> PlacedRect:
     ca = math.cos(angle_rad)
     sa = math.sin(angle_rad)
     cx, cy = center
@@ -401,7 +403,9 @@ def _extract_polygons(geom: object) -> list[Polygon]:
     return []
 
 
-def _glyph_union_polygon(glyph_items: tuple[PlacedItem, ...]) -> Polygon | MultiPolygon | None:
+def _glyph_union_polygon(
+    glyph_items: tuple[PlacedItem, ...],
+) -> Polygon | MultiPolygon | None:
     glyph_polys: list[Polygon] = []
     for item in glyph_items:
         if isinstance(item, PlacedArea):
@@ -470,7 +474,9 @@ def _knockout_pad_items(
         except (DegenerateGeometryError, ValueError):
             continue
         for repaired in repaired_list:
-            outer_pts = tuple((float(pt.x), float(pt.y)) for pt in repaired.outer.points)
+            outer_pts = tuple(
+                (float(pt.x), float(pt.y)) for pt in repaired.outer.points
+            )
             hole_rings = tuple(
                 tuple((float(pt.x), float(pt.y)) for pt in h.points)
                 for h in repaired.holes
@@ -503,6 +509,47 @@ def _upright_angle_deg(angle_deg: float) -> float:
 _PAD_ELONGATION_MIN_RATIO = 0.80  # Require >= 1.25:1 elongation before tilting 90 deg
 
 
+def _nearly_square_primary_angle_deg(
+    e0: float,
+    a0: float,
+    e1: float,
+    a1: float,
+) -> float | None:
+    if abs(abs(a0) - abs(a1)) <= 1e-3:
+        if abs(e0 - e1) > 1.0:
+            best = a0 if e0 >= e1 else a1
+        else:
+            best = a0 if a0 >= a1 else a1
+    else:
+        best = a0 if abs(a0) <= abs(a1) else a1
+    return None if abs(best) <= 1e-3 else best
+
+
+def _component_oblique_angle_deg(comp: FabComponent) -> float | None:
+    """Return upright component angle in ``(-90, +90]`` if oblique, else ``None``."""
+    raw = math.degrees(math.atan2(comp.placement.b, comp.placement.a))
+    norm = _upright_angle_deg(raw)
+    if abs(norm) <= 1e-3 or abs(abs(norm) - 90.0) <= 1e-3:
+        return None
+    return norm
+
+
+def _polarity_label_angle_deg(
+    comp: FabComponent,
+    pad_shape: PlacedShape,
+    orientation: str,
+) -> float:
+    if orientation != "pad":
+        return 0.0
+    comp_ang = _component_oblique_angle_deg(comp)
+    if comp_ang is not None:
+        return comp_ang
+    pad_ang = _pad_shape_primary_angle_deg(pad_shape)
+    if pad_ang is not None and abs(pad_ang) > 1e-3 and abs(abs(pad_ang) - 90.0) > 1e-3:
+        return pad_ang
+    return 0.0
+
+
 def _pad_shape_primary_angle_deg(shape: PlacedShape) -> float | None:
     """Return the pad's long-axis orientation angle in ``(-90, +90]``, or ``None`` if rotationally symmetric."""
     if isinstance(shape, PlacedRect):
@@ -513,16 +560,13 @@ def _pad_shape_primary_angle_deg(shape: PlacedShape) -> float | None:
         if max_e <= 1.0:
             return None
         if min(e0, e1) / max_e >= _PAD_ELONGATION_MIN_RATIO:
-            # Square or nearly-square pad (< 1.25:1): stay 0 deg when axis-aligned,
-            # else follow the pad's rotation closest to 0 deg.
             a0 = _upright_angle_deg(
                 math.degrees(math.atan2(c1[1] - c0[1], c1[0] - c0[0]))
             )
             a1 = _upright_angle_deg(
                 math.degrees(math.atan2(c2[1] - c1[1], c2[0] - c1[0]))
             )
-            best = a0 if abs(a0) <= abs(a1) else a1
-            return None if abs(best) <= 1e-3 else best
+            return _nearly_square_primary_angle_deg(e0, a0, e1, a1)
         p0, p1 = (c0, c1) if e0 >= e1 else (c1, c2)
         return _upright_angle_deg(
             math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
@@ -569,8 +613,7 @@ def _pad_shape_primary_angle_deg(shape: PlacedShape) -> float | None:
                                 )
                             )
                         )
-                        best = a0 if abs(a0) <= abs(a1) else a1
-                        return None if abs(best) <= 1e-3 else best
+                        return _nearly_square_primary_angle_deg(e0, a0, e1, a1)
                     if e1 > e0:
                         p0, p1 = coords[1], coords[2]
                     else:
@@ -586,7 +629,10 @@ def _pad_label_candidate_angles(
     *,
     allow_rotate_90: bool,
     orientation: str | None = None,
+    forced_angle_deg: float | None = None,
 ) -> tuple[float, ...]:
+    if forced_angle_deg is not None:
+        return (forced_angle_deg,)
     if orientation == "upright":
         return (0.0,)
     if orientation == "orthogonal":
@@ -638,6 +684,7 @@ def fit_pad_label_geometry(
     max_height_nm: float = _MAX_PAD_LABEL_HEIGHT_NM,
     allow_rotate_90: bool = False,
     orientation: str | None = None,
+    forced_angle_deg: float | None = None,
 ) -> tuple[PlacedPoint, float, float] | None:
     """Fit ``label`` strictly inside an inset of the actual pad polygon."""
     aspect = measure_text_aspect(
@@ -680,7 +727,10 @@ def fit_pad_label_geometry(
     best_h = 0.0
     best_angle = 0.0
     for angle in _pad_label_candidate_angles(
-        shape, allow_rotate_90=allow_rotate_90, orientation=orientation
+        shape,
+        allow_rotate_90=allow_rotate_90,
+        orientation=orientation,
+        forced_angle_deg=forced_angle_deg,
     ):
         lo = 0.0
         hi = upper_bound
@@ -700,7 +750,9 @@ def fit_pad_label_geometry(
                 lo = mid
             else:
                 hi = mid
-        threshold = best_h * 1.08 if abs(best_angle) <= 1e-6 and abs(angle) > 1e-6 else best_h
+        threshold = (
+            best_h * 1.08 if abs(best_angle) <= 1e-6 and abs(angle) > 1e-6 else best_h
+        )
         if lo > threshold:
             best_h = lo
             best_angle = angle
@@ -757,6 +809,7 @@ def emit_pad_label(
     max_height_nm: float = _MAX_PAD_LABEL_HEIGHT_NM,
     allow_rotate_90: bool = True,
     orientation: str | None = None,
+    forced_angle_deg: float | None = None,
     layer_name: str,
     layer_key: str,
     kind: str,
@@ -779,6 +832,7 @@ def emit_pad_label(
         max_height_nm=max_height_nm,
         allow_rotate_90=allow_rotate_90,
         orientation=orientation,
+        forced_angle_deg=forced_angle_deg,
     )
     if fitted is None:
         return [], {}
@@ -879,6 +933,8 @@ def _emit_pad_label(
     knockout: bool,
     min_height_nm: float,
     allow_rotate_90: bool,
+    orientation: str | None = None,
+    forced_angle_deg: float | None = None,
     layer_name: str,
     layer_key: str,
     kind: str,
@@ -896,6 +952,8 @@ def _emit_pad_label(
         knockout=knockout,
         min_height_nm=min_height_nm,
         allow_rotate_90=allow_rotate_90,
+        orientation=orientation,
+        forced_angle_deg=forced_angle_deg,
         layer_name=layer_name,
         layer_key=layer_key,
         kind=kind,
@@ -951,6 +1009,9 @@ def _pad_group_label_items(
             )
             if pad_shape is None:
                 continue
+            pol_angle = _polarity_label_angle_deg(
+                comp, pad_shape, options.pin1.label_orientation
+            )
             emitted, emitted_styles = _emit_pad_label(
                 pad_shape,
                 label,
@@ -958,7 +1019,9 @@ def _pad_group_label_items(
                 options,
                 knockout=knockout,
                 min_height_nm=_MIN_DIODE_AK_HEIGHT_NM,
-                allow_rotate_90=False,
+                allow_rotate_90=(options.pin1.label_orientation != "upright"),
+                orientation=options.pin1.label_orientation,
+                forced_angle_deg=pol_angle,
                 layer_name=layer_name,
                 layer_key=layer_key,
                 kind=kind,
@@ -974,6 +1037,9 @@ def _resolve_explicit_polarity_pins(
     pins: tuple[FabComponentPin, ...],
     override: Pin1Override | None,
     options: VirtualLayerOptions,
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> tuple[tuple[FabComponentPin, ...], tuple[FabComponentPin, ...]] | None:
     """Resolve explicit ``POSITIVE_PAD`` / ``NEGATIVE_PAD`` from override or component params.
 
@@ -983,12 +1049,24 @@ def _resolve_explicit_polarity_pins(
     pos_raw = (
         override.positive_pad
         if override is not None and override.positive_pad is not None
-        else _comp_param(comp, cfg.positive_parameter)
+        else _comp_param(
+            comp,
+            cfg.positive_parameter,
+            view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
+        )
     )
     neg_raw = (
         override.negative_pad
         if override is not None and override.negative_pad is not None
-        else _comp_param(comp, cfg.negative_parameter)
+        else _comp_param(
+            comp,
+            cfg.negative_parameter,
+            view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
+        )
     )
     pos_spec = (
         pos_raw
@@ -1069,7 +1147,8 @@ def _emit_pin1_marker(
             options,
             knockout=knockout,
             min_height_nm=_MIN_PIN_LABEL_HEIGHT_NM,
-            allow_rotate_90=True,
+            allow_rotate_90=(cfg.label_orientation != "upright"),
+            orientation=cfg.label_orientation,
             layer_name=layer_name,
             layer_key=layer_key,
             kind="pin1_symbol_label",
@@ -1088,7 +1167,8 @@ def _emit_pin1_marker(
             options,
             knockout=knockout,
             min_height_nm=_MIN_PIN_LABEL_HEIGHT_NM,
-            allow_rotate_90=True,
+            allow_rotate_90=(cfg.label_orientation != "upright"),
+            orientation=cfg.label_orientation,
             layer_name=layer_name,
             layer_key=layer_key,
             kind="pin1_label",
@@ -1163,6 +1243,9 @@ def _select_pin1(
     visibility: ComponentVisibilityPolicy,
     pad_parameter: str = "PIN1_PAD",
     visibility_mode: Literal["all", "explicit"] = "all",
+    view: FabView | None = None,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> tuple[FabComponentPin, bool] | None:
     """Return ``(pin, is_grid)`` for generic Pin 1 selection of ``component``, or None."""
     if not component.fitted:
@@ -1185,6 +1268,9 @@ def _select_pin1(
         override=override_enabled,
         extra_excluded_prefixes=excluded_prefixes,
         visibility_mode=visibility_mode,
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
     )
     if not visible:
         return None
@@ -1194,9 +1280,18 @@ def _select_pin1(
         "pin1",
         visibility,
         override=override_enabled,
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
     )
     unique_names = sorted({pin.name.strip() for pin in pins if pin.name.strip()})
-    pad_param_val = _comp_param(component, pad_parameter)
+    pad_param_val = _comp_param(
+        component,
+        pad_parameter,
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
+    )
     if (
         len(unique_names) < 2
         and (override is None or override.pad is None)
@@ -1211,7 +1306,14 @@ def _select_pin1(
         and pad_param_val is None
         and not explicit_opt_in
         and not any(
-            _comp_param(component, pname) is not None
+            _comp_param(
+                component,
+                pname,
+                view=view,
+                parameter_source=parameter_source,
+                collector=collector,
+            )
+            is not None
             for pname in explicit_polarity_params
         )
     ):
@@ -1263,11 +1365,18 @@ def _resolve_auto_labeled_groups(
     comp: FabComponent,
     options: VirtualLayerOptions,
     diode_prefixes: frozenset[str],
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> tuple[str, tuple[tuple[str, str, tuple[FabComponentPin, ...]], ...]] | None:
     cfg = options.pin1
     if cfg.diode_ak_labels:
         resolved_diode = resolve_diode_component(
-            comp, options, prefixes=diode_prefixes
+            comp,
+            options,
+            prefixes=diode_prefixes,
+            view=view,
+            collector=collector,
         )
         if resolved_diode is not None:
             return (
@@ -1278,7 +1387,9 @@ def _resolve_auto_labeled_groups(
                 ),
             )
     if cfg.cap_polarity_labels:
-        resolved_cap = resolve_capacitor_component(comp, options)
+        resolved_cap = resolve_capacitor_component(
+            comp, options, view=view, collector=collector
+        )
         if resolved_cap is not None and resolved_cap.polarized:
             return (
                 "pin1_polarity_label",
@@ -1295,6 +1406,8 @@ def _resolve_component_pin1_items(
     side: Literal["top", "bottom"],
     options: VirtualLayerOptions,
     *,
+    view: FabView,
+    collector: VirtualDiagnosticCollector,
     excluded: frozenset[str],
     two_pin_excluded: frozenset[str],
     overrides: dict[str, Pin1Override],
@@ -1319,11 +1432,16 @@ def _resolve_component_pin1_items(
         override=(override.enabled if override is not None else None),
         extra_excluded_prefixes=(),
         visibility_mode=cfg.visibility_mode,
+        view=view,
+        parameter_source=options.parameter_source,
+        collector=collector,
     ):
         return [], {}
 
     effective_style: Pin1Style = (
-        override.style if override is not None and override.style is not None else cfg.style
+        override.style
+        if override is not None and override.style is not None
+        else cfg.style
     )
     effective_knockout: bool = (
         override.knockout
@@ -1332,7 +1450,9 @@ def _resolve_component_pin1_items(
     )
     custom_symbol = override.symbol if override is not None else None
 
-    explicit_pol = _resolve_explicit_polarity_pins(comp, pins, override, options)
+    explicit_pol = _resolve_explicit_polarity_pins(
+        comp, pins, override, options, view=view, collector=collector
+    )
     if explicit_pol is not None:
         pos_pins, neg_pins = explicit_pol
         return _pad_group_label_items(
@@ -1350,7 +1470,13 @@ def _resolve_component_pin1_items(
         )
 
     override_pad = override.pad if override is not None else None
-    pin1_param = _comp_param(comp, cfg.pad_parameter)
+    pin1_param = _comp_param(
+        comp,
+        cfg.pad_parameter,
+        view=view,
+        parameter_source=options.parameter_source,
+        collector=collector,
+    )
     if override_pad is not None or pin1_param is not None:
         explicit_marker = _resolve_explicit_pin1_marker_pin(
             comp, pins, override_pad, pin1_param
@@ -1375,7 +1501,9 @@ def _resolve_component_pin1_items(
         )
 
     if cfg.inductor_polarity_markers:
-        resolved_ind = resolve_inductor_component(comp, options)
+        resolved_ind = resolve_inductor_component(
+            comp, options, view=view, collector=collector
+        )
         if (
             resolved_ind is not None
             and resolved_ind.polarized
@@ -1397,7 +1525,9 @@ def _resolve_component_pin1_items(
                 layer_key=layer_key,
             )
 
-    auto_groups = _resolve_auto_labeled_groups(comp, options, diode_prefixes)
+    auto_groups = _resolve_auto_labeled_groups(
+        comp, options, diode_prefixes, view=view, collector=collector
+    )
     if auto_groups is not None:
         kind, labeled_groups = auto_groups
         return _pad_group_label_items(
@@ -1426,6 +1556,9 @@ def _resolve_component_pin1_items(
         visibility=options.visibility,
         pad_parameter=cfg.pad_parameter,
         visibility_mode=cfg.visibility_mode,
+        view=view,
+        parameter_source=options.parameter_source,
+        collector=collector,
     )
     if selected is None:
         return [], {}
@@ -1473,6 +1606,7 @@ def build_pin1_layer(
     items: list[PlacedItem] = []
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
+    collector = VirtualDiagnosticCollector()
 
     for comp in view.placements():
         if comp.side != side or not is_component_fitted_for_assembly(
@@ -1483,6 +1617,8 @@ def build_pin1_layer(
             comp,
             side,
             options,
+            view=view,
+            collector=collector,
             excluded=excluded,
             two_pin_excluded=two_pin_excluded,
             overrides=overrides,
@@ -1505,4 +1641,5 @@ def build_pin1_layer(
         styles=styles,
         color_mode=cfg.color_mode,
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )

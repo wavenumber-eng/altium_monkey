@@ -8,6 +8,7 @@ Generate Altium schematic-library and PCB-library artifacts from EasyEDA/LCSC co
 | --- | --- |
 | **Command** | `acr easyeda-import` *(or `altium-cruncher easyeda-import`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` |
 
 ## Usage
 

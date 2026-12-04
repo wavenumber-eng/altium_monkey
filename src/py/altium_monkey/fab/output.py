@@ -81,22 +81,35 @@ class FabOutput(Mapping[str, FabFile]):
     ``status`` is ``partial`` where an error diagnostic names something left
     out, ``empty`` where no file holds content, else ``written``."""
 
-    __slots__ = ("_diagnostics", "_files", "_omitted")
+    __slots__ = ("_allow_subpaths", "_diagnostics", "_files", "_omitted")
 
     def __init__(
         self,
         files: Sequence[FabFile],
         diagnostics: Sequence[FabDiagnostic] = (),
         omitted: Sequence[FabOmitted] = (),
+        *,
+        allow_subpaths: bool = False,
     ) -> None:
         found: dict[str, FabFile] = {}
+        seen_lower: dict[str, str] = {}
         for file in files:
+            if allow_subpaths:
+                require_relative_subpath(file.name)
+                lowered = file.name.lower()
+                if lowered in seen_lower:
+                    raise ValueError(
+                        f"a Fab output has colliding paths {seen_lower[lowered]!r} "
+                        f"and {file.name!r}"
+                    )
+                seen_lower[lowered] = file.name
             if file.name in found:
                 raise ValueError(f"a Fab output names {file.name!r} twice")
             found[file.name] = file
         self._files = found
         self._diagnostics = tuple(diagnostics)
         self._omitted = tuple(omitted)
+        self._allow_subpaths = allow_subpaths
 
     def __getitem__(self, name: str) -> FabFile:
         return self._files[name]
@@ -156,9 +169,24 @@ class FabOutput(Mapping[str, FabFile]):
         folder.mkdir(parents=True, exist_ok=True)
         mode = "wb" if overwrite else "xb"
         for target, file in zip(targets, made, strict=True):
+            if self._allow_subpaths:
+                target.parent.mkdir(parents=True, exist_ok=True)
             with target.open(mode) as stream:
                 stream.write(file.data)
         return tuple(targets)
+
+
+def require_relative_subpath(path: str) -> None:
+    """Refuse a relative subpath that is empty, absolute, traverses upward, or
+    contains any invalid path segment (``require_leaf_filename``)."""
+
+    if not isinstance(path, str):
+        raise TypeError("path must be str")
+    if not path or path.startswith("/") or path.endswith("/") or "\\" in path:
+        raise ValueError(f"subpath {path!r} must be a clean forward-slash relative path")
+    segments = path.split("/")
+    for segment in segments:
+        require_leaf_filename(segment)
 
 
 def require_leaf_filename(filename: str) -> None:

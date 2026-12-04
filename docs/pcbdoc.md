@@ -308,7 +308,7 @@ Parsed barcode records expose `barcode_kind`, `barcode_render_mode`,
 `barcode_full_width_mils`, `barcode_full_height_mils`,
 `barcode_min_width_mils`, `barcode_inverted`, `barcode_show_text`, and
 `barcode_font_name` on `AltiumPcbText`. All four symbologies render natively in
-`Fab` outputs (Gerber, IPC-2581, and SVG); see
+`Fab` outputs (Gerber, IPC-2581, ODB++, and SVG); see
 [`pcbdoc_barcodes_1d_and_2d`](../examples/pcbdoc_barcodes_1d_and_2d/README.md).
 
 In the fabrication outputs, TrueType text, barcodes and keepout Text differ
@@ -415,11 +415,11 @@ contract, see [Asset & Library Extraction](api_patterns/assets.md).
 
 Use `board.fab(...)` to normalize a `.PcbDoc` once through Altium's rules and
 emit **Gerber X2/X1** (`to_gerbers`), **NC Drill** (`to_nc_drill`),
-**IPC-2581B** (`to_ipc2581`), **PCB SVG** (`to_svg`, `to_layer_svgs`),
-**Pick and Place CSV** (`to_pnp`), and **PCB BOM CSV** (`to_bom`), or query the
-resolved geometry directly via `fab.view()`. Every `to_*` method is also
-available as a one-call shortcut directly on `AltiumPcbDoc` and returns an
-in-memory `FabOutput`.
+**IPC-2581B** (`to_ipc2581`), **ODB++ (v8.1u4)** (`to_odbpp`), **PCB SVG**
+(`to_svg`, `to_layer_svgs`), **Pick and Place CSV** (`to_pnp`), and **PCB BOM
+CSV** (`to_bom`), or query the resolved geometry directly via `fab.view()`.
+Every `to_*` method is also available as a one-call shortcut directly on
+`AltiumPcbDoc` and returns an in-memory `FabOutput`.
 
 ```python
 board = AltiumPcbDoc.from_file("board.PcbDoc")
@@ -427,10 +427,12 @@ fab = board.fab()
 fab.to_gerbers().write("out/gerber")
 fab.to_nc_drill().write("out/gerber")
 fab.to_ipc2581().write("out/ipc2581")
+fab.to_odbpp().write("out/odbpp")
 ```
 
-See the dedicated [Fab & FabView](fab.md) guide for the full workflow, options,
-layer keys, custom `FabView` queries, and
+See the dedicated [Fab & FabView](fab.md), [Gerber & NC Drill](gerber.md),
+[IPC-2581B](ipc2581.md), and [ODB++ (v8.1u4)](odbpp.md) guides for the full
+workflow, options, layer keys, custom `FabView` queries, and
 [Altium output differences](altium_output_differences.md).
 
 ## SVG Rendering
@@ -655,7 +657,7 @@ pcbdoc.save("mechanical_kind.PcbDoc")
 ```
 
 Mechanical layers 1 through 16 use classic PCB layer ids (`57..72`) in the
-mapping. Mechanical layers 17 through 32 use Altium's runtime `TV7_Layer`
+mapping. Mechanical layers 17 through 32 use Altium's runtime V7
 mechanical encoding (`0x04000000 | mechanical_number`) — distinct from both the
 legacy `PcbLayer` enum and serialized V7 saved-layer ids (`0x01020000 + n`).
 
@@ -818,8 +820,9 @@ panel.save("panel.PcbDoc")
   available in `altium_monkey.altium_pcb_embedded_board_authoring`.
 - **Current scope:** `add_embedded_board_array(...)` is append-only on
   `AltiumPcbDoc` (there is no remove/edit helper or `PcbDocBuilder` wrapper
-  yet). For how panels lower to Gerber, NC drill, IPC-2581B, SVG, Pick & Place,
-  and BOM, see [Panels & Embedded Board Arrays](fab.md#panels-and-embedded-board-arrays)
+  yet). For how panels lower to Gerber, NC drill, IPC-2581B, ODB++, SVG,
+  Pick & Place, and BOM, see
+  [Panels & Embedded Board Arrays](fab.md#panels-and-embedded-board-arrays)
   and [`pcbdoc_embedded_board_panel`](../examples/pcbdoc_embedded_board_panel/README.md).
 
 ## Guarantees & Stability Boundaries

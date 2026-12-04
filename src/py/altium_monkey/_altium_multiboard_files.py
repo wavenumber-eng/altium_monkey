@@ -152,8 +152,7 @@ def locate_authored(
     A relative path is joined to ``base_dir``; a drive-absolute or UNC path is
     used as written. Rooted and drive-relative paths are not checked, and
     nothing is checked without a ``base_dir``: Altium resolves neither form
-    (probe run 20260928T220438-reader-probes-multiboard-b5 loaded nothing
-    for a rooted or a drive-relative MbsDoc member).
+    and loads nothing for a rooted or drive-relative MbsDoc member.
     """
     if base_dir is None:
         return None

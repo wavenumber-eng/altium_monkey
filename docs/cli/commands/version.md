@@ -8,6 +8,7 @@ Print version information.
 | --- | --- |
 | **Command** | `acr version` *(or `altium-cruncher version`)* |
 | **Category** | Windows Altium Designer Automation & Utilities |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 
 ## Usage
 

@@ -268,11 +268,9 @@ class AltiumIntLib:
         self._ole = AltiumOleFile(str(self.filepath))
         self._component_parse_error: str | None = None
         # A LibCrossRef.Txt Altium cannot read lists no component: Altium's
-        # library load returns nothing for a table cut inside a component and keeps
-        # none of the components before the cut (probe runs
-        # 20260928T215854-reader-probes-projects-b1r and
-        # 20260928T185010-reader-probes-projects-b1, ADDevelop 26.10.1.6).
-        # Monkey still opens the container so the sources stay readable.
+        # library load returns nothing for a table cut inside a component and
+        # keeps none of the components before the cut. Monkey still opens the
+        # container so the sources stay readable.
         try:
             self._components = self._parse_components()
         except ValueError as exc:
@@ -483,8 +481,7 @@ class AltiumIntLib:
         cursor = _BinaryCursor(data)
         component_count = cursor.read_u32()
         # Bytes after the counted records are ignored: Altium's integrated
-        # library reader is not traced, and no Altium evidence refuses them
-        # (issue 134 audit PY-INTLIB-004).
+        # library reader is not traced, and no Altium evidence refuses them.
         return tuple(self._parse_component(cursor) for _ in range(component_count))
 
     def _parse_component(self, cursor: _BinaryCursor) -> IntLibComponent:
@@ -1202,9 +1199,7 @@ def _decode_metadata_envelope(data: bytes, *, stream_path: str) -> bytes:
     Only 0x02 selects zlib, and 0x02 followed by anything but zlib is refused;
     after any other first byte the raw table follows (Altium lists all of an
     IntLib's components for 0x01 followed by the raw table). A zero-length
-    stream is refused: Altium's LoadLibrary returns null for it. Probe runs
-    20260928T185010-reader-probes-projects-b1 and
-    20260928T215854-reader-probes-projects-b1r (ADDevelop 26.10.1.6).
+    stream is refused: Altium's LoadLibrary returns null for it.
     """
     if not data:
         raise ValueError(f"IntLib stream {stream_path!r} is empty")
@@ -1218,11 +1213,8 @@ def _decompress_intlib_zlib(compressed: bytes, *, stream_path: str) -> bytes:
     Inflate one zlib stream, ignoring any bytes after its end.
 
     A payload that is not zlib, or that ends before its end-of-stream marker,
-    is refused as Altium refuses both (probe runs
-    20260928T215854-reader-probes-projects-b1r and
-    20260928T185010-reader-probes-projects-b1). Neither the decoded size nor
-    bytes after the marker has Altium evidence of a refusal (issue 134 audit
-    PY-INTLIB-008 and PY-INTLIB-012), so neither is checked.
+    is refused as Altium refuses both. Neither the decoded size nor bytes after
+    the marker has Altium evidence of a refusal, so neither is checked.
     """
     if not compressed.startswith(_ZLIB_PREFIX):
         raise ValueError(f"IntLib stream {stream_path!r} has an invalid zlib payload")

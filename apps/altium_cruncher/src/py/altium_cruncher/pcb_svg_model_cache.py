@@ -16,13 +16,32 @@ import tempfile
 import time
 import zlib
 
+import msgspec
+
 log = logging.getLogger(__name__)
 SCHEMA = "pcb.svg.model-cache.a1"
 MAX_BYTES = 1024 * 1024 * 1024
 MAX_ENTRY_BYTES = 256 * 1024 * 1024
 _KINDS = frozenset(
-    {"tessellation", "illustration", "component-artwork", "assembly-hlr"}
+    {
+        "tessellation",
+        "illustration",
+        "component-artwork",
+        "assembly-hlr",
+        "schematic-params",
+    }
 )
+
+
+class _CacheEnvelope(msgspec.Struct):
+    schema: str
+    kind: str
+    key: str
+    sha256: str
+    payload: msgspec.Raw
+
+
+_ENVELOPE_DECODER = msgspec.json.Decoder(_CacheEnvelope)
 _CACHE_POLICY_FILES = (
     "altium_cruncher_pcb_illustration.py",
     "altium_cruncher_pcb_svg_component_layers.py",
@@ -33,6 +52,7 @@ _CACHE_POLICY_FILES = (
     "pcb_direct_projection_prewarm.py",
     "pcb_direct_projection_runtime.py",
     "pcb_illustration_body_inputs.py",
+    "pcb_illustration_geometry_svg.py",
     "pcb_illustration_model_geometry.py",
     "pcb_illustration_source_geometry.py",
     "pcb_model_rotation.py",
@@ -61,6 +81,17 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+_IDENTITY_MEMO: dict[tuple[object, ...], str] = {}
+
+
+def _file_stat_token(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (path.name, st.st_size, st.st_mtime_ns)
+
+
 def native_cache_identity() -> str:
     import geometer as g
 
@@ -74,7 +105,16 @@ def native_cache_identity() -> str:
         *sorted(executable.parent.glob("*.dylib")),
     ]
     package = Path(__file__).parent
-    return _sha(
+    policy_paths = [package / name for name in _CACHE_POLICY_FILES]
+    stat_key: tuple[object, ...] = (
+        str(executable),
+        tuple(_file_stat_token(p) for p in binaries),
+        tuple(_file_stat_token(p) for p in policy_paths),
+    )
+    cached = _IDENTITY_MEMO.get(stat_key)
+    if cached is not None:
+        return cached
+    identity = _sha(
         _json_bytes(
             dict(
                 schema=SCHEMA,
@@ -92,6 +132,20 @@ def native_cache_identity() -> str:
             )
         )
     )
+    _IDENTITY_MEMO[stat_key] = identity
+    return identity
+
+
+def _verify_and_decode_entry(raw: bytes, kind: str, key: str) -> object:
+    """Validate envelope identity and payload checksum, returning decoded payload."""
+    entry = _ENVELOPE_DECODER.decode(raw)
+    if entry.schema != SCHEMA or entry.kind != kind or entry.key != key:
+        raise ValueError("entry identity mismatch")
+    payload_raw = bytes(entry.payload)
+    payload = msgspec.json.decode(payload_raw)
+    if _sha(payload_raw) != entry.sha256 and entry.sha256 != _sha(_json_bytes(payload)):
+        raise ValueError("entry checksum mismatch")
+    return payload
 
 
 class PcbSvgModelCache:
@@ -145,16 +199,7 @@ class PcbSvgModelCache:
                 raw = stream.read(MAX_ENTRY_BYTES + 1)
             if len(raw) > MAX_ENTRY_BYTES:
                 raise ValueError("entry exceeds size limit")
-            entry = json.loads(raw)
-            if (
-                entry["schema"] != SCHEMA
-                or entry["kind"] != kind
-                or entry["key"] != key
-            ):
-                raise ValueError("entry identity mismatch")
-            payload = entry["payload"]
-            if entry["sha256"] != _sha(_json_bytes(payload)):
-                raise ValueError("entry checksum mismatch")
+            payload = _verify_and_decode_entry(raw, kind, key)
             value = decode(payload)
             self.counts["hits"] += 1
             try:
@@ -183,14 +228,21 @@ class PcbSvgModelCache:
         temporary = None
         try:
             path = self._path(kind, key)
-            entry = dict(
-                schema=SCHEMA,
-                kind=kind,
-                key=key,
-                payload=payload,
-                sha256=_sha(_json_bytes(payload)),
+            payload_bytes = _json_bytes(payload)
+            digest = _sha(payload_bytes)
+            raw = (
+                b'{"key":'
+                + _json_bytes(key)
+                + b',"kind":'
+                + _json_bytes(kind)
+                + b',"payload":'
+                + payload_bytes
+                + b',"schema":'
+                + _json_bytes(SCHEMA)
+                + b',"sha256":'
+                + _json_bytes(digest)
+                + b"}"
             )
-            raw = _json_bytes(entry)
             if len(raw) > MAX_ENTRY_BYTES:
                 return
             data = gzip.compress(raw, compresslevel=1, mtime=0)

@@ -74,10 +74,9 @@ def _decode_prjpcb_text(raw: bytes, filepath: Path) -> tuple[str, str]:
     """
     Decode PrjPcb bytes as Altium's ``IniFileReader`` does.
 
-    A byte order mark selects UTF-8, UTF-16, or UTF-32; without one the text
-    is the ANSI code page, byte for byte, never UTF-8 first (Altium reader
-    probe 20260928T185010-reader-probes-projects-b3). ``filepath`` names the
-    file in diagnostics only.
+    A byte order mark selects UTF-8, UTF-16, or UTF-32; without one the text is
+    the ANSI code page, byte for byte, never UTF-8 first. ``filepath``
+    names the file in diagnostics only.
     """
     del filepath
     return decode_project_file(raw)
@@ -195,9 +194,38 @@ def _skipped_variation_row(
     return None
 
 
-def _skipped_variation_rows(config: configparser.ConfigParser) -> list[tuple[str, str]]:
-    """The (code, message) of each VariationN row `AltiumPrjPcb.variants`
-    leaves out of `admitted_variations`, in section and row order."""
+def _skipped_variant_parameter_rows_from_lines(
+    lines: list[str],
+    header: int,
+    section: str,
+    description: str,
+) -> list[tuple[str, str]]:
+    """The (code, message) of each malformed `[Parameter..._...]` section
+    following one variant header line, as Altium logs an error and skips it."""
+    skipped: list[tuple[str, str]] = []
+    for index in range(header + 1, len(lines)):
+        line = lines[index]
+        if _is_parameter_header(line) and "_" in line:
+            if _parameter_pair_at(lines, index) is None:
+                param_header = trim_altium_whitespace(line)
+                skipped.append(
+                    (
+                        "variant_parameter_malformed",
+                        f"[{section}] {param_header}: Project file contains a broken"
+                        f' definition of "{description}" ProjectVariant\'s Parameter.',
+                    )
+                )
+        elif line.startswith("["):
+            break
+    return skipped
+
+
+def _skipped_variation_rows(
+    config: configparser.ConfigParser,
+    lines: list[str] | None = None,
+) -> list[tuple[str, str]]:
+    """The (code, message) of each VariationN row or variant `[Parameter..._...]`
+    section `AltiumPrjPcb.variants` leaves out, in section and row order."""
     skipped: list[tuple[str, str]] = []
     for section in config.sections():
         if not section.startswith("ProjectVariant"):
@@ -213,6 +241,14 @@ def _skipped_variation_rows(config: configparser.ConfigParser) -> list[tuple[str
             )
             if row is not None:
                 skipped.append(row)
+        if lines is not None:
+            header = _section_header_line(lines, section)
+            if header is not None:
+                skipped.extend(
+                    _skipped_variant_parameter_rows_from_lines(
+                        lines, header, section, description
+                    )
+                )
     return skipped
 
 
@@ -740,10 +776,9 @@ def _read_variant_count(
     """
     Rows to read for a variant count key.
 
-    Altium reads rows 1..count (reader probe runs
-    20260928T185010-reader-probes-projects-b3 and ...-b4 drop rows past the
-    count) and never refuses the count: text that is not an Int32 reads as 0
-    (``int.TryParse``), and a negative count reads no rows.
+    Altium reads rows 1..count (Altium drops rows past the count) and never
+    refuses the count: text that is not an Int32 reads as 0 (``int.TryParse``),
+    and a negative count reads no rows.
     """
     return max(convert_to_int(config.get(section, option, fallback=None), 0), 0)
 
@@ -1389,11 +1424,10 @@ class AltiumPrjPcb:
         """
         Documents the compile reads that the project tree does not.
 
-        Altium's compile takes every `[Document*]` section (Altium's project reader
-        (collect documents options)), including sections after a gap in the numbering
-        and headers in another case, while the project tree stops at the first missing
-        number (reader probe runs 20260928T185010-reader-probes-projects-b2 and
-        20260928T220316-reader-probes-projects-b4).
+        Altium's compile takes every `[Document*]` section (Altium's project
+        reader (collect documents options)), including sections after a gap in
+        the numbering and headers in another case, while the project tree stops
+        at the first missing number.
         """
         if self.filepath is None:
             return []
@@ -1910,11 +1944,9 @@ class AltiumPrjPcb:
         is not blank. Altium logs and skips every other row; `variations` keeps them as
         the file has them.
 
-        Of two sections with the same Description, Altium uses the first
-        (reader probe runs 20260928T185010-reader-probes-projects-b3 and
-        20260928T220316-reader-probes-projects-b4); its Save As keeps the
-        second as `<name>_1`, so a later section is listed under the first
-        unused `<name>_<n>`.
+        Of two sections with the same Description, Altium uses the first; its
+        Save As keeps the second as `<name>_1`, so a later section is listed
+        under the first unused `<name>_<n>`.
 
         A variant's parameters are the `[Parameter...]` sections with a `_` in their
         header that follow it, up to the first other section; each gives one `{"Name":
@@ -2021,7 +2053,7 @@ class AltiumPrjPcb:
         }
 
     def _managed_variant_data(self, variant_name: str) -> dict[str, object] | None:
-        """Return the AD26 compiler projection for one named project variant."""
+        """Return the Altium Designer compiler projection for one named project variant."""
         source_lines = _managed_variant_source_lines(self._source_lines, variant_name)
         if source_lines is not None:
             overwrite = next(
@@ -2082,7 +2114,7 @@ class AltiumPrjPcb:
         }
 
     def _managed_current_variant(self) -> str | None:
-        """Return the AD26 compiler current-variant spelling."""
+        """Return the Altium Designer compiler current-variant spelling."""
         if self._current_variant_set:
             return (
                 _managed_config_value(self.config, "Design", "CurrentVariant") or None

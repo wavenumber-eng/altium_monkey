@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from msgspec import UnsetType
 
 from altium_monkey.fab.view.queries import FabView
+from altium_monkey.fab.virtual._params import VirtualDiagnosticCollector
 from altium_monkey.fab.virtual._types import (
     VIRTUAL_LAYER_KEYS,
     VIRTUAL_LAYER_SPECS,
@@ -31,6 +32,7 @@ from altium_monkey.fab.virtual._types import (
 )
 from altium_monkey.fab_view_contracts.generated import (
     FabComponent,
+    FabDiagnostic,
     FabHole,
     FabLand,
     FabLayer,
@@ -171,6 +173,7 @@ class Step:
     profile: FabProfile | None
     stackup: FabStackup | None
     thru: frozenset[str]
+    virtual_diagnostics: tuple[FabDiagnostic, ...] = ()
 
     def scoped(self, source: str) -> str:
         return f"{self.scope}{source}"
@@ -313,7 +316,9 @@ def prepare_step(
     document = _document_layers(
         view, builder, copied, layers, components, pads, document_layers
     )
-    virtual = _virtual_layers(view, builder, virtual_layers, virtual_options)
+    virtual, virtual_diagnostics = _virtual_layers(
+        view, builder, virtual_layers, virtual_options
+    )
     padstacks = tuple(builder.stacks.values())
     thru = frozenset(
         {stack.source for stack in padstacks if stack.hole}
@@ -333,6 +338,7 @@ def prepare_step(
         profile=view.profile(),
         stackup=view.stackup(),
         thru=thru,
+        virtual_diagnostics=virtual_diagnostics,
     )
 
 
@@ -502,18 +508,20 @@ def _virtual_layers(
     builder: _Builder,
     virtual_layers: tuple[str, ...],
     virtual_options: VirtualLayerOptions | None,
-) -> tuple[WrittenLayer, ...]:
+) -> tuple[tuple[WrittenLayer, ...], tuple[FabDiagnostic, ...]]:
     """Non-empty board-derived virtual layers written as IPC-2581 ``ASSEMBLY``
     or ``DOCUMENT`` layers outside ``<StackupGroup>``."""
 
     if not virtual_layers:
-        return ()
+        return (), ()
     from altium_monkey.fab.virtual import build_virtual_layer
 
     result: list[WrittenLayer] = []
+    collector = VirtualDiagnosticCollector()
     for raw_key in virtual_layers:
         key = canonical_virtual_layer_key(raw_key) or raw_key.strip().upper()
         rendered = build_virtual_layer(view, key, virtual_options)
+        collector.extend(rendered.diagnostics)
         items = rendered.to_fab_layer_items()
         features: list[LayerItem] = [
             *_all(items.lands),
@@ -534,7 +542,7 @@ def _virtual_layers(
                 else ("BOTTOM" if spec.side == "bottom" else "ALL")
             )
         result.append(WrittenLayer(key, role, side, ()))
-    return tuple(result)
+    return tuple(result), collector.to_tuple()
 
 
 def _cavities(

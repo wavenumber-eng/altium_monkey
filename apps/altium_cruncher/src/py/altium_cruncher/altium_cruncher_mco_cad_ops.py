@@ -1203,9 +1203,7 @@ def _bake_designator_mode(
         args, "designator_mode", cast("str | None", mco_default(op, "designator_mode"))
     )
     if raw not in ("strokes", "native_text"):
-        raise ValueError(
-            "Field 'designator_mode' must be 'strokes' or 'native_text'"
-        )
+        raise ValueError("Field 'designator_mode' must be 'strokes' or 'native_text'")
     return cast(Literal["strokes", "native_text"], raw)
 
 
@@ -1239,6 +1237,24 @@ def _serialize_bake_layers(layers: object) -> list[dict[str, object]]:
         }
         for row in cast("list[object]", list(cast("tuple[object, ...]", layers)))
     ]
+
+
+def _serialize_bake_diagnostics(diagnostics: object) -> list[dict[str, object]]:
+    import msgspec
+
+    rows: list[dict[str, object]] = []
+    for diag in cast("list[object]", list(cast("tuple[object, ...]", diagnostics))):
+        raw_source = getattr(diag, "source", None)
+        source = None if isinstance(raw_source, msgspec.UnsetType) else raw_source
+        row: dict[str, object] = {
+            "code": str(getattr(diag, "code", "")),
+            "severity": str(getattr(diag, "severity", "warning")),
+            "message": str(getattr(diag, "message", "")),
+        }
+        if source is not None:
+            row["source"] = str(source)
+        rows.append(row)
+    return rows
 
 
 def _op_pcbdoc_bake_virtual_layers(
@@ -1299,6 +1315,7 @@ def _op_pcbdoc_bake_virtual_layers(
                 "total_written": 0,
                 "unions_created": 0,
                 "warnings": [],
+                "diagnostics": [],
             },
         )
 
@@ -1315,9 +1332,7 @@ def _op_pcbdoc_bake_virtual_layers(
         )
 
     bake_options = BakeVirtualLayersOptions(
-        layer_map=cast(
-            "Mapping[str, str | MechanicalLayerTarget]", layer_map
-        ),
+        layer_map=cast("Mapping[str, str | MechanicalLayerTarget]", layer_map),
         virtual_options=virtual_options,
         clear_existing=clear_existing,
         clear_only=clear_only,
@@ -1355,6 +1370,7 @@ def _op_pcbdoc_bake_virtual_layers(
             "unions_created": report.unions_created,
             "layers_removed": list(report.layers_removed),
             "warnings": list(report.warnings),
+            "diagnostics": _serialize_bake_diagnostics(report.diagnostics),
         },
     )
 
@@ -1413,9 +1429,7 @@ def _op_pcblib_bake_virtual_layers(
     context.emit_progress("stage", f"Loading {paths.input_file.name}...")
     pcblib = _open_pcblib_for_mutation(paths, context)
     bake_options = BakeVirtualLayersOptions(
-        layer_map=cast(
-            "Mapping[str, str | MechanicalLayerTarget]", layer_map
-        ),
+        layer_map=cast("Mapping[str, str | MechanicalLayerTarget]", layer_map),
         virtual_options=virtual_options,
         clear_existing=clear_existing,
         clear_only=clear_only,

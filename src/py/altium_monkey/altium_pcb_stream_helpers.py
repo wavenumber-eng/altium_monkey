@@ -13,9 +13,7 @@ from .altium_pcb_text_codec import (
     encode_pcb_ansi,
 )
 
-# The framing tolerances below follow Altium ADDevelop 26.10.1.6 X2 reader
-# probes (issue 134): 20260928T185144-reader-probes-pcbdoc-priority,
-# 20260928T190000-reader-probes-pcbdoc-b, 20260928T190001-reader-probes-pcbdoc-c.
+# The framing tolerances below follow Altium Designer behavior.
 
 
 def build_length_prefixed_ascii(body: str) -> bytes:
@@ -33,9 +31,8 @@ def length_prefixed_body(data: bytes) -> bytes:
 
     Altium opens a board whose single-record stream (FileHeader, Board6,
     PadViaLibrary, ConstraintManager, SignalClasses, FileVersionInfo, the
-    Options6 streams) is shorter than its length says, and reads what is
-    there (probes 20260928T185144 and 20260928T190001); a stream shorter
-    than its length word reads as empty.
+    Options6 streams) is shorter than its length says, and reads what is there;
+    a stream shorter than its length word reads as empty.
     """
     if len(data) < 4:
         return b""
@@ -52,9 +49,8 @@ def complete_length_prefixed_frames(data: bytes) -> bytes:
     """
     The `[uint32 len][payload]` records of ``data`` up to the first one cut short.
 
-    Altium keeps the records it read before a record that runs past its
-    stream and drops the rest (ViaStructures cut inside record 20 keeps 20
-    links, probe 20260928T190001).
+    Altium keeps the records it read before a record that runs past its stream
+    and drops the rest (ViaStructures cut inside record 20 keeps 20 links).
     """
     offset = 0
     while offset + 4 <= len(data):
@@ -71,10 +67,9 @@ def read_pcb_text_record_stream(
     """
     Decode a PCB text-record stream (Nets6, Components6) as Altium reads it.
 
-    Stray bytes after the last record, too few for a record, are ignored,
-    and a last record that runs past the stream is read from the bytes
-    present (probes 20260928T185144 and 20260928T190000: the boards open
-    with every net and component).
+    Stray bytes after the last record, too few for a record, are ignored, and a
+    last record that runs past the stream is read from the bytes present (for
+    example, the boards open with every net and component).
     """
     offset = 0
     while offset + 4 <= len(data):
@@ -107,10 +102,9 @@ def read_binary_record_prefix[RecordT: PcbBinaryRecord](
     Read consecutive binary primitive records; return them and the bytes read.
 
     Altium never refuses a board over a primitive stream: short records load
-    with their missing fields zero and stray bytes are ignored (probes
-    20260928T185144 and 20260928T190000). A record whose framing cannot be
-    read ends the read; the records before it are kept, as Altium keeps the
-    records of a section read before the one that fails.
+    with their missing fields zero and stray bytes are ignored. A record whose
+    framing cannot be read ends the read; the records before it are kept, as
+    Altium keeps the records of a section read before the one that fails.
     """
     records: list[RecordT] = []
     offset = 0

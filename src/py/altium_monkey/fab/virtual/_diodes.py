@@ -50,6 +50,7 @@ from altium_monkey.fab.geometry.placed import (
     PlacedStroke,
 )
 
+from ._params import EffectiveComponentParams, VirtualDiagnosticCollector
 from ._passives import polyline_strokes as _polyline_strokes, terminal_lands
 from ._types import (
     VIRTUAL_LAYER_SPECS,
@@ -160,7 +161,15 @@ def _normalize_diode_type(raw: str | None) -> DiodeType | None:
     tok = raw.strip().lower()
     if not tok:
         return None
-    if tok in {"normal", "diode", "generic", "rectifier", "switching", "signal", "standard"}:
+    if tok in {
+        "normal",
+        "diode",
+        "generic",
+        "rectifier",
+        "switching",
+        "signal",
+        "standard",
+    }:
         return "normal"
     if tok in {"led", "light_emitting", "light-emitting"}:
         return "led"
@@ -173,14 +182,9 @@ def _normalize_diode_type(raw: str | None) -> DiodeType | None:
     return None
 
 
-def _component_params(component: FabComponent) -> dict[str, str]:
-    params = component.parameters
-    if isinstance(params, type(UNSET)) or not params:
-        return {}
-    return {p.name.strip().casefold(): p.value.strip() for p in params if p.name}
-
-
-def _component_text_blob(component: FabComponent, params: dict[str, str]) -> str:
+def _component_text_blob(
+    component: FabComponent, effective: EffectiveComponentParams
+) -> str:
     parts: list[str] = []
     for value in (
         component.designator,
@@ -188,7 +192,8 @@ def _component_text_blob(component: FabComponent, params: dict[str, str]) -> str
         component.description,
         component.comment,
         component.footprint,
-        *params.values(),
+        *(val for _, val in effective.all_params()),
+        *effective.text_blob_extras(),
     ):
         if isinstance(value, str) and value.strip():
             parts.append(value.strip())
@@ -212,9 +217,7 @@ def _infer_diode_type(ref: str, blob: str) -> DiodeType:
         for kw in ("schottky", "sbd", "bat54", "ss14", "ss24", "ss34", "mbr")
     ):
         return "schottky"
-    if any(
-        _has_word_token(blob_lower, kw) for kw in ("zener", "mmbz", "bzt", "bzx")
-    ):
+    if any(_has_word_token(blob_lower, kw) for kw in ("zener", "mmbz", "bzt", "bzx")):
         return "zener"
     if any(
         _has_word_token(blob_lower, kw)
@@ -270,20 +273,20 @@ def _resolve_diode_pad_specs(
     options: VirtualLayerOptions,
     override: DiodeOverride | None,
     has_semantic_override: bool,
-    params: dict[str, str],
+    effective: EffectiveComponentParams,
     blob: str,
     unique_names: set[str],
     prefixes: frozenset[str],
-) -> tuple[bool, str | None, str | None]:
+) -> tuple[bool, str | None, str | None, str | None]:
     cfg = options.diodes
-    cathode_param_val = params.get(cfg.cathode_parameter.strip().casefold())
-    anode_param_val = params.get(cfg.anode_parameter.strip().casefold())
-    type_param_val = params.get(cfg.type_parameter.strip().casefold())
+    cathode_param_val = effective.raw_value(cfg.cathode_parameter)
+    anode_param_val = effective.raw_value(cfg.anode_parameter)
+    type_param_val = effective.raw_value(cfg.type_parameter)
 
     if override is not None and _is_suppressed_value(override.diode_type):
-        return False, None, None
+        return False, None, None, type_param_val
     if not has_semantic_override and _is_suppressed_value(type_param_val):
-        return False, None, None
+        return False, None, None, type_param_val
 
     if override is not None and (
         override.cathode_pad is not None or override.anode_pad is not None
@@ -291,8 +294,8 @@ def _resolve_diode_pad_specs(
         if _is_suppressed_value(override.cathode_pad) or _is_suppressed_value(
             override.anode_pad
         ):
-            return False, None, None
-        return True, override.cathode_pad, override.anode_pad
+            return False, None, None, type_param_val
+        return True, override.cathode_pad, override.anode_pad, type_param_val
 
     if cathode_param_val is not None or (
         anode_param_val is not None and len(unique_names) == 2
@@ -300,11 +303,11 @@ def _resolve_diode_pad_specs(
         if _is_suppressed_value(cathode_param_val) or _is_suppressed_value(
             anode_param_val
         ):
-            return False, None, None
-        return True, cathode_param_val, anode_param_val
+            return False, None, None, type_param_val
+        return True, cathode_param_val, anode_param_val, type_param_val
 
     if len(unique_names) != 2:
-        return False, None, None
+        return False, None, None, type_param_val
     explicit_type = _normalize_diode_type(type_param_val) is not None
     prefix = designator_prefix(component)
     prefix_hit = prefix in prefixes
@@ -323,15 +326,15 @@ def _resolve_diode_pad_specs(
         else any(_has_word_token(blob_lower, kw) for kw in cfg.keywords)
     )
     if not (prefix_hit or keyword_hit or explicit_type or has_semantic_override):
-        return False, None, None
-    return True, None, None
+        return False, None, None, type_param_val
+    return True, None, None, type_param_val
 
 
 def _resolve_diode_pin_groups(
     pins: tuple[FabComponentPin, ...],
     cathode_spec: str | None,
     anode_spec: str | None,
-    params: dict[str, str],
+    effective: EffectiveComponentParams,
     options: VirtualLayerOptions,
 ) -> tuple[tuple[FabComponentPin, ...], tuple[FabComponentPin, ...]]:
     cfg = options.diodes
@@ -346,8 +349,8 @@ def _resolve_diode_pin_groups(
         anodes, cathodes = _split_pins_by_name(pins, anode_spec)
         return cathodes, anodes
 
-    pos_raw = params.get(options.pin1.positive_parameter.strip().casefold())
-    neg_raw = params.get(options.pin1.negative_parameter.strip().casefold())
+    pos_raw = effective.raw_value(options.pin1.positive_parameter)
+    neg_raw = effective.raw_value(options.pin1.negative_parameter)
     pos_spec = None if _is_suppressed_value(pos_raw) else pos_raw
     neg_spec = None if _is_suppressed_value(neg_raw) else neg_raw
     if pos_spec is not None and neg_spec is not None:
@@ -362,9 +365,7 @@ def _resolve_diode_pin_groups(
 
     cathode_tokens = (
         frozenset(
-            tok.strip().upper()
-            for tok in cfg.cathode_pad_names
-            if tok and tok.strip()
+            tok.strip().upper() for tok in cfg.cathode_pad_names if tok and tok.strip()
         )
         or _CATHODE_TOKENS
     )
@@ -380,6 +381,9 @@ def _resolve_diode(
     options: VirtualLayerOptions,
     overrides: Mapping[str, DiodeOverride],
     prefixes: frozenset[str],
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> ResolvedDiode | None:
     if not component.fitted:
         return None
@@ -393,8 +397,10 @@ def _resolve_diode(
         if isinstance(component.output_designator, str) and component.output_designator
         else component.designator
     ).strip()
-    params = _component_params(component)
-    blob = _component_text_blob(component, params)
+    effective = EffectiveComponentParams(
+        view, component, options.parameter_source, collector
+    )
+    blob = _component_text_blob(component, effective)
     override = lookup_designator_override(overrides, component)
     has_semantic_override = override is not None and (
         override.cathode_pad is not None
@@ -403,12 +409,12 @@ def _resolve_diode(
         or override.color is not None
     )
     unique_names = {p.name.strip().casefold() for p in pins if p.name.strip()}
-    ok, cathode_spec, anode_spec = _resolve_diode_pad_specs(
+    ok, cathode_spec, anode_spec, type_param_val = _resolve_diode_pad_specs(
         component,
         options,
         override,
         has_semantic_override,
-        params,
+        effective,
         blob,
         unique_names,
         prefixes,
@@ -417,13 +423,12 @@ def _resolve_diode(
         return None
 
     cathodes, anodes = _resolve_diode_pin_groups(
-        pins, cathode_spec, anode_spec, params, options
+        pins, cathode_spec, anode_spec, effective, options
     )
     if not cathodes or not anodes:
         return None
 
-    type_param_val = params.get(cfg.type_parameter.strip().casefold())
-    color_param_val = params.get(cfg.color_parameter.strip().casefold())
+    color_param_val = effective.raw_value(cfg.color_parameter)
     diode_type: DiodeType = (
         _normalize_diode_type(override.diode_type if override else None)
         or _normalize_diode_type(type_param_val)
@@ -457,6 +462,8 @@ def resolve_diode_component(
     *,
     overrides: Mapping[str, DiodeOverride] | None = None,
     prefixes: frozenset[str] | None = None,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> ResolvedDiode | None:
     """Resolve whether ``component`` is a diode and return its anode/cathode pins."""
     cfg = options.diodes
@@ -466,7 +473,7 @@ def resolve_diode_component(
         if prefixes is not None
         else frozenset(p.strip().upper() for p in cfg.designator_prefixes if p.strip())
     )
-    return _resolve_diode(component, options, ov, pf)
+    return _resolve_diode(component, options, ov, pf, view=view, collector=collector)
 
 
 def _shape_bounds(shape: PlacedShape) -> tuple[float, float, float, float]:
@@ -816,7 +823,9 @@ def build_diodes_layer(
 
     cfg = options.diodes
     overrides = {ref.strip().casefold(): entry for ref, entry in cfg.overrides.items()}
-    prefixes = frozenset(p.strip().upper() for p in cfg.designator_prefixes if p.strip())
+    prefixes = frozenset(
+        p.strip().upper() for p in cfg.designator_prefixes if p.strip()
+    )
     lands_by_owner, lands_by_pin, lands_by_comp, hole_centers = (
         _collect_diode_pad_indexes(view, side)
     )
@@ -824,13 +833,16 @@ def build_diodes_layer(
     items: list[PlacedItem] = []
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
+    collector = VirtualDiagnosticCollector()
 
     for comp in view.placements():
         if comp.side != side or not is_component_fitted_for_assembly(
             comp, view, options.visibility
         ):
             continue
-        resolved = _resolve_diode(comp, options, overrides, prefixes)
+        resolved = _resolve_diode(
+            comp, options, overrides, prefixes, view=view, collector=collector
+        )
         if resolved is None:
             continue
         ov = lookup_designator_override(overrides, comp)
@@ -841,6 +853,8 @@ def build_diodes_layer(
             override=(ov.enabled if ov is not None else None),
             visibility_mode=cfg.visibility_mode,
             view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
         ):
             continue
         start_len = len(items)
@@ -867,4 +881,5 @@ def build_diodes_layer(
         styles=styles,
         color_mode=cfg.color_mode,
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )

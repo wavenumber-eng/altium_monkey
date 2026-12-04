@@ -88,15 +88,13 @@ def _decompress_zlib(compressed: bytes, *, offset: int) -> bytes:
 
     Ionic.Zlib.ZlibBaseStream.Read returns 0 for the Read call that finds the
     input exhausted with Z_BUF_ERROR, dropping that call's output. Which
-    InflateManager state reports it decides the result: input that ends in
-    the two header bytes or the preset-dictionary id reads as empty; input
-    that ends inside the deflate data keeps everything inflated
-    (InflateBlocks.Flush turns Z_BUF_ERROR into Z_OK); deflate data complete
-    with its Adler-32 missing or cut keeps only the whole CopyTo chunks read
-    before the last call. After Z_STREAM_END the bytes left are never read.
-    Any other inflate result throws ZlibException. Altium probe run
-    20260928T192143-reader-probes-sch (a_ptd_zlib_cut3/4/10,
-    i_storage_zlib_cut4, a_ptd_zlib_trailing2/4) agrees.
+    InflateManager state reports it decides the result: input that ends in the
+    two header bytes or the preset-dictionary id reads as empty; input that
+    ends inside the deflate data keeps everything inflated (InflateBlocks.Flush
+    turns Z_BUF_ERROR into Z_OK); deflate data complete with its Adler-32
+    missing or cut keeps only the whole CopyTo chunks read before the last
+    call. After Z_STREAM_END the bytes left are never read. Any other inflate
+    result fails.
     """
     decoder = zlib.decompressobj()
     try:
@@ -146,16 +144,15 @@ def _decode_managed_auxiliary_stream(
     """
     Decode the rows Altium's reader takes from one auxiliary stream.
 
-    Altium's extended warehouse reader and Altium's pins extended data reader read the
-    header's RECORD, HEADER (never compared) and Weight, then Weight rows, loading each
-    0xD0 binary row and skipping any other. ``row_count`` replaces Weight for a reader
-    that takes a fixed number of rows (Altium's binary blocks data reader reads one, and
-    no Weight). Rows after those are never read. ``entry_binary`` is the mode the
-    serializer was left in by the record Altium read before this stream: Altium's record
-    line reader returns at the end of an empty stream without reading, so an empty
-    stream read in binary mode throws (the byte read's size check) and otherwise reads
-    no rows (probe run 20260928T192143-reader-probes-sch: a_ptd_empty,
-    v_ptd_empty_after_pinfrac).
+    Altium's extended warehouse reader and Altium's pins extended data reader
+    read the header's RECORD, HEADER (never compared) and Weight, then Weight
+    rows, loading each 0xD0 binary row and skipping any other. ``row_count``
+    replaces Weight for a reader that takes a fixed number of rows (Altium's
+    binary blocks data reader reads one, and no Weight). Rows after those are
+    never read. ``entry_binary`` is the mode the serializer was left in by the
+    record Altium read before this stream: Altium's record line reader returns
+    at the end of an empty stream without reading, so an empty stream read in
+    binary mode raises an error and otherwise reads no rows.
     """
     if not data:
         _require_text_mode_at_stream_end(entry_binary, 0, 0)
@@ -201,17 +198,15 @@ class _ManagedRowReader:
             # Rows Weight counts past the stream end are not read.
             return False
         if len(data) - cursor < 4:
-            # Altium's record line reader reads the 1-3 bytes left with stale buffer
-            # bytes as a text header whose record reads no instruction, so the row is
-            # skipped (probe a_ptd_weight2_stray2).
+            # Altium's record reader treats 1-3 trailing bytes as an empty text
+            # record, so the row is skipped.
             self.cursor = len(data)
             self.binary = False
             return True
         header_value = _read_u32(data, cursor, "record header")
         self.binary = header_value >> 24 == 0x01
         if self.binary and _row_length(data, cursor, header_value) == 0:
-            # An empty binary row leaves binaryBuffer empty; the byte read's size check
-            # throws (probe a_ptd_weight2_bodyless_binary_header).
+            # An empty binary row has no body bytes and fails the size check.
             raise _error("truncated", cursor, "binary row has no body")
         if _is_skipped_managed_row(data, cursor):
             self.cursor = _skip_managed_row(data, cursor)
@@ -227,14 +222,11 @@ def _require_text_mode_at_stream_end(
     """
     Check a row the managed reader asks for past the stream end.
 
-    Altium's record reader returns at the stream end without
-    resetting its mode. After the header or a text row (mode 0) the row reads
-    instruction 0 and is skipped. After a binary row (mode 1),
-    Altium's instruction import reads from the spent binary buffer and
-    Altium's binary field read throws on its size check (num == size); the
-    reader's try/finally does not catch it. Unresolved: a binary row whose
-    bytes Altium did not all consume is instead read as stale instructions;
-    Monkey refuses it the same way until the owner decides.
+    Altium's record reader returns at the stream end without resetting its
+    mode. After the header or a text row (mode 0) the row reads instruction 0
+    and is skipped. After a binary row (mode 1), reading past the end of the
+    binary payload fails the size check. A binary row with unconsumed trailing
+    bytes is refused the same way.
     """
     if binary_mode:
         raise _error(
@@ -248,11 +240,9 @@ def _is_skipped_managed_row(data: bytes, offset: int) -> bool:
     """
     Whether Altium's managed reader skips the row at ``offset``.
 
-    Altium's pins extended data reader and the extended warehouse reader
-    read each row with Altium's instruction import (BINARY) and load it only
-    when argN is 208. A text-mode row (mode byte 0) reads argN as 0, the
-    text-mode the byte read of a missing parameter, and a binary row reads its
-    first byte, so any row that is not a binary 0xD0 row is skipped.
+    Altium's auxiliary stream readers load a row only when its binary type
+    byte is 0xD0 (208). A text-mode row (mode byte 0) yields 0 and is skipped,
+    as is any binary row whose first byte is not 0xD0.
     """
     header_value = _read_u32(data, offset, "binary record header")
     if header_value >> 24 != 0x01:
@@ -266,9 +256,9 @@ def _row_length(data: bytes, offset: int, header_value: int) -> int:
     A row's payload length as Altium's record reader reads it.
 
     The length is the low 24 bits, except for a binary 0xD0 row whose whole
-    32-bit value equals its name and data lengths plus six: FlushCurrent
-    writes ``length | 0x1000000``, so a row of 16 MiB or more keeps every
-    bit of its length.
+    32-bit value equals its name and data lengths plus six: the writer sets
+    ``length | 0x1000000``, so a row of 16 MiB or more keeps every bit of its
+    length.
     """
     name_offset = offset + 5
     is_embedded = name_offset < len(data) and data[offset + 4] == 0xD0
@@ -318,8 +308,7 @@ def _decode_managed_header(
     data: bytes, expected_header: str, *, read_weight: bool = True
 ) -> _ManagedHeader:
     if len(data) < 4:
-        # Altium's record line reader reads the 1-3 bytes with stale buffer bytes as a
-        # text record that holds no fields: Weight reads 0 (probe a_ptd_2bytes).
+        # Fewer than 4 bytes yield an empty header with Weight=0.
         return _ManagedHeader(len(data), 0, False, ("header_truncated",), False)
     header_value = _read_u32(data, 0, "header length")
     if header_value >> 24 == 1:
@@ -329,15 +318,13 @@ def _decode_managed_header(
     terminated = bool(payload) and payload[-1] == 0
     diagnostics = [] if terminated else ["header_not_null_terminated"]
     if len(payload) < header_length:
-        # The header runs past the stream end: Altium's record line reader parses the
-        # bytes present with the rest of its buffer, and no row is left to read (probes
-        # a_ptd_header_over10, a_ptd_cut_in_header). The buffer is taken as zeros here.
+        # The header runs past the stream end: parse the bytes present with
+        # zero padding and treat the stream as having no following rows.
         diagnostics.append("header_past_stream_end")
         payload += bytes(header_length - len(payload))
 
-    # Altium's wide field read reads to dataLength - 1: the final declared byte
-    # is the terminator whatever its value, so a missing NUL cuts the final
-    # Weight digit instead of exposing the physical count.
+    # The final declared byte of a text record is always treated as the
+    # terminator whatever its value, so a missing NUL drops the final byte.
     semantic_payload = payload[:-1] if payload else b""
     pairs, header_diagnostics = _parse_managed_header_pairs(semantic_payload)
     diagnostics.extend(header_diagnostics)
@@ -356,12 +343,8 @@ def _decode_binary_header(
     data: bytes, header_value: int, *, read_weight: bool
 ) -> _ManagedHeader:
     """
-    A mode-1 header, read through Altium's binary instruction import of RECORD (a
-    byte), its string import of HEADER (a length byte and ANSI bytes) and
-    its integer import of Weight (an int32); a read past the record throws
-    (Altium's binary field read). Probes a_ptd_header_binary_named,
-    a_ptd_header_binary_6b and p/i_storage_header_binary open and load their
-    rows.
+    A mode-1 header stores RECORD (1 byte), HEADER (length byte plus ANSI
+    bytes), and Weight (int32); a read past the record fails.
     """
     length = _row_length(data, 0, header_value)
     body = data[4 : 4 + length]
@@ -446,12 +429,9 @@ def _decode_entry(data: bytes, record_offset: int) -> tuple[SchAuxiliaryEntry, i
     The name (a length byte and its bytes) and the data (a signed 32-bit
     length and its bytes) are read from the row with
     Altium's binary field read, which asserts that each field is inside
-    the row (Altium's field check throws otherwise); bytes after the data
-    are not read. Altium's record line reader stops a row at the stream end
-    (OpenMcdf CFStream.IterativeRead); a field in the missing part would be
-    stale memory: a name or data length there is unresolved and refused, and
-    data there reads as empty, as Ionic returns nothing usable from the stale
-    bytes (probes i_storage_row_cut16, a_ptd_row_cut8).
+    the row (reading past the record fails); bytes after the data are not
+    read. Truncated rows stop at the stream end: a missing name or data length
+    is refused, and truncated compressed data reads as empty.
     """
     binary_header, cursor, record_end = _decode_record_frame(data, record_offset)
     available_end = min(record_end, len(data))

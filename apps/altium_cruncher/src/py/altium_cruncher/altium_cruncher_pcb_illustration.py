@@ -31,6 +31,9 @@ from .pcb_illustration_diagnostics import (
     report_step_completions as _report_step_completions,
     unavailable_step_reason as _unavailable_step_reason,
 )
+from .pcb_illustration_geometry_svg import (
+    sample_c0_path_segments as _sample_c0_path_segments,
+)
 from .pcb_illustration_model_geometry import (
     Bounds3,
     IllustrationSymbol,
@@ -96,6 +99,8 @@ log = logging.getLogger(__name__)
 
 _MIL_MM = 0.0254
 _COORDINATE_SPAN = 1_000_000
+DEFAULT_ILLUSTRATION_LINE_MODE: g.IllustrationLineModeC0 = g.IllustrationLineModeC0.ARCS
+DEFAULT_ILLUSTRATION_ARC_TOLERANCE_MM: float = 0.005
 
 
 type Side = Literal["top", "bottom"]
@@ -209,6 +214,8 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         client: g.GeometerClient,
         *,
         line_width_mm: float = 0.025,
+        line_mode: g.IllustrationLineModeC0 | None = None,
+        arc_tolerance_mm: float | None = None,
         cache: PcbSvgModelCache | None = None,
         emit_warnings: bool = True,
         region_index: BoardRegionEnvelopeIndex | None = None,
@@ -219,6 +226,14 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
             raise ValueError("Illustration line width must be positive millimeters")
         self.client = client
         self.line_width_mm = line_width_mm
+        self.line_mode: g.IllustrationLineModeC0 = (
+            DEFAULT_ILLUSTRATION_LINE_MODE if line_mode is None else line_mode
+        )
+        self.arc_tolerance_mm: float = (
+            DEFAULT_ILLUSTRATION_ARC_TOLERANCE_MM
+            if arc_tolerance_mm is None
+            else float(arc_tolerance_mm)
+        )
         self.cache = cache
         self.region_index = region_index
         self.open_space_index = open_space_index
@@ -1165,7 +1180,13 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
             raise ValueError(f"Invalid illustration side: {side}")
         early = self._early_components.get(id(component))
         if early is not None:
-            if early[3:] != (side, self.line_width_mm, illustrate):
+            if early[3:] != (
+                side,
+                self.line_width_mm,
+                self.line_mode,
+                self.arc_tolerance_mm,
+                illustrate,
+            ):
                 raise ValueError(
                     "Cached component placement belongs to another render style"
                 )
@@ -1176,9 +1197,11 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         ):
             key = _digest(
                 dict(
-                    renderer_contract="geometer-b0-half-space-v5-scoped-apertures",
+                    renderer_contract="geometer-c0-half-space-v6-scoped-apertures",
                     source=component.direct.identity,
                     line_width_mm=self.line_width_mm,
+                    line_mode=self.line_mode.value,
+                    arc_tolerance_mm=self.arc_tolerance_mm,
                     side=side,
                     illustrate=illustrate,
                     clipping=self._clipping_identity(component),
@@ -1201,6 +1224,8 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         identity = (
             tuple(id(mesh) for mesh in canonical),
             self.line_width_mm,
+            self.line_mode.value,
+            self.arc_tolerance_mm,
             side,
             illustrate,
             _digest(self._clipping_identity(component)),
@@ -1220,9 +1245,11 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                 appearance.append(value)
             key = _digest(
                 dict(
-                    renderer_contract="geometer-b0-half-space-v5-scoped-apertures",
+                    renderer_contract="geometer-c0-half-space-v6-scoped-apertures",
                     meshes=appearance,
                     line_width_mm=self.line_width_mm,
+                    line_mode=self.line_mode.value,
+                    arc_tolerance_mm=self.arc_tolerance_mm,
                     side=side,
                     illustrate=illustrate,
                     clipping=self._clipping_identity(component),
@@ -1595,6 +1622,8 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                     self.region_index,
                     self._direct_projection_memo,
                     self.open_space_index,
+                    self.line_mode,
+                    self.arc_tolerance_mm,
                 )
                 submitted += 1
         log.debug(
@@ -1724,19 +1753,20 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         clipping: g.IllustrationClipping | None = None,
     ) -> IllustrationSymbol:
         bottom = side == "bottom"
-        rendered = self.client.model_illustration_geometry(
-            g.ModelIllustrationGeometryRequestB0(
-                schema="geometry.model_illustration_geometry.request.b0",
+        rendered = self.client.model_illustration_geometry_c0(
+            g.ModelIllustrationGeometryRequestC0(
                 source=source,
                 view=g.MeshIllustrationView(
                     direction=(0, 0, -1) if bottom else (0, 0, 1),
                     up=(0, 1, 0),
                     mirror_x=bottom,
                 ),
-                linework=g.ModelIllustrationLineworkOptionsA0(
+                linework=g.ModelIllustrationLineworkOptionsC0(
                     fast=_fast_hlr_options(),
                     outline_width_mm=self.line_width_mm,
                     detail_width_mm=self.line_width_mm * 0.55,
+                    line_mode=self.line_mode,
+                    arc_tolerance_mm=self.arc_tolerance_mm,
                 ),
                 style=_illustration_style(bottom),
                 clipping=clipping,
@@ -1834,14 +1864,17 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         visible_bounds = _clipped_conservative_bounds(component.bounds, resolution)
         direction = (0, 0, -1) if bottom else (0, 0, 1)
         view = g.HlrViewSpec(id=side, direction=direction, up=(0, 1, 0))
-        hlr = self.client.mesh_hlr_projection(
+        curves = g.IllustrationCurveOptionsC0(
+            line_mode=self.line_mode,
+            arc_tolerance_mm=self.arc_tolerance_mm,
+        )
+        hlr = self.client.mesh_hlr_projection_c0(
             g.MeshCollectionA0(
                 schema="geometry.mesh_collection.a0",
                 length_unit="millimeter",
                 meshes=meshes,
             ),
-            g.MeshHlrProjectionRequestB0(
-                schema="geometry.mesh_hlr_projection.request.b0",
+            g.MeshHlrProjectionRequestC0(
                 views=(view,),
                 output_outline=True,
                 output_detail=True,
@@ -1849,15 +1882,26 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                 round_digits=6,
                 fast=_fast_hlr_options(),
                 clipping=clipping,
+                curves=curves,
             ),
             timeout=60,
         )
         projected_view = next(v for v in hlr.views if v.id == side)
         projected = projected_view.modes.outline
-        outline = tuple(
-            (((-x1 if bottom else x1), -y1), ((-x2 if bottom else x2), -y2))
-            for x1, y1, x2, y2 in projected.segments
-        )
+        projected_paths = getattr(projected, "paths", ())
+        if projected_paths:
+            outline = tuple(
+                seg
+                for path in projected_paths
+                for seg in _sample_c0_path_segments(
+                    path.points, path.segs, mirror_x=bottom
+                )
+            )
+        else:
+            outline = tuple(
+                (((-x1 if bottom else x1), -y1), ((-x2 if bottom else x2), -y2))
+                for x1, y1, x2, y2 in projected.segments
+            )
         if hlr.empty:
             return replace(
                 _empty_illustration_symbol(),
@@ -1878,9 +1922,8 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         min_x = -projected_bounds.max_x if bottom else projected_bounds.min_x
         max_y = projected_bounds.max_y
         span = max(projected_bounds.width, projected_bounds.height, 1e-9)
-        result = self.client.mesh_illustration(
-            g.MeshIllustrationInputB0(
-                schema="geometry.mesh_illustration.input.b0",
+        result = self.client.mesh_illustration_c0(
+            g.MeshIllustrationInputC0(
                 meshes=meshes,
                 # Native bottom projection reverses X. Undo that here to retain
                 # board XY registration; the whole SVG is mirrored once by the
@@ -1895,6 +1938,7 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                 ),
                 svg=g.MeshIllustrationSvgOptions(coordinate_span=_COORDINATE_SPAN),
                 clipping=clipping,
+                curves=curves,
             ),
             hlr_projection=hlr,
             timeout=60,
@@ -1921,11 +1965,15 @@ def _illustrate_with_client(
     region_index: BoardRegionEnvelopeIndex | None = None,
     direct_projection_memo: _DirectProjectionMemo | None = None,
     open_space_index: _BoardOpenSpaceIndex | None = None,
+    line_mode: g.IllustrationLineModeC0 | None = None,
+    arc_tolerance_mm: float | None = None,
 ) -> IllustrationSymbol:
     # A task's style is immutable even when later views use another line width.
     return IllustrationJob(
         client,
         line_width_mm=line_width,
+        line_mode=line_mode,
+        arc_tolerance_mm=arc_tolerance_mm,
         region_index=region_index,
         direct_projection_memo=direct_projection_memo,
         open_space_index=open_space_index,

@@ -8,6 +8,7 @@ Create .PrjPcb project skeletons through JSONC config and MCO operations. The cr
 | --- | --- |
 | **Command** | `acr prjpcb` *(or `altium-cruncher prjpcb`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [PrjPcb Guide](../../prjpcb.md) |
 
 ## Usage

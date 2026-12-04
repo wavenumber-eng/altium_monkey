@@ -86,8 +86,7 @@ def file_header_cut_inside_field(data: bytes) -> bool:
 
     Altium opens a library whose FileHeader stops after the file id or the
     version (44 corpus libraries) with all of its footprints, but one whose
-    magic string is cut short opens with no footprints (probe run
-    20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-036).
+    magic string is cut short opens with no footprints.
     """
     offset = 0
     for size in _file_header_field_sizes(data):
@@ -142,7 +141,7 @@ class PcbLibFileHeader:
 
         Altium opens libraries whose FileHeader stops after the file id or
         after the version double (44 corpus PcbLibs), so a missing field reads
-        as empty or zero rather than refusing the library (issue 134).
+        as empty or zero rather than refusing the library.
         """
         file_id, offset = _read_file_header_pascal(data, 0)
         version = (
@@ -210,8 +209,8 @@ class PcbLibComponentParamsToc:
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbLibComponentParamsToc":
         """
-        Read the entries, the last one from the bytes present when it runs
-        past the stream, as every PCB text section is read (Appz #739).
+        Read the entries, the last one from the bytes present when it runs past
+        the stream, as every PCB text section is read.
         """
         entries: list[PcbLibComponentParamsTocEntry] = []
         offset = 0
@@ -243,10 +242,10 @@ class PcbLibPadViaLibrary:
         """
         Read the pad/via library record.
 
-        No Altium evidence refuses a library over these fields (issue 134
-        audit PY_PCBLIB-039): a LIBRARYID that is not a GUID reads as a new
-        GUID, as a missing stream does, and DISPLAYUNITS that is not an
-        integer reads as 1. An edited library keeps its stored stream.
+        No Altium evidence refuses a library over these fields: a LIBRARYID
+        that is not a GUID reads as a new GUID, as a missing stream does, and
+        DISPLAYUNITS that is not an integer reads as 1. An edited library keeps
+        its stored stream.
         """
         values = _parse_pipe_properties(_extract_length_prefixed_ascii(data))
         guid_text = values.get("PADVIALIBRARY.LIBRARYID", "").strip("{}")
@@ -379,9 +378,8 @@ class PcbLibSectionKeys:
         count = struct.unpack("<I", data[0:4])[0]
         offset = 4
         entries: list[PcbLibSectionKeyEntry] = []
-        # A truncated SectionKeys stream keeps the entries read before the
-        # cut; Altium loads every footprint of such a library (probe run
-        # 20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-032).
+        # A truncated SectionKeys stream keeps the entries read before the cut;
+        # Altium loads every footprint of such a library.
         for _ in range(count):
             full_name, offset = cls._read_pascal_subrecord(data, offset)
             ole_key, offset = cls._read_pascal_subrecord(data, offset)
@@ -399,8 +397,8 @@ class PcbLibSectionKeys:
         if offset + sr_len > len(data):
             return None, offset
         if sr_len == 0:
-            # A zero-length entry is an empty name; no Altium evidence
-            # refuses the library over it (issue 134 audit PY_PCBLIB-033).
+            # A zero-length entry is an empty name; no Altium evidence refuses
+            # the library over it.
             return "", offset
         pascal_len = data[offset]
         value = decode_pcb_ansi(data[offset + 1 : offset + 1 + pascal_len])

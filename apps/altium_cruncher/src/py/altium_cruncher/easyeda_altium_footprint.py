@@ -374,7 +374,7 @@ def _model_placement_check(
     arguments the 3D body was attached with, then measures the drift from the
     footprint origin. When the STEP bounds cannot be inferred (no geometer on
     the host, junk payload) the check reports ok-but-unchecked rather than a
-    guess — altium_monkey falls back to pad-derived bounds in that case,
+    guess - altium_monkey falls back to pad-derived bounds in that case,
     which would make any measurement self-confirming.
     """
     if pad_bounds_mils is None:
@@ -421,7 +421,7 @@ def _attach_3d_model(
     footprint origin is measured and the binary verdict (ok or
     needs_checking) lands in ``report.model_3d_placement_verdict`` plus
     ``report.model_3d["placement_check"]``; a needs_checking model adds a
-    report warning. Detection only — the placement is never altered.
+    report warning. Detection only - the placement is never altered.
     """
     raw = transform.point(_EePoint(placement.origin_x, placement.origin_y))
     location, centered = _sane_model_location(raw, max(footprint_extent_mils, 100.0))

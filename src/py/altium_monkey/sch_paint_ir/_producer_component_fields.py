@@ -272,8 +272,6 @@ def _active_self_document_context(
         or document_context._compiled_project
         or context._parameter_render_overrides
         or document_context._parameter_render_overrides
-        or context.project_parameters
-        or document_context.project_parameters
         or context._source_admission is not document_context._source_admission
         or not source.name.isascii()
         or altium_name_key(source.name) != altium_name_key(name)
@@ -326,7 +324,7 @@ def _require_active_self_document_alias(
         if not name.isascii():
             break
         seen.add(name)
-        value = _named_project_value(context, name)
+        value = _named_document_or_project_value(context, name)
         if (
             name == "modifieddate"
             and value == "*"
@@ -478,6 +476,18 @@ def _named_project_value(context: _PaintSourceContext, name: str) -> str | None:
         if key.lower() == name:
             return value
     return None
+
+
+def _named_document_or_project_value(
+    context: _PaintSourceContext, name: str
+) -> str | None:
+    value = _named_project_value(context, name)
+    if value not in (None, "", "*"):
+        return value
+    for key, project_value in context.project_parameters.items():
+        if key.lower() == name and project_value:
+            return project_value
+    return value
 
 
 def prepare_owned_public_field(

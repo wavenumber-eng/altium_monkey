@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import logging
 import math
+import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -55,6 +56,7 @@ from ._face_files import FaceFile, FaceFileSource
 from ._face_files import WindowsCell as WindowsCell
 from ._face_files import face_advances_differ as face_advances_differ
 from ._face_files import pcb_stand_in_class as pcb_stand_in_class
+from ._gdi_fonts import GdiGlyphWidth, gdi_glyph_widths
 from .altium_installed_fonts import silence_fonttools_head_warnings
 
 silence_fonttools_head_warnings()
@@ -222,6 +224,10 @@ class _LineFont:
     flatten_tolerance: float
     use_hb_positioning: bool
     gdi_placement: GdiFontPlacement | None
+    gdi_wrap_family: str | None = None
+    is_bold: bool = False
+    is_italic: bool = False
+    height_mm: float = 0.0
 
 
 @dataclass
@@ -899,8 +905,8 @@ def _check_self_intersections(
     Log warnings for contours with duplicate vertices (self-intersections).
 
         FreeType can produce self-intersecting outlines for certain complex/logo
-        glyphs.  Native Altium splits these via a custom post-GPC pass
-        (FUN_010b4450).  We detect and warn only - the containment classifier
+        glyphs. Altium Designer splits these in a post-clipping cleanup pass.
+        We detect and warn only - the containment classifier
         handles most cases correctly despite self-intersections.
     """
     for ci, contour in enumerate(contours):
@@ -2915,6 +2921,7 @@ class TrueTypeTextRenderer:
                 height_mm = gdi_placement.pixel_height * source_scale * 0.00000254
             scale = height_mm * upem / gdi_placement.cell_units / _REFERENCE_SIZE
 
+        choice = self._font_choice(font_name, is_bold, is_italic, font_resolver)
         line_font = _LineFont(
             font_path,
             face,
@@ -2924,6 +2931,10 @@ class TrueTypeTextRenderer:
             flatten_tolerance,
             use_hb_positioning,
             gdi_placement,
+            gdi_wrap_family=self._gdi_wrap_family(choice, font_resolver),
+            is_bold=is_bold,
+            is_italic=is_italic,
+            height_mm=height_mm,
         )
         lines = self._resolved_render_lines(
             text,
@@ -3140,6 +3151,27 @@ class TrueTypeTextRenderer:
             return bool(anchor_to_ink_edge)
         return not (frame_width_mm > 0 and frame_height_mm > 0)
 
+    def _gdi_wrap_family(
+        self,
+        choice: TrueTypeFontChoice,
+        font_resolver: FontPathResolver | None,
+    ) -> str | None:
+        """The Windows GDI family name to measure framed TrueType candidate lines
+        with, or None to use the unhinted outline fallback."""
+        from ._altium_font_mapping import EmbeddedFontResolver
+
+        if sys.platform != "win32":
+            return None
+        is_board = isinstance(font_resolver, EmbeddedFontResolver)
+        if font_resolver is not None and not is_board:
+            return None
+        if choice.drawn_from != "installed_file" or choice.altium.kind == "default":
+            return None
+        installed = font_resolver.installed_fonts if is_board else self._installed_fonts
+        if not _installed_allows_gdi_wrap(installed, choice.path):
+            return None
+        return "Arial" if choice.replaced_reason is not None else choice.family
+
     def _resolved_render_lines(
         self,
         text: str,
@@ -3150,16 +3182,27 @@ class TrueTypeTextRenderer:
         frame_margin_mm: float,
     ) -> list[str]:
         """A text's lines: a frame's paragraphs word-wrapped as a stroke
-        frame's are (``_wrap_frame_paragraphs``), each line measured by its
-        ink, in any frame height and to the frame's width less its side
-        margins; an unframed text's lines as written."""
+        frame's are (``_wrap_frame_to_width``), each line measured by Windows
+        GDI's hinted outline extent when available (else unhinted ink plus the
+        two-pixel fallback allowance), in any frame height and to the frame's
+        width less its side margins; an unframed text's lines as written."""
 
         if frame_width_mm <= 0 or frame_height_mm <= 0:
             return text.replace("\r\n", "\n").split("\n")
         width_units = _mm_to_units(
             _frame_wrap_width_mm(frame_width_mm, frame_height_mm, frame_margin_mm)
         )
-        return _wrap_frame_paragraphs(
+        gdi_widths = _gdi_wrap_glyphs(text, font)
+        if gdi_widths is not None:
+            glyphs, units_per_pixel = gdi_widths
+            return _wrap_frame_to_width(
+                text,
+                lambda line: _gdi_line_width_units(
+                    line, glyphs, units_per_pixel, font.x_scale
+                ),
+                width_units,
+            )
+        return _wrap_frame_to_width(
             text,
             lambda line: self._ink_width_units(line, font),
             width_units + _hinted_ink_allowance_units(font.gdi_placement),
@@ -3272,7 +3315,7 @@ class TrueTypeTextRenderer:
                 ys.extend(py for _, py in poly.outline)
         # Trailing spaces add nothing: Altium right-aligns a line with a
         # trailing space by its last glyph's ink on the frame's right edge and
-        # centres it by its ink (ADDevelop 26.10.1.6).
+        # centres it by its ink.
         for pen, advance in self._space_spans(line.rstrip(" ") or line, font):
             xs.extend((pen, pen + advance))
         clearance = max(0.0, min(ys[1:], default=0.0))
@@ -3283,10 +3326,10 @@ class TrueTypeTextRenderer:
     ) -> tuple[float, float] | None:
         """How far an unframed Text's spaces reach along its lines, in mm.
 
-        Altium's text bounding rectangle widens a Text's box over
-        each space from its pen to its pen plus its advance, leading and
-        trailing spaces included, and leaves the box's height to the glyphs:
-        an inverted Text's knockout spans its spaces (ADDevelop 26.10.1.6).
+        Altium's text bounding rectangle widens a Text's box over each space
+        from its pen to its pen plus its advance, leading and trailing spaces
+        included, and leaves the box's height to the glyphs: an inverted Text's
+        knockout spans its spaces.
         """
         spans = [span for line in lines for span in self._space_spans(line, font)]
         if not spans:
@@ -3439,8 +3482,7 @@ def _frame_paragraphs(text: str) -> list[str]:
 
     CR, LF or CR LF ends a line. A line with nothing in it becomes a single
     space, and a break at the end of the text starts no line: "HHH\\r\\n" is
-    one line and "HHH\\r\\n\\r\\nHHH" three, the middle one a space
-    (ADDevelop 26.10.1.6).
+    one line and "HHH\\r\\n\\r\\nHHH" three, the middle one a space.
     """
     lines: list[str] = []
     current: list[str] = []
@@ -3543,15 +3585,110 @@ def _wrap_frame_paragraphs(
     return lines
 
 
-def _hinted_ink_allowance_units(gdi_placement: GdiFontPlacement | None) -> int:
-    """How far a TrueType line's ink may pass the wrap width and still fit,
-    in internal units: two pixels of the text's GDI cell.
+def _wrap_frame_to_width(
+    text: str, measure: Callable[[str], int], width_units: int
+) -> list[str]:
+    """Word-wrap ``text`` into a frame of ``width_units`` internal units,
+    honoring Altium's overflowing-word frame-width growth.
 
-    A tolerance fitted to Altium's own frames, kept by the owner's choice
-    until captures settle the measure (Appz #752):
-    Altium measures its hinted text and the Fab view draws the unhinted
-    outline, and frames Altium sized to their text are up to 1.75 pixels
-    narrower than its unhinted ink.
+    After Altium's first wrap pass, if any resulting line (such as a single
+    unbreakable word wider than the frame) exceeds ``width_units``, Altium
+    widens the frame in place to that widest line so the subsequent layout
+    wraps remaining lines to that widened width.
+    """
+    lines = _wrap_frame_paragraphs(text, measure, width_units)
+    widest = max((measure(line) for line in lines), default=0)
+    if widest > width_units:
+        return _wrap_frame_paragraphs(text, measure, widest)
+    return lines
+
+
+def _installed_allows_gdi_wrap(
+    installed: InstalledFonts | None, choice_path: str | None
+) -> bool:
+    """Whether ``installed`` draws from this machine's GDI fonts rather than a
+    standard/recorded list or caller-supplied file."""
+    if installed is None:
+        return True
+    if installed.kind != "standard and this machine":
+        return False
+    return choice_path is None or not installed.gives_file(choice_path)
+
+
+def _gdi_wrap_cell(font: _LineFont) -> tuple[int, int]:
+    """Altium's GDI pixel cell height and PCB units per pixel for ``font``."""
+    placement = font.gdi_placement
+    if (
+        placement is not None
+        and placement.pixel_height is not None
+        and placement.pcb_units_per_pixel is not None
+    ):
+        return placement.pixel_height, placement.pcb_units_per_pixel
+    return _gdi_font_request(_mm_to_units(font.height_mm))
+
+
+def _gdi_wrap_glyphs(
+    text: str, font: _LineFont
+) -> tuple[dict[str, GdiGlyphWidth], int] | None:
+    """Windows GDI hinted glyph widths and PCB units per pixel for measuring
+    framed TrueType candidate lines, or None to fall back to unhinted ink."""
+    if font.use_hb_positioning or font.gdi_wrap_family is None:
+        return None
+    pixel_height, units_per_pixel = _gdi_wrap_cell(font)
+    if pixel_height <= 0 or units_per_pixel <= 0:
+        return None
+    weight = 700 if font.is_bold else 400
+    chars = text.replace("\r", "").replace("\n", "") + " "
+    glyphs = gdi_glyph_widths(
+        font.gdi_wrap_family, pixel_height, weight, font.is_italic, chars
+    )
+    return None if glyphs is None else (glyphs, units_per_pixel)
+
+
+def _gdi_char_span(ch: str, glyph: GdiGlyphWidth, pen: int) -> tuple[int, int] | None:
+    """Horizontal GDI pixel interval contributed by ``ch`` at ``pen``, if any."""
+    if ch == " ":
+        return pen, pen + glyph.advance_x
+    if glyph.min_x is not None and glyph.max_x is not None:
+        return pen + glyph.min_x, pen + glyph.max_x
+    return None
+
+
+def _gdi_line_width_units(
+    line: str,
+    glyphs: dict[str, GdiGlyphWidth],
+    units_per_pixel: int,
+    x_scale: float,
+) -> int:
+    """Candidate line width in internal units from Windows GDI's hinted
+    ``GetGlyphOutlineW(GGO_NATIVE)`` outlines and ``gmCellIncX`` advances."""
+    if not line.strip():
+        return 0
+    pen = 0
+    spans: list[tuple[int, int]] = []
+    for ch in line:
+        glyph = glyphs.get(ch)
+        if glyph is None:
+            continue
+        span = _gdi_char_span(ch, glyph, pen)
+        if span is not None:
+            spans.append(span)
+        pen += glyph.advance_x
+    if not spans:
+        return 0
+    raw = (max(hi for _, hi in spans) - min(lo for lo, _ in spans)) * units_per_pixel
+    return raw if abs(x_scale - 1.0) < 1e-12 else round(raw * x_scale)
+
+
+def _hinted_ink_allowance_units(gdi_placement: GdiFontPlacement | None) -> int:
+    """Unhinted fallback allowance in internal units: two pixels of the text's
+    GDI cell.
+
+    Used only when Windows GDI ``GetGlyphOutlineW(GGO_NATIVE)`` measurement is
+    unavailable (non-Windows hosts, non-machine font lists, embedded records,
+    stand-in faces, or HarfBuzz positioning). On Windows with an installed
+    machine face, candidate lines are measured directly from GDI's hinted
+    outlines with zero allowance.
     """
 
     if gdi_placement is None or gdi_placement.pcb_units_per_pixel is None:
@@ -3630,11 +3767,10 @@ def _frame_line_anchors(
     its right at the right margin. The margin applies only to
     a frame wider and taller than twice the margin.
 
-    A frame of one TrueType line centred top to bottom is centred by the
-    line's ink box lowered onto the baseline: a "-", "+" or "'" sits its
-    ink's clearance above the frame's middle, where its other alignments
-    and every line of a taller frame keep the box above (ADDevelop
-    26.10.1.6; which Altium routine does it is not identified).
+    A frame of one TrueType line centred top to bottom is centred by the line's
+    ink box lowered onto the baseline: a "-", "+" or "'" sits its ink's
+    clearance above the frame's middle, whereas other alignments and every
+    line of a taller frame keep the box above.
     """
     if not boxes:
         return []
@@ -3730,11 +3866,10 @@ def _stroke_line_box(
 ) -> tuple[float, float, float, float]:
     """A stroke line's box about its anchor: (left, right, top, bottom) in mm.
 
-    Altium boxes a stroke Text by its centrelines and its anchor's X, grown
-    by the whole stroke width on every side: framed lines 8 mil wide sit 8
-    mil inside the frame, and two lines' baselines lie 1.2 times the font's
-    cap height plus 2.4 widths apart, at 2, 8 and 20 mil (ADDevelop
-    26.10.1.6). A line with no strokes is
+    Altium boxes a stroke Text by its centrelines and its anchor's X, grown by
+    the whole stroke width on every side: framed lines 8 mil wide sit 8 mil
+    inside the frame, and two lines' baselines lie 1.2 times the font's cap
+    height plus 2.4 widths apart, at 2, 8 and 20 mil. A line with no strokes is
     its anchor.
     """
     if not segments:
@@ -3751,19 +3886,20 @@ def _stroke_line_box(
 def _stroke_ink_width_units(
     segments: list[tuple[float, float, float, float]], stroke_width_mm: float
 ) -> int:
-    """How wide a stroke line's ink is, in internal units: its centrelines
-    grown by half the stroke width at each side; spaces draw nothing.
+    """How wide a stroke candidate line's bounding box is, in internal units:
+    its centrelines grown by the full stroke width on each side
+    (``centreline_width + 2.0 * stroke_width``); spaces draw nothing.
 
-    Altium word-wraps a frame by the width of a copy of the Text holding the candidate
-    line (its rectangle's X2 less X1). Altium's own outputs bound
-    that width to under the centrelines plus 1.27 stroke widths, with no width for
-    spaces at the line's ends; the ink box lies within that bound.
+    Altium's stroke bounding-rectangle builder expands each stroke endpoint by
+    half the stroke width and expands the resulting rectangle by another half
+    stroke width on every side, matching ``_stroke_line_box`` across Default,
+    Sans Serif, and Serif frames with zero and non-zero margins.
     """
 
     if not segments:
         return 0
     xs = [x for x1, _, x2, _ in segments for x in (x1, x2)]
-    return _mm_to_units(max(xs) - min(xs) + stroke_width_mm)
+    return _mm_to_units(max(xs) - min(xs) + 2.0 * stroke_width_mm)
 
 
 def _knockout_rect_outline(
@@ -4092,11 +4228,11 @@ def _stroke_font_codes(text: str) -> bytes:
     """
     The stroke font entries ``text`` draws: each character's Windows-1252 byte.
 
-    Altium's stroke conversion replaces each double quote by two
-    apostrophes, then converts the text to ANSI: Windows' best fit for a
-    character outside the code page (a box-drawing corner draws "+", Greek
-    capital omega "O") and "?" for one with no fit, so two characters with
-    the same byte draw the same glyph (ADDevelop 26.10.1.6).
+    Altium's stroke conversion replaces each double quote by two apostrophes,
+    then converts the text to ANSI: Windows' best fit for a character outside
+    the code page (a box-drawing corner draws "+", Greek capital omega "O") and
+    "?" for one with no fit, so two characters with the same byte draw the same
+    glyph.
     """
     return encode_altium_ansi_best_fit(text.replace('"', "''"))
 
@@ -4357,7 +4493,7 @@ class StrokeTextRenderer:
         logical_lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
         if frame_width_mm > 0 and frame_height_mm > 0:
-            paragraphs = _wrap_frame_paragraphs(
+            paragraphs = _wrap_frame_to_width(
                 text,
                 lambda line: _stroke_ink_width_units(
                     _render_stroke_line_geometry(line)[0], stroke_width_mm

@@ -150,7 +150,7 @@ def _default_pcb_svg_config_text(
         "// virtual_layers: optional top-level section sharing the unified virtual-layer schema\n"
         "//   with `fab.jsonc` and `vdoc.jsonc`. When a sibling `fab.jsonc` exists beside the board,\n"
         "//   its `virtual_layers` block is automatically inherited (read-only) before local overrides.\n"
-        "//   Each component-scoped family supports `visibility_mode` (\"all\", \"polarized_only\", \"explicit\"),\n"
+        '//   Each component-scoped family supports `visibility_mode` ("all", "polarized_only", "explicit"),\n'
         "//   and honours Altium component boolean parameters: PIN1_MARKER, DIODE_SYMBOL,\n"
         "//   CAPACITOR_SYMBOL, INDUCTOR_SYMBOL, RESISTOR_SYMBOL, ASSEMBLY_OUTLINE,\n"
         "//   ASSEMBLY_DESIGNATOR, and PAD_LABELS.\n"
@@ -186,6 +186,8 @@ def _default_pcb_svg_config_text(
         '    "projection_algorithm": "fast",\n'
         '    "outline_algorithm": "fast-mesh-shadow",\n'
         '    "round_digits": 3,\n'
+        '    "line_mode": "arcs",\n'
+        '    "arc_tolerance_mm": 0.005,\n'
         '    "mesh_linear_deflection": 0.01,\n'
         '    "mesh_angular_deflection": 0.5,\n'
         '    "mesh_relative": false\n'
@@ -194,6 +196,7 @@ def _default_pcb_svg_config_text(
         "Geometer pass-through settings currently accepted by assembly_hlr include:\n"
         "  STEP projections use Fast HLR and default to fast-mesh-shadow outlines.\n"
         "  Set outline_algorithm to mesh-shadow to select triangle union outlines.\n"
+        "  Set line_mode (lines, arcs, curves) and arc_tolerance_mm (0.000001..1.0) on illustration or assembly_hlr.\n"
         "  Set Fast candidate controls in assembly_hlr.fast.\n"
         "  Tessellation uses mesh_linear_deflection, mesh_angular_deflection, and mesh_relative.\n"
         "\n"
@@ -462,9 +465,7 @@ def cmd_pcb_svg(args: object) -> int:
         config_display = f"{PCB_SVG_CONFIG_FILENAME} beside each input"
 
     subject = (
-        input_files[0].name
-        if len(input_files) == 1
-        else f"{len(input_files)} input(s)"
+        input_files[0].name if len(input_files) == 1 else f"{len(input_files)} input(s)"
     )
     header_rows: list[tuple[str, str]] = []
     if not auto_detected:
@@ -564,6 +565,17 @@ def add_pcb_svg_option_arguments(
         choices=["board", "layers", "bundle", "outline"],
         default="board",
         help="legacy compatibility option; output selection is config-driven",
+    )
+    parser.add_argument(
+        "--parameter-source",
+        choices=("pcb_then_schematic", "pcb_only"),
+        default=None,
+        help=(
+            "component parameter source policy for virtual layers and visibility "
+            "overlays: pcb_then_schematic (default; read .PcbDoc first and fall back "
+            "to compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only "
+            "(read .PcbDoc parameters only)"
+        ),
     )
 
 

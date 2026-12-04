@@ -86,7 +86,7 @@ class AltiumPcbText(PcbGraphicalObject):
         self.polygon_index: int = PCB_UNLINKED_INDEX
         # Offset 7-8: component_index (from base class)
         # Offsets 9-12: compatibility union projection over native Coordinate
-        # and Dimension relationship words (issue #138).
+        # and Dimension relationship words.
         self.union_index: int = 0xFFFFFFFF
 
         # --- Geometry fields (offsets 13-41) ---
@@ -111,8 +111,7 @@ class AltiumPcbText(PcbGraphicalObject):
 
         # --- Fields beyond widestring_index (offsets 119+) ---
         # Offsets 119-122: native Text UnionIndex (int32). Native offsets 9 and
-        # 11 are separate Coordinate and Dimension u16 relationships; issue
-        # #138 owns correction of the current combined offset-9 projection.
+        # 11 are separate Coordinate and Dimension u16 relationships.
         self.text_union_index: int = 0
         self.use_inverted_rectangle: bool = False
         self.textbox_rect_width: int = 0  # Internal units
@@ -395,10 +394,9 @@ class AltiumPcbText(PcbGraphicalObject):
 
         # A main subrecord shorter than the 42-byte header, or one cut by the
         # stream end, is read from the bytes present with the missing fields
-        # zero (reader probes PY_RECORDS-021: a 30-byte designator text loads
-        # as a free text). Altium reads two subrecords for every Text record,
-        # whatever the main length (PY_PCBDOC-028), so the second is always
-        # read when bytes follow.
+        # zero (for example, a 30-byte designator text loads as a free text).
+        # Altium reads two subrecords for every Text record, whatever the main
+        # length, so the second is always read when bytes follow.
         content, cursor, subrecord_len = read_pcb_subrecord(data, cursor)
         self._original_sr1_len: int = subrecord_len
         self._raw_sr1_content: bytes = bytes(content)
@@ -745,12 +743,11 @@ class AltiumPcbText(PcbGraphicalObject):
         """
         Get effective justification for rendering.
 
-                A frame aligns its lines by its saved justification whether or
-                not the justification-valid flag is set: Altium's Gerber
-                (ADDevelop 26.10.1.6) aligns frames saved with justifications
-                1, 3, 5, 7 and 9 and the flag clear by them.
-                Otherwise the saved byte counts only with the flag (it ties X/Y
-                to the snap point), and a Text without it is left-bottom (3).
+        A frame aligns its lines by its saved justification whether or not the
+        justification-valid flag is set: Altium's Gerber aligns frames saved
+        with justifications 1, 3, 5, 7 and 9 and the flag clear by them.
+        Otherwise the saved byte counts only with the flag (it ties X/Y to the
+        snap point), and a Text without it is left-bottom (3).
         """
         if self.is_justification_valid:
             return self.textbox_rect_justification

@@ -191,9 +191,11 @@ class ComponentArtworkCache:
                 side=side,
                 illustrate=illustrate,
                 line_width_mm=job.line_width_mm,
+                line_mode=job.line_mode.value,
+                arc_tolerance_mm=job.arc_tolerance_mm,
                 clipping=job._component_artwork_clipping_identity(),
                 placement_contract="board-surface-region-thickness-v2-sole-rigid",
-                rendering_contract="scoped-aperture-composite-v4-diagnostic-labels",
+                rendering_contract="scoped-aperture-composite-v5-c0-curves",
             )
         )
         self.hit_owners = set()
@@ -320,6 +322,8 @@ class ComponentArtworkCache:
                 symbols[keys[0]],
                 self.side,
                 self.job.line_width_mm,
+                self.job.line_mode,
+                self.job.arc_tolerance_mm,
                 self.illustrate,
             )
             for ordinal, body in enumerate(part.bodies):

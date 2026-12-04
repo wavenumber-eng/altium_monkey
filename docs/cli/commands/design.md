@@ -9,6 +9,7 @@ Generate a clean design review bundle from an Altium .SchDoc, .PrjPcb, or .PrjMb
 | **Command** | `acr design` *(or `altium-cruncher design`)* |
 | **Aliases** | `design-review`, `dr` |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Workflow Guide** | [Rendering & Design Review: acr design](../rendering.md#acr-design-aliases-design-review-dr) |
 
 ## Usage

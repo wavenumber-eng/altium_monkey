@@ -1,8 +1,8 @@
 """Temporary board-space region to physical-stack-envelope query.
 
 It reads the board's Fab view (``from_view``: ``regions()`` and
-``stackup()``). Cruncher owns only the spatial join in this module until
-altium_monkey_dev issue 95 ships a public board-coordinate query.
+``stackup()``). Cruncher owns the spatial join in this module on top of the
+public Fab view geometry.
 """
 
 from __future__ import annotations

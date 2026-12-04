@@ -17,8 +17,8 @@ from ._producer_sheet import SheetLayout, _native_point_storage, _project_rectan
 from ._resources import PreparedRaster
 
 # The packaged watermarks are stored in their prepared Paint IR encoding, so
-# a page inserts them as they are instead of decoding a 2000 x 2000 image and
-# encoding it again. L5_042 checks each file against these values.
+# a page inserts them directly instead of decoding and re-encoding a 2000 x
+# 2000 image on every render.
 _PREPARED_WATERMARKS: dict[SheetWatermark, tuple[int, int, str]] = {
     "device_sheet": (
         2000,

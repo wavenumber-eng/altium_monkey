@@ -46,15 +46,21 @@ from altium_monkey.fab_view_contracts.generated import (
 )
 from altium_monkey.geom.affine_semantic_kernel import affine_inverse
 from altium_monkey.geom.generated import (
+    Coordinate2D,
     GeomAffine2D,
+    GeomAnnulus2D,
+    GeomArea2D,
+    GeomBounds2D,
     GeomCapsule2D,
     GeomChamferedRectangle2D,
+    GeomDisk2D,
     GeomPathSegmentLine,
     GeomPlanarRegion,
     GeomPoint2D,
     GeomRectangle2D,
     GeomRing2D,
     GeomRoundedRectangle2D,
+    GeomTrapezoid2D,
 )
 
 if TYPE_CHECKING:
@@ -704,15 +710,89 @@ def package_table(
                 or item.pinless_outline
                 or _pin_extent_outline(pins)
             )
+            stated_pins = tuple(pin.stated for pin in pins)
+            pitch, pkg_box = _package_pitch_and_box(stated_pins, outline)
             package = FabPackage(
                 id=f"package.{len(packages)}",
                 name=name,
-                pins=tuple(pin.stated for pin in pins),
+                pins=stated_pins,
                 outline=outline if outline is not None else UNSET,
                 height=component.height,
+                pitch=pitch if pitch is not None else UNSET,
+                box=pkg_box if pkg_box is not None else UNSET,
             )
             variants.append((package, pins, marks))
             packages.append(package)
             firsts[package.id] = item
         assigned[component.id] = package.id
     return packages, assigned, notes
+
+
+def _rounded_isqrt(value: int) -> int:
+    root = math.isqrt(value)
+    return root + 1 if value > root * root + root else root
+
+
+def _shape_bounds_nm(shape: GeomArea2D) -> tuple[int, int, int, int] | None:
+    if isinstance(shape, GeomDisk2D):
+        c, r = shape.center, shape.radius
+        return (c.x - r, c.y - r, c.x + r, c.y + r)
+    if isinstance(shape, GeomAnnulus2D):
+        c, r = shape.center, shape.outer_radius
+        return (c.x - r, c.y - r, c.x + r, c.y + r)
+    if isinstance(
+        shape, (GeomRectangle2D, GeomRoundedRectangle2D, GeomChamferedRectangle2D)
+    ):
+        c, w, h = shape.center, shape.width, shape.height
+        return (c.x - w // 2, c.y - h // 2, c.x + (w - w // 2), c.y + (h - h // 2))
+    if isinstance(shape, GeomCapsule2D):
+        c, w, h = shape.center, shape.length, shape.width
+        return (c.x - w // 2, c.y - h // 2, c.x + (w - w // 2), c.y + (h - h // 2))
+    if isinstance(shape, GeomTrapezoid2D):
+        c = shape.center
+        w = shape.width + abs(shape.delta_x)
+        h = shape.height + abs(shape.delta_y)
+        return (c.x - w // 2, c.y - h // 2, c.x + (w - w // 2), c.y + (h - h // 2))
+    if isinstance(shape, GeomPlanarRegion) and shape.outer.points:
+        xs = [pt.x for pt in shape.outer.points]
+        ys = [pt.y for pt in shape.outer.points]
+        return (min(xs), min(ys), max(xs), max(ys))
+    return None
+
+
+def _min_pin_pitch(centers: Sequence[tuple[int, int]]) -> int | None:
+    best_d2: int | None = None
+    for i, (x0, y0) in enumerate(centers):
+        for x1, y1 in centers[i + 1 :]:
+            dx = x0 - x1
+            dy = y0 - y1
+            d2 = dx * dx + dy * dy
+            if d2 > 0 and (best_d2 is None or d2 < best_d2):
+                best_d2 = d2
+    return _rounded_isqrt(best_d2) if best_d2 is not None else None
+
+
+def _package_pitch_and_box(
+    pins: Sequence[FabPackagePin],
+    outline: GeomPlanarRegion | None,
+) -> tuple[int | None, GeomBounds2D | None]:
+    centers = [(round(pin.placement.tx), round(pin.placement.ty)) for pin in pins]
+    pitch = _min_pin_pitch(centers)
+    xs: list[int] = []
+    ys: list[int] = []
+    if outline is not None:
+        xs.extend(pt.x for pt in outline.outer.points)
+        ys.extend(pt.y for pt in outline.outer.points)
+    for pin, (px, py) in zip(pins, centers, strict=True):
+        xs.append(px)
+        ys.append(py)
+        if not isinstance(pin.shape, msgspec.UnsetType):
+            box = _shape_bounds_nm(pin.shape)
+            if box is not None:
+                xs.extend((box[0], box[2]))
+                ys.extend((box[1], box[3]))
+    if not xs:
+        return pitch, None
+    return pitch, GeomBounds2D(
+        Coordinate2D(min(xs), min(ys)), Coordinate2D(max(xs), max(ys))
+    )

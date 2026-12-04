@@ -124,7 +124,7 @@ def analyser_net_item_kind(
     harness_connector_primary_points: Sequence[RootPoint] = (),
     internal_tolerance: int = 0,
 ) -> AnalyserNetItemKind:
-    """Classify a net item in AD26's net item kind order."""
+    """Classify a net item in Altium Designer's net item kind order."""
     if ".." in identifier:
         return AnalyserNetItemKind.BUS
     if harness_type:
@@ -154,7 +154,7 @@ def _power_bus_net_label_text(
     gnd_ordinal: int,
     vcc_ordinal: int,
 ) -> str | None:
-    """Return AD26's synthesized label for a bracketed power-bus object."""
+    """Return Altium Designer's synthesized label for a bracketed power-bus object."""
     if "[" not in identifier or "]" not in identifier:
         return None
     folded = identifier.casefold()
@@ -245,7 +245,7 @@ def point_on_segment_with_frac(
     seg_end: _PointLike,
     internal_tolerance: int = 0,
 ) -> bool:
-    """Mirror AD26's point-on-line test on full coordinates."""
+    """Mirror Altium Designer's point-on-line test on full coordinates."""
 
     px, py = _composed_point(point)
     x1, y1 = _composed_point(seg_start)
@@ -300,7 +300,7 @@ def _point_outside_diagonal_bounds(
 
 
 def altium_internal_tolerance_for_display_unit(display_unit: int) -> int:
-    """Return the AD26 schematic spatial tolerance for a display unit."""
+    """Return the Altium Designer schematic spatial tolerance for a display unit."""
 
     return (
         ALTIUM_METRIC_INTERNAL_TOLERANCE if display_unit in _METRIC_DISPLAY_UNITS else 0
@@ -312,7 +312,7 @@ def precise_points_connected(
     second: tuple[int, int, int, int],
     internal_tolerance: int,
 ) -> bool:
-    """Mirror AD26's location equality on full coordinates."""
+    """Mirror Altium Designer's location equality on full coordinates."""
 
     return _full_points_connected(
         _StoredPoint(first),

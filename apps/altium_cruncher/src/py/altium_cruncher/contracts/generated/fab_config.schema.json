@@ -29,6 +29,10 @@
       "$ref": "#/$defs/FabConfigIpc2581",
       "description": "IPC-2581B settings."
     },
+    "odbpp": {
+      "$ref": "#/$defs/FabConfigOdbpp",
+      "description": "ODB++Design v8.1u4 settings."
+    },
     "virtual_layers": {
       "$ref": "#/$defs/VirtualLayersConfig",
       "description": "Shared virtual layers (cutouts, pin 1, diodes, passives, assembly HLR/designators, pad labels)."
@@ -41,7 +45,7 @@
   "unevaluatedProperties": {
     "not": {}
   },
-  "description": "The `fab` / `gerbz` / `ipc2581` commands' configuration: `fab.jsonc` beside\nthe board or project, or the file `--config` names. Every section and field\nis optional, and an omitted one takes its default.",
+  "description": "The `fab` / `gerbz` / `ipc2581` / `odbpp` commands' configuration: `fab.jsonc` beside\nthe board or project, or the file `--config` names. Every section and field\nis optional, and an omitted one takes its default.",
   "$defs": {
     "FabConfigFonts": {
       "type": "object",
@@ -96,7 +100,7 @@
         },
         "odbpp": {
           "type": "boolean",
-          "description": "Reserved for future ODB++ output (not yet implemented).",
+          "description": "Write ODB++Design v8.1u4 package into `<output>/odbpp/`.",
           "default": false
         }
       },
@@ -224,6 +228,57 @@
       },
       "description": "IPC-2581B output settings."
     },
+    "FabConfigOdbpp": {
+      "type": "object",
+      "properties": {
+        "units": {
+          "$ref": "#/$defs/FabOdbppUnits",
+          "description": "ODB++ job unit system: `inch` (default) or `mm`.",
+          "default": "inch"
+        },
+        "archive": {
+          "$ref": "#/$defs/FabOdbppArchive",
+          "description": "ODB++ output container: `tgz` (default), `zip`, or `directory`.",
+          "default": "tgz"
+        },
+        "plane_mode": {
+          "$ref": "#/$defs/FabOdbppPlaneMode",
+          "description": "Internal power/ground plane mode: `positive` (default) or `negative`.",
+          "default": "positive"
+        },
+        "job_name": {
+          "type": "string",
+          "description": "Sanitized ODB++ job name (top-level archive root and `PRODUCT_MODEL_NAME`); omit to derive from board stem."
+        },
+        "creation_date": {
+          "type": "string",
+          "description": "`misc/info` `CREATION_DATE` and `SAVE_DATE` (`YYYYMMDD.HHMMSS` or ISO 8601); omit for run moment / deterministic default."
+        },
+        "document_layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Non-electrical document layers (`KEEPOUT`, `MECHANICAL<n>`, `DRILLDRAWING<n>`):\n`[]` writes none; `[\"all\"]` writes every non-empty document layer; an explicit\nlist writes only those non-empty keys."
+        },
+        "include_virtual_layers": {
+          "type": "boolean",
+          "description": "Include enabled `virtual_layers.*` products in the ODB++ package (`CONTEXT=MISC`, `TYPE=DOCUMENT` layers outside the physical `BOARD` stackup).",
+          "default": true
+        },
+        "virtual_layers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Extra virtual layers to include in ODB++ (e.g. `\"CUTOUTS\"`, `\"PIN1_TOP\"`, `\"DIODES_TOP\"`, `\"ASSEMBLY_OUTLINES_TOP\"`, `\"ASSEMBLY_DESIGNATORS_TOP\"`)."
+        }
+      },
+      "unevaluatedProperties": {
+        "not": {}
+      },
+      "description": "ODB++Design v8.1u4 output settings."
+    },
     "VirtualLayersConfig": {
       "type": "object",
       "properties": {
@@ -251,6 +306,11 @@
           "$ref": "#/$defs/VirtualDnpMode",
           "description": "How variant-excluded (DNP) components appear on assembly virtual layers: `omit` (hide, default) or `crossout` (dimmed dashed outline with diagonal X and dimmed designator).",
           "default": "omit"
+        },
+        "parameter_source": {
+          "$ref": "#/$defs/VirtualParameterSource",
+          "description": "Component parameter source policy: `pcb_then_schematic` (default; read `.PcbDoc` first and fall back to compiled `.SchDoc` parameters from the owning `.PrjPcb` when missing/blank) or `pcb_only` (read `.PcbDoc` parameters only).",
+          "default": "pcb_then_schematic"
         },
         "visibility": {
           "$ref": "#/$defs/VirtualVisibilityConfig",
@@ -370,6 +430,31 @@
       ],
       "description": "IPC-2581 edge cutout handling."
     },
+    "FabOdbppUnits": {
+      "type": "string",
+      "enum": [
+        "inch",
+        "mm"
+      ],
+      "description": "ODB++ job unit system."
+    },
+    "FabOdbppArchive": {
+      "type": "string",
+      "enum": [
+        "tgz",
+        "zip",
+        "directory"
+      ],
+      "description": "ODB++ output container format."
+    },
+    "FabOdbppPlaneMode": {
+      "type": "string",
+      "enum": [
+        "positive",
+        "negative"
+      ],
+      "description": "ODB++ internal power/ground plane emission mode."
+    },
     "VirtualFontMode": {
       "type": "string",
       "enum": [
@@ -394,6 +479,14 @@
         "crossout"
       ],
       "description": "How variant-excluded (DNP) components appear on assembly virtual layers (`omit` or `crossout`)."
+    },
+    "VirtualParameterSource": {
+      "type": "string",
+      "enum": [
+        "pcb_then_schematic",
+        "pcb_only"
+      ],
+      "description": "Parameter resolution order for component-scoped virtual layers."
     },
     "VirtualVisibilityConfig": {
       "type": "object",
@@ -606,6 +699,10 @@
         "inductor_polarity_markers": {
           "type": "boolean",
           "description": "For inductors with a declared polarity pad, draw a Pin 1 marker on the polarity pad."
+        },
+        "label_orientation": {
+          "$ref": "#/$defs/VirtualPadLabelOrientation",
+          "description": "Label orientation policy for Pin 1 and polarity pad labels (`\"pad\"`, `\"orthogonal\"`, or `\"upright\"`). `\"pad\"` (default) rotates oblique `A`/`K` and `+`/`-` labels along the component angle while keeping `0°`/`90°`/`180°`/`270°` parts upright."
         },
         "color_mode": {
           "$ref": "#/$defs/VirtualColorMode",
@@ -916,6 +1013,11 @@
           "description": "Fraction of the available outline box filled by the designator (0 to 1).",
           "default": 0.78
         },
+        "oblique_min_aspect_ratio": {
+          "type": "number",
+          "description": "Minimum component aspect ratio (long / short) required before an oblique component rotates its designator to match the component angle; squarish oblique parts below this threshold orient orthogonally (default 1.2; set 1.0 to rotate all oblique parts).",
+          "default": 1.2
+        },
         "overrides": {
           "$ref": "#/$defs/RecordBoolean",
           "description": "Per-component assembly designator visibility overrides keyed by designator."
@@ -1048,6 +1150,15 @@
       ],
       "description": "Pin 1 marker visual style."
     },
+    "VirtualPadLabelOrientation": {
+      "type": "string",
+      "enum": [
+        "pad",
+        "orthogonal",
+        "upright"
+      ],
+      "description": "Pad label text orientation policy (`pad`, `orthogonal`, or `upright`)."
+    },
     "RecordVirtualPin1Override": {
       "type": "object",
       "properties": {},
@@ -1122,15 +1233,6 @@
       "unevaluatedProperties": {
         "type": "boolean"
       }
-    },
-    "VirtualPadLabelOrientation": {
-      "type": "string",
-      "enum": [
-        "pad",
-        "orthogonal",
-        "upright"
-      ],
-      "description": "Pad label text orientation policy (`pad`, `orthogonal`, or `upright`)."
     },
     "VirtualVisibilityOverride": {
       "type": "object",

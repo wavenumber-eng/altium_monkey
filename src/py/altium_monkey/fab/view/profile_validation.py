@@ -18,7 +18,7 @@ _FULL_ANGLE_E12 = 360 * _ANGLE_SCALE
 _DECIMAL_PRECISION = 180
 _TRIG_SERIES_EPSILON = Decimal("1e-95")
 _NUMERIC_ERROR_NM = Decimal("1e-45")
-# The Fab view's arc ingress budget (owner decision).
+# The Fab view's 200 nm arc ingress budget.
 _SAVED_PROFILE_ARC_ERROR_NM = Decimal(200)
 _PI = Decimal(
     "3.141592653589793238462643383279502884197169399375105820974944592307816406286"

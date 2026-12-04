@@ -27,6 +27,7 @@ VirtualColorMode = Literal["monochrome", "shaded"]
 VirtualPin1Style = Literal["dot", "square", "pad", "pin_label"]
 VirtualPadLabelOrientation = Literal["pad", "orthogonal", "upright"]
 VirtualDnpMode = Literal["omit", "crossout"]
+VirtualParameterSource = Literal["pcb_then_schematic", "pcb_only"]
 VirtualResistorStyle = Literal["zigzag", "box"]
 VirtualAssemblyOutlineDetail = Literal["simple", "detail", "bounding_box"]
 VirtualBasicVisibilityMode = Literal["all", "explicit"]
@@ -97,6 +98,7 @@ class Pin1Settings:
     max_dot_diameter_mm: float = 0.90
     cap_polarity_labels: bool = True
     inductor_polarity_markers: bool = True
+    label_orientation: VirtualPadLabelOrientation = "pad"
     color_mode: VirtualColorMode = "shaded"
     overrides: dict[str, Pin1OverrideSettings] = field(default_factory=dict)
 
@@ -268,6 +270,7 @@ class AssemblyDesignatorSettings:
     min_font_size_mm: float = 0.08
     max_font_size_mm: float = 2.4
     fill_ratio: float = 0.78
+    oblique_min_aspect_ratio: float = 1.2
     overrides: dict[str, bool] = field(default_factory=dict)
 
 
@@ -333,6 +336,7 @@ class VirtualLayerSettings:
     font_family: str = "Arial"
     font_bold: bool = True
     dnp_mode: VirtualDnpMode = "omit"
+    parameter_source: VirtualParameterSource = "pcb_then_schematic"
     visibility: VisibilitySettings = field(default_factory=VisibilitySettings)
     cutouts: CutoutSettings = field(default_factory=CutoutSettings)
     pin1: Pin1Settings = field(default_factory=Pin1Settings)
@@ -450,9 +454,7 @@ def _basic_visibility_mode(
         return "explicit"
     if tok == "all":
         return "all"
-    raise ValueError(
-        f"Invalid visibility_mode {value!r}; expected 'all' or 'explicit'"
-    )
+    raise ValueError(f"Invalid visibility_mode {value!r}; expected 'all' or 'explicit'")
 
 
 def _pad_label_orientation(
@@ -472,9 +474,7 @@ def _pad_label_orientation(
     )
 
 
-def _dnp_mode(
-    value: object, default: VirtualDnpMode = "omit"
-) -> VirtualDnpMode:
+def _dnp_mode(value: object, default: VirtualDnpMode = "omit") -> VirtualDnpMode:
     if value is None:
         return default
     tok = str(value).strip().lower()
@@ -484,6 +484,23 @@ def _dnp_mode(
         return "crossout"
     raise ValueError(
         f"Invalid virtual_layers.dnp_mode {value!r}; expected 'omit' or 'crossout'"
+    )
+
+
+def _parameter_source(
+    value: object,
+    default: VirtualParameterSource = "pcb_then_schematic",
+) -> VirtualParameterSource:
+    if value is None:
+        return default
+    tok = str(value).strip().lower()
+    if tok == "pcb_then_schematic":
+        return "pcb_then_schematic"
+    if tok == "pcb_only":
+        return "pcb_only"
+    raise ValueError(
+        f"Invalid virtual_layers.parameter_source {value!r}; "
+        "expected 'pcb_then_schematic' or 'pcb_only'"
     )
 
 
@@ -509,7 +526,9 @@ def _polarity_visibility_mode(
     return default
 
 
-def _str_tuple(raw: Mapping[str, object], key: str, default: tuple[str, ...]) -> tuple[str, ...]:
+def _str_tuple(
+    raw: Mapping[str, object], key: str, default: tuple[str, ...]
+) -> tuple[str, ...]:
     val = raw.get(key)
     if val is None:
         return default
@@ -649,6 +668,12 @@ def resolve_virtual_layer_settings(
         inductor_polarity_markers=bool(p_raw["inductor_polarity_markers"])
         if p_raw.get("inductor_polarity_markers") is not None
         else p_def.inductor_polarity_markers,
+        label_orientation=cast(
+            VirtualPadLabelOrientation,
+            p_raw["label_orientation"]
+            if p_raw.get("label_orientation") is not None
+            else p_def.label_orientation,
+        ),
         color_mode=cast(
             VirtualColorMode,
             p_raw["color_mode"]
@@ -897,6 +922,9 @@ def resolve_virtual_layer_settings(
             ad_raw, "max_font_size_mm", ad_def.max_font_size_mm
         ),
         fill_ratio=_req_float(ad_raw, "fill_ratio", ad_def.fill_ratio),
+        oblique_min_aspect_ratio=_req_float(
+            ad_raw, "oblique_min_aspect_ratio", ad_def.oblique_min_aspect_ratio
+        ),
         overrides=_bool_overrides_mapping(ad_raw),
     )
 
@@ -1014,6 +1042,9 @@ def resolve_virtual_layer_settings(
         if merged.get("font_bold") is not None
         else root_def.font_bold,
         dnp_mode=_dnp_mode(merged.get("dnp_mode"), root_def.dnp_mode),
+        parameter_source=_parameter_source(
+            merged.get("parameter_source"), root_def.parameter_source
+        ),
         visibility=visibility,
         cutouts=cutouts,
         pin1=pin1,
@@ -1064,6 +1095,7 @@ def build_virtual_layer_options(
         font_family=settings.font_family,
         font_bold=settings.font_bold,
         dnp_mode=settings.dnp_mode,
+        parameter_source=settings.parameter_source,
         visibility=ComponentVisibilityPolicy(
             exclude_kinds=vis.exclude_kinds,
             exclude_designator_prefixes=vis.exclude_designator_prefixes,
@@ -1120,6 +1152,7 @@ def build_virtual_layer_options(
             max_dot_diameter_mm=settings.pin1.max_dot_diameter_mm,
             cap_polarity_labels=settings.pin1.cap_polarity_labels,
             inductor_polarity_markers=settings.pin1.inductor_polarity_markers,
+            label_orientation=settings.pin1.label_orientation,
             color_mode=settings.pin1.color_mode,
             overrides={
                 ref: Pin1Override(
@@ -1241,6 +1274,7 @@ def build_virtual_layer_options(
             min_font_size_mm=settings.assembly_designators.min_font_size_mm,
             max_font_size_mm=settings.assembly_designators.max_font_size_mm,
             fill_ratio=settings.assembly_designators.fill_ratio,
+            oblique_min_aspect_ratio=settings.assembly_designators.oblique_min_aspect_ratio,
             overrides=dict(settings.assembly_designators.overrides),
         ),
         pad_labels=PadLabelLayerOptions(
@@ -1300,6 +1334,7 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
         "max_dot_diameter_mm": pin1.max_dot_diameter_mm,
         "cap_polarity_labels": pin1.cap_polarity_labels,
         "inductor_polarity_markers": pin1.inductor_polarity_markers,
+        "label_orientation": pin1.label_orientation,
         "color_mode": pin1.color_mode,
     }
     if pin1.dot_diameter_mm is not None:
@@ -1378,6 +1413,7 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
         "font_family": settings.font_family,
         "font_bold": settings.font_bold,
         "dnp_mode": settings.dnp_mode,
+        "parameter_source": settings.parameter_source,
         "visibility": {
             "exclude_kinds": list(vis.exclude_kinds),
             "exclude_designator_prefixes": list(vis.exclude_designator_prefixes),
@@ -1562,11 +1598,7 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
                 {
                     "overrides": {
                         k: {
-                            **(
-                                {"enabled": v.enabled}
-                                if v.enabled is not None
-                                else {}
-                            ),
+                            **({"enabled": v.enabled} if v.enabled is not None else {}),
                             **({"detail": v.detail} if v.detail is not None else {}),
                         }
                         for k, v in outlines.overrides.items()
@@ -1582,6 +1614,7 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
             "min_font_size_mm": desigs.min_font_size_mm,
             "max_font_size_mm": desigs.max_font_size_mm,
             "fill_ratio": desigs.fill_ratio,
+            "oblique_min_aspect_ratio": desigs.oblique_min_aspect_ratio,
             **({"overrides": dict(desigs.overrides)} if desigs.overrides else {}),
         },
         "pad_labels": pad_labels_dict,

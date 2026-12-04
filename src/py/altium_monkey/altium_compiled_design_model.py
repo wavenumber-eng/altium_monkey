@@ -507,6 +507,18 @@ class AltiumCompiledComponent:
             repr=False,
         )
     )
+    _constituent_source_unique_id_paths: tuple[str, ...] = field(
+        default=(),
+        repr=False,
+        compare=False,
+    )
+    _multipart_parameter_conflicts: tuple[
+        tuple[str, tuple[tuple[int, str], ...]], ...
+    ] = field(
+        default=(),
+        repr=False,
+        compare=False,
+    )
 
     def to_dict(self) -> dict[str, object]:
         """Return a JSON-compatible component record."""

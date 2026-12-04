@@ -8,6 +8,7 @@ Merge multiple individual SchLib files into a single multi-symbol SchLib, or mul
 | --- | --- |
 | **Command** | `acr merge` *(or `altium-cruncher merge`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` |
 
 ## Usage
 

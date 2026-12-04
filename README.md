@@ -59,18 +59,20 @@ See [Installation & Packages](https://wavenumber-eng.github.io/altium_monkey/gui
 - **Documents & Libraries:** Read, author, and mutate `.SchDoc`, `.SchLib`,
   `.PcbDoc`, `.PcbLib`, `.PrjPcb`, `.IntLib` (extraction & transactional
   authoring), and `.OutJob` files, plus experimental `.PCBDwf` Draftsman and
-  experimental read-only `.PrjMbd`/`.MbsDoc` Multi-Board Systems support.
+  experimental `.PrjMbd`/`.MbsDoc`/`.MbaDoc` Multi-Board Systems support (including
+  `.MbaDoc` physical assembly inspection and targeted pose editing).
 - **Unified Fabrication (`Fab` / `FabView`) & 17 Virtual Fab Layers:**
   Headless, Altium-free Gerber X2/X1, NC Drill, IPC-2581B (including `<Bom>` /
-  `<Avl>` and documentation layers), PCB/footprint SVGs, Pick & Place, PCB BOM,
-  and mechanical-layer baking (`acr vdoc`) with cutouts, Pin 1/polarity,
-  diodes/LEDs, passives, 3D STEP HLR outlines, designators, and pad labels.
+  `<Avl>` and documentation layers), ODB++ (v8.1u4), PCB/footprint SVGs,
+  Pick & Place, PCB BOM, and mechanical-layer baking (`acr vdoc`) with cutouts,
+  Pin 1/polarity, diodes/LEDs, passives, 3D STEP HLR outlines, designators, and
+  pad labels.
 - **Schematic Paint IR A0 & Compilation:** Deterministic schematic SVG and PNG
   rendering (`to_svg`, `to_paint_png`), `AltiumDesign` (`design.b0`) and checked
   C0 compilation (`AltiumCompilation`), plus pure-Python **Micro-STEP** export.
 - **Turnkey CLI (`altium-cruncher` / `acr`):** Ready-to-run commands for
-  fabrication (`acr fab`, `gerbz`, `ipc2581`, `vdoc`, `bom`, `pnp`, `jlc`),
-  visuals (`acr pcb-svg`, `toon`, `sch-svg`, `dr`), and declarative CAD
+  fabrication (`acr fab`, `gerbz`, `ipc2581`, `odbpp`, `vdoc`, `bom`, `pnp`,
+  `jlc`), visuals (`acr pcb-svg`, `toon`, `sch-svg`, `dr`), and declarative CAD
   automation (`acr mco`).
 
 ## Quick Start
@@ -90,7 +92,8 @@ board.fab().to_gerbers().write("output/gerbers")
 **CLI (`altium-cruncher` / `acr`):**
 
 ```sh
-acr fab example.PrjPcb        # Gerber X2, NC drill, and IPC-2581B
+acr fab example.PrjPcb        # Gerber X2, NC drill, IPC-2581B, and ODB++
+acr odbpp example.PcbDoc      # Standalone ODB++ (v8.1u4) package
 acr toon example.PcbDoc       # Opaque top/bottom PCB illustration SVGs
 acr vdoc example.PcbDoc       # Bake virtual assembly layers onto mechanical layers
 acr bom example.PrjPcb        # Grouped BOM (CSV / JSON / XLSX)
@@ -106,7 +109,7 @@ Full searchable HTML docs live at
 | --- | --- | --- |
 | Overview & Getting Started | [Guides](https://wavenumber-eng.github.io/altium_monkey/guides/index.html) | [docs/index.md](docs/index.md) |
 | CLI (`altium-cruncher` / `acr`) | [CLI Docs](https://wavenumber-eng.github.io/altium_monkey/cli/index.html) | [docs/cli/index.md](docs/cli/index.md) |
-| Fab, FabView & Virtual Layers | [Fab](https://wavenumber-eng.github.io/altium_monkey/guides/fab.html) · [Virtual Layers](https://wavenumber-eng.github.io/altium_monkey/guides/virtual_layers.html) | [docs/fab.md](docs/fab.md) · [docs/virtual_layers.md](docs/virtual_layers.md) |
+| Fab, FabView & Outputs | [Fab](https://wavenumber-eng.github.io/altium_monkey/guides/fab.html) · [Gerber](https://wavenumber-eng.github.io/altium_monkey/guides/gerber.html) · [IPC-2581B](https://wavenumber-eng.github.io/altium_monkey/guides/ipc2581.html) · [ODB++](https://wavenumber-eng.github.io/altium_monkey/guides/odbpp.html) · [Virtual Layers](https://wavenumber-eng.github.io/altium_monkey/guides/virtual_layers.html) | [docs/fab.md](docs/fab.md) · [docs/gerber.md](docs/gerber.md) · [docs/ipc2581.md](docs/ipc2581.md) · [docs/odbpp.md](docs/odbpp.md) · [docs/virtual_layers.md](docs/virtual_layers.md) |
 | Examples & Python API Reference | [Examples](https://wavenumber-eng.github.io/altium_monkey/examples/index.html) · [API](https://wavenumber-eng.github.io/altium_monkey/api/index.html) | [docs/examples/index.md](docs/examples/index.md) |
 | Format Contracts & JSON Schemas | [Contracts](https://wavenumber-eng.github.io/altium_monkey/contracts/index.html) · [Schemas](https://wavenumber-eng.github.io/altium_monkey/schemas/index.html) | [docs/format_contracts/index.md](docs/format_contracts/index.md) · [docs/schemas/index.md](docs/schemas/index.md) |
 | Known Limitations & Boundaries | [Known Limitations](https://wavenumber-eng.github.io/altium_monkey/guides/known_limitations.html) | [docs/known_limitations.md](docs/known_limitations.md) |

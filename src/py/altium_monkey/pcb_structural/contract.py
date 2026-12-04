@@ -55,9 +55,9 @@ def encode_pcbdoc_structural_json(
     """
     Encode a PcbDoc as canonical tagged structural JSON.
 
-    Encoding reads the whole file as the PcbDoc reader does; ``limits``
-    applies only to decoding JSON (no Altium evidence for a reader size or
-    count limit, issue 134).
+    Encoding reads the whole file as the PcbDoc reader does; ``limits`` applies
+    only to decoding JSON (no Altium evidence for a reader size or count
+    limit).
     """
     data = _read_container_source(source)
     _validate_pcbdoc(data)
@@ -73,9 +73,9 @@ def encode_pcblib_structural_json(
     """
     Encode a PcbLib as canonical tagged structural JSON.
 
-    Encoding reads the whole file as the PcbLib reader does; ``limits``
-    applies only to decoding JSON (no Altium evidence for a reader size or
-    count limit, issue 134).
+    Encoding reads the whole file as the PcbLib reader does; ``limits`` applies
+    only to decoding JSON (no Altium evidence for a reader size or count
+    limit).
     """
     data = _read_container_source(source)
     _validate_pcblib(data)
@@ -153,9 +153,8 @@ def _document_from_ole(
         _validate_ordered_paths(storages, "storage")
         _validate_ordered_paths(stream_paths, "stream")
         # Sibling names equal under upper case (Arcs6/Data and Arcs6/DATA) open
-        # in Altium (probe runs 20260928T190001-reader-probes-pcbdoc-c and
-        # 20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-048),
-        # so encoding a file records them; decoding JSON still refuses them.
+        # in Altium, so encoding a file records them; decoding JSON still
+        # refuses them.
         streams = _encode_streams(ole, stream_paths)
         inventory = OleInventoryA0(
             # codec: base64 text is ASCII
@@ -308,10 +307,8 @@ def _validate_pcbdoc(data: bytes) -> None:
     Read ``data`` as the PcbDoc reader does.
 
     Altium opens a PcbDoc without Board6 (default board settings), a counted
-    section whose Header and Data do not pair up, and a Header that is not
-    4 bytes (probe runs 20260928T215740-reader-probes-pcbdoc-rerun and
-    20260928T190000-reader-probes-pcbdoc-b; issue 134 audit PY_PCBLIB-040..042),
-    so the contract refuses only what the reader refuses.
+    section whose Header and Data do not pair up, and a Header that is not 4
+    bytes, so the contract refuses only what the reader refuses.
     """
     from ..altium_pcbdoc import AltiumPcbDoc
 
@@ -323,8 +320,7 @@ def _validate_pcblib(data: bytes) -> None:
     Read ``data`` as the PcbLib reader does.
 
     Altium opens a PcbLib without Library/Data, with a damaged catalog, model
-    list, or SectionKeys, and loads every footprint (probe run
-    20260928T184700-reader-probes-pcblib; issue 134 audit PY_PCBLIB-043..047).
+    list, or SectionKeys, and loads every footprint.
     """
     from ..altium_pcblib import AltiumPcbLib
 

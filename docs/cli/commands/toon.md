@@ -8,6 +8,7 @@ Generate PCB illustrations with built-in defaults and optional pcb.svg.config.a1
 | --- | --- |
 | **Command** | `acr toon` *(or `altium-cruncher toon`)* |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `toon.config` / `toon.jsonc` (inherits sibling `fab.jsonc` read-only) |
 | **Workflow Guide** | [Rendering & Design Review: acr toon](../rendering.md#acr-pcb-svg-and-acr-toon) |
 

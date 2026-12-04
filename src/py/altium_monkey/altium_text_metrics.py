@@ -610,7 +610,7 @@ def _measure_managed_gdi_typographic_bounds(
             width_at_measure = _as_float32(layout_width)
         else:
             width_at_measure = _managed_gdi_width_at_measure(
-                text, font, measure_size, font_name
+                text, font, measure_size, font_name, bold=bold, italic=italic
             )
         height_units = (
             font.gdi_line_spacing
@@ -639,11 +639,19 @@ from ._sch_managed_numeric import managed_f32 as _as_float32
 
 
 def _managed_gdi_width_at_measure(
-    text: str, font: TrueTypeFont, measure_size: float, font_name: str
+    text: str,
+    font: TrueTypeFont,
+    measure_size: float,
+    font_name: str,
+    *,
+    bold: bool = False,
+    italic: bool = False,
 ) -> float:
     """Mirror the GDI+ downward-rounded advance before WPF RSB removal."""
     if any(character in text for character in "\r\n\t"):
-        width, _ = measure_gdi_typographic_bounds(text, measure_size, font_name)
+        width, _ = measure_gdi_typographic_bounds(
+            text, measure_size, font_name, bold=bold, italic=italic
+        )
         return _as_float32(width)
     normalized = _normalize_text_for_gdiplus_compatible_ttf_metrics(text).rstrip()
     if not normalized:

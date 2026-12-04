@@ -8,6 +8,7 @@ Generate Bill of Materials (BOM) from Altium SchDoc or PrjPcb files. CSV/XLSX fo
 | --- | --- |
 | **Command** | `acr bom` *(or `altium-cruncher bom`)* |
 | **Category** | Fabrication & Manufacturing Outputs |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `bom.config` / `bom-pnp.jsonc` (`altium_cruncher.bom.config.a0`) |
 | **Workflow Guide** | [Fabrication & Outputs: acr bom](../fab.md#acr-bom-acr-pnp-acr-jlc-and-bomconfig) |
 

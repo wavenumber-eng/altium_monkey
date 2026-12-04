@@ -8,6 +8,7 @@ Split a multi-symbol SchLib or multi-footprint PcbLib library file into individu
 | --- | --- |
 | **Command** | `acr split` *(or `altium-cruncher split`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 
 ## Usage
 

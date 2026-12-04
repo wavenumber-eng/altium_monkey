@@ -10,6 +10,7 @@
 | --- | --- |
 | **Command** | `acr inspect` *(or `altium-cruncher inspect`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 
 ## Usage
 

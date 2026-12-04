@@ -8,6 +8,7 @@ Extract dedicated schematic Note objects, text frames, and free text strings fro
 | --- | --- |
 | **Command** | `acr notes` *(or `altium-cruncher notes`)* |
 | **Category** | Compilation & Project Analysis |
+| **Runtime** | `Python (acr)` |
 
 ## Usage
 

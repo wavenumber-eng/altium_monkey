@@ -25,11 +25,39 @@ class CommandMeta:
     extra_note: str | None = None
 
 
+NATIVE_COMMANDS: frozenset[str] = frozenset(
+    {
+        "compile",
+        "design",
+        "extract",
+        "fab",
+        "gerbz",
+        "inspect",
+        "ipc2581",
+        "json-dump",
+        "mate",
+        "odbpp",
+        "pcb-layer-step",
+        "refactor",
+        "sch-svg",
+        "split",
+        "vdoc",
+        "version",
+    }
+)
+
+
+def _runtime_label(name: str) -> str:
+    if name in NATIVE_COMMANDS:
+        return "`Python (acr)` · `Native (Rust)`"
+    return "`Python (acr)`"
+
+
 CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Fabrication & Manufacturing Outputs",
         "See [Fabrication & Outputs](fab.md) for detailed workflows, `fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, and `bom.config`.",
-        ("fab", "gerbz", "ipc2581", "vdoc", "bom", "pnp", "jlc", "pcb-layer-step"),
+        ("fab", "gerbz", "ipc2581", "odbpp", "vdoc", "bom", "pnp", "jlc", "pcb-layer-step"),
     ),
     (
         "PCB & Schematic Visualization",
@@ -61,48 +89,77 @@ CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 COMMAND_META: dict[str, CommandMeta] = {
     "fab": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
-        guide_link=("Fabrication & Outputs: acr fab", "../fab.md#acr-fab-acr-gerbz-and-acr-ipc2581"),
+        guide_link=("Fabrication & Outputs: acr fab", "../fab.md#acr-fab-acr-gerbz-acr-ipc2581-and-acr-odbpp"),
         config_file="`fab.jsonc` (`fab_config.a0`)",
         examples=(
             "# Generate a starter commented fab.jsonc template\nacr fab --init-config --config fab.jsonc",
-            "# Run all configured outputs (Gerber X2, NC drill, optional IPC-2581B)\nacr fab project.PrjPcb --config fab.jsonc -o out/fab",
-            "# Override to plain Gerber X1 and force IPC-2581B on for one run\nacr fab board.PcbDoc --x1 --ipc2581 -o out/fab",
+            "# Run all configured outputs (Gerber X2, NC drill, optional IPC-2581B and ODB++)\nacr fab project.PrjPcb --config fab.jsonc -o out/fab",
+            "# Override to plain Gerber X1 and force IPC-2581B + ODB++ on for one run\nacr fab board.PcbDoc --x1 --ipc2581 --odbpp -o out/fab",
         ),
         related=(
             ("Fab & FabView Python Guide", "../../fab.md"),
+            ("Gerber & NC Drill Guide", "../../gerber.md"),
+            ("IPC-2581B Guide", "../../ipc2581.md"),
+            ("ODB++ (v8.1u4) Guide", "../../odbpp.md"),
             ("Virtual Fab Layers", "../../virtual_layers.md"),
             ("Gerber Format Contract", "../../format_contracts/gerber.md"),
             ("acr gerbz", "gerbz.md"),
             ("acr ipc2581", "ipc2581.md"),
+            ("acr odbpp", "odbpp.md"),
             ("acr vdoc", "vdoc.md"),
         ),
     ),
     "gerbz": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
-        guide_link=("Fabrication & Outputs: acr gerbz", "../fab.md#acr-fab-acr-gerbz-and-acr-ipc2581"),
+        guide_link=("Fabrication & Outputs: acr gerbz", "../fab.md#acr-fab-acr-gerbz-acr-ipc2581-and-acr-odbpp"),
         config_file="`fab.jsonc` (`fab_config.a0`)",
         examples=(
-            "# Emit Gerber X2 + Excellon NC drill only (ignoring outputs.ipc2581)\nacr gerbz board.PcbDoc -o out/gerbers",
+            "# Emit Gerber X2 + Excellon NC drill only (ignoring outputs.ipc2581 and outputs.odbpp)\nacr gerbz board.PcbDoc -o out/gerbers",
             "# Emit plain Gerber X1 using an explicit fab.jsonc\nacr gerbz project.PrjPcb --config fab.jsonc --x1 -o out/gerbers",
         ),
         related=(
+            ("Gerber & NC Drill Guide", "../../gerber.md"),
+            ("Gerber Format Contract", "../../format_contracts/gerber.md"),
+            ("Virtual Fab Layers", "../../virtual_layers.md"),
             ("acr fab", "fab.md"),
             ("acr ipc2581", "ipc2581.md"),
-            ("Gerber Format Contract", "../../format_contracts/gerber.md"),
+            ("acr odbpp", "odbpp.md"),
         ),
     ),
     "ipc2581": CommandMeta(
         category="Fabrication & Manufacturing Outputs",
-        guide_link=("Fabrication & Outputs: acr ipc2581", "../fab.md#acr-fab-acr-gerbz-and-acr-ipc2581"),
+        guide_link=("Fabrication & Outputs: acr ipc2581", "../fab.md#acr-fab-acr-gerbz-acr-ipc2581-and-acr-odbpp"),
         config_file="`fab.jsonc` (`fab_config.a0`)",
         examples=(
             "# Emit IPC-2581B (.cvg) package only\nacr ipc2581 board.PcbDoc -o out/ipc2581",
             "# Emit IPC-2581B with a custom fab.jsonc configuration\nacr ipc2581 project.PrjPcb --config fab.jsonc -o out/ipc2581",
         ),
         related=(
-            ("acr fab", "fab.md"),
+            ("IPC-2581B Guide", "../../ipc2581.md"),
             ("Fab & FabView: IPC-2581B", "../../fab.md#ipc-2581b-to_ipc2581"),
             ("Virtual Fab Layers", "../../virtual_layers.md"),
+            ("acr fab", "fab.md"),
+            ("acr gerbz", "gerbz.md"),
+            ("acr odbpp", "odbpp.md"),
+        ),
+    ),
+    "odbpp": CommandMeta(
+        category="Fabrication & Manufacturing Outputs",
+        guide_link=("Fabrication & Outputs: acr odbpp", "../fab.md#acr-fab-acr-gerbz-acr-ipc2581-and-acr-odbpp"),
+        config_file="`fab.jsonc` (`fab_config.a0`)",
+        examples=(
+            "# Emit an ODB++Design v8.1u4 .tgz package (default: inch, tgz, positive planes)\nacr odbpp board.PcbDoc -o out/odbpp",
+            "# Emit metric ODB++ .zip with negative internal planes and JSON summary\nacr odbpp board.PcbDoc -o out/odbpp --units mm --archive zip --plane-mode negative --json",
+            "# Include explicit virtual layers or omit them for a run\nacr odbpp board.PcbDoc -o out/odbpp --virtual-layers CUTOUTS --virtual-layers PIN1_TOP\nacr odbpp board.PcbDoc -o out/odbpp --no-virtual-layers",
+            "# Emit an unpacked ODB++ directory tree with explicit job name\nacr odbpp project.PrjPcb -o out/odbpp --archive directory --job-name rev_c",
+        ),
+        related=(
+            ("ODB++ (v8.1u4) Guide", "../../odbpp.md"),
+            ("Fab & FabView: ODB++", "../../fab.md#odb-v81u4-to_odbpp"),
+            ("Virtual Fab Layers", "../../virtual_layers.md"),
+            ("acr fab", "fab.md"),
+            ("acr gerbz", "gerbz.md"),
+            ("acr ipc2581", "ipc2581.md"),
         ),
     ),
     "vdoc": CommandMeta(
@@ -503,7 +560,7 @@ COMMAND_META: dict[str, CommandMeta] = {
     "outjob": CommandMeta(
         category="Windows Altium Designer Automation & Utilities",
         guide_link=("Launcher & OutJobs Guide", "../../launcher_outjob.md"),
-        extra_note="**Windows only:** Executes a project-bound `.OutJob` through locally installed Altium Designer (`X2.EXE`). Prefer `acr fab` for headless cross-platform Gerber/NC drill/IPC-2581B outputs.",
+        extra_note="**Windows only:** Executes a project-bound `.OutJob` through locally installed Altium Designer (`X2.EXE`). Prefer `acr fab` for headless cross-platform Gerber/NC drill/IPC-2581B/ODB++ outputs.",
         examples=(
             "# Run a project-bound OutJob through Altium Designer\nacr outjob run project.PrjPcb --outjob fab.OutJob",
         ),
@@ -714,6 +771,7 @@ def _render_command_page(
         alias_list = ", ".join(f"`{a}`" for a in aliases)
         lines.append(f"| **Aliases** | {alias_list} |")
     lines.append(f"| **Category** | {meta.category} |")
+    lines.append(f"| **Runtime** | {_runtime_label(name)} |")
     if meta.config_file:
         lines.append(f"| **Config File** | {meta.config_file} |")
     if meta.guide_link:
@@ -826,8 +884,8 @@ def _render_commands_index(
         lines.append("")
         lines.append(intro)
         lines.append("")
-        lines.append("| Command | Guide / Config | Summary |")
-        lines.append("| --- | --- | --- |")
+        lines.append("| Command | Runtime | Guide / Config | Summary |")
+        lines.append("| --- | --- | --- | --- |")
         for name in names:
             if name not in cmd_map:
                 continue
@@ -858,19 +916,23 @@ def _render_commands_index(
             summary = _escape_cell(short_help)
             if summary:
                 summary = summary[0].upper() + summary[1:]
-            lines.append(f"| {cmd_cell} | {guide_cell} | {summary} |")
+            lines.append(
+                f"| {cmd_cell} | {_runtime_label(name)} | {guide_cell} | {summary} |"
+            )
         lines.append("")
 
     extras = sorted(set(cmd_map) - covered)
     if extras:
         lines.append("## Additional Commands")
         lines.append("")
-        lines.append("| Command | Summary |")
-        lines.append("| --- | --- |")
+        lines.append("| Command | Runtime | Guide / Config | Summary |")
+        lines.append("| --- | --- | --- | --- |")
         for name in extras:
             aliases, short_help, _parser = cmd_map[name]
             cmd_cell = f"[`{name}`](commands/{name}.md)"
-            lines.append(f"| {cmd_cell} | {_escape_cell(short_help)} |")
+            lines.append(
+                f"| {cmd_cell} | {_runtime_label(name)} | — | {_escape_cell(short_help)} |"
+            )
         lines.append("")
 
     return "\n".join(lines)
@@ -906,8 +968,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             cmd_map[seen_ids[pid]][0].append(name)
 
-    public_release_root = Path(__file__).resolve().parents[1]
-    cli_docs_dir = public_release_root / "docs" / "cli"
+    docs_repo_root = Path(__file__).resolve().parents[1]
+    cli_docs_dir = docs_repo_root / "docs" / "cli"
     commands_dir = cli_docs_dir / "commands"
 
     expected_files: dict[Path, str] = {
@@ -923,16 +985,16 @@ def main(argv: list[str] | None = None) -> int:
         diffs: list[str] = []
         for path, expected in sorted(expected_files.items()):
             if not path.is_file():
-                diffs.append(f"MISSING: {path.relative_to(public_release_root)}")
+                diffs.append(f"MISSING: {path.relative_to(docs_repo_root)}")
                 continue
             actual = path.read_text(encoding="utf-8")
             if actual != expected:
-                diffs.append(f"DRIFT:   {path.relative_to(public_release_root)}")
+                diffs.append(f"DRIFT:   {path.relative_to(docs_repo_root)}")
         if commands_dir.is_dir():
             for existing in sorted(commands_dir.glob("*.md")):
                 if existing not in expected_files:
                     diffs.append(
-                        f"STALE:   {existing.relative_to(public_release_root)}"
+                        f"STALE:   {existing.relative_to(docs_repo_root)}"
                     )
         if diffs:
             print("CLI reference docs out of sync:", file=sys.stderr)

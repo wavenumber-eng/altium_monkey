@@ -370,7 +370,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
 
             def _round_finite(value: float) -> int:
                 # A coordinate that is not a finite number cannot be this
-                # layout; the next candidate is tried (Appz #739).
+                # layout; the next candidate is tried.
                 if not math.isfinite(value):
                     raise ValueError("ComponentBody outline vertex is not finite")
                 return int(round(value))
@@ -573,8 +573,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         self.cavity_height = parse_mil_value(cavity_str)
 
         # Body projection. A value the enum does not name is kept as the raw
-        # integer, as Altium keeps it (probe PY_RECORDS-071, run
-        # 20260928T184700-reader-probes-pcblib).
+        # integer, as Altium keeps it.
         proj_value = _property_int(self.properties, "BODYPROJECTION")
         try:
             self.body_projection = PcbBodyProjection(proj_value)

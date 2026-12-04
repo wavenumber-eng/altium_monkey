@@ -46,7 +46,7 @@ def child_summary(
     source = index.definition(target.instance_path).source
     if not isinstance(source, dto.DesignSource):
         return None
-    naming = next(row for row in source.net_naming if row.net_ref == target.net_ref)
+    naming = index.net_naming(source, target.net_ref)
     return dto.ChildNetSummary(
         target=target,
         project_path=source.project_path,
@@ -69,14 +69,7 @@ def field_impacts(
     definition = index.definitions.get(key.definition_ref)
     if definition is None or not isinstance(definition.source, dto.DesignSource):
         raise ValueError("field definition source unavailable")
-    requested = next(
-        (
-            row
-            for row in definition.source.schematic_graph.fields
-            if row.source_key == key.source_key and row.field == key.field
-        ),
-        None,
-    )
+    requested = index.authored_field(definition.source, key.source_key, key.field)
     if requested is None:
         raise ValueError("authored field unavailable")
     identity = field_id(definition.source, requested)
@@ -360,7 +353,7 @@ def _select_schematic(
     source = definition.source
     if not isinstance(source, dto.DesignSource):
         raise TypeError("schematic selection requires a Design source")
-    fields, bindings = _schematic_members(source, key, page_ref)
+    fields, bindings = _schematic_members(index, source, key, page_ref)
     budget = QueryBudget(index.limits)
     nets = _field_selection_nets(fields, path, page_ref)
     budget.charge(len(nets))
@@ -388,16 +381,15 @@ def _select_schematic(
 
 
 def _schematic_members(
-    source: dto.DesignSource, key: dto.SchematicSourceKey, page_ref: str | None
-) -> tuple[list[dto.AuthoredField], list[dto.SourceBinding]]:
-    if page_ref is not None and page_ref not in {
-        row.id for row in source.schematic_graph.pages
-    }:
+    index: ViewIndex,
+    source: dto.DesignSource,
+    key: dto.SchematicSourceKey,
+    page_ref: str | None,
+) -> tuple[Sequence[dto.AuthoredField], Sequence[dto.SourceBinding]]:
+    if page_ref is not None and page_ref not in index.page_ids(source):
         raise ValueError("selected page unavailable")
-    fields = [row for row in source.schematic_graph.fields if row.source_key == key]
-    bindings = [
-        row for row in source.schematic_graph.source_bindings if row.source_key == key
-    ]
+    fields = index.source_fields(source, key)
+    bindings = index.source_bindings(source, key)
     # A graphic-only object has no electrical role in Altium: its selection is
     # empty without an issue. An electrical object or a component with no
     # field and no binding is a real association gap.
@@ -429,7 +421,7 @@ _GRAPHIC_ONLY = frozenset(
 
 
 def _field_selection_nets(
-    fields: list[dto.AuthoredField], path: Sequence[str], page_ref: str | None
+    fields: Sequence[dto.AuthoredField], path: Sequence[str], page_ref: str | None
 ) -> list[dto.NetOccurrence]:
     return [
         dto.NetOccurrence(instance_path=list(path), net_ref=context.net_ref)

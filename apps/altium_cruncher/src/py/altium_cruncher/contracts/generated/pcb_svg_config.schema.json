@@ -1209,6 +1209,34 @@
           "x-acr-input": "boolean",
           "x-acr-nullable": true
         },
+        "label_orientation": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "pad"
+                },
+                {
+                  "type": "string",
+                  "const": "orthogonal"
+                },
+                {
+                  "type": "string",
+                  "const": "upright"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Label orientation policy for Pin 1 and polarity pad labels ('pad', 'orthogonal', or 'upright').",
+          "x-acr-nullable": true
+        },
         "color_mode": {
           "anyOf": [
             {
@@ -1584,6 +1612,10 @@
         "dnp_mode": {
           "$ref": "#/$defs/VirtualDnpMode",
           "description": "How variant-excluded (DNP) components appear on assembly virtual layers: `omit` (hide, default) or `crossout` (dimmed dashed outline with diagonal X and dimmed designator)."
+        },
+        "parameter_source": {
+          "$ref": "#/$defs/VirtualParameterSource",
+          "description": "Component parameter source policy: `pcb_then_schematic` (default; read `.PcbDoc` first and fall back to compiled `.SchDoc` parameters from the owning `.PrjPcb` when missing/blank) or `pcb_only` (read `.PcbDoc` parameters only)."
         },
         "visibility": {
           "$ref": "#/$defs/VirtualVisibilityConfig",
@@ -2251,6 +2283,14 @@
       ],
       "description": "How variant-excluded (DNP) components appear on assembly virtual layers (`omit` or `crossout`)."
     },
+    "VirtualParameterSource": {
+      "type": "string",
+      "enum": [
+        "pcb_then_schematic",
+        "pcb_only"
+      ],
+      "description": "Parameter resolution order for component-scoped virtual layers."
+    },
     "VirtualVisibilityConfig": {
       "type": "object",
       "properties": {
@@ -2450,6 +2490,10 @@
         "inductor_polarity_markers": {
           "type": "boolean",
           "description": "For inductors with a declared polarity pad, draw a Pin 1 marker on the polarity pad."
+        },
+        "label_orientation": {
+          "$ref": "#/$defs/VirtualPadLabelOrientation",
+          "description": "Label orientation policy for Pin 1 and polarity pad labels (`\"pad\"`, `\"orthogonal\"`, or `\"upright\"`). `\"pad\"` (default) rotates oblique `A`/`K` and `+`/`-` labels along the component angle while keeping `0°`/`90°`/`180°`/`270°` parts upright."
         },
         "color_mode": {
           "$ref": "#/$defs/VirtualColorMode",
@@ -2746,6 +2790,10 @@
         "fill_ratio": {
           "type": "number",
           "description": "Fraction of the available outline box filled by the designator (0 to 1)."
+        },
+        "oblique_min_aspect_ratio": {
+          "type": "number",
+          "description": "Minimum component aspect ratio (long / short) required before an oblique component rotates its designator to match the component angle; squarish oblique parts below this threshold orient orthogonally (default 1.2; set 1.0 to rotate all oblique parts)."
         },
         "overrides": {
           "$ref": "#/$defs/RecordBoolean",
@@ -3457,6 +3505,52 @@
           "description": "Layer opacity from 0.0 to 1.0.",
           "default": 0.25,
           "x-acr-input": "number"
+        },
+        "line_mode": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "lines"
+                },
+                {
+                  "type": "string",
+                  "const": "arcs"
+                },
+                {
+                  "type": "string",
+                  "const": "curves"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:[lL][iI][nN][eE][sS]|[aA][rR][cC][sS]|[cC][uU][rR][vV][eE][sS])\\s*$"
+            }
+          ],
+          "description": "Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers).",
+          "default": "arcs",
+          "x-acr-input": "enum"
+        },
+        "arc_tolerance_mm": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0.000001,
+              "maximum": 1
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*$"
+            }
+          ],
+          "description": "Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).",
+          "default": 0.005,
+          "x-acr-input": "number"
         }
       },
       "allOf": [
@@ -3566,6 +3660,24 @@
           ],
           "description": "Minimum fitted designator font size in millimetres; labels smaller than this are omitted (0 disables the floor).",
           "default": 0,
+          "x-acr-input": "number"
+        },
+        "oblique_min_aspect_ratio": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 1
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*$"
+            }
+          ],
+          "description": "Minimum component aspect ratio (long / short) required before an oblique component rotates its designator to match the component angle; squarish oblique parts below this threshold orient orthogonally (default 1.2; set 1.0 to rotate all oblique parts).",
+          "default": 1.2,
           "x-acr-input": "number"
         },
         "font_family": {
@@ -3955,6 +4067,52 @@
           ],
           "description": "Union projected polygons before converting to SVG paths.",
           "x-acr-input": "boolean"
+        },
+        "line_mode": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "const": "lines"
+                },
+                {
+                  "type": "string",
+                  "const": "arcs"
+                },
+                {
+                  "type": "string",
+                  "const": "curves"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*(?:[lL][iI][nN][eE][sS]|[aA][rR][cC][sS]|[cC][uU][rR][vV][eE][sS])\\s*$"
+            }
+          ],
+          "description": "Geometer C0 curve output mode: \"lines\" (chained polylines), \"arcs\" (polylines + circular arcs, default), or \"curves\" (polylines + circular arcs + cubic Beziers).",
+          "default": "arcs",
+          "x-acr-input": "enum"
+        },
+        "arc_tolerance_mm": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0.000001,
+              "maximum": 1
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "pattern": "^\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*$"
+            }
+          ],
+          "description": "Maximum vertex deviation in millimeters when fitting circular arcs or cubic Beziers in Geometer C0 curve output (0.000001 to 1.0, default 0.005).",
+          "default": 0.005,
+          "x-acr-input": "number"
         }
       },
       "allOf": [
@@ -3989,7 +4147,7 @@
         "color": {
           "type": "string",
           "description": "SVG color value, usually #RRGGBB.",
-          "default": "#000000"
+          "default": "#00000080"
         },
         "line_width_mm": {
           "anyOf": [
@@ -4069,12 +4227,13 @@
             }
           ],
           "description": "Cutout outline opacity from 0.0 to 1.0.",
-          "default": 0.1,
+          "default": 0.44,
           "x-acr-input": "number"
         },
         "hatch_color": {
           "type": "string",
-          "description": "Hatch color; omitted uses the cutout outline color."
+          "description": "Hatch color; omitted uses the cutout outline color.",
+          "default": "#FF0000"
         },
         "hatch_opacity": {
           "anyOf": [
@@ -4102,7 +4261,8 @@
         },
         "label_color": {
           "type": "string",
-          "description": "Label color; omitted uses the cutout outline color."
+          "description": "Label color; omitted uses the cutout outline color.",
+          "default": "#E20808"
         },
         "label_opacity": {
           "anyOf": [
@@ -4120,7 +4280,7 @@
             }
           ],
           "description": "Cutout label opacity from 0.0 to 1.0.",
-          "default": 0.1,
+          "default": 0.48,
           "x-acr-input": "number"
         },
         "label_max_font_size_mm": {
@@ -4191,7 +4351,7 @@
         "color": {
           "type": "string",
           "description": "SVG color value, usually #RRGGBB.",
-          "default": "#880000EE"
+          "default": "#EE1717"
         },
         "hatch": {
           "anyOf": [
@@ -4320,7 +4480,7 @@
             }
           ],
           "description": "Outline stroke width in millimeters.",
-          "default": 0.05,
+          "default": 0.1,
           "x-acr-input": "number"
         }
       },
@@ -4945,6 +5105,15 @@
       ],
       "description": "Pin 1 marker visual style."
     },
+    "VirtualPadLabelOrientation": {
+      "type": "string",
+      "enum": [
+        "pad",
+        "orthogonal",
+        "upright"
+      ],
+      "description": "Pad label text orientation policy (`pad`, `orthogonal`, or `upright`)."
+    },
     "RecordVirtualPin1Override": {
       "type": "object",
       "properties": {},
@@ -5019,15 +5188,6 @@
       "unevaluatedProperties": {
         "type": "boolean"
       }
-    },
-    "VirtualPadLabelOrientation": {
-      "type": "string",
-      "enum": [
-        "pad",
-        "orthogonal",
-        "upright"
-      ],
-      "description": "Pad label text orientation policy (`pad`, `orthogonal`, or `upright`)."
     },
     "FastHlrOptions": {
       "type": "object",

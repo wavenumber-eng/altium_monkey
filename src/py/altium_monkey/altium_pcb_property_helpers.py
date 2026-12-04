@@ -130,9 +130,8 @@ def parse_pcb_primitive_properties(text: str) -> dict[str, str]:
     """
     Parse the ``|KEY=VALUE`` property text of a binary Region or ComponentBody.
 
-    Altium trims each key and value, drops a segment without ``=`` and uses
-    the first value of a repeated key (reader probes PY_RECORDS-060/073, run
-    20260928T184700-reader-probes-pcblib).
+    Altium trims each key and value, drops a segment without ``=`` and uses the
+    first value of a repeated key.
     """
     result: dict[str, str] = {}
     for part in text.split("|"):
@@ -153,8 +152,8 @@ def parse_pcb_mils_token_as_internal(value: object) -> int | None:
     try:
         return int(round(float(text) * 10000.0))
     except (TypeError, ValueError, OverflowError):
-        # A token that is not a finite number (`inf`, `nan`, `1e999`) reads
-        # as absent, as a non-number does (Appz #739).
+        # A token that is not a finite number (`inf`, `nan`, `1e999`) reads as
+        # absent, as a non-number does.
         return None
 
 
@@ -179,12 +178,9 @@ def iter_pcb_length_prefixed_property_records(
     """
     Parse packed `[uint32 len][payload]` PCB property records.
 
-    A record cut short by the stream end, and the bytes after it, are not
-    read; the records before it are kept, as Altium keeps them (probe runs
-    20260928T190001-reader-probes-pcbdoc-c and
-    20260928T184700-reader-probes-pcblib: a ViaStructures stream cut inside
-    record 20 keeps the 20 links before it; issue 134 audit PY_PCBLIB-019,
-    PY_PCBLIB-020, PY_PCBDOC-033).
+    A record cut short by the stream end, and the bytes after it, are not read;
+    the records before it are kept, as Altium keeps them (for example, a
+    ViaStructures stream cut inside record 20 keeps the 20 links before it).
     """
     records: list[tuple[bytes, dict[str, str]]] = []
     offset = 0
@@ -206,7 +202,7 @@ def parse_pcb_count_prefixed_property_records(
     """Parse `[uint32 count][uint32 len][payload]...` property streams."""
     if len(data) < 4:
         # A stream shorter than its count holds no records; Altium keeps the
-        # footprint (probe run 20260928T184700-reader-probes-pcblib).
+        # footprint.
         return 0, ()
     count = int.from_bytes(data[:4], byteorder="little")
     return count, iter_pcb_length_prefixed_property_records(data[4:])

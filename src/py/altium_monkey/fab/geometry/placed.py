@@ -702,8 +702,7 @@ def dot_disk(
 
     Every writer lowers a dot to its own disk primitive (a flashed circle
     aperture, an IPC-2581 circle feature, an SVG circle), never a feature of
-    no length (owner decision), and the read-back of our own IPC-2581
-    (Rack L6_804) matches the dot's circle by this rule.
+    no length, and IPC-2581 read-back matches the dot's circle by this rule.
     """
 
     if width <= 0.0:

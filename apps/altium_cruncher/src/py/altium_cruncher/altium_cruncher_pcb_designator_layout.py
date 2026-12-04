@@ -1,7 +1,8 @@
-"""Designator fitting ported unchanged from pcb-autodoc/cca_designator_layout.py.
+"""Designator fitting derived from pcb-autodoc/cca_designator_layout.py.
 
-Only the source geometry type is adapted locally; fitting and cache rules match
-the reference application. Coordinates are millimeters with SVG Y down.
+Adapts source geometry locally and adds the squarish-oblique orientation rule
+(``oblique_min_aspect_ratio``) while keeping cache and orthogonal-fit semantics.
+Coordinates are millimeters with SVG Y down.
 """
 
 from __future__ import annotations
@@ -32,6 +33,8 @@ class CcaComponentGeometry:
 _TEXT_ADVANCE_PER_CHARACTER = 0.62
 _CENTER_GRID_DIVISIONS = 4
 _BINARY_SEARCH_STEPS = 12
+_OBLIQUE_ANGLE_TOL_DEG = 0.5
+DEFAULT_OBLIQUE_MIN_ASPECT_RATIO = 1.2
 _LAST_SESSION_TELEMETRY: dict[str, int | float] = {}
 
 
@@ -76,6 +79,7 @@ class CcaDesignatorFitSession:
         maximum_font_size_mm: float,
         rotations: tuple[float, ...],
         manual: bool,
+        oblique_min_aspect_ratio: float = DEFAULT_OBLIQUE_MIN_ASPECT_RATIO,
     ) -> CcaDesignatorFit | None:
         started_at = time.perf_counter()
         self.telemetry.requests += 1
@@ -86,6 +90,11 @@ class CcaDesignatorFitSession:
             )
         )
         text_aspect = max(1.0, int(text_length) * _TEXT_ADVANCE_PER_CHARACTER)
+        eff_oblique_ratio = (
+            max(1.0, float(oblique_min_aspect_ratio))
+            if math.isfinite(oblique_min_aspect_ratio)
+            else DEFAULT_OBLIQUE_MIN_ASPECT_RATIO
+        )
         key = (
             geometry_key,
             tuple(_quantize(value) for value in relative_bounds),
@@ -95,6 +104,7 @@ class CcaDesignatorFitSession:
             _quantize(fill_ratio),
             _quantize(maximum_font_size_mm),
             "manual" if manual else "automatic",
+            _quantize(eff_oblique_ratio),
         )
         if key in self._fits:
             self.telemetry.hits += 1
@@ -109,6 +119,8 @@ class CcaDesignatorFitSession:
                 fill_ratio=fill_ratio,
                 maximum_font_size_mm=maximum_font_size_mm,
                 rotations=rotations,
+                manual=manual,
+                oblique_min_aspect_ratio=eff_oblique_ratio,
             )
             self._fits[key] = relative
         self.telemetry.elapsed_seconds += time.perf_counter() - started_at
@@ -144,6 +156,7 @@ def fit_designator_to_geometry(
     maximum_font_size_mm: float,
     auto_base_rotation_degrees: float = 0.0,
     manual_rotation_degrees: float | None = None,
+    oblique_min_aspect_ratio: float = DEFAULT_OBLIQUE_MIN_ASPECT_RATIO,
     session: CcaDesignatorFitSession | None = None,
 ) -> CcaDesignatorFit | None:
     """Choose the largest safe fit on either normalized component axis."""
@@ -174,6 +187,7 @@ def fit_designator_to_geometry(
         maximum_font_size_mm=max(0.0, float(maximum_font_size_mm)),
         rotations=rotations,
         manual=manual_rotation_degrees is not None,
+        oblique_min_aspect_ratio=oblique_min_aspect_ratio,
     )
 
 
@@ -182,6 +196,32 @@ def normalize_designator_axis(angle_degrees: float) -> float:
 
     normalized = (float(angle_degrees) + 90.0) % 180.0 - 90.0
     return 0.0 if abs(normalized) <= 1.0e-12 else normalized
+
+
+def _effective_rotations(
+    region: BaseGeometry,
+    rotations: tuple[float, ...],
+    *,
+    manual: bool,
+    oblique_min_aspect_ratio: float,
+) -> tuple[float, ...]:
+    if manual or not rotations or oblique_min_aspect_ratio <= 1.0:
+        return rotations
+    primary = rotations[0]
+    is_oblique = (
+        abs(primary) > _OBLIQUE_ANGLE_TOL_DEG
+        and abs(abs(primary) - 90.0) > _OBLIQUE_ANGLE_TOL_DEG
+    )
+    if not is_oblique:
+        return rotations
+    local = affinity.rotate(region, -primary, origin=(0.0, 0.0), use_radians=False)
+    lx0, ly0, lx1, ly1 = local.bounds
+    w = lx1 - lx0
+    h = ly1 - ly0
+    short_side = min(w, h)
+    if short_side > 1.0e-9 and (max(w, h) / short_side) < oblique_min_aspect_ratio:
+        return (0.0, -90.0)
+    return rotations
 
 
 def _fit_uncached(
@@ -193,16 +233,24 @@ def _fit_uncached(
     fill_ratio: float,
     maximum_font_size_mm: float,
     rotations: tuple[float, ...],
+    manual: bool = False,
+    oblique_min_aspect_ratio: float = DEFAULT_OBLIQUE_MIN_ASPECT_RATIO,
 ) -> CcaDesignatorFit | None:
     region = _annotation_region(segments, bounds=bounds, bounds_kind=bounds_kind)
     if region.is_empty:
         return None
+    effective_rotations = _effective_rotations(
+        region,
+        rotations,
+        manual=manual,
+        oblique_min_aspect_ratio=oblique_min_aspect_ratio,
+    )
     prepare(region)
     centers = _candidate_centers(region)
     if not centers:
         return None
     best: CcaDesignatorFit | None = None
-    for rotation in rotations:
+    for rotation in effective_rotations:
         raw_font, center = _largest_font_at_candidates(
             region,
             centers=centers,
@@ -430,6 +478,7 @@ __all__ = [
     "CcaDesignatorFit",
     "CcaDesignatorFitSession",
     "CcaDesignatorFitTelemetry",
+    "DEFAULT_OBLIQUE_MIN_ASPECT_RATIO",
     "designator_fit_telemetry_snapshot",
     "fit_cutout_label",
     "reset_designator_fit_telemetry",

@@ -8,6 +8,7 @@ Generate SVG files from Altium SchDoc, PrjPcb, or SchLib inputs. SchDoc and PrjP
 | --- | --- |
 | **Command** | `acr sch-svg` *(or `altium-cruncher sch-svg`)* |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Workflow Guide** | [Rendering & Design Review: acr sch-svg](../rendering.md#acr-sch-svg-acr-sch-ir-and-acr-svg) |
 
 ## Usage

@@ -8,6 +8,7 @@ Run Monkey Change Order (MCO) JSONC operation files. MCO is the execution substr
 | --- | --- |
 | **Command** | `acr mco` *(or `altium-cruncher mco`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `*.mco.jsonc` (`altium_cruncher.mco.a0`) |
 | **Workflow Guide** | [Monkey Change Orders (MCO) Guide](../mco.md) |
 

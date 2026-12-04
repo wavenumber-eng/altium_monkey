@@ -2,8 +2,8 @@
 Canonical schematic JSON ObjectType contract.
 
 This module centralizes the JSON object-type strings used by schematic
-`to_json()` / `from_json()` flows. The canonical export names are aligned with
-the native interop contract used by the private oracle suite.
+`to_json()` / `from_json()` flows. The canonical export names match Altium's
+schematic JSON interchange contract.
 
 Supplemental entries like `FileHeader`, `Map Definer List`, and `Impl Params`
 are included here because the Python JSON surface uses them even though they are

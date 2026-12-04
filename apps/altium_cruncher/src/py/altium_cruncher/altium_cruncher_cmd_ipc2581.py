@@ -60,6 +60,7 @@ def cmd_ipc2581(args: argparse.Namespace) -> int:
         force_gerbers=False,
         force_drill=False,
         force_ipc2581=True,
+        force_odbpp=False,
         ipc2581_override=override,
         command_title="IPC-2581B",
     )

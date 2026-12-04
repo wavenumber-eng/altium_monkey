@@ -2028,8 +2028,8 @@ def _row_thickness_nm(
 
 def _mils_nm(mils: float) -> int | None:
     """
-    Board6 mils, saved to 0.0001 mil, as nm through their internal units;
-    None for a value that is not a finite number (Appz #739).
+    Board6 mils, saved to 0.0001 mil, as nm through their internal units; None
+    for a value that is not a finite number.
     """
     if not math.isfinite(mils):
         return None

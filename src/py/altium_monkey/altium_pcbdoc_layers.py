@@ -132,7 +132,7 @@ def _flip_layer(layer: int, layer_flip_map: dict[int, int] | None = None) -> int
 def _clamp_i32(value: int | float) -> int:
     """
     The nearest internal unit, half away from zero as Altium rounds a
-    coordinate it computes, clamped to Int32 (Appz #739).
+    coordinate it computes, clamped to Int32.
     """
     rounded = math.copysign(math.floor(abs(value) + 0.5), value)
     return max(min(int(rounded), 0x7FFFFFFF), -0x80000000)

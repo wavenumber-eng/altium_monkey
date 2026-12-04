@@ -8,7 +8,7 @@ Routes ``CUTOUTS``, ``CAPACITORS_TOP/BOTTOM``, ``INDUCTORS_TOP/BOTTOM``,
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +18,7 @@ from altium_monkey.fab.virtual import VIRTUAL_LAYER_SPECS
 from .altium_cruncher_pcb_svg_config import pcb_svg_virtual_family_enabled
 from .pcb_svg_engine import OverlayProvider, OverlayRequest, OverlayResult
 from .pcb_svg_helpers import (
+    fab_diagnostics_to_wire,
     fab_page,
     style_color,
     style_enabled,
@@ -27,6 +28,8 @@ from .pcb_svg_render_job import PcbSvgRenderJob
 from .pcb_svg_virtual_options import build_pcb_svg_virtual_options
 
 if TYPE_CHECKING:
+    from altium_monkey.fab import FabView
+
     from .pcb_svg_model_cache import PcbSvgModelCache
 
 
@@ -118,7 +121,9 @@ VIRTUAL_OVERLAY_TOKENS = frozenset(_VIRTUAL_OVERLAY_META)
 def _layer_enabled(request: OverlayRequest, style_keys: tuple[str, ...]) -> bool:
     session = request.session
     token = request.token
-    if token == "CUTOUTS" and not pcb_svg_virtual_family_enabled(session.config, "cutouts"):
+    if token == "CUTOUTS" and not pcb_svg_virtual_family_enabled(
+        session.config, "cutouts"
+    ):
         return False
     if token.startswith("CAPACITORS_") and not pcb_svg_virtual_family_enabled(
         session.config, "capacitors"
@@ -161,6 +166,7 @@ def render_virtual_layer_overlay(
     request: OverlayRequest,
     *,
     model_cache: PcbSvgModelCache | None = None,
+    ensure_schematic_params: Callable[[FabView], None] | None = None,
 ) -> OverlayResult:
     """Render one canonical virtual layer token through ``svg_virtual_layer_elements``."""
     meta = _VIRTUAL_OVERLAY_META.get(request.token)
@@ -182,16 +188,29 @@ def render_virtual_layer_overlay(
         model_cache=model_cache,
         layer_key=request.token,
     )
+    if (
+        ensure_schematic_params is not None
+        and virtual_opts.parameter_source == "pcb_then_schematic"
+    ):
+        ensure_schematic_params(session.query_view)
     page_opts = replace(
         fab_page(request.context, fallback_color),
         virtual_options=virtual_opts,
         virtual_style_overrides=style_overrides,
     )
+    raw_diagnostics: list[object] = []
     elements = svg_virtual_layer_elements(
-        session.query_view, request.token, page_opts
+        session.query_view,
+        request.token,
+        page_opts,
+        diagnostics=raw_diagnostics,  # type: ignore[arg-type]
+    )
+    wire_diagnostics = fab_diagnostics_to_wire(
+        raw_diagnostics,  # type: ignore[arg-type]
+        layer_token=request.token,
     )
     if not elements:
-        return OverlayResult()
+        return OverlayResult(diagnostics=wire_diagnostics)
 
     attrs = [f'id="{group_id}"']
     raw_opacity = style_sec.get("opacity")
@@ -204,7 +223,7 @@ def render_virtual_layer_overlay(
             )
         )
     fragment = "\n".join([f"<g {' '.join(attrs)}>", *elements, "</g>"])
-    return OverlayResult(fragments=(fragment,))
+    return OverlayResult(fragments=(fragment,), diagnostics=wire_diagnostics)
 
 
 def virtual_layer_overlays(job: PcbSvgRenderJob) -> Mapping[str, OverlayProvider]:
@@ -224,7 +243,9 @@ class VirtualLayerOverlay:
         with self._job.measure("layer", layer=request.token, side=side) as timing:
             timing["cache"] = "built"
             return render_virtual_layer_overlay(
-                request, model_cache=self._job.model_cache
+                request,
+                model_cache=self._job.model_cache,
+                ensure_schematic_params=self._job.ensure_schematic_params,
             )
 
 

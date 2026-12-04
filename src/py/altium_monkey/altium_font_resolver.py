@@ -147,27 +147,9 @@ class FontResolutionCacheStats:
 
 
 def _resolve_test_fonts_dir() -> Path:
-    package_fonts_dir = (
+    return (
         Path(__file__).resolve().parents[3] / "tests" / "common" / "assets" / "fonts"
     )
-    if package_fonts_dir.exists():
-        return package_fonts_dir
-
-    suites_root = os.environ.get("WN_TEST_SUITES_ROOT")
-    if suites_root:
-        external_fonts_dir = (
-            Path(suites_root).expanduser()
-            / "suites"
-            / "altium_monkey"
-            / "tests"
-            / "common"
-            / "assets"
-            / "fonts"
-        )
-        if external_fonts_dir.exists():
-            return external_fonts_dir
-
-    return package_fonts_dir
 
 
 TEST_FONTS_DIR = _resolve_test_fonts_dir()

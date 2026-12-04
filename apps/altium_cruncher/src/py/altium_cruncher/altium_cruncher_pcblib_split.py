@@ -23,7 +23,7 @@ def split_pcblib_filesystem_safe(
         collect_pcblib_embedded_model_entries,
         copy_footprint_with_models_into_builder,
     )
-    from altium_monkey.altium_pcblib_builder import PcbLibBuilder
+    from altium_monkey.altium_pcblib_builder import PcbLibBuilder, PcbLibBuildProfile
 
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -34,6 +34,7 @@ def split_pcblib_filesystem_safe(
 
     results: dict[str, Path] = {}
     used_output_stems: set[str] = set()
+    profile = PcbLibBuildProfile.from_library(pcblib)
     model_entries = collect_pcblib_embedded_model_entries(
         getattr(pcblib, "raw_models_data", None),
         getattr(pcblib, "raw_models", {}),
@@ -47,7 +48,7 @@ def split_pcblib_filesystem_safe(
         )
         output_path = output_dir / f"{output_stem}.PcbLib"
 
-        builder = PcbLibBuilder()
+        builder = PcbLibBuilder(profile=profile)
         parameters = getattr(footprint, "parameters", {}) or {}
         copy_footprint_with_models_into_builder(
             builder,

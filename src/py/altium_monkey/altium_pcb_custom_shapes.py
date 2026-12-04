@@ -284,7 +284,7 @@ def _point_in_polygon(x: float, y: float, polygon: list[tuple[float, float]]) ->
     Whether a point lies inside a polygon or within 100 nm of its boundary.
 
     A point on an edge counts as inside: a zero-tolerance ray cast put a pad
-    centre on a body's right or top edge outside it (Appz #739, row PF-3).
+    centre on a body's right or top edge outside it.
     """
     inside = False
     if len(polygon) < 3:
@@ -469,11 +469,10 @@ def _padindex_twin(region: object, shape_regions: list[object] | None) -> object
     The ShapeBasedRegion that names the same pad by PADINDEX on the same layer.
 
     Altium links a custom pad's body to its pad by the saved PADINDEX when it
-    loads the section (the Regions6 record notes, "Native Custom-Pad
-    Linking"), never by where the
-    pad centre falls; a body Region and its ShapeBasedRegion twin each name the
-    same anchor. With none, or
-    more than one, the body has no twin (Appz #739, row PF-3).
+    loads the section (the Regions6 record notes, "Native Custom-Pad Linking"),
+    never by where the pad centre falls; a body Region and its ShapeBasedRegion
+    twin each name the same anchor. With none, or more than one, the body has
+    no twin.
     """
     pad_index = _region_pad_index_zero_based(region)
     if pad_index is None or not shape_regions:
@@ -770,11 +769,11 @@ def shape_regions_left_out_after_custom_pads(pcbdoc: object) -> frozenset[int]:
     polygon saved with `ISSHAPEBASED=TRUE` and no `PADINDEX` that follows a
     custom-pad body (a TRUE Region with `PADINDEX`) in record order is drawn
     nowhere by Altium: not as a free Region, not as the pad's shape, on any
-    layer, free or a component's (ADDevelop 26.10.1.6 captures; boards
-    without custom pads, and Regions saved before the body, draw them). Polygon
-    pieces are not covered by those captures and stay drawn. Altium's own
-    saves write the custom-pad bodies after every other shape-based Region,
-    so only boards written by other tools meet it.
+    layer, free or a component's (Altium Designer captures; boards without
+    custom pads, and Regions saved before the body, draw them). Polygon pieces
+    are not covered by those captures and stay drawn. Altium's own saves write
+    the custom-pad bodies after every other shape-based Region, so only boards
+    written by other tools meet it.
     """
     left_out: set[int] = set()
     for name in ("regions", "shapebased_regions"):

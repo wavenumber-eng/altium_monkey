@@ -104,8 +104,8 @@ class AltiumPcbModel(Primitive):
         record_len = struct.unpack("<I", data[cursor : cursor + 4])[0]
         cursor += 4
         # A last record that runs past the stream is read from the bytes
-        # present, as every PCB text record is (Appz
-        # #739, row PP-E9): it and the models before it are kept.
+        # present, as every PCB text record is: it and the models before it
+        # are kept.
         payload = data[cursor : cursor + record_len]
         cursor += len(payload)
 
@@ -205,8 +205,8 @@ class AltiumPcbModel(Primitive):
         }
         # MODEL records have no pipe before the first field. Altium keeps only
         # the best-fit Windows-1252 NAME of a model, with no UNICODE__NAME
-        # sideband, and trims its edge white space (capture run
-        # 20260928T212755-F), so the record is written that way.
+        # sideband, and trims its edge white space, so the record is written
+        # that way.
         payload_bytes = (
             b"".join(encode_pcb_pair(key, value) for key, value in fields.items())[1:]
             + b"\x00"

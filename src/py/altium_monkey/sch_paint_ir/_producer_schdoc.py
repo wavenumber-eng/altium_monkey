@@ -160,9 +160,12 @@ from ._producer_contacts import (
     sheet_entry_contact_point,
 )
 from ._producer_harnessentry import harness_entry_point, harness_frame
+from ._producer_component_fields import PreparedField
 from ._producer_connectors import (
     EffectivePortSettings,
     emit_connector,
+    emit_port_children,
+    prepare_port_fields,
     qualify_non_harness_port_context,
 )
 from ._producer_harnessconnector import (
@@ -395,9 +398,7 @@ def produce_document(
     settings = request.view
     _junction_colors = _requested_junction_colors(settings, _junction_colors)
     effective_system_font = _effective_system_font(document, sheet, _svg_diagnostics)
-    layout = sheet_layout(
-        sheet, grid=settings.grid, _svg_diagnostics=_svg_diagnostics
-    )
+    layout = sheet_layout(sheet, grid=settings.grid, _svg_diagnostics=_svg_diagnostics)
     if layout.system_font != effective_system_font:
         layout = replace(layout, system_font=effective_system_font)
     project_context, project_display = _document_display_context(
@@ -550,6 +551,14 @@ def produce_document(
         _svg_context=_svg_context,
         _diagnosed_source_ids=_diagnosed_source_ids,
     )
+    port_children = _prepare_port_children(
+        painted,
+        admission,
+        project_context,
+        _svg_diagnostics=_svg_diagnostics,
+        _svg_context=_svg_context,
+        _diagnosed_source_ids=_diagnosed_source_ids,
+    )
     _prune_diagnosed_document_items(
         painted,
         components,
@@ -611,6 +620,7 @@ def produce_document(
             - (_diagnosed_source_ids or set())
         )
         | _harness_source_ids(harnesses)
+        | _port_child_source_ids(port_children)
         | _sheet_link_targets(sheet, include_border),
         portable_source_identity=True,
         check_source_link_units=builder.check_source_link_units,
@@ -659,6 +669,7 @@ def produce_document(
         harnesses=harnesses,
         port_settings=_port_settings,
         port_admission=admission,
+        port_children=port_children,
         active_masks=active_masks,
         masked_color=masked_color,
         _diagnosed_source_ids=_diagnosed_source_ids,
@@ -1499,9 +1510,7 @@ def _custom_power_facts(
         CustomPowerChild(
             source=child,
             visible=True,
-            color=int(child.color or 0)
-            if effective_color is None
-            else effective_color,
+            color=int(child.color or 0) if effective_color is None else effective_color,
             area_color=int(child.area_color or 0)
             if effective_color is None
             else effective_color,
@@ -1743,7 +1752,9 @@ def _document_connections(
             sources, display_unit=sheet.display_unit, active_masks=active_masks
         )
     owner_contacts = (
-        prepare_editor_contacts(admission) if owners.contacts is None else owners.contacts
+        prepare_editor_contacts(admission)
+        if owners.contacts is None
+        else owners.contacts
     )
     return EditorConnections(
         sources,
@@ -1946,6 +1957,57 @@ def _check_directive_children(source: object, admission: _SourceAdmission) -> No
     # Blanket children (such as attached parameters) are not drawn and never
     # abort the sheet.
     del source, admission
+
+
+def _port_child_source_ids(
+    port_children: Mapping[int, tuple[PreparedField, ...]],
+) -> set[int]:
+    return {id(field.source) for fields in port_children.values() for field in fields}
+
+
+def _prepare_port_children(
+    sources: Sequence[DocumentSource],
+    admission: _SourceAdmission,
+    context: _PaintSourceContext | None,
+    *,
+    _svg_diagnostics: list[SchPaintDiagnostic] | None = None,
+    _svg_context: str = "",
+    _diagnosed_source_ids: set[int] | None = None,
+) -> dict[int, tuple[PreparedField, ...]]:
+    result: dict[int, tuple[PreparedField, ...]] = {}
+    for source in sources:
+        if not isinstance(source, AltiumSchPort):
+            continue
+        try:
+            fields = prepare_port_fields(source, admission, context)
+        except SchPaintError as error:
+            if _svg_diagnostics is None:
+                raise
+            _record_preparation_diagnostic(
+                _svg_diagnostics,
+                error,
+                source,
+                owner=admission.parent(source),
+                source_objects=admission.source_objects,
+                parents=admission.parent_by_source_id,
+                context=_svg_context,
+            )
+            if _diagnosed_source_ids is not None:
+                _diagnosed_source_ids.add(id(source))
+            continue
+        if fields:
+            result[id(source)] = fields
+    return result
+
+
+def _is_empty_sheet_label(
+    source: object, display: OrdinaryParameters, labels: LabelPainter
+) -> bool:
+    if type(source) is not AltiumSchLabel:
+        return False
+    displayed = display.label_display(source)
+    text = source.text if displayed is None else displayed
+    return not text or (labels.is_metafile and text.startswith("="))
 
 
 def _prepare_parametersets(
@@ -2380,6 +2442,7 @@ def _emit_document_items(
     harnesses: DocumentHarnesses | None = None,
     port_settings: EffectivePortSettings | None = None,
     port_admission: _SourceAdmission | None = None,
+    port_children: Mapping[int, tuple[PreparedField, ...]] | None = None,
     active_masks: Sequence[MaskBounds] = (),
     masked_color: int | None = None,
     _diagnosed_source_ids: set[int] | None = None,
@@ -2465,6 +2528,7 @@ def _emit_document_items(
                     junction_settings,
                     junction_colors,
                     port_admission=port_admission,
+                    port_children=port_children,
                     ordinary_port_context=ordinary_port_context,
                     masked_colors=masked_colors,
                     active_masks=active_masks,
@@ -2546,6 +2610,13 @@ def _emit_document_items(
                             junction_settings=junction_settings,
                         )
                     builder.end()
+                elif _is_empty_sheet_label(source, display, labels):
+                    assert isinstance(source, AltiumSchLabel)
+                    # An empty sheet-owned label still resolves its font and bounds,
+                    # but Altium emits no boundary for an empty group.
+                    labels.label(
+                        builder, source, display_text=display.label_display(source)
+                    )
                 else:
                     if isinstance(source, AltiumSchHarnessConnector):
                         raise SchPaintRenderError(
@@ -2575,6 +2646,7 @@ def _emit_document_items(
                             links=links,
                             junction_colors=junction_colors,
                             junction_settings=junction_settings,
+                            port_children=port_children,
                             active_masks=active_masks,
                             masked_color=masked_color,
                             _matrix_session=_matrix_session,
@@ -2623,6 +2695,7 @@ def _emit_harness_source(
     junction_colors: EffectiveJunctionColors | None,
     *,
     port_admission: _SourceAdmission | None = None,
+    port_children: Mapping[int, tuple[PreparedField, ...]] | None = None,
     ordinary_port_context: Literal[True] | None = None,
     masked_colors: Mapping[int, int] | None = None,
     active_masks: Sequence[MaskBounds] = (),
@@ -2701,9 +2774,33 @@ def _emit_harness_source(
             junction_settings=junction_settings,
             junction_colors=junction_colors,
         )
+        _emit_port_child_fields(
+            builder, source, port_children, labels, links, masked_colors, occurrences
+        )
         builder.end()
         return True
     return False
+
+
+def _emit_port_child_fields(
+    builder: SceneBuilder,
+    source: AltiumSchPort,
+    port_children: Mapping[int, tuple[PreparedField, ...]] | None,
+    labels: LabelPainter,
+    links: Mapping[int, dto.SourceLink | None],
+    masked_colors: Mapping[int, int] | None,
+    occurrences: dict[int, str],
+) -> None:
+    if port_children is None:
+        return
+    fields = port_children.get(id(source))
+    if not fields:
+        return
+    occurrences.update(
+        emit_port_children(
+            builder, fields, labels, links, effective_colors=masked_colors
+        )
+    )
 
 
 def _require_harness_service(harnesses: DocumentHarnesses | None) -> DocumentHarnesses:
@@ -2756,7 +2853,9 @@ def _emit_blanket_backs(
         effective_color = (
             None if masked_colors is None else masked_colors.get(id(source))
         )
-        if not _blanket_back_source(source, area_color, effective_color=effective_color):
+        if not _blanket_back_source(
+            source, area_color, effective_color=effective_color
+        ):
             continue
         checkpoint = builder.checkpoint()
         opened_here = not opened
@@ -2810,6 +2909,7 @@ def _emit_ordinary_source(
     links: Mapping[int, dto.SourceLink | None],
     junction_colors: EffectiveJunctionColors | None = None,
     junction_settings: EffectiveJunctionSettings | None = None,
+    port_children: Mapping[int, tuple[PreparedField, ...]] | None = None,
     active_masks: Sequence[MaskBounds] = (),
     masked_color: int | None = None,
     _matrix_session: Callable[[], NativeMatrixSession] | None = None,
@@ -2896,6 +2996,18 @@ def _emit_ordinary_source(
             masked_color=masked_color,
             _svg_diagnostics=_svg_diagnostics,
         )
+        if isinstance(source, AltiumSchPort):
+            port_occurrences: dict[int, str] = {}
+            _emit_port_child_fields(
+                builder,
+                source,
+                port_children,
+                labels,
+                links,
+                masked_colors,
+                port_occurrences,
+            )
+            return port_occurrences
 
     return {}
 
@@ -3292,9 +3404,7 @@ def _collect_sheet_symbol_mask_colors(
     result: dict[int, int],
 ) -> None:
     origin = _mask_native_point(source.location)
-    children = (
-        tuple(admission.children(source, ())) if admission is not None else ()
-    )
+    children = tuple(admission.children(source, ())) if admission is not None else ()
     entry_points: list[tuple[AltiumSchSheetEntry, tuple[int, int]]] = []
     has_unresolvable_entry = False
     if admission is not None:
@@ -3335,9 +3445,7 @@ def _collect_harness_connector_mask_colors(
     except SchPaintError:
         master_resolvable = False
         master = origin
-    children = (
-        tuple(admission.children(source, ())) if admission is not None else ()
-    )
+    children = tuple(admission.children(source, ())) if admission is not None else ()
     entry_points: list[tuple[AltiumSchHarnessEntry, tuple[int, int]]] = []
     has_unresolvable_entry = False
     if admission is not None:
@@ -3387,6 +3495,9 @@ def _collect_electrical_mask_colors(
             assert isinstance(source, AltiumSchPort)
             if _port_masked(source, masks):
                 result[id(source)] = color
+                if admission is not None:
+                    for child in admission.children(source, ()):
+                        result[id(child)] = color
         elif type(source) in (AltiumSchPowerPort, AltiumSchCrossSheetConnector):
             assert isinstance(
                 source, (AltiumSchPowerPort, AltiumSchCrossSheetConnector)

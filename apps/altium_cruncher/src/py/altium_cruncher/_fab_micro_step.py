@@ -1,10 +1,10 @@
 """FabView & Planar-STEP -> Micro-STEP AP242/AP214 bridge for 2.5D PCB exports.
 
 Provides two clean entry points built on :mod:`altium_cruncher._micro_step`:
-1. :func:`fab_view_to_micro_step` / :func:`pcbdoc_to_micro_step` — converts
+1. :func:`fab_view_to_micro_step` / :func:`pcbdoc_to_micro_step` - converts
    Altium ``FabView`` geometry (``pcbdoc.fab().view()``) directly into compact,
    instanced AP242/AP214 STEP files.
-2. :func:`write_planar_step_micro` — converts a ``geometry.planar_step.request.a0``
+2. :func:`write_planar_step_micro` - converts a ``geometry.planar_step.request.a0``
    payload (as emitted by ``pcb-layer-step`` / ``mate``) directly into an
    analytic, instanced AP242/AP214 STEP file with fast 2D boolean cutouts and
    optional 2D region fusion.

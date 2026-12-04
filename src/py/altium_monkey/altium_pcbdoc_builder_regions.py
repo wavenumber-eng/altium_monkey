@@ -67,6 +67,7 @@ def build_shapebased_region_stream(
 def build_authored_region_pair(
     *,
     outline_points_mils: list[tuple[float, float]],
+    outline_points_iu: Sequence[tuple[int, int]] | None = None,
     layer: PcbLayerLike = PcbLayer.TOP,
     hole_points_mils: list[list[tuple[float, float]]] | None = None,
     outline_vertices: Sequence[PcbExtendedVertex] | None = None,
@@ -100,6 +101,7 @@ def build_authored_region_pair(
     )
     region = build_authored_region(
         outline_points_mils=outline_points_mils,
+        outline_points_iu=outline_points_iu,
         layer=layer,
         hole_points_mils=holes,
         net_index=net_index,

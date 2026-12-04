@@ -217,7 +217,7 @@ class AltiumSchPort(SingleFontBindableRecordMixin, SchGraphicalObject):
         )
         self.border_width = saved_line_width(border_width_val, "BorderWidth")
 
-        # Additional ISch_Port interface properties
+        # Additional port properties
         style_val, self._has_style = s.read_int(record, Fields.STYLE, default=0)
         if not 0 <= style_val <= 255:
             raise ValueError("Style must fit an unsigned byte")

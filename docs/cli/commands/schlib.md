@@ -8,6 +8,7 @@ Create Altium .SchLib files through generated MCO operations.
 | --- | --- |
 | **Command** | `acr schlib` *(or `altium-cruncher schlib`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [SchLib Guide](../../schlib.md) |
 
 ## Usage

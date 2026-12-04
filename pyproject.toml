@@ -8,7 +8,14 @@ dynamic = ["version"]
 description = "A toolkit for manipulating Altium files"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
-license-files = ["LICENSE", "NOTICE.md", "licenses/freetype/FTL.TXT"]
+license-files = [
+    "LICENSE",
+    "NOTICE.md",
+    "licenses/freetype/FTL.TXT",
+    "licenses/arimo/OFL.txt",
+    "licenses/tinos/OFL.txt",
+    "licenses/cousine/OFL.txt",
+]
 requires-python = ">=3.12,<3.15"
 authors = [
     { name = "Eli Hughes", email = "ehughes@wavenumber.net" },
@@ -26,7 +33,7 @@ dependencies = [
     "shapely==2.1.2",
     "skia-python==144.0.post2",
     "uharfbuzz",
-    "wn-geometer==2026.11.22",
+    "wn-geometer==2026.12.4",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -64,6 +71,9 @@ include = [
     "LICENSE",
     "NOTICE.md",
     "licenses/freetype/FTL.TXT",
+    "licenses/arimo/OFL.txt",
+    "licenses/tinos/OFL.txt",
+    "licenses/cousine/OFL.txt",
 ]
 
 [tool.hatch.build.targets.wheel]

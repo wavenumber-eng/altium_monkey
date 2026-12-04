@@ -17,6 +17,7 @@ def cmd_gerbz(args: argparse.Namespace) -> int:
         force_gerbers=True,
         force_drill=not bool(getattr(args, "no_drill", False)),
         force_ipc2581=False,
+        force_odbpp=False,
         command_title="Gerbers",
     )
 
@@ -28,7 +29,7 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
         description=(
             "Write each board's Gerber and NC drill files into <output>/gerbers/ "
             "using the fonts, gerbers, nc_drill, and virtual_layers sections of "
-            "fab.jsonc (other outputs like IPC-2581 are skipped)."
+            "fab.jsonc (other outputs like IPC-2581 and ODB++ are skipped)."
         ),
         epilog=(
             "Examples:\n"

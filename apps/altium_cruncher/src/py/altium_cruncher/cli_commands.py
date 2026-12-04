@@ -30,6 +30,7 @@ COMMAND_MODULES = (
     "megamaid",
     "merge",
     "notes",
+    "odbpp",
     "outjob",
     "pcb_layer_step",
     "pcb_svg",

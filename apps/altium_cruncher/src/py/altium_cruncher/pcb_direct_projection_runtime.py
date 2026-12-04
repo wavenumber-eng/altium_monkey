@@ -293,9 +293,11 @@ def render_source_cached(
     source_key = direct_source_key(source, model)
     key = digest(
         {
-            "renderer_contract": "geometer-b0-direct-projection-singleflight-v1",
+            "renderer_contract": "geometer-c0-direct-projection-singleflight-v1",
             "source_key": source_key,
             "line_width_mm": job.line_width_mm,
+            "line_mode": job.line_mode.value,
+            "arc_tolerance_mm": job.arc_tolerance_mm,
             "side": side,
             "illustrate": illustrate,
             "clipping": None if clipping is None else asdict(clipping),

@@ -31,15 +31,9 @@ SCHEMA_ID = "urn:altium-monkey:schema:sch-paint-ir:a0"
 _EXTENSION_KEY = re.compile(
     r"^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9-]*)+:[A-Za-z0-9][A-Za-z0-9._/-]*$"
 )
-_MAX_COMMANDS = 50_000
+_UNCAPPED = (1 << 63) - 1
 _MAX_STACK_DEPTH = 512
-_MAX_IDENTITIES = 10_000
-_MAX_RESOURCES = 1_024
-_MAX_ENCODED_RESOURCE_BYTES = 32 * 1_048_576
-_MAX_DECODED_RESOURCE_BYTES = 128 * 1_048_576
-_MAX_IMAGE_OCCURRENCES = 4_096
-_MAX_PATTERN_OCCURRENCES = 4_096
-_MAX_EXTENSION_ENTRIES = 10_000
+_MAX_IMAGE_OCCURRENCES = _UNCAPPED
 _RESOURCE_USE_ORDER = {"image": 0, "pattern_source": 1, "pattern_export": 2}
 _GROUP_PAINT_PAIRS = {
     ("root", "ordinary"),
@@ -72,7 +66,6 @@ _DRAW_TYPES = (
     dto.DrawImage,
 )
 _FRAMING_LIMITS = SchematicContractLimits(
-    max_input_bytes=128 * 1_048_576,
     max_recursion_depth=64,
 )
 _CODEC = GeneratedStructuralCodec()
@@ -347,17 +340,13 @@ def _validate_resources(
     resources: list[dto.Resource], required_uses: dict[str, set[str]]
 ) -> None:
     observed_ids: set[str] = set()
-    encoded_total = 0
-    decoded_total = 0
     previous_id = ""
     for index, resource in enumerate(resources):
         path = pointer_child("/resources", index)
         _validate_resource_order(resource.id, previous_id, observed_ids, path)
         previous_id = resource.id
         observed_ids.add(resource.id)
-        encoded, decoded_size = _validate_resource(resource, required_uses, path)
-        encoded_total += len(encoded)
-        decoded_total += decoded_size
+        _validate_resource(resource, required_uses, path)
     missing = set(required_uses) - observed_ids
     if missing:
         raise SchematicContractError(

@@ -1,30 +1,39 @@
-# Multi-Board Systems (Experimental, Read-Only)
+# Multi-Board Systems (Experimental)
 
-`altium-monkey` provides a **read-only, experimental** multi-board system stack
-for inspecting Altium multi-board projects (`.PrjMbd`), logical system design
-documents (`.MbsDoc`), cross-board system netlists, and full system-level C0
-compiled designs with schematic graphics.
+> **Experimental:** All Multi-Board Systems modules (`.PrjMbd`,
+> `.MbsDoc`, and `.MbaDoc`) remain **experimental**. Import classes from their
+> dedicated submodules rather than the package root; type names, fields, and
+> diagnostics may evolve before promotion out of experimental status.
 
-Because the surface is experimental, import multi-board classes from their
-submodules rather than the package root. Nothing in these modules writes or
-mutates files.
+`altium-monkey` provides **experimental** tools for working with Altium
+multi-board projects (`.PrjMbd`), logical system design documents
+(`.MbsDoc`), cross-board system netlists, full system-level C0 compiled
+designs with schematic graphics, and physical 3D assemblies (`.MbaDoc`) with
+typed transform math and targeted part-pose editing.
+
+Logical `.PrjMbd` and `.MbsDoc` readers are read-only; `.MbaDoc` supports both
+physical assembly inspection and targeted part-pose writes through
+`altium_monkey.altium_mbadoc`.
 
 ## Architecture Overview
 
 An Altium multi-board project is a manifest (`.PrjMbd`) that ties together a
-logical system design document (`.MbsDoc`), optional assembly/harness members,
-and one or more ordinary child board projects (`.PrjPcb`). Altium itself never
-builds a single global cross-board netlist; `altium-monkey` derives it in two
-stages:
+logical system design document (`.MbsDoc`), an optional physical assembly
+(`.MbaDoc`), optional harness members, and one or more ordinary child board
+projects (`.PrjPcb`). Altium itself never builds a single global cross-board
+netlist; `altium-monkey` derives it in two stages:
 
 ```text
-  System.PrjMbd (INI manifest) ──▶ AltiumPrjMbd
-  System.MbsDoc (ZIP of JSON)  ──▶ AltiumMbsDoc
+  System.PrjMbd (INI manifest)  ──▶ AltiumPrjMbd
+  System.MbsDoc (ZIP of JSON)   ──▶ AltiumMbsDoc
+  System.MbaDoc (ZIP assembly)  ──▶ AltiumMbaDoc (opt-in via open_assembly() or from_file())
          │
          ▼  AltiumMultiboardProject.from_file("System.PrjMbd")
   Module resolution (lexically matches each module to a child .PrjPcb)
          │
-         ├──▶ project.system_netlist() ──▶ MbsSystemNetlist (V1 JSON + aliases)
+         ├──▶ project.open_assembly()   ──▶ AltiumMbaDoc (MbaPart, MbaTransform, MbaMate)
+         │
+         ├──▶ project.system_netlist()  ──▶ MbsSystemNetlist (V1 JSON + aliases)
          │
          └──▶ AltiumSystem.from_file("System.PrjMbd")
                 ├── system.structural_graph   (structural_graph.c0)
@@ -34,13 +43,14 @@ stages:
                 └── system.schematic_graphics(page_ref, instance_path=[...])
 ```
 
-## Five Public Modules
+## Public Modules
 
 | Module | Entry Point(s) | Role |
 | --- | --- | --- |
+| `altium_monkey.altium_mbadoc` | `AltiumMbaDoc`, `MbaTransform`, `MbaPart`, `MbaPartPose`, `MbaPartType`, `MbaEngineFamily`, `MbaSettings`, `MbaMate`, `MbaTreeNode`, `MbaComponentPlacement` | Read physical `.MbaDoc` metadata, mates, lazy component/STEP assets, validate row-vector mm transforms, and write targeted part poses by occurrence source UID |
 | `altium_monkey.altium_prjmbd` | `AltiumPrjMbd`, `PrjMbdMember`, `PrjMbdMemberKind`, `PrjMbdPathForm`, `PrjMbdFileMatch` | Lenient `.PrjMbd` INI manifest reader, `altium_visible` contiguous `Document1..N` selection, path/existence checks, and managed GUID cross-checks |
 | `altium_monkey.altium_mbsdoc` | `AltiumMbsDoc`, `MbsObjectRef`, `MbsModule`, `MbsConnection`, `MbsPinPair`, `MbsContainer`, … | Lenient `.MbsDoc` ZIP/JSON reader (format versions 1 & 2) modeling the complete `logical.json` connectivity graph with `json_pointer` locators |
-| `altium_monkey.altium_multiboard` | `AltiumMultiboardProject`, `MbsModuleResolution`, `MultiboardDiagnostic`, `MultiboardDiagnosticCode` | Project facade cross-checking PrjMbd/MbsDoc identity, deterministic module-to-child resolution, and 50 typed diagnostic codes |
+| `altium_monkey.altium_multiboard` | `AltiumMultiboardProject`, `MbsModuleResolution`, `MultiboardDiagnostic`, `MultiboardDiagnosticCode` | Top-level project entry point cross-checking PrjMbd/MbsDoc/MbaDoc identity, deterministic module-to-child resolution, opt-in `open_assembly()`, and 51 typed diagnostic codes |
 | `altium_monkey.altium_multiboard_netlist` | `MbsSystemNetlist`, `MbsSystemNet`, `MbsLink`, `MbsTerminal`, `MbsNetAlias`, `load_system_netlist_json`, `SYSTEM_NETLIST_SCHEMA` | Cross-board system netlist with Altium per-link nets, exact child-pin joins, rename-ready alias sources, and versioned `altium_monkey.multiboard.system_netlist.v1` JSON |
 | `altium_monkey.altium_system` | `AltiumSystem`, `AltiumSystemEndpoint`, `AltiumSystemFieldImpact`, `AltiumSystemSourceField` | Unified C0 system compilation over retained child `AltiumPreparedDesign` snapshots, cross-board source-field impact tracing, and system-scoped Paint IR schematic graphics |
 
@@ -169,19 +179,118 @@ four identical sensor boards in one system):
 ### Lenient Diagnostics & `connectivity_complete`
 
 Malformed or partial inputs produce structured `MultiboardDiagnostic` records
-(50 catalog codes across `info`, `warning`, `error`, and `fatal`) rather than
+(51 catalog codes across `info`, `warning`, `error`, and `fatal`) rather than
 exceptions; only unreadable files raise `OSError`. Always check
-`connectivity_complete` on `AltiumMbsDoc` and `MbsSystemNetlist` before making
-completeness-sensitive decisions (such as automated net refactoring).
+`connectivity_complete` on `AltiumMbsDoc` and `MbsSystemNetlist` before running
+automated actions that assume the whole system is present (such as automated
+net refactoring).
 
-## Read-Only Scope & What Is Not Covered
+## Physical Assemblies (`.MbaDoc`) & Pose Editing
 
-- **No file writes**: Writing or editing `.PrjMbd`, `.MbsDoc`, or `.MbaDoc`
+`AltiumMbaDoc` inspects physical assemblies (`.MbaDoc`) and writes targeted
+part-pose updates using validated row-vector transforms (`MbaTransform`, 16
+`float32` elements in assembly millimeters with translation in `M41..M43`).
+
+### Multi-Board Assembly (`.MbaDoc`) Coverage Matrix
+
+| Area | Status | What Is Covered |
+| --- | --- | --- |
+| **Root assembly metadata** | Supported (Experimental) | `settings` (`version`, `subversion`, `engine_family`: `C3D` / `OCC` / `UNKNOWN`, `measurement_system`), `document_unique_id` (`docdata.json`), `projection_type` (`0` = perspective, `1` = orthographic from `view.configjson`), `tree` (`tree.treejson`), and `mates` (`mates.matesjson`, resolving file-local `InternalUID` to occurrence `source_uid`) |
+| **Part occurrences (`parts`)** | Supported (Experimental) | PCB (`MbaPartType.PCB`), nested assembly (`MBA`), and standalone STEP (`STEP`) occurrences (`MbaPart`, alias `MbaPartPose`) with `member_name`, `folder_name`, `source_uid`, `designator`, `internal_uid`, `design_file_name`, `document_path`, `parent_mba_unique_id`, `title`, `is_locked`, `is_visible`, `is_transparent`, `unit`, `pcb_initial_offset_iu`, `transform`, and 16-element `pose` |
+| **Lookups & project integration** | Supported (Experimental) | `part_by_source_uid()`, `parts_by_designator()`, `mates_for_part()`, plus opt-in lazy `AltiumMultiboardProject.open_assembly()` (with `docdata.json` `UniqueId` vs `.PrjMbd` `DocumentUniqueId` cross-check) and `assembly_part_for_module()` |
+| **Lazy per-part assets** | Supported (Experimental) | On-demand `part_components(source_uid)` (`MbaComponentPlacement` with component transforms and generic `model_ids`) and `list_step_models(source_uid)` / `read_step_model_bytes(source_uid, member_or_id)` (scoped strictly to that part's archived `.stp`/`.step` payloads) |
+| **Transform math & validation** | Supported (Experimental) | Immutable `MbaTransform` (`identity`, `from_row_major_mm`, `from_raw_matrix`, `from_translation_mm`, `from_rotation_translation_mm`, `from_euler_xyz_deg`, `from_axis_angle_deg`, `translated_mm`, `compose`, `inverse`, `transform_point_mm`, `is_identity`, `is_rigid`). High-level constructors require valid finite right-handed rigid/affine matrices (`M14..M34 = 0`, `M44 = 1`, `det > 0`); use `from_raw_matrix` when you need an arbitrary finite 4×4 matrix |
+| **Targeted pose writes** | Supported (Experimental) | Immutable `with_poses()`, `to_bytes()`, `write_poses()`, and atomic `save()` keyed by exact `source_uid`. Splices only the top-level `Transform` JSON object, regenerates all derived matrix vectors/flags cleanly with `+0.0` (no `-0.0`), preserves UTF-8 BOMs and literal archive entry names, and copies untouched ZIP entries (`.stp`, `.c3d`, `geometry.bin`, root files) raw without re-compressing |
+| **Diagnostics & tolerance** | Supported (Experimental) | Lenient `diagnostics` reporting malformed JSON/fields, disagreements between `M11..M44` and derived matrix properties, missing required C3D part members (`geometry.bin`, `STEP\version.txt`), and `.PrjMbd` vs `docdata.json` `UniqueId` mismatches |
+| **3D mesh decoding, STEP insertion, mate solving** | Out of Scope | Decoding `geometry.bin`/`.c3d`/`.xbf` into 3D meshes, inserting or deleting STEP/PCB parts, authoring mechanical mates, and running a constraint solver |
+
+> **Locked parts, mates, and engine versions:**
+> - **Locked parts & mates:** `with_poses()` and `write_poses()` allow
+>   repositioning parts whose `is_locked` flag is `True` (treating `IsLocked`
+>   as an interactive editor guard rather than a hard API block) and preserve
+>   all `mates.matesjson` entries verbatim without solving constraints. Inspect
+>   `part.is_locked` and `assembly.mates_for_part(part)` before editing if your
+>   workflow should skip locked or constrained parts.
+> - **Coordinate convention:** `MbaTransform` acts on **row vectors**
+>   (`p_assembly = p_part * transform`) in **assembly millimeters**, with
+>   translation in `M41..M43` (indices `12, 13, 14`). `from_euler_xyz_deg`
+>   applies right-handed rotations in `Rx`, then `Ry`, then `Rz` order, followed
+>   by translation. `MbaPart.pcb_initial_offset_iu` retains the child PCB
+>   origin in Altium internal units (`1 mil = 10,000 IU`).
+> - **Engine coverage:** Verified against C3D 2.3 assemblies (PCB boards and
+>   standalone STEP hardware). Open CASCADE 3.0 assemblies are recognized via
+>   `settings.engine_family`, while OCC write round-trips remain unverified
+>   against a live OCC-saved archive.
+
+### Open from a Project & Reposition Parts with `MbaTransform` (Python)
+
+```python
+from altium_monkey.altium_mbadoc import AltiumMbaDoc, MbaPartType, MbaTransform
+from altium_monkey.altium_multiboard import AltiumMultiboardProject
+
+# Opt-in lazy load from .PrjMbd (also cross-checks docdata.json UniqueId)
+project = AltiumMultiboardProject.from_file("System.PrjMbd")
+assembly = project.open_assembly()
+assert assembly is not None
+
+# Inspect settings, projection mode, mates, and parts
+print("Engine:", assembly.settings, "Projection:", assembly.projection_type)
+for part in assembly.parts:
+    mates = assembly.mates_for_part(part)
+    print(part.designator, part.part_type, part.design_file_name, "locked=", part.is_locked, "mates=", len(mates))
+
+# Join logical modules from .MbsDoc to physical .MbaDoc parts
+if project.system_document is not None:
+    for module in project.system_document.modules:
+        phys = project.assembly_part_for_module(module.ref, assembly)
+        print("Module", module.designator, "->", phys.design_file_name if phys else None)
+
+# Shift board M2 by +5 mm along assembly X and rotate a STEP part 90 deg about Z
+m2 = assembly.parts_by_designator("M2")[0]
+assert m2.source_uid is not None and m2.transform is not None
+moved_m2 = m2.transform.translated_mm(5.0, 0.0, 0.0)
+
+screw = next(p for p in assembly.parts if p.part_type is MbaPartType.STEP)
+assert screw.source_uid is not None
+rotated_screw = MbaTransform.from_axis_angle_deg((0.0, 0.0, 1.0), 90.0, (12.0, -7.0, 9.0))
+
+# Immutable chaining and atomic save (untouched STEP/geometry ZIP members copy raw)
+updated = assembly.with_poses({m2.source_uid: moved_m2, screw.source_uid: rotated_screw})
+updated.save("System-positioned.MbaDoc")
+```
+
+### Lazy Component Placements & Embedded STEP Extraction (Python)
+
+```python
+from altium_monkey.altium_mbadoc import AltiumMbaDoc
+
+assembly = AltiumMbaDoc.from_file("System.MbaDoc")
+part = assembly.parts[0]
+assert part.source_uid is not None
+
+# Decoded on demand so pose reads stay fast on large boards
+components = assembly.part_components(part.source_uid)
+print("Components:", len(components))
+
+# Extract raw STEP bytes directly from the assembly archive
+for member in assembly.list_step_models(part.source_uid):
+    step_bytes = assembly.read_step_model_bytes(part.source_uid, member)
+    print(member, len(step_bytes), "bytes")
+```
+
+`with_poses` and `write_poses` key updates by exact `source_uid` (identifying a
+specific occurrence even when several parts share one PCB or STEP file).
+Unknown or ambiguous source UIDs and non-finite matrix elements fail before the
+destination file is modified.
+
+## Logical design and geometry scope
+
+- **Logical design files**: Writing or editing `.PrjMbd` or `.MbsDoc`
   files is out of scope (use `MbsObjectRef.full_id` and `json_pointer` if your
   tool owns edits).
-- **No `.MbaDoc` 3D assembly parsing**: `.PrjMbd` verifies assembly member
-  existence and multiplicity, but `geometry.bin`, STEP, C3D, and XBF payloads
-  are not decoded.
+- **`.MbaDoc` 3D geometry & mates**: See the `.MbaDoc` Coverage Matrix above
+  for supported assembly operations vs. out-of-scope 3D mesh, STEP authoring,
+  and mate-solving features.
 - **No `.MbsDoc` drawing rendering**: Drawing pages are listed in
   `AltiumMbsDoc.container` only; `logical.json` is the connectivity authority.
 - **No harness/drawing sub-project parsing**: `.PrjHar`, `.WirDoc`, `.LdrDoc`,

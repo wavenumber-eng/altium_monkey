@@ -43,12 +43,21 @@
       "include_virtual_layers": true,
       "virtual_layers": []
     },
+    "odbpp": {
+      "units": "inch",
+      "archive": "tgz",
+      "plane_mode": "positive",
+      "document_layers": [],
+      "include_virtual_layers": true,
+      "virtual_layers": []
+    },
     "virtual_layers": {
       "font_mode": "stroke",
       "stroke_font": "sans_serif",
       "font_family": "Arial",
       "font_bold": true,
       "dnp_mode": "omit",
+      "parameter_source": "pcb_then_schematic",
       "visibility": {
         "exclude_kinds": [
           "graphical",
@@ -109,7 +118,8 @@
         "enabled": true,
         "min_font_size_mm": 0.08,
         "max_font_size_mm": 2.4,
-        "fill_ratio": 0.78
+        "fill_ratio": 0.78,
+        "oblique_min_aspect_ratio": 1.2
       }
     }
   },
@@ -120,11 +130,11 @@
     "fonts.files": "Font files that count as installed fonts. Relative paths are from this file's folder.",
     "fonts.folders": "Folders whose font files, subfolders included, count as installed fonts. Relative paths are from this file's folder.",
     "fonts.standard_only": "Use the standard Windows fonts alone, not this machine's, for the same output on every machine.",
-    "outputs": "Which fabrication outputs `acr fab` generates (`acr gerbz` and `acr ipc2581` run a single output).",
+    "outputs": "Which fabrication outputs `acr fab` generates (`acr gerbz`, `acr ipc2581`, and `acr odbpp` run a single output).",
     "outputs.gerbers": "Write Gerber files into <output>/gerbers/.",
     "outputs.nc_drill": "Write Excellon NC drill files beside Gerbers in <output>/gerbers/.",
     "outputs.ipc2581": "Write IPC-2581B (.cvg) package into <output>/ipc2581/.",
-    "outputs.odbpp": "Reserved for future ODB++ output.",
+    "outputs.odbpp": "Write ODB++Design v8.1u4 package into <output>/odbpp/.",
     "gerbers": "Gerber layer selection, custom extensions, and Gerber X2 settings.",
     "gerbers.x2_attributes": "Write Gerber X2 attributes (false writes plain X1 Gerber; overridden by --x1).",
     "gerbers.keepout": "Write the Keep-Out layer (.GKO).",
@@ -145,12 +155,22 @@
     "ipc2581.edge_cutouts": "Cutouts touching the board edge: fold (notch into profile) or drop.",
     "ipc2581.include_virtual_layers": "Include enabled virtual_layers.* products in the IPC-2581B package (ASSEMBLY/DOCUMENT layers outside <StackupGroup>).",
     "ipc2581.virtual_layers": "Extra virtual layers to include in IPC-2581B (e.g. \"CUTOUTS\", \"PIN1_TOP\", \"DIODES_TOP\", \"ASSEMBLY_OUTLINES_TOP\", \"ASSEMBLY_DESIGNATORS_TOP\").",
+    "odbpp": "ODB++Design v8.1u4 output settings.",
+    "odbpp.units": "ODB++ job unit system: inch (default) or mm.",
+    "odbpp.archive": "ODB++ output container: tgz (default), zip, or directory.",
+    "odbpp.plane_mode": "Internal power/ground plane emission mode: positive (default) or negative.",
+    "odbpp.job_name": "Sanitized ODB++ job name (top-level archive root and PRODUCT_MODEL_NAME); omit to derive from board stem.",
+    "odbpp.creation_date": "misc/info CREATION_DATE and SAVE_DATE (YYYYMMDD.HHMMSS or ISO 8601); omit for run moment.",
+    "odbpp.document_layers": "Document layers to include: [] (none), [\"all\"] (every non-empty document layer), or explicit keys like [\"KEEPOUT\", \"MECHANICAL8\"].",
+    "odbpp.include_virtual_layers": "Include enabled virtual_layers.* products in the ODB++ package (MISC/DOCUMENT layers outside the physical BOARD stackup).",
+    "odbpp.virtual_layers": "Extra virtual layers to include in ODB++ (e.g. \"CUTOUTS\", \"PIN1_TOP\", \"DIODES_TOP\", \"ASSEMBLY_OUTLINES_TOP\", \"ASSEMBLY_DESIGNATORS_TOP\").",
     "virtual_layers": "Shared FabView virtual layers available to Gerber, SVG, and any FabView consumer.",
     "virtual_layers.font_mode": "Label text engine: stroke (fast vector strokes) or truetype (outlined TTF glyphs).",
     "virtual_layers.stroke_font": "Built-in Altium vector stroke font when font_mode is stroke: sans_serif, serif, or default.",
     "virtual_layers.font_family": "TrueType font family used when font_mode is truetype.",
     "virtual_layers.font_bold": "Use bold style when font_mode is truetype.",
     "virtual_layers.dnp_mode": "How variant-excluded (DNP) components render on assembly virtual layers: omit (default) or crossout (dimmed dashed outline + red X + dimmed designator).",
+    "virtual_layers.parameter_source": "Component parameter source policy: pcb_then_schematic (default; read .PcbDoc first and fall back to compiled .SchDoc parameters from the owning .PrjPcb when missing/blank) or pcb_only (read .PcbDoc parameters only).",
     "virtual_layers.visibility": "Unified component visibility policy across assembly outlines, assembly designators, and Pin 1 markers.",
     "virtual_layers.visibility.exclude_kinds": "Altium component kinds excluded by default (default [\"graphical\", \"net_tie\"]; add \"standard_no_bom\" for strict BOM-only drawings).",
     "virtual_layers.visibility.exclude_designator_prefixes": "Optional designator prefixes excluded by default (e.g. [\"FID\", \"MH\"]).",
@@ -192,6 +212,7 @@
     "virtual_layers.assembly_designators.min_font_size_mm": "Minimum fitted designator height in millimetres (labels smaller than this are omitted).",
     "virtual_layers.assembly_designators.max_font_size_mm": "Maximum fitted designator height in millimetres.",
     "virtual_layers.assembly_designators.fill_ratio": "Fraction of the available outline box filled by the fitted designator (0 to 1).",
+    "virtual_layers.assembly_designators.oblique_min_aspect_ratio": "Minimum component aspect ratio (long / short) required before an oblique component rotates its designator; squarish oblique parts below this stay orthogonal (default 1.2; 1.0 rotates all).",
     "virtual_layers.pad_labels": "Fitted pad designator label virtual layers (PAD_LABELS_TOP, PAD_LABELS_BOTTOM).",
     "virtual_layers.pad_labels.enabled": "Generate PAD_LABELS_TOP (.GPLT) and PAD_LABELS_BOTTOM (.GPLB) virtual layers.",
     "virtual_layers.pad_labels.orientation": "Pad label orientation policy: pad (follow pad rotation), orthogonal (0/90 deg only), or upright (always 0 deg).",
@@ -212,11 +233,11 @@
     "bake_to_pcbdoc.layers": "Map of virtual layer keys to target mechanical layer tokens (e.g. {\"CUTOUTS\": \"MECHANICAL11\"})."
   },
   "header-lines": [
-    "fab configuration for `acr fab`, `acr gerbz`, and `acr ipc2581`.",
+    "fab configuration for `acr fab`, `acr gerbz`, `acr ipc2581`, and `acr odbpp`.",
     "This file is JSONC: comments and trailing commas are accepted.",
     "Every section and field is optional; omitted entries take their defaults.",
-    "CLI flags override this file for one run (--x1, --ipc2581, --embedded-fonts-first,",
-    "--standard-fonts-only, --font-file, --font-folder)."
+    "CLI flags override this file for one run (--x1, --ipc2581, --odbpp, --no-odbpp,",
+    "--embedded-fonts-first, --standard-fonts-only, --font-file, --font-folder)."
   ],
   "schema": "fab_config.a0"
 }

@@ -12,12 +12,11 @@ by its members' names in order, joined with ``-``. Every feature keeps its
 place, and copper with no net stays without one.
 
 Altium's IPC-2581 exporter is native code; the rule follows its exports with
-and without the option (ADDevelop 26.10.1.6): two ties sharing a net, a tie
-of abutting pads, a tie with two copper islands, a tie joined through a
-touching track, a one-pad tie and a Standard link. Which member order Altium
-uses beyond those names (ordinal, case-insensitive or culture order) is not
-known; members are sorted by code point.
-"""
+and without the option: two ties sharing a net, a tie of abutting pads, a tie
+with two copper islands, a tie joined through a touching track, a one-pad tie
+and a Standard link. Which member order Altium uses beyond those names
+(ordinal, case-insensitive or culture order) is not known; members are sorted
+by code point."""
 
 from __future__ import annotations
 
@@ -59,8 +58,8 @@ def drawn_copper(draw: PcbFabView) -> list[DrawnItem]:
 
     items: list[DrawnItem] = []
     for occurrence in draw._output_layers():
-        layer_ref = occurrence.layer.layer_ref
-        if occurrence.material_role != "conductor" or layer_ref is None:
+        layer_ref = occurrence.layer.ref
+        if occurrence.material_role != "conductor":
             continue
         copper = draw._copper_layer(
             layer_ref,

@@ -167,9 +167,8 @@ def decode_pcb_utf16(data: bytes) -> str:
     """
     Decode PCB UTF-16LE text, keeping unpaired surrogates as code points.
 
-    An odd byte count reads as its whole code units: Altium opens such a
-    name and keeps the records after it aligned (probe run
-    20260928T190000-reader-probes-pcbdoc-b, issue 134 audit PY_MISC-010).
+    An odd byte count reads as its whole code units: Altium opens such a name
+    and keeps the records after it aligned.
     """
     data = bytes(data)
     return data[: len(data) - len(data) % 2].decode("utf-16-le", errors="surrogatepass")
@@ -222,12 +221,9 @@ def _decode_sideband(value: str) -> tuple[str, int] | None:
     """
     A ``UNICODE__`` sideband's text and unit count, if Altium applies it.
 
-    Altium applies a list written with spaces (``65, 66`` reads ``AB``) and
-    one holding an unpaired surrogate (kept as its code point), and ignores a
-    list with a token that is not a number (probe runs
-    20260928T190000-reader-probes-pcbdoc-b and
-    20260928T220314-reader-probes-pcbdoc-followup, issue 134 audit
-    PY_MISC-009).
+    Altium applies a list written with spaces (``65, 66`` reads ``AB``) and one
+    holding an unpaired surrogate (kept as its code point), and ignores a list
+    with a token that is not a number.
     """
     units = _code_units(",".join(token.strip() for token in value.split(",")))
     if units is None:
@@ -286,8 +282,7 @@ class PcbRecordFields(dict[str, str]):
     Decoded PCB record fields, in record order.
 
     Key lookups ignore case, as Altium's do (``layer=BOTTOM`` is read as
-    ``LAYER``; probe run 20260928T190000-reader-probes-pcbdoc-b); iteration
-    gives each key as the record spells it.
+    ``LAYER``); iteration gives each key as the record spells it.
     """
 
     _folded: dict[str, str] | None = None
@@ -324,11 +319,10 @@ def _plain_fields(payload: bytes) -> tuple[PcbRecordFields, dict[str, bytes]]:
     """
     Each key's plain value and raw pair; key-less pairs as UNHANDLED<n>.
 
-    A repeated key keeps its FIRST value, matched without case: Altium reads
-    a record as one list and takes the first occurrence (Components6, Nets6,
-    and Board6, whose second per-object block of SELECTION, LAYER, LOCKED, and
-    so on is ignored; probe run 20260928T185144-reader-probes-pcbdoc-priority,
-    issue 134 audit PY_MISC-007).
+    A repeated key keeps its FIRST value, matched without case: Altium reads a
+    record as one list and takes the first occurrence (Components6, Nets6, and
+    Board6, whose second per-object block of SELECTION, LAYER, LOCKED, and so
+    on is ignored).
     """
     fields = PcbRecordFields()
     raw_pairs: dict[str, bytes] = {}
@@ -558,9 +552,8 @@ def _binary_record(length_bytes: bytes, data: bytes) -> dict[str, object]:
 
 
 def _text_record_payload(payload: bytes) -> bytes:
-    # An empty record, or one whose last byte is not NUL, is read as it
-    # stands: no Altium evidence refuses either (issue 134 audit PY_MISC-003,
-    # PY_MISC-004), and an empty record has no fields.
+    # An empty record, or one whose last byte is not NUL, is read as it stands:
+    # no Altium evidence refuses either, and an empty record has no fields.
     if payload[-1:] == b"\x00":
         return payload[:-1]
     return payload
@@ -580,10 +573,8 @@ def decode_pcb_text_records(
 
     Fewer than 4 bytes after the last record are ignored, and a last record
     whose length runs past the stream is read from the bytes present: Altium
-    opens both with every record (probe runs
-    20260928T185144-reader-probes-pcbdoc-priority and
-    20260928T190000-reader-probes-pcbdoc-b, issue 134 audit PY_MISC-001,
-    PY_MISC-002). ``stream_name`` names the stream for diagnostics.
+    opens both with every record. ``stream_name`` names the stream for
+    diagnostics.
 
     Returns:
         The records, and each record's source payload (the text payload

@@ -10,6 +10,7 @@ Inspect Altium Designer ProgramData profile folders and selected extension regis
 | --- | --- |
 | **Command** | `acr profiles` *(or `altium-cruncher profiles`)* |
 | **Category** | Windows Altium Designer Automation & Utilities |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Launcher & OutJobs Guide](../../launcher_outjob.md) |
 
 ## Usage
@@ -24,7 +25,7 @@ acr profiles [-h] [--module MODULE] [--programdata-root PROGRAMDATA_ROOT] [--jso
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--module` `<MODULE>` | `'ad-panel-monkey'` | extension module name to inspect or clean (default: ad-panel-monkey) |
+| `--module` `<MODULE>` | — | extension module name to inspect or clean (required for clean) |
 | `--programdata-root` `<PROGRAMDATA_ROOT>` | — | override Altium ProgramData root for tests or custom installs |
 | `--json` | `False` | write machine-readable JSON |
 
@@ -47,7 +48,7 @@ acr profiles list [-h] [--module MODULE] [--programdata-root PROGRAMDATA_ROOT] [
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--module` `<MODULE>` | `'ad-panel-monkey'` | extension module name to inspect or clean (default: ad-panel-monkey) |
+| `--module` `<MODULE>` | — | extension module name to inspect or clean (required for clean) |
 | `--programdata-root` `<PROGRAMDATA_ROOT>` | — | override Altium ProgramData root for tests or custom installs |
 | `--json` | `False` | write machine-readable JSON |
 
@@ -63,7 +64,7 @@ acr profiles clean [-h] [--module MODULE] [--programdata-root PROGRAMDATA_ROOT] 
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `--module` `<MODULE>` | `'ad-panel-monkey'` | extension module name to inspect or clean (default: ad-panel-monkey) |
+| `--module` `<MODULE>` | — | extension module name to inspect or clean (required for clean) |
 | `--programdata-root` `<PROGRAMDATA_ROOT>` | — | override Altium ProgramData root for tests or custom installs |
 | `--json` | `False` | write machine-readable JSON |
 | `--profile-guid` `<PROFILE_GUID>` | — | clean one profile GUID |

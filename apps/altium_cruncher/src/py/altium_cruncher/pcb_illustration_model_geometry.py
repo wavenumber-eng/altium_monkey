@@ -347,7 +347,7 @@ def column_major(matrix: Sequence[Sequence[float]]) -> g.IllustrationMatrix4x4:
 
 
 def symbol_from_geometry(
-    rendered: g.ModelIllustrationGeometry,
+    rendered: g.ModelIllustrationGeometryC0,
     *,
     outline_width_mm: float,
     illustrate: bool,

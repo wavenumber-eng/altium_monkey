@@ -372,7 +372,7 @@ def prepare_schematic_graphics(
         ._render(
             scene,
             _svg_diagnostics=svg_diagnostics,
-            _output_limit=active.max_output_bytes,
+            _output_limit=None if default_limits else active.max_output_bytes,
         )
         .encode("utf-8")
     )
@@ -384,9 +384,7 @@ def prepare_schematic_graphics(
         svg,
     )
     result._owner, result._page, result._scope = owner, realized_page_ref, checked_scope
-    result._rows = MappingProxyType(
-        {row.occurrence_id: row for row in checked_rows}
-    )
+    result._rows = MappingProxyType({row.occurrence_id: row for row in checked_rows})
     result._limits, result._admitted, result._data = active, admitted, data
     resolved_svg_diags = tuple(
         replace(diag, source_slot=source_slots.get(diag.source.source_key))

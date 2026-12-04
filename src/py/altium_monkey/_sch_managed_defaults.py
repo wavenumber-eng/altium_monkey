@@ -1,4 +1,4 @@
-"""Stable AD26 schematic defaults used by low-level authored records."""
+"""Stable Altium Designer schematic defaults used by low-level authored records."""
 
 BEZIER_COLOR = 255
 BLANKET_BORDER_COLOR = 255

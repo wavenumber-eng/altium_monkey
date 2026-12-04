@@ -10,7 +10,7 @@ Choose the highest tier that fits your task:
 
 | Tier | What It Owns | Primary Entry Points | Best For |
 | --- | --- | --- | --- |
-| **1. Turnkey CLI (`altium-cruncher`)** | Config-driven manufacturing, rendering, BOM/PnP, design review, library & project automation | `acr fab`, `acr gerbz`, `acr ipc2581`, `acr pcb-svg`, `acr toon`, `acr bom`, `acr pnp`, `acr design`, `acr extract` ([CLI Guides](../cli/index.md)) | Repeatable CI/CD jobs, release packages, and zero-code desktop workflows |
+| **1. Turnkey CLI (`altium-cruncher`)** | Config-driven manufacturing, rendering, BOM/PnP, design review, library & project automation | `acr fab`, `acr gerbz`, `acr ipc2581`, `acr odbpp`, `acr vdoc`, `acr pcb-svg`, `acr toon`, `acr bom`, `acr pnp`, `acr design`, `acr extract` ([CLI Guides](../cli/index.md)) | Repeatable CI/CD jobs, release packages, and zero-code desktop workflows |
 | **2. High-Level Python Workflows** | Normalized views, compilation, rendering, asset inventories, and library operations | `board.fab()` / `FabView`, `AltiumDesign` / `AltiumCompilation` / `AltiumCompiledView`, `AltiumSystem`, `to_paint_ir()` / `to_svg()`, `asset_inventory()` / `extract_asset()`, `split()` / `merge()`, `AltiumIntLib.create_from_libraries()` | Custom exporters, DRC/review apps, BOM/PLM integrations, library pipelines, and asset extraction |
 | **3. Low-Level Document Access & Mutation** | Direct document containers, typed records, helper authoring, and raw preservation | `AltiumSchDoc` / `AltiumSchLib` (`ObjectCollection`, `make_sch_*`, `add_object`), `AltiumPcbDoc` / `AltiumPcbLib` (`add_*` helpers, typed record lists), `AltiumPrjPcb`, `AltiumDraftsmanDocument` | Authoring new schematics, boards, and footprints, targeted record edits, and preserving unsupported source records |
 
@@ -22,7 +22,7 @@ handling a feature that does not yet have a public helper.
 
 For domain-specific guides, see:
 
-- **PCB Domain**: [PcbDoc](../pcbdoc.md), [PCB Layers & Stackups](../pcb_layer_stacks.md), [PcbLib](../pcblib.md), [Fab & FabView](../fab.md), [Virtual Fab Layers](../virtual_layers.md)
+- **PCB Domain**: [PcbDoc](../pcbdoc.md), [PCB Layers & Stackups](../pcb_layer_stacks.md), [PcbLib](../pcblib.md), [Fab & FabView](../fab.md), [Gerber & NC Drill](../gerber.md), [IPC-2581B](../ipc2581.md), [ODB++ (v8.1u4)](../odbpp.md), [Virtual Fab Layers](../virtual_layers.md)
 - **Schematic Domain**: [SchDoc](../schdoc.md), [SchLib](../schlib.md), [Schematic Rendering & Paint IR](../sch_paint_ir.md)
 - **Projects, Design & Multi-Board**: [PrjPcb](../prjpcb.md), [AltiumDesign & Compiled Design](../altium_design.md), [Multi-Board Systems](../multiboard.md), [IntLib](../intlib.md)
 - **Asset & Library Extraction**: [Asset & Library Extraction](assets.md)

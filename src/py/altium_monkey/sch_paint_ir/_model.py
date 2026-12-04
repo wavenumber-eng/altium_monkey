@@ -47,8 +47,6 @@ type _JsonValue = (
 )
 _IDENTITY: _Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
 _LIMITS = SchematicContractLimits(
-    max_input_bytes=128 * 1_048_576,
-    max_output_bytes=128 * 1_048_576,
     max_recursion_depth=64,
 )
 _RESOURCE_USE_ORDER = {"image": 0, "pattern_source": 1, "pattern_export": 2}

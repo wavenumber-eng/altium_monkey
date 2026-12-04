@@ -102,14 +102,12 @@ def collect_existing_embedded_model_specs(
         try:
             # Read as open reads it: a stream that ends early, such as one
             # missing only its adler32, inflates as far as it goes, and its
-            # stored bytes are written back unchanged (RS_PCBDOC-029 probe run
-            # 20260928T215806-reader-probes-pcbdoc-models-fresh).
+            # stored bytes are written back unchanged.
             model.embedded_data = zlib.decompressobj().decompress(payload)
         except zlib.error:
-            # Altium does not use a payload that is not zlib data as the
-            # model: its Models section fails and every embedded model is
-            # dropped, while the board opens (issue 134 audit PY_PCBDOC-090,
-            # probes 20260928T215740 and 20260928T215806).
+            # Altium does not use a payload that is not zlib data as the model:
+            # its Models section fails and every embedded model is dropped,
+            # while the board opens.
             return ()
         specs.append(
             PcbDocEmbeddedModelSpec(

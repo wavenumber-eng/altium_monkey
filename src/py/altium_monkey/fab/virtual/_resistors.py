@@ -21,13 +21,13 @@ from msgspec import UNSET
 from altium_monkey.fab.geometry.placed import PlacedItem, PlacedLayer
 
 from ._diodes import (
-    _component_params,
     _component_text_blob,
     _darken_hex,
     _has_word_token,
     _parse_color,
     _split_pins_by_name,
 )
+from ._params import EffectiveComponentParams, VirtualDiagnosticCollector
 from ._passives import (
     collect_side_lands_and_holes,
     compute_inter_pad_frame,
@@ -55,9 +55,7 @@ if TYPE_CHECKING:
         FabComponentPin,
     )
 
-_SUPPRESS_VALUES = frozenset(
-    {"none", "false", "off", "no", "0", "disable", "disabled"}
-)
+_SUPPRESS_VALUES = frozenset({"none", "false", "off", "no", "0", "disable", "disabled"})
 _DEFAULT_COLOR = "#059669"
 _DEFAULT_STROKE = "#047857"
 _MIN_LINE_WIDTH_NM = 35_000.0
@@ -135,6 +133,9 @@ def _is_resistor_family(
 def resolve_resistor_component(
     component: FabComponent,
     options: VirtualLayerOptions,
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> ResolvedResistor | None:
     """Resolve whether ``component`` is a 2-terminal resistor and its symbol style."""
     if not component.fitted:
@@ -154,10 +155,12 @@ def resolve_resistor_component(
         if isinstance(component.output_designator, str) and component.output_designator
         else component.designator
     ).strip()
-    params = _component_params(component)
-    blob_lower = _component_text_blob(component, params).lower()
+    effective = EffectiveComponentParams(
+        view, component, options.parameter_source, collector
+    )
+    blob_lower = _component_text_blob(component, effective).lower()
 
-    style_param = params.get(cfg.style_parameter.strip().casefold())
+    style_param = effective.raw_value(cfg.style_parameter)
     if (
         not has_semantic_override
         and style_param is not None
@@ -188,7 +191,7 @@ def resolve_resistor_component(
         else (parsed_style if parsed_style is not None else cfg.style)
     )
 
-    color_param = params.get(cfg.color_parameter.strip().casefold())
+    color_param = effective.raw_value(cfg.color_parameter)
     explicit_color = _parse_color(override.color if override else None) or _parse_color(
         color_param
     )
@@ -228,13 +231,16 @@ def build_resistors_layer(
     items: list[PlacedItem] = []
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
+    collector = VirtualDiagnosticCollector()
 
     for comp in view.placements():
         if comp.side != side or not is_component_fitted_for_assembly(
             comp, view, options.visibility
         ):
             continue
-        resolved = resolve_resistor_component(comp, options)
+        resolved = resolve_resistor_component(
+            comp, options, view=view, collector=collector
+        )
         if resolved is None:
             continue
         ov = lookup_designator_override(cfg.overrides, comp)
@@ -245,6 +251,8 @@ def build_resistors_layer(
             override=(ov.enabled if ov is not None else None),
             visibility_mode=cfg.visibility_mode,
             view=view,
+            parameter_source=options.parameter_source,
+            collector=collector,
         ):
             continue
         start_len = len(items)
@@ -349,4 +357,5 @@ def build_resistors_layer(
         styles=styles,
         color_mode=cfg.color_mode,
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )

@@ -8,6 +8,7 @@ Create Altium .SchDoc files through generated MCO operations.
 | --- | --- |
 | **Command** | `acr schdoc` *(or `altium-cruncher schdoc`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [SchDoc Guide](../../schdoc.md) |
 
 ## Usage

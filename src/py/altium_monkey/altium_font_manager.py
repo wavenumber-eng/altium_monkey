@@ -310,11 +310,14 @@ class FontIDManager:
         Returns:
             FontIDManager instance with fonts from record
         """
+        from .altium_utilities import schematic_read_values
+
+        read_record = schematic_read_values(record)
         fonts_dict: dict[int, _FontSpec] = {}
 
         # A count of 0 or less imports no fonts (the import loop runs no
         # iterations); the portable 999-font limit still applies.
-        font_count = max(0, _record_i16(record, "FontIdCount", 0))
+        font_count = max(0, _record_i16(read_record, "FontIdCount", 0))
         if font_count > cls.MAX_FONTS:
             raise _font_value_error(
                 "FontIdCount", f"expected a value from 0 through {cls.MAX_FONTS}"
@@ -324,17 +327,17 @@ class FontIDManager:
             font_name_key = f"FontName{i}"
             font_size_key = f"Size{i}"
 
-            font_name_value = _record_value(record, font_name_key)
+            font_name_value = _record_value(read_record, font_name_key)
             if font_name_value is not None and not isinstance(font_name_value, str):
                 raise _font_value_error(font_name_key, "expected a string")
             fonts_dict[i] = {
                 "name": font_name_value or cls.DEFAULT_FONT_NAME,
-                "size": _record_i16(record, font_size_key, 0),
-                "bold": _record_bool(record, f"Bold{i}"),
-                "italic": _record_bool(record, f"Italic{i}"),
-                "underline": _record_bool(record, f"Underline{i}"),
-                "strikeout": _record_bool(record, f"StrikeOut{i}"),
-                "rotation": _record_i16(record, f"Rotation{i}", 0),
+                "size": _record_i16(read_record, font_size_key, 0),
+                "bold": _record_bool(read_record, f"Bold{i}"),
+                "italic": _record_bool(read_record, f"Italic{i}"),
+                "underline": _record_bool(read_record, f"Underline{i}"),
+                "strikeout": _record_bool(read_record, f"StrikeOut{i}"),
+                "rotation": _record_i16(read_record, f"Rotation{i}", 0),
             }
 
         return cls.from_font_dict(fonts_dict)

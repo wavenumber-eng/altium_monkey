@@ -1,10 +1,8 @@
 """Altium's drill drawing symbols: which symbol each hole takes, and its
 strokes, for the Fab view's drill drawing films (``drill_films``).
 
-The rules are those of the installed Altium build, ADDevelop 26.10.1.6:
-its drill manager's symbol choice and hole-class keys, with captures that
-vary the saved table and the Gerber setup (the research note on drill
-drawing symbols in ADDevelop 26.10.1.6).
+The rules match Altium Designer's drill manager symbol choice and hole-class
+keys across saved table and Gerber setup variations.
 
 Each hole's symbol is its hole class's value in the board's saved table.
 The drill manager sorts the holes into classes in the order they first
@@ -58,8 +56,7 @@ whole mils, rounded (24 mil). A circle's pen is a sixth of its size.
 
 Primitives placed on the drill drawing layer itself are in every drill pair's drawing
 film (``drill_films``); a `.Legend` text there is Altium's drill table
-(``drill_legend``).
-"""
+(``drill_legend``)."""
 
 from __future__ import annotations
 

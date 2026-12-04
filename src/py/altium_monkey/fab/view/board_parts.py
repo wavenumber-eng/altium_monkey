@@ -109,9 +109,7 @@ def layer_names(view: FabView) -> dict[str, str]:
     draw = view._draw
     names: dict[str, str] = {}
     for occurrence in draw._output_layers():
-        ref = occurrence.layer.layer_ref
-        if ref is not None:
-            names[ref.token] = occurrence.layer.display_name
+        names[occurrence.layer.ref.token] = occurrence.layer.name
     for legacy, _, _, name in STANDARD_LAYERS:
         names.setdefault(PcbLayerRef.from_legacy(legacy).token, name)
     for ref, name in mechanical_layers(draw):
@@ -819,6 +817,29 @@ def drill_pairs(view: FabView) -> tuple[FabDrillPair, ...]:
     )
 
 
+def _raw_origin_axis_is_finite(raw_record: Mapping[str, object], key: str) -> bool:
+    """Return False when a saved Board6 origin axis is a non-finite number."""
+
+    raw_value: object = None
+    for candidate_key, value in raw_record.items():
+        if str(candidate_key).upper() == key:
+            raw_value = value
+            break
+    if raw_value is None:
+        return True
+    token = str(raw_value).strip(" \t\r\n\x00")
+    lower = token.lower()
+    for suffix in ("mil", "mm", "um", "m"):
+        if lower.endswith(suffix):
+            token = token[: -len(suffix)].strip()
+            break
+    try:
+        parsed = float(token)
+    except ValueError:
+        return True
+    return math.isfinite(parsed)
+
+
 def finite_origin(document: AltiumPcbDoc) -> Coordinate2D | None:
     """The board's user origin in nanometres (Board6 ``ORIGINX``,
     ``ORIGINY``, read in mils); Source zero for a board with no Board6
@@ -827,6 +848,12 @@ def finite_origin(document: AltiumPcbDoc) -> Coordinate2D | None:
     board = document.board
     if board is None:
         return Coordinate2D(x=0, y=0)
+    raw_record = board.raw_record or {}
+    if not (
+        _raw_origin_axis_is_finite(raw_record, "ORIGINX")
+        and _raw_origin_axis_is_finite(raw_record, "ORIGINY")
+    ):
+        return None
     x, y = float(board.origin_x), float(board.origin_y)
     if not (math.isfinite(x) and math.isfinite(y)):
         return None

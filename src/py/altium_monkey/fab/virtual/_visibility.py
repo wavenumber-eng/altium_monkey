@@ -43,7 +43,12 @@ if TYPE_CHECKING:
     from altium_monkey.fab.view.queries import FabView
     from altium_monkey.fab_view_contracts.generated import FabComponent
 
-    from ._types import AssemblyOutlineDetail, VirtualVisibilityMode
+    from ._params import EffectiveComponentParams, VirtualDiagnosticCollector
+    from ._types import (
+        AssemblyOutlineDetail,
+        VirtualParameterSource,
+        VirtualVisibilityMode,
+    )
 
 VisibilityFeature = Literal[
     "assembly_outline",
@@ -229,19 +234,28 @@ def parse_assembly_outline_detail(raw: str | None) -> AssemblyOutlineDetail | No
     return _DETAIL_MODE_MAP.get(tok)
 
 
-def _raw_parameter_value(component: FabComponent, param_name: str) -> str | None:
-    wanted = param_name.strip().casefold()
-    if not wanted:
-        return None
-    params = component.parameters
-    if isinstance(params, type(UNSET)) or not params:
-        return None
-    for param in params:
-        if param.name and param.name.strip().casefold() == wanted:
-            val = param.value.strip()
-            if val:
-                return val
-    return None
+def _effective_params(
+    view: FabView | None,
+    component: FabComponent,
+    parameter_source: VirtualParameterSource,
+    collector: VirtualDiagnosticCollector | None,
+) -> EffectiveComponentParams:
+    from ._params import EffectiveComponentParams
+
+    return EffectiveComponentParams(view, component, parameter_source, collector)
+
+
+def _raw_parameter_value(
+    component: FabComponent,
+    param_name: str,
+    *,
+    view: FabView | None = None,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
+) -> str | None:
+    return _effective_params(view, component, parameter_source, collector).raw_value(
+        param_name
+    )
 
 
 def _parse_bool_token(raw: str | None) -> bool | None:
@@ -262,24 +276,13 @@ def _parameter_bool(
     param_name: str,
     *,
     allow_outline_modes: bool = False,
+    view: FabView | None = None,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> bool | None:
-    wanted = param_name.strip().casefold()
-    if not wanted:
-        return None
-    params = component.parameters
-    if isinstance(params, type(UNSET)) or not params:
-        return None
-    for param in params:
-        if param.name and param.name.strip().casefold() == wanted:
-            parsed = _parse_bool_token(param.value)
-            if parsed is not None:
-                return parsed
-            if (
-                allow_outline_modes
-                and parse_assembly_outline_detail(param.value) is not None
-            ):
-                return True
-    return None
+    return _effective_params(view, component, parameter_source, collector).bool_value(
+        param_name, allow_outline_modes=allow_outline_modes
+    )
 
 
 def resolve_assembly_outline_detail(
@@ -288,6 +291,9 @@ def resolve_assembly_outline_detail(
     default_detail: AssemblyOutlineDetail,
     *,
     override_detail: AssemblyOutlineDetail | None = None,
+    view: FabView | None = None,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> AssemblyOutlineDetail:
     """Resolve effective assembly outline detail mode for one component.
 
@@ -299,11 +305,23 @@ def resolve_assembly_outline_detail(
     """
     if override_detail is not None:
         return override_detail
-    outline_raw = _raw_parameter_value(component, policy.outline_parameter)
+    outline_raw = _raw_parameter_value(
+        component,
+        policy.outline_parameter,
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
+    )
     parsed = parse_assembly_outline_detail(outline_raw)
     if parsed is not None:
         return parsed
-    detail_raw = _raw_parameter_value(component, "ASSEMBLY_OUTLINE_DETAIL")
+    detail_raw = _raw_parameter_value(
+        component,
+        "ASSEMBLY_OUTLINE_DETAIL",
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
+    )
     parsed = parse_assembly_outline_detail(detail_raw)
     if parsed is not None:
         return parsed
@@ -323,7 +341,11 @@ def is_component_excluded_designator(
     if not excluded_folded:
         return False
     out = component.output_designator
-    if isinstance(out, str) and out.strip() and out.strip().casefold() in excluded_folded:
+    if (
+        isinstance(out, str)
+        and out.strip()
+        and out.strip().casefold() in excluded_folded
+    ):
         return True
     des = component.designator.strip()
     return bool(des and des.casefold() in excluded_folded)
@@ -335,6 +357,9 @@ def has_explicit_visibility_opt_in(
     policy: ComponentVisibilityPolicy | None = None,
     *,
     override: bool | None = None,
+    view: FabView | None = None,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> bool:
     """Return True iff P1/P2 config override or P3 Altium visibility parameter explicitly opts in."""
     active = policy if policy is not None else ComponentVisibilityPolicy()
@@ -349,6 +374,9 @@ def has_explicit_visibility_opt_in(
         component,
         active.parameter_name(feature),
         allow_outline_modes=(feature == "assembly_outline"),
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
     )
     return param_val is True
 
@@ -399,6 +427,8 @@ def resolve_component_visibility(
     is_polarized: bool | None = None,
     view: FabView | None = None,
     allow_dnp: bool = False,
+    parameter_source: VirtualParameterSource = "pcb_then_schematic",
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> bool:
     """Return whether ``component`` should appear on virtual layer ``feature``.
 
@@ -435,6 +465,9 @@ def resolve_component_visibility(
         component,
         active.parameter_name(feature),
         allow_outline_modes=(feature == "assembly_outline"),
+        view=view,
+        parameter_source=parameter_source,
+        collector=collector,
     )
     if param_val is not None:
         return param_val

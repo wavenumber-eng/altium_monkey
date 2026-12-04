@@ -70,7 +70,7 @@ _GROUP_DEFS: tuple[tuple[str, str, str], ...] = (
     (
         "multiboard",
         "Multi-Board Systems",
-        "Experimental read-only .PrjMbd, .MbsDoc, module resolution, system netlists, and AltiumSystem C0 composition.",
+        "Experimental .PrjMbd, .MbsDoc, .MbaDoc physical assembly poses, module resolution, system netlists, and AltiumSystem C0 composition.",
     ),
     (
         "pcb",
@@ -96,7 +96,9 @@ _KEYWORD_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "multiboard",
             "prjmbd",
             "mbsdoc",
+            "mbadoc",
             "mbs_",
+            "mba_",
             "altium_system",
             "altiumsystem",
             "system_netlist",
@@ -151,13 +153,16 @@ def _classify_group(name: str, module_name: str) -> str:
     if (
         low_mod
         in {
+            "altium_mbadoc",
             "altium_prjmbd",
             "altium_mbsdoc",
             "altium_multiboard",
             "altium_multiboard_netlist",
             "altium_system",
         }
-        or low_name.startswith(("mbs", "prjmbd", "multiboard", "altiumsystem"))
+        or low_name.startswith(
+            ("mba", "mbs", "prjmbd", "multiboard", "altiummba", "altiumsystem")
+        )
         or low_name in {"system_netlist_schema", "load_system_netlist_json"}
     ):
         return "multiboard"
@@ -180,18 +185,51 @@ def _first_line(doc: str | None) -> str:
     return ""
 
 
+def _package_root() -> Path | None:
+    pkg = sys.modules.get("altium_monkey")
+    pkg_file = getattr(pkg, "__file__", None) if pkg is not None else None
+    return Path(pkg_file).resolve().parent if isinstance(pkg_file, str) else None
+
+
+def _sanitize_param_default(value: object, pkg_root: Path | None) -> object:
+    if pkg_root is None or not isinstance(value, (str, Path)):
+        return value
+    raw = str(value)
+    if not raw or not Path(raw).is_absolute():
+        return value
+    try:
+        rel = Path(raw).resolve().relative_to(pkg_root)
+    except ValueError:
+        return value
+    rel_text = f"altium_monkey/{rel.as_posix()}"
+    return Path(rel_text) if isinstance(value, Path) else rel_text
+
+
 def _safe_signature(obj: object) -> str:
     try:
         if _annotationlib is not None:
-            return str(
-                inspect.signature(
-                    obj,  # type: ignore[arg-type]
-                    annotation_format=_annotationlib.Format.STRING,
-                )
+            sig = inspect.signature(
+                obj,  # type: ignore[arg-type]
+                annotation_format=_annotationlib.Format.STRING,
             )
-        return str(inspect.signature(obj))  # type: ignore[arg-type]
+        else:
+            sig = inspect.signature(obj)  # type: ignore[arg-type]
     except (TypeError, ValueError, NameError, AttributeError):
         return ""
+    pkg_root = _package_root()
+    if pkg_root is not None:
+        new_params: list[inspect.Parameter] = []
+        changed = False
+        for param in sig.parameters.values():
+            if param.default is not inspect.Parameter.empty:
+                sanitized = _sanitize_param_default(param.default, pkg_root)
+                if sanitized != param.default:
+                    param = param.replace(default=sanitized)
+                    changed = True
+            new_params.append(param)
+        if changed:
+            sig = sig.replace(parameters=new_params)
+    return str(sig)
 
 
 def _symbol_kind(obj: object) -> str:

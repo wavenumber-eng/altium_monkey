@@ -41,13 +41,14 @@ from .altium_pcb_pad_authoring import (
     mil_to_internal_units,
     validate_pad_designator_number,
 )
+from .altium_pcb_via_authoring import VIA_TENTING_DEFAULT_SOLDER_MASK_EXPANSION_IU
 from .altium_pcbdoc_layers import (
     _build_component_layer_flip_map,
     _build_component_v7_layer_flip_map,
     _clear_raw_cache,
     _flip_layer,
 )
-from .altium_pcb_enums import PcbBodyProjection
+from .altium_pcb_enums import PcbBodyProjection, PcbViaMode
 from .altium_record_pcb__arc import AltiumPcbArc
 from .altium_record_pcb__fill import AltiumPcbFill, moved_fill_corners
 from .altium_record_pcb__text import AltiumPcbText
@@ -899,6 +900,60 @@ def _placed_v7_saved_layer(
     return legacy_layer_to_v7_save_id(int(layer))
 
 
+def _copy_custom_anchor_stack(
+    anchor: "AltiumPcbPad", source: "AltiumPcbPad", *, flipped: bool
+) -> None:
+    """Copy a local or full stack from a footprint custom-pad anchor."""
+    mode = int(getattr(source, "pad_mode", 0) or 0)
+    if mode == 0:
+        return
+    top_w, top_h, top_s = (
+        int(source.top_width),
+        int(source.top_height),
+        int(source.top_shape),
+    )
+    bot_w, bot_h, bot_s = (
+        int(source.bot_width),
+        int(source.bot_height),
+        int(source.bot_shape),
+    )
+    if flipped:
+        top_w, top_h, top_s, bot_w, bot_h, bot_s = (
+            bot_w,
+            bot_h,
+            bot_s,
+            top_w,
+            top_h,
+            top_s,
+        )
+    anchor.pad_mode = mode
+    anchor.width, anchor.height, anchor.shape = top_w, top_h, top_s
+    anchor.top_width, anchor.top_height, anchor.top_shape = top_w, top_h, top_s
+    anchor.mid_width = int(source.mid_width)
+    anchor.mid_height = int(source.mid_height)
+    anchor.mid_shape = int(source.mid_shape)
+    anchor.bot_width, anchor.bot_height, anchor.bot_shape = bot_w, bot_h, bot_s
+    anchor.inner_size_x = (
+        list(source.inner_size_x) if source.inner_size_x else [anchor.mid_width] * 29
+    )
+    anchor.inner_size_y = (
+        list(source.inner_size_y) if source.inner_size_y else [anchor.mid_height] * 29
+    )
+    anchor.inner_shape = (
+        list(source.inner_shape) if source.inner_shape else [anchor.mid_shape] * 29
+    )
+    alt_shape = list(source.alt_shape)
+    corner_radius = list(source.corner_radius)
+    if flipped:
+        if len(alt_shape) > 31:
+            alt_shape[0], alt_shape[31] = alt_shape[31], alt_shape[0]
+        if len(corner_radius) > 31:
+            corner_radius[0], corner_radius[31] = corner_radius[31], corner_radius[0]
+    anchor.alt_shape = alt_shape
+    anchor.corner_radius = corner_radius
+    anchor.full_stack_layer_entries = list(source.full_stack_layer_entries)
+
+
 def _copy_custom_anchor_state(
     anchor: "AltiumPcbPad", source: "AltiumPcbPad", *, flipped: bool
 ) -> None:
@@ -910,6 +965,7 @@ def _copy_custom_anchor_state(
     if source.layer == PcbLayer.MULTI_LAYER.value and source.hole_size > 0:
         anchor.layer = PcbLayer.MULTI_LAYER.value
         anchor.layer_v7_save_id = legacy_layer_to_v7_save_id(anchor.layer)
+    _copy_custom_anchor_stack(anchor, source, flipped=flipped)
     anchor.hole_size = int(source.hole_size)
     anchor.is_plated = bool(source.is_plated)
     anchor.hole_shape = int(source.hole_shape)
@@ -925,6 +981,7 @@ def _copy_custom_anchor_state(
     anchor.soldermask_expansion_manual = int(source.soldermask_expansion_manual)
     anchor.pastemask_expansion_mode = int(source.pastemask_expansion_mode)
     anchor.pastemask_expansion_manual = int(source.pastemask_expansion_manual)
+    anchor.jumper_id = int(source.jumper_id)
     sided = (
         ("is_tenting_top", "is_tenting_bottom"),
         ("is_test_fab_top", "is_test_fab_bottom"),
@@ -1215,6 +1272,53 @@ def _add_placed_custom_pad(
         )
 
 
+def _placed_via_manual_expansion_mils(
+    via: "AltiumPcbVia", *, attr: str, flag_attr: str
+) -> float | None:
+    if not getattr(via, flag_attr, False):
+        return None
+    return getattr(via, attr) / 10000.0
+
+
+def _placed_via_mask_and_tenting(
+    via: "AltiumPcbVia",
+    *,
+    flipped: bool,
+) -> tuple[bool, bool, str | None, float | None, float | None]:
+    """
+    Resolve a placed footprint via's tenting flags and solder-mask expansion.
+
+    A library via with solder-mask mode 0 (cache Invalid) and tent flags set is
+    cleared to untented Rule (4 mil) on both Top and Bottom placement. A Manual
+    (2) via keeps its expansions and tenting, swapping Top/Bottom tenting when
+    placed on the Bottom. A Rule (1) via saves Rule with 0 and 0.
+    """
+    mode = int(via.solder_mask_expansion_mode)
+    tent_top_raw = bool(via.is_tent_top)
+    tent_bottom_raw = bool(via.is_tent_bottom)
+    if mode == 0 and (tent_top_raw or tent_bottom_raw):
+        default_mils = VIA_TENTING_DEFAULT_SOLDER_MASK_EXPANSION_IU / 10000.0
+        return False, False, "rule", default_mils, default_mils
+    tent_top, tent_bottom = (
+        (tent_bottom_raw, tent_top_raw) if flipped else (tent_top_raw, tent_bottom_raw)
+    )
+    if mode == 1:
+        return tent_top, tent_bottom, "rule", 0.0, 0.0
+    if mode == 2:
+        top_mils = _placed_via_manual_expansion_mils(
+            via,
+            attr="soldermask_expansion_front",
+            flag_attr="_has_soldermask_expansion_front",
+        )
+        bottom_mils = _placed_via_manual_expansion_mils(
+            via,
+            attr="soldermask_expansion_back",
+            flag_attr="_has_soldermask_expansion_back",
+        )
+        return tent_top, tent_bottom, None, top_mils, bottom_mils
+    return tent_top, tent_bottom, None, None, None
+
+
 def _add_placed_vias(
     builder: "PcbDocBuilder",
     footprint: "AltiumPcbFootprint",
@@ -1235,11 +1339,9 @@ def _add_placed_vias(
             rotation_degrees,
             flipped,
         )
-        # The placed via keeps its solder-mask mode as Altium's placement
-        # saves it: a Manual (2) via keeps its expansions, a Rule
-        # (1) via saves Rule with 0 and 0, and a via of mode 0 saves none.
-        mode = int(via.solder_mask_expansion_mode)
-        manual = mode == 2
+        tent_top, tent_bottom, mask_mode, mask_top_mils, mask_bottom_mils = (
+            _placed_via_mask_and_tenting(via, flipped=flipped)
+        )
         builder.add_via(
             position_mils=position,
             diameter_mils=via.diameter_mils,
@@ -1253,64 +1355,80 @@ def _add_placed_vias(
             propagation_delay_ps=via.propagation_delay_ps,
             hole_positive_tolerance_mils=via.hole_positive_tolerance_mils,
             hole_negative_tolerance_mils=via.hole_negative_tolerance_mils,
-            is_tent_top=via.is_tent_top,
-            is_tent_bottom=via.is_tent_bottom,
-            solder_mask_expansion_top_mils=(
-                via.soldermask_expansion_front / 10000.0
-                if manual and getattr(via, "_has_soldermask_expansion_front", False)
-                else 0.0
-                if mode == 1
-                else None
-            ),
-            solder_mask_expansion_bottom_mils=(
-                via.soldermask_expansion_back / 10000.0
-                if manual and getattr(via, "_has_soldermask_expansion_back", False)
-                else 0.0
-                if mode == 1
-                else None
-            ),
-            solder_mask_expansion="rule" if mode == 1 else None,
+            is_tent_top=tent_top,
+            is_tent_bottom=tent_bottom,
+            solder_mask_expansion_top_mils=mask_top_mils,
+            solder_mask_expansion_bottom_mils=mask_bottom_mils,
+            solder_mask_expansion=mask_mode,
             is_test_fab_top=via.is_test_fab_top,
             is_test_fab_bottom=via.is_test_fab_bottom,
             is_assy_testpoint_top=via.is_assy_testpoint_top,
             is_assy_testpoint_bottom=via.is_assy_testpoint_bottom,
             component_index=component_index,
         )
-        # Altium's placement keeps the footprint via's lock and its removed lands.
+        # Altium's placement keeps the footprint via's lock, mask-from-hole-edge,
+        # local stack, thermal relief profile and removed lands.
         placed = builder.vias[-1]
-        placed.is_locked = bool(via.is_locked)
-        _keep_removed_lands(placed, via, flipped, notes)
+        _keep_placed_via_state(placed, via, notes)
 
 
-def _keep_removed_lands(
+def _keep_placed_via_state(
     placed: "AltiumPcbVia",
     via: "AltiumPcbVia",
-    flipped: bool,
     notes: list[str] | None,
 ) -> None:
     """
-    Give the placed via the footprint via's removed lands. On the Bottom they
-    are kept as the footprint saves them, not mirrored, with a `UserWarning`
-    (also kept in `notes` when given): Altium's rule for a Bottom via is
-    unconfirmed (Appz #750).
+    Give the placed via the footprint via's lock, mask-from-hole-edge,
+    top-middle-bottom local stack, single thermal relief profile and removed
+    lands. On the Bottom, local-stack diameters and removed lands stay as the
+    footprint saves them, not mirrored.
     """
+    placed.is_locked = bool(via.is_locked)
+    if via.soldermask_expansion_from_hole_edge:
+        placed.soldermask_expansion_from_hole_edge = True
+    _keep_via_local_stack(placed, via)
+    _keep_via_thermal_profile(placed, via, notes)
     removed = [
         PcbLayer(int(PcbLayer.TOP) + index)
         for index, gone in enumerate(via.is_pad_removed)
         if gone
     ]
-    if not removed:
+    if removed:
+        placed.remove_copper_lands(removed)
+
+
+def _keep_via_local_stack(placed: "AltiumPcbVia", via: "AltiumPcbVia") -> bool:
+    if int(via.via_mode) != int(PcbViaMode.LOCAL_STACK):
+        return False
+    if len(via.diameter_by_layer) < 32:
+        return False
+    top = int(via.diameter_by_layer[0])
+    middle = int(via.diameter_by_layer[1])
+    bottom = int(via.diameter_by_layer[31])
+    placed.via_mode = int(PcbViaMode.LOCAL_STACK)
+    placed.diameter_by_layer = [top] + [middle] * 30 + [bottom]
+    return True
+
+
+def _keep_via_thermal_profile(
+    placed: "AltiumPcbVia",
+    via: "AltiumPcbVia",
+    notes: list[str] | None,
+) -> None:
+    profiles = via.thermal_profiles
+    if not profiles:
         return
-    placed.remove_copper_lands(removed)
-    if flipped:
-        message = (
-            "footprint via placed on the Bottom with its removed lands as the "
-            "footprint saves them, not mirrored; Altium's rule is unconfirmed "
-            "(Appz #750)"
-        )
-        if notes is not None:
-            notes.append(message)
-        warnings.warn(message, UserWarning, stacklevel=5)
+    if len(profiles) == 1:
+        placed.set_thermal_profile(profiles[0])
+        return
+    message = (
+        f"PcbLib Via placed without its {len(profiles)} thermal relief "
+        "profiles; a placed via keeps a profile only when its table holds "
+        "exactly one"
+    )
+    if notes is not None:
+        notes.append(message)
+    warnings.warn(message, UserWarning, stacklevel=6)
 
 
 def _add_placed_regions(

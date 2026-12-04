@@ -308,10 +308,23 @@ def _board_material(request: OverlayRequest) -> str:
     """The exact Fab profile, outer minus cutouts, filled white for a mask:
     the view's profile through the Fab SVG writer (arcs in quarter turns),
     its cutouts black."""
-    page = fab_page(request.context, _WHITE)
-    return "\n".join(
+    ctx = request.context
+    cache = request.session.view_artwork().cache
+    cache_key = (
+        "surface_board_material",
+        ctx.min_x_mils,
+        ctx.max_y_mils,
+        ctx.precision,
+    )
+    cached = cache.get(cache_key)
+    if isinstance(cached, str):
+        return cached
+    page = fab_page(ctx, _WHITE)
+    rendered = "\n".join(
         svg_profile_elements(request.session.query_view, page, cutout_color=_BLACK)
     )
+    cache[cache_key] = rendered
+    return rendered
 
 
 def _material_mask(request: OverlayRequest, sides: Sequence[Side], mask_id: str) -> str:
@@ -319,24 +332,54 @@ def _material_mask(request: OverlayRequest, sides: Sequence[Side], mask_id: str)
 
     With no side selected, only bores through the whole board are open.
     """
-    query = request.session.query_view
-    bores = svg_hole_elements(
-        query,
-        fab_page(request.context, _BLACK),
-        select=_OpenBores.of(query, sides).keep,
+    ctx = request.context
+    cache = request.session.view_artwork().cache
+    sides_key = tuple(sides)
+    bores_key = (
+        "surface_open_bores",
+        sides_key,
+        ctx.min_x_mils,
+        ctx.max_y_mils,
+        ctx.precision,
     )
-    return _mask(request.context, mask_id, (_board_material(request), *bores))
+    bores = cache.get(bores_key)
+    if not isinstance(bores, tuple):
+        query = request.session.query_view
+        bores = tuple(
+            svg_hole_elements(
+                query,
+                fab_page(ctx, _BLACK),
+                select=_OpenBores.of(query, sides).keep,
+            )
+        )
+        cache[bores_key] = bores
+    return _mask(ctx, mask_id, (_board_material(request), *bores))
 
 
 def _cover_clears(request: OverlayRequest, side: Side) -> tuple[str, ...]:
     """The view's cover film's clears on ``side``, black; none where the
     view states no cover for the side (it has no solder mask layer there),
     as no mask film of the face opens a bore (``BoreOpenings``)."""
-    query = request.session.query_view
+    ctx = request.context
+    art = request.session.view_artwork()
     key = f"{side.upper()}SOLDERCOVER"
-    if all(row.key != key for row in query.layers()):
+    if key not in art.keys:
         return ()
-    return tuple(svg_layer_elements(query, key, fab_page(request.context, _BLACK)))
+    cache_key = (
+        "surface_cover_clears",
+        side,
+        ctx.min_x_mils,
+        ctx.max_y_mils,
+        ctx.precision,
+    )
+    cached = art.cache.get(cache_key)
+    if isinstance(cached, tuple):
+        return cached
+    rendered = tuple(
+        svg_layer_elements(request.session.query_view, key, fab_page(ctx, _BLACK))
+    )
+    art.cache[cache_key] = rendered
+    return rendered
 
 
 @dataclass(frozen=True, slots=True)

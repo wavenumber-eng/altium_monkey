@@ -8,6 +8,7 @@ Create Altium .PcbDoc files through generated MCO operations.
 | --- | --- |
 | **Command** | `acr pcbdoc` *(or `altium-cruncher pcbdoc`)* |
 | **Category** | Document Authoring, Change Orders & Board Planning |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [PcbDoc Guide](../../pcbdoc.md) |
 
 ## Usage

@@ -64,10 +64,8 @@ def parse_component_parameter_groups(data: bytes) -> list[PcbDocParameterGroup]:
     """
     Read `PrimitiveParameters/Data` into its groups, in stream order.
 
-    Every row is kept, including two with the same name and a row with no
-    VALUE (an empty value), as the open path reads them (issue 134 audit
-    PY_MISC-044; probe runs 20260928T190000-reader-probes-pcbdoc-b and
-    20260928T215740-reader-probes-pcbdoc-rerun). A row before any context
+    Every row is kept, including two with the same name and a row with no VALUE
+    (an empty value), as the open path reads them. A row before any context
     fails the section in Altium, so the stream then reads as no groups.
     """
     drafts: list[_GroupDraft] = []
@@ -119,7 +117,7 @@ def parameter_context_key(record: Mapping[str, object]) -> str:
         return primitive_id
     owner = str(record.get("ID") or "")
     prefix, _, number = owner.partition("#")
-    # ASCII digits only, as the reader keys them (inventory row PP-A1).
+    # ASCII digits only, matching how the reader keys component IDs.
     if prefix.upper() == "COMPONENT" and number.isascii() and number.isdigit():
         return f"#{int(number)}"
     return ""
@@ -129,11 +127,9 @@ def parameter_row(record: Mapping[str, object]) -> tuple[str, str] | None:
     """
     One parameter row's name and value, or None for a record with no NAME.
 
-    A row with no VALUE is a parameter with an empty value: Altium keeps it
-    and saves it back with ``VALUE=`` (probe run
-    20260928T190000-reader-probes-pcbdoc-b). The record reader already
-    applied the ``UNICODE__`` rule; the name and value then carry the DXP
-    separators.
+    A row with no VALUE is a parameter with an empty value: Altium keeps it and
+    saves it back with ``VALUE=``. The record reader already applied the
+    ``UNICODE__`` rule; the name and value then carry the DXP separators.
     """
     name = record.get("NAME")
     if name is None:
@@ -151,8 +147,8 @@ def component_parameter_rows(
     """
     The rows of the component at ``index`` with ``unique_id``, in order.
 
-    A group whose PRIMITIVEID is empty attaches by its ``Component#<n>`` ID,
-    as Altium attaches it (probe run 20260928T190000-reader-probes-pcbdoc-b).
+    A group whose PRIMITIVEID is empty attaches by its ``Component#<n>`` ID, as
+    Altium attaches it.
     """
     keys = {unique_id, f"#{index}"} - {""}
     return tuple(row for group in groups if group.key in keys for row in group.rows)
@@ -186,8 +182,7 @@ def _parameter_records(data: bytes) -> list[tuple[bytes, bytes]]:
     Stray bytes too few for a record are ignored and a last record that runs
     past the stream is read from the bytes present. A zero-length record ends
     the section with the records before it kept: Altium raises there
-    ('Catastrophic failure') and keeps what it had read (issue 134 audit
-    PY_PCBDOC-077, probes 20260928T190000 and 20260928T215740).
+    ('Catastrophic failure') and keeps what it had read.
     """
     records: list[tuple[bytes, bytes]] = []
     offset = 0

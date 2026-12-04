@@ -175,7 +175,7 @@ def _build_stackupx() -> AltiumStackupXDocument:
     )
     stack = StackupXStack(
         id=_sample_guid("stack-main"),
-        name="AD26 128 Signal Proof",
+        name="Altium Designer 26 128 Signal Proof",
         stack_type="0",
         is_flex=False,
         is_symmetric=False,

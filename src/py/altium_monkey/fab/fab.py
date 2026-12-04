@@ -45,6 +45,7 @@ from altium_monkey.fab_view_contracts.generated import (
     FabGerberOptions,
     FabIpc2581Options,
     FabNcDrillOptions,
+    FabOdbppOptions,
     FabPanelOptions,
     FabPnpOptions,
     FabSvgOptions,
@@ -53,6 +54,7 @@ from altium_monkey.fab_view_contracts.generated import (
     GerberOptions,
     Ipc2581Options,
     NcDrillOptions,
+    OdbppOptions,
     PanelOptions,
     PnpOptions,
     SvgOptions,
@@ -114,6 +116,13 @@ class BoardBomOptions(ContextOptions, BomOptions, total=False):
 class BoardIpc2581Options(ContextOptions, Ipc2581Options, total=False):
     """The keywords of ``AltiumPcbDoc.to_ipc2581``: the board's inputs
     (``ContextOptions``) and the IPC-2581 options (``Ipc2581Options``)."""
+
+    virtual_options: VirtualLayerOptions | None
+
+
+class BoardOdbppOptions(ContextOptions, OdbppOptions, total=False):
+    """The keywords of ``AltiumPcbDoc.to_odbpp``: the board's inputs
+    (``ContextOptions``) and the ODB++ options (``OdbppOptions``)."""
 
     virtual_options: VirtualLayerOptions | None
 
@@ -345,6 +354,22 @@ class Fab:
             inputs, self._document, ipc, virtual_options=virtual_options
         )
 
+    def to_odbpp(
+        self,
+        *,
+        virtual_options: VirtualLayerOptions | None = None,
+        **options: Unpack[OdbppOptions],
+    ) -> FabOutput:
+        """The board's ODB++Design v8.1u4 job, in memory: plotted geometry,
+        a panel's copies as steps, the variant as for fabrication."""
+
+        odbpp = decoded_options(options, FabOdbppOptions)
+        _drawn_inner_lands(odbpp.unconnected_inner_lands)
+        inputs = self._with(edge_cutouts="fold")
+        return _odbpp_output(
+            inputs, self._document, odbpp, virtual_options=virtual_options
+        )
+
     def _svg_view(self, svg: FabSvgOptions) -> FabView:
         """The board's view as its SVG images read it, with their view
         options."""
@@ -444,12 +469,14 @@ def _stage_view(
 
 def board_output(
     document: AltiumPcbDoc,
-    output: Literal["gerber", "nc_drill", "pnp", "bom", "ipc2581", "svg", "layer_svgs"],
+    output: Literal[
+        "gerber", "nc_drill", "pnp", "bom", "ipc2581", "odbpp", "svg", "layer_svgs"
+    ],
     options: Mapping[str, object],
 ) -> FabOutput:
     """One output of a board from the board's inputs and the output's
     options given together (``AltiumPcbDoc.to_gerbers``, ``to_nc_drill``,
-    ``to_pnp``, ``to_bom``, ``to_ipc2581``, ``to_svg``,
+    ``to_pnp``, ``to_bom``, ``to_ipc2581``, ``to_odbpp``, ``to_svg``,
     ``to_layer_svgs``)."""
 
     context = {
@@ -463,6 +490,7 @@ def board_output(
         "pnp": fab.to_pnp,
         "bom": fab.to_bom,
         "ipc2581": fab.to_ipc2581,
+        "odbpp": fab.to_odbpp,
         "svg": fab.to_svg,
         "layer_svgs": fab.to_layer_svgs,
     }
@@ -484,7 +512,9 @@ def footprint_output(
     parameters = rest.pop("parameters", None)
     if parameters is not None:
         parameters = _parameters(parameters)
-    virtual_options = cast("VirtualLayerOptions | None", rest.pop("virtual_options", None))
+    virtual_options = cast(
+        "VirtualLayerOptions | None", rest.pop("virtual_options", None)
+    )
     svg = decoded_options(rest, FabSvgOptions)
     _single_annotations(svg)
     view = footprint_view(
@@ -819,9 +849,7 @@ def _layer_svgs_output(
         )
     )
     # One frame for every image, so they overlay.
-    frame = svg_frame(
-        view, keys, _writer_options(svg, virtual_options=virtual_options)
-    )
+    frame = svg_frame(view, keys, _writer_options(svg, virtual_options=virtual_options))
     for key in keys:
         if key == _HOLES:
             options = _writer_options(
@@ -858,7 +886,10 @@ def _svg_file(name: str, image: SvgLayerImage, key: str | None, role: str) -> Fa
         key=key,
         role=role,
         count=image.written,
-        diagnostics=tuple(cast(FabDiagnostic, item) for item in image.diagnostics),
+        diagnostics=(
+            *(cast(FabDiagnostic, item) for item in image.diagnostics),
+            *image.virtual_diagnostics,
+        ),
     )
 
 
@@ -915,6 +946,29 @@ def _ipc2581_output(
         diagnostics=result.diagnostics,
     )
     return FabOutput([file])
+
+
+def _odbpp_output(
+    inputs: BoardInputs,
+    document: AltiumPcbDoc,
+    options: FabOdbppOptions,
+    *,
+    virtual_options: VirtualLayerOptions | None = None,
+) -> FabOutput:
+    """The board's ODB++Design v8.1u4 output lowered from its plotted Fab view."""
+
+    from altium_monkey.fab.odbpp import write_odbpp
+
+    view = _stage_view(
+        inputs,
+        document,
+        geometry="plotted",
+        copies="steps",
+        variant="fabrication",
+    )
+    return write_odbpp(
+        view, options, stem=inputs.pcbdoc.stem, virtual_options=virtual_options
+    )
 
 
 def _ipc2581_view(
@@ -1065,18 +1119,21 @@ __all__ = [
     "BoardGerberOptions",
     "BoardIpc2581Options",
     "BoardNcDrillOptions",
+    "BoardOdbppOptions",
     "BoardPnpOptions",
     "BoardSvgOptions",
     "BomOptions",
     "ContextOptions",
     "Copies",
     "Fab",
+    "FabOdbppOptions",
     "FabPanelOptions",
     "FootprintSvgOptions",
     "Geometry",
     "GerberOptions",
     "Ipc2581Options",
     "NcDrillOptions",
+    "OdbppOptions",
     "PanelOptions",
     "PnpOptions",
     "VariantUse",

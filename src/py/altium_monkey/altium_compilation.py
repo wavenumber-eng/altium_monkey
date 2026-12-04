@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -15,12 +16,11 @@ from ._generated_codecs import cached_structural_codec
 from ._compilation_projection import (
     definition_for,
     issue_path,
-    page_for,
     pages_for,
     project_issue,
     project_view,
 )
-from ._compilation_validation import _active_source_targets, validate_compilation
+from ._compilation_validation import validate_compilation
 from ._compilation_topology import hierarchy_contacts
 from ._compiled_view_index import source_id
 from ._compiled_view_queries import QueryBudget
@@ -58,6 +58,78 @@ def _decode(raw: bytes | str, limits: SchematicContractLimits) -> dto.Compilatio
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class _DefinitionQueryCache:
+    pages_by_id: dict[str, dto.CompilationPage]
+    active_field_nets: dict[tuple[bytes, str], frozenset[str]]
+    bindings_by_source: dict[
+        tuple[bytes, str], tuple[dto.CompilationSourceBinding, ...]
+    ]
+    hierarchy_by_source: dict[tuple[str, bytes], tuple[str, ...]]
+    hierarchy_by_net: dict[str, tuple[tuple[dto.CompilationContact, str], ...]]
+
+
+def _index_design_source_maps(
+    source: object,
+) -> tuple[
+    dict[tuple[bytes, str], frozenset[str]],
+    dict[tuple[bytes, str], tuple[dto.CompilationSourceBinding, ...]],
+]:
+    if not isinstance(source, dto.CompilationDesignSource):
+        return {}, {}
+    field_sets: dict[tuple[bytes, str], set[str]] = {}
+    for field in source.fields:
+        key_bytes = source_id(field.source_key)
+        for context in field.contexts:
+            if not context.removed:
+                field_sets.setdefault(
+                    (key_bytes, context.physical_document_key), set()
+                ).add(context.net_ref)
+    bindings_lists: dict[tuple[bytes, str], list[dto.CompilationSourceBinding]] = {}
+    for binding in source.source_bindings:
+        bindings_lists.setdefault(
+            (source_id(binding.source_key), binding.physical_document_key), []
+        ).append(binding)
+    return (
+        {k: frozenset(v) for k, v in field_sets.items()},
+        {k: tuple(v) for k, v in bindings_lists.items()},
+    )
+
+
+def _index_hierarchy_maps(
+    owner: dto.CompilationDefinition,
+) -> tuple[
+    dict[tuple[str, bytes], tuple[str, ...]],
+    dict[str, tuple[tuple[dto.CompilationContact, str], ...]],
+]:
+    by_source_lists: dict[tuple[str, bytes], list[str]] = {}
+    by_net_lists: dict[str, list[tuple[dto.CompilationContact, str]]] = {}
+    for contact, net in hierarchy_contacts(owner):
+        by_net_lists.setdefault(net, []).append((contact, net))
+        if isinstance(contact.source, dto.CompilationExactSource):
+            by_source_lists.setdefault(
+                (contact.page_ref, source_id(contact.source.source_key)), []
+            ).append(net)
+    return (
+        {k: tuple(v) for k, v in by_source_lists.items()},
+        {k: tuple(v) for k, v in by_net_lists.items()},
+    )
+
+
+def _build_definition_cache(
+    owner: dto.CompilationDefinition,
+) -> _DefinitionQueryCache:
+    active_field_nets, bindings_by_source = _index_design_source_maps(owner.source)
+    hierarchy_by_source, hierarchy_by_net = _index_hierarchy_maps(owner)
+    return _DefinitionQueryCache(
+        pages_by_id={row.id: row for row in pages_for(owner)},
+        active_field_nets=active_field_nets,
+        bindings_by_source=bindings_by_source,
+        hierarchy_by_source=hierarchy_by_source,
+        hierarchy_by_net=hierarchy_by_net,
+    )
+
+
 class AltiumCompilation:
     """Immutable checked compilation data; detached inputs confer no CAD provenance."""
 
@@ -73,7 +145,18 @@ class AltiumCompilation:
         self._value = _decode(self._raw, self._limits)
         self._view = AltiumCompiledView(project_view(self._value), limits=self._limits)
         self._index = self._view._index
+        self._query_cache: dict[int, _DefinitionQueryCache] = {}
         validate_compilation(self._value, self._index, self._limits)
+
+    def _definition_cache(
+        self, owner: dto.CompilationDefinition
+    ) -> _DefinitionQueryCache:
+        key = id(owner)
+        cached = self._query_cache.get(key)
+        if cached is None:
+            cached = _build_definition_cache(owner)
+            self._query_cache[key] = cached
+        return cached
 
     @classmethod
     def from_json(
@@ -217,14 +300,18 @@ class AltiumCompilation:
         )
         source_key = self._source_key(source_key)
         owner = definition_for(self._value, instance_path)
-        page = page_for(owner, realized_page_ref)
+        cache = self._definition_cache(owner)
+        page = cache.pages_by_id.get(realized_page_ref)
+        if page is None:
+            raise ValueError("realized page reference unavailable")
         if source_key.document_path != page.document_path:
             raise ValueError("source document contradicts realized page ownership")
         selection = self._view.select_source(
             source_key, instance_path=instance_path, page_ref=page.physical_document_key
         )
-        active = _active_source_targets(
-            owner, source_key, page.physical_document_key, self._index, instance_path
+        key_bytes = source_id(source_key)
+        active = self._active_targets(
+            owner, cache, key_bytes, page.physical_document_key, instance_path
         )
         selection = msgspec.structs.replace(
             selection,
@@ -240,13 +327,7 @@ class AltiumCompilation:
         budget.charge(len(selection.nets))
         nets = list(selection.nets)
         if source_key.locator.record_kind in {"port", "sheet_entry", "harness_entry"}:
-            for contact, net in hierarchy_contacts(owner):
-                if (
-                    contact.page_ref != page.id
-                    or not isinstance(contact.source, dto.CompilationExactSource)
-                    or contact.source.source_key != source_key
-                ):
-                    continue
+            for net in cache.hierarchy_by_source.get((page.id, key_bytes), ()):
                 target = dto.NetOccurrence(
                     instance_path=list(instance_path), net_ref=net
                 )
@@ -263,6 +344,27 @@ class AltiumCompilation:
         )
         if not isinstance(result, dto.RealizedSourceSelectionC0):
             raise TypeError("realized selection codec returned an unexpected carrier")
+        return result
+
+    def _active_targets(
+        self,
+        owner: dto.CompilationDefinition,
+        cache: _DefinitionQueryCache,
+        key_bytes: bytes,
+        physical: str,
+        instance_path: Sequence[str],
+    ) -> set[tuple[tuple[str, ...], str]]:
+        path_tuple = tuple(instance_path)
+        pair = (key_bytes, physical)
+        result = {(path_tuple, net) for net in cache.active_field_nets.get(pair, ())}
+        for binding in cache.bindings_by_source.get(pair, ()):
+            for target in binding.targets:
+                result.update(
+                    (tuple(row.instance_path), row.net_ref)
+                    for row in self._index.definition_target_nets(
+                        owner.id, instance_path, target
+                    )
+                )
         return result
 
     def realized_sources_for_net(
@@ -290,28 +392,7 @@ class AltiumCompilation:
                     sources[key] = dto.RealizedSourceOccurrence(
                         source=row.source, realized_page_ref=page
                     )
-        for current in self._index.descendant_nets(target):
-            owner = definition_for(self._value, current.instance_path)
-            for contact, net in hierarchy_contacts(owner):
-                if net != current.net_ref or not isinstance(
-                    contact.source, dto.CompilationExactSource
-                ):
-                    continue
-                source_key = contact.source.source_key
-                key = (
-                    tuple(current.instance_path),
-                    contact.page_ref,
-                    source_id(source_key),
-                )
-                if key not in sources:
-                    budget.charge()
-                    sources[key] = dto.RealizedSourceOccurrence(
-                        source=dto.SourceOccurrence(
-                            instance_path=list(current.instance_path),
-                            source_key=source_key,
-                        ),
-                        realized_page_ref=contact.page_ref,
-                    )
+        self._add_hierarchy_sources(target, sources, budget)
         issues: dict[bytes, dto.CompilationIssue] = {}
         for issue in physical.issues:
             for row in self._realized_issues(issue):
@@ -330,6 +411,36 @@ class AltiumCompilation:
         if not isinstance(result, dto.RealizedNetSourcesC0):
             raise TypeError("realized net sources codec returned an unexpected carrier")
         return result
+
+    def _add_hierarchy_sources(
+        self,
+        target: dto.NetOccurrence,
+        sources: dict[
+            tuple[tuple[str, ...], str | None, bytes], dto.RealizedSourceOccurrence
+        ],
+        budget: QueryBudget,
+    ) -> None:
+        for current in self._index.descendant_nets(target):
+            owner = definition_for(self._value, current.instance_path)
+            cache = self._definition_cache(owner)
+            for contact, _net in cache.hierarchy_by_net.get(current.net_ref, ()):
+                if not isinstance(contact.source, dto.CompilationExactSource):
+                    continue
+                source_key = contact.source.source_key
+                key = (
+                    tuple(current.instance_path),
+                    contact.page_ref,
+                    source_id(source_key),
+                )
+                if key not in sources:
+                    budget.charge()
+                    sources[key] = dto.RealizedSourceOccurrence(
+                        source=dto.SourceOccurrence(
+                            instance_path=list(current.instance_path),
+                            source_key=source_key,
+                        ),
+                        realized_page_ref=contact.page_ref,
+                    )
 
     def _source_key(self, key: dto.SchematicSourceKey) -> dto.SchematicSourceKey:
         raw = enforce_output_limit(_codec().encode(key), self._limits)

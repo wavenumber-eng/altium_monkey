@@ -17,8 +17,6 @@ Layering order (lowest -> highest):
 from __future__ import annotations
 
 from collections.abc import Mapping
-import hashlib
-import json
 from typing import TYPE_CHECKING, Literal, cast
 
 from altium_monkey.fab.virtual import (
@@ -62,7 +60,9 @@ _MM_TO_NM = 1_000_000.0
 _DEFAULT_DIODE_TERMS_LOWER = frozenset({"diode", "schottky", "zener", "tvs", "led"})
 
 _PCB_SVG_VIRTUAL_DEFAULTS: dict[str, object] = {
-    "font_mode": "stroke",
+    "font_mode": "truetype",
+    "font_family": "Arial",
+    "font_bold": True,
     "cutouts": {
         "hatch_pitch_mm": 2.0,
     },
@@ -92,8 +92,8 @@ class PcbSvgAssemblyHlrCache:
         pose_signature: tuple[float, ...],
     ) -> str:
         from .altium_cruncher_pcb_svg_assembly_projection import (
+            AssemblyProjectionCache,
             AssemblyProjectionOptions,
-            _CACHE_POLICY,
             _disk_key,
         )
 
@@ -110,24 +110,14 @@ class PcbSvgAssemblyHlrCache:
                 "include_silhouettes": True,
                 "suppress_coplanar_seams": True,
             },
+            line_mode="arcs",
+            arc_tolerance_mm=0.005,
         )
-        key = (
-            str(model_hash),
-            str(side),
-            str(opts.projection_algorithm or ""),
-            str(opts.outline_algorithm or ""),
-            json.dumps(dict(opts.fast or {}), sort_keys=True, allow_nan=False),
-            int(max(0, opts.round_digits)),
-            bool(opts.include_visible),
-            bool(opts.include_outline),
-            None,
-            None,
-            None,
-            (),
-            tuple(float(v) for v in pose_signature),
+        key = AssemblyProjectionCache.build_cache_key(
+            model_hash=model_hash,
+            pose_signature=pose_signature,
+            options=opts,
         )
-        _ = _CACHE_POLICY
-        _ = hashlib
         return _disk_key(key)
 
     def load(
@@ -351,6 +341,7 @@ def _legacy_authored_virtual_layers(config: PcbSvgConfig) -> dict[str, object]:
         "max_dot_diameter_mm",
         "cap_polarity_labels",
         "inductor_polarity_markers",
+        "label_orientation",
         "color_mode",
     ):
         val = getattr(p, field_name)
@@ -748,6 +739,10 @@ def _view_style_virtual_overrides(
         if des_style_sec.get("fill_ratio") is not None:
             ad_sec["fill_ratio"] = style_float(
                 {"d": des_style_sec}, "d", "fill_ratio", 0.78
+            )
+        if des_style_sec.get("oblique_min_aspect_ratio") is not None:
+            ad_sec["oblique_min_aspect_ratio"] = style_float(
+                {"d": des_style_sec}, "d", "oblique_min_aspect_ratio", 1.2
             )
         if ad_sec:
             out["assembly_designators"] = ad_sec

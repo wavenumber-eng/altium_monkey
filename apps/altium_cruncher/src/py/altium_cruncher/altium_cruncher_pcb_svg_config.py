@@ -523,9 +523,7 @@ class PcbSvgAssemblyConfig:
             list[str], config_default("assembly", "exclude_designator_prefixes")
         )
     )
-    outline_parameter: str = cast(
-        str, config_default("assembly", "outline_parameter")
-    )
+    outline_parameter: str = cast(str, config_default("assembly", "outline_parameter"))
     designator_parameter: str = cast(
         str, config_default("assembly", "designator_parameter")
     )
@@ -783,6 +781,7 @@ class PcbSvgPin1Config:
     max_dot_diameter_mm: float | None = None
     cap_polarity_labels: bool = True
     inductor_polarity_markers: bool = True
+    label_orientation: str | None = None
     color_mode: str | None = None
 
     @classmethod
@@ -816,6 +815,13 @@ class PcbSvgPin1Config:
             raise ValueError(
                 "pcb-svg config field 'pin1.style' must be 'dot', 'square', 'pad', or 'pin_label'"
             )
+        raw_label_orientation = _coerce_optional_str(data.get("label_orientation"))
+        if raw_label_orientation is not None:
+            raw_label_orientation = raw_label_orientation.lower()
+            if raw_label_orientation not in {"pad", "orthogonal", "upright"}:
+                raise ValueError(
+                    "pcb-svg config field 'pin1.label_orientation' must be 'pad', 'orthogonal', or 'upright'"
+                )
         raw_color_mode = _coerce_optional_str(data.get("color_mode"))
         if raw_color_mode is not None:
             raw_color_mode = raw_color_mode.lower()
@@ -833,9 +839,12 @@ class PcbSvgPin1Config:
             diode_ak_labels=diode_ak_labels,
             style=raw_style,
             knockout=_coerce_bool(data.get("knockout"), default.knockout),
-            grid_pad_fill=_coerce_bool(data.get("grid_pad_fill"), default.grid_pad_fill),
+            grid_pad_fill=_coerce_bool(
+                data.get("grid_pad_fill"), default.grid_pad_fill
+            ),
             pad_parameter=str(
-                data.get("pad_parameter", default.pad_parameter) or default.pad_parameter
+                data.get("pad_parameter", default.pad_parameter)
+                or default.pad_parameter
             ),
             positive_parameter=str(
                 data.get("positive_parameter", default.positive_parameter)
@@ -878,6 +887,7 @@ class PcbSvgPin1Config:
             inductor_polarity_markers=_coerce_bool(
                 data.get("inductor_polarity_markers"), default.inductor_polarity_markers
             ),
+            label_orientation=raw_label_orientation,
             color_mode=raw_color_mode,
         )
 
@@ -911,6 +921,8 @@ class PcbSvgPin1Config:
             result["cap_polarity_labels"] = self.cap_polarity_labels
         if self.inductor_polarity_markers != default.inductor_polarity_markers:
             result["inductor_polarity_markers"] = self.inductor_polarity_markers
+        if self.label_orientation is not None:
+            result["label_orientation"] = self.label_orientation
         if self.color_mode is not None:
             result["color_mode"] = self.color_mode
         return result
@@ -1293,9 +1305,7 @@ class PcbSvgComponentOverride:
         str | None, config_default("component", "cathode_pad")
     )
     anode_pad: str | None = cast(str | None, config_default("component", "anode_pad"))
-    diode_type: str | None = cast(
-        str | None, config_default("component", "diode_type")
-    )
+    diode_type: str | None = cast(str | None, config_default("component", "diode_type"))
     diode_color: str | None = cast(
         str | None, config_default("component", "diode_color")
     )
@@ -1928,3 +1938,8 @@ def _apply_cli_overrides(config: PcbSvgConfig, args: object) -> None:
         config.global_options.svg_scale = float(svg_scale)
     if getattr(args, "pcb_clean_output", False):
         config.global_options.clean_output = True
+    parameter_source = getattr(args, "parameter_source", None)
+    if parameter_source is not None:
+        vl = dict(config.virtual_layers) if config.virtual_layers is not None else {}
+        vl["parameter_source"] = str(parameter_source)
+        config.virtual_layers = vl

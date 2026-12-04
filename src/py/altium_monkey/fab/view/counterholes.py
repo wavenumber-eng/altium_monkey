@@ -25,11 +25,15 @@ from altium_monkey.altium_pcb_counterholes import (
     PcbCounterholeParams,
     read_pcb_counterholes,
 )
+from altium_monkey.altium_pcb_layer_context import (
+    PcbLayerContext,
+    PcbPhysicalRowFamily,
+    nm_to_internal_units,
+)
 from altium_monkey.altium_pcb_layer_ref import PcbLayerRef
 
 if TYPE_CHECKING:
     from altium_monkey.altium_record_pcb__pad import AltiumPcbPad
-    from altium_monkey.altium_resolved_layer_stack import ResolvedLayerStack
     from altium_monkey.fab.view.pcb_fab_view import (
         Drawn,
         PcbFabView,
@@ -63,26 +67,34 @@ class DrawnCounterhole:
     net: object | None = field(default=None, repr=False, compare=False)
 
 
+_COPPER_ROW_FAMILIES = frozenset(
+    {PcbPhysicalRowFamily.COPPER, PcbPhysicalRowFamily.PLANE}
+)
+
+
 def _copper_rows(
-    stack: ResolvedLayerStack,
+    context: PcbLayerContext,
 ) -> list[tuple[PcbLayerRef | None, int, bool]]:
     """The physical rows from the top copper layer to the bottom one, as
     (copper layer, thickness in internal units, is copper)."""
 
-    rows = sorted(
-        (layer for layer in stack.layers if layer.physical_row),
-        key=lambda layer: layer.stack_index if layer.stack_index is not None else 0,
-    )
-    copper = [i for i, layer in enumerate(rows) if layer.family == "copper"]
+    rows = context.physical_rows
+    copper = [
+        index for index, row in enumerate(rows) if row.family in _COPPER_ROW_FAMILIES
+    ]
     if not copper:
         return []
     return [
         (
-            layer.layer_ref if layer.family == "copper" else None,
-            round(layer.thickness_mils * _UNITS_PER_MIL),
-            layer.family == "copper",
+            context.layer(row.layer).ref
+            if row.family in _COPPER_ROW_FAMILIES and row.layer is not None
+            else None,
+            nm_to_internal_units(row.thickness_nm)
+            if row.thickness_nm is not None
+            else 0,
+            row.family in _COPPER_ROW_FAMILIES,
         )
-        for layer in rows[copper[0] : copper[-1] + 1]
+        for row in rows[copper[0] : copper[-1] + 1]
     ]
 
 
@@ -130,7 +142,7 @@ def counterhole_reach_diameters(
     items = view._counterholes().items
     if not items:
         return {}
-    rows = _copper_rows(view._resolved_stack())
+    rows = _copper_rows(view._layer_context())
     found: dict[tuple[int, PcbLayerRef], float] = {}
     for item in items:
         ordered = rows if item.side == "top" else list(reversed(rows))
@@ -222,13 +234,12 @@ def counterhole_covers_land(
     Altium flashes no land on a copper layer where a counterhole of the pad,
     from either side, is at least as wide as the pad's land there: the pad's
     widest drilled counterhole (the first of each side) against the land's
-    larger size on that layer (ADDevelop 26.10.1.6: a 60 mil
-    counterbore removes a 60 mil land and a 68 mil one keeps a 70 mil
-    octagon; a top counterbore 60 mil wide removes the 50 mil bottom land of
-    a pad whose top land, 80 mil, it keeps; a top counterbore wider than a
-    35 mil land removes the pad's bottom land too). Rectangular lands of
-    unequal sides are untested; the larger side decides, as for a drill
-    covering a land."""
+    larger size on that layer (Altium Designer: a 60 mil counterbore removes a
+    60 mil land and a 68 mil one keeps a 70 mil octagon; a top counterbore 60
+    mil wide removes the 50 mil bottom land of a pad whose top land, 80 mil, it
+    keeps; a top counterbore wider than a 35 mil land removes the pad's bottom
+    land too). Rectangular lands of unequal sides are untested; the larger side
+    decides, as for a drill covering a land."""
 
     widest = widest_counterholes(pcbdoc).get(id(pad))
     return widest is not None and widest >= max(width, height)
@@ -249,7 +260,7 @@ def resolve_counterholes(view: PcbFabView) -> Drawn[DrawnCounterhole]:
     if not table.pad_keys:
         return Drawn((), tuple(diagnostics))
     holes = {id(item.source_object): item for item in view._holes().items}
-    rows = _copper_rows(view._resolved_stack())
+    rows = _copper_rows(view._layer_context())
     spans: dict[str, tuple[PcbLayerRef, PcbLayerRef] | None] = {}
     items: list[DrawnCounterhole] = []
     for pad_index in sorted(table.pad_keys):

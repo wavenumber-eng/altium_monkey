@@ -105,9 +105,15 @@ it), `data-role`, `data-side` and `data-polarity` (a plane's negative film is
 `negative`). `board.svg` holds one group per key in paint order,
 `<g data-key="TOP" data-layer="Top Layer" data-role="conductor" data-side="top"
 data-polarity="positive">`: by default the copper, mask, paste and overlay
-keys bottom side first, so the top side shows on top, a plane as its copper,
-then the mechanical, keep-out and profile keys, then the holes knocked out in
-white (`data-layer="Holes" data-role="holes"`). The `layers` option names the
+keys bottom side first, so the top side shows on top, an internal conductor
+plane lowered positively as its copper, then the mechanical, keep-out and
+profile keys, then the holes knocked out in white (`data-layer="Holes"
+data-role="holes"`). When `mask_cover` keys (`TOPSOLDERCOVER`,
+`BOTTOMSOLDERCOVER`) are requested in composite `to_svg`, they retain negative
+polarity (`data-role="mask_cover"`, `data-polarity="negative"`) with a unique
+luminance `<mask>` cutting mask openings and open bores out of the board
+profile (including flattened embedded-panel copies), whereas internal conductor
+planes lower positively. The `layers` option names the
 keys and their order (`PROFILE` the outline, `DRILLS` the holes, plus any
 of the 17 on-demand [virtual layer keys](../virtual_layers.md): `CUTOUTS`,
 `PIN1_TOP`/`PIN1_BOTTOM`, `DIODES_TOP`/`DIODES_BOTTOM`,

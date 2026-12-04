@@ -535,14 +535,10 @@ def _component_byte(record: Mapping[str, Any], field: str, default: int) -> int:
 
 def _require_text_at_stream_end(records: list[dict[str, object]], stream: str) -> None:
     """
-    Refuse a Data or Additional stream whose last record is binary and that has no
-    instruction 0 after it. Altium's record reader keeps binary mode at the stream end,
-    so its next instruction import of RECORD reads the spent binary buffer and
-    the binary field read's size check throws (its warehouse readers catch
-    nothing). Altium probe run
-    20260928T192143-reader-probes-sch refused a_data_ends_binary_pin and
-    v_data_ends_binary_pin and opened the same symbols with one text record after the
-    last pin.
+    Refuse a Data or Additional stream whose last record is binary and that has
+    no instruction 0 after it. Altium's record reader keeps binary mode at the
+    stream end, so reading past the last binary record fails; symbols with a
+    text record after the last binary pin open normally.
     """
     if records and records[-1].get("__BINARY_RECORD__"):
         raise SchLibContainerError(
@@ -875,6 +871,7 @@ class _SchLibIndex:
         self._image_symbols: list[AltiumSymbol] = []
         self._image_positions: list[int] = []
         self._images: dict[int, list[AltiumSchImage]] = {}
+        self._objects_indexed = False
         for symbol in symbols:
             self.add_symbol(symbol)
 
@@ -888,18 +885,31 @@ class _SchLibIndex:
         return (_no_schlib_index, ())
 
     def add_symbol(self, symbol: "AltiumSymbol") -> None:
-        """Index a symbol appended to the library, with everything it owns."""
+        """Index a symbol appended to the library, with its names and optional objects."""
         self._symbols[id(symbol)] = symbol
         self._positions[id(symbol)] = len(self._positions)
         symbol.__dict__["_schlib_index"] = self
         self.saw_names(symbol)
+        if self._objects_indexed:
+            self._index_symbol_objects(symbol)
+
+    def _index_symbol_objects(self, symbol: "AltiumSymbol") -> None:
         for owner in symbol._owned_identity_records():
             self._add_owner(owner)
         for obj in symbol._objects:
             self._add_object_member(symbol, obj)
 
+    def _ensure_objects_indexed(self) -> None:
+        if self._objects_indexed:
+            return
+        self._objects_indexed = True
+        for symbol in self._symbols.values():
+            self._index_symbol_objects(symbol)
+
     def add_object(self, symbol: "AltiumSymbol", obj: object) -> None:
         """Index an object appended to a member symbol's object list."""
+        if not self._objects_indexed:
+            return
         if id(obj) not in self._owners:
             self._add_owner(obj)
         self._add_object_member(symbol, obj)
@@ -932,20 +942,78 @@ class _SchLibIndex:
 
     def saw_unique_id(self, owner: object) -> None:
         """An owner now holds its current UniqueID."""
+        if not self._objects_indexed:
+            return
         self._by_unique_id.setdefault(getattr(owner, "unique_id", ""), []).append(owner)
+
+    @staticmethod
+    def _record_candidate(
+        buckets: dict[str, list["AltiumSymbol"]],
+        key: str,
+        symbol: "AltiumSymbol",
+    ) -> None:
+        bucket = buckets.setdefault(key, [])
+        if not bucket or bucket[-1] is not symbol:
+            bucket.append(symbol)
 
     def saw_names(self, symbol: "AltiumSymbol") -> None:
         """A symbol now holds its current name and library reference."""
         name = symbol.__dict__.get("name")
         if not isinstance(name, str):
-            self._unnamed.append(symbol)
+            if not self._unnamed or self._unnamed[-1] is not symbol:
+                self._unnamed.append(symbol)
             return
-        self._by_name.setdefault(name.casefold(), []).append(symbol)
+        self._record_candidate(self._by_name, name.casefold(), symbol)
         reference = str(symbol.__dict__.get("original_name") or name)
-        self._by_reference.setdefault(reference.casefold(), []).append(symbol)
+        self._record_candidate(self._by_reference, reference.casefold(), symbol)
+
+    def _first_match(
+        self,
+        candidates: Iterable["AltiumSymbol"],
+        predicate: Callable[["AltiumSymbol"], bool],
+    ) -> "AltiumSymbol | None":
+        best: AltiumSymbol | None = None
+        best_pos = -1
+        for symbol in candidates:
+            sid = id(symbol)
+            if self._symbols.get(sid) is not symbol or not predicate(symbol):
+                continue
+            pos = self._positions[sid]
+            if best is None or pos < best_pos:
+                best = symbol
+                best_pos = pos
+        return best
+
+    def find_by_name(self, name: str) -> "AltiumSymbol | None":
+        """``AltiumSchLib.get_symbol``: first symbol with exact matching name."""
+        if not isinstance(name, str):
+            return self._first_match(self._unnamed, lambda symbol: symbol.name == name)
+        folded = name.casefold()
+        candidates = (
+            (*self._unnamed, *self._by_name.get(folded, ()))
+            if self._unnamed
+            else self._by_name.get(folded, ())
+        )
+        return self._first_match(candidates, lambda symbol: symbol.name == name)
+
+    def find_by_reference(self, reference: str) -> "AltiumSymbol | None":
+        """``AltiumSchLib.get_symbol_by_reference``: first case-insensitive match."""
+        folded = reference.casefold()
+        candidates = (
+            (*self._unnamed, *self._by_reference.get(folded, ()))
+            if self._unnamed
+            else self._by_reference.get(folded, ())
+        )
+        return self._first_match(
+            candidates,
+            lambda symbol: (
+                str(symbol.original_name or symbol.name).casefold() == folded
+            ),
+        )
 
     def unique_id_in_use(self, unique_id: str, obj: object) -> bool:
         """``AltiumSymbol._unique_id_is_in_use`` over the library's owners."""
+        self._ensure_objects_indexed()
         return any(
             candidate is not obj
             and self._owners.get(id(candidate)) is candidate
@@ -975,6 +1043,7 @@ class _SchLibIndex:
 
     def attached_to_another_symbol(self, obj: object, symbol: "AltiumSymbol") -> bool:
         """``AltiumSymbol._object_is_attached_to_another_symbol``."""
+        self._ensure_objects_indexed()
         entry = self._object_symbols.get(id(obj))
         return (
             entry is not None
@@ -984,6 +1053,7 @@ class _SchLibIndex:
 
     def images(self) -> Iterator[AltiumSchImage]:
         """The library's image records in library and object order."""
+        self._ensure_objects_indexed()
         for symbol in self._image_symbols:
             yield from self._images[id(symbol)]
 
@@ -1492,6 +1562,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         self._objects.extend(retained)
         removed_data_indices = self._removed_data_indices(removed)
         self._retain_pin_parameters(removed_ids)
+        if any(self._is_implementation_related_object(source) for source in removed):
+            self._rebuild_implementation_structure()
         if self.raw_records and removed_data_indices:
             self._data_membership_dirty = True
         return True
@@ -2229,6 +2301,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         """
         Add a parameter to this symbol.
         """
+        from .altium_record_types import ReadOnlyState
+
         param = AltiumSchParameter()
         param.name = name
         param.text = text
@@ -2237,11 +2311,10 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         param.font_id = font_id
         param.owner_part_id = None if owner_part_id == -1 else owner_part_id
         param.unique_id = unique_id
-        _as_dynamic(param)._extra_fields = {}
         if read_only:
-            _as_dynamic(param)._extra_fields["ReadOnlyState"] = "1"
+            param.read_only_state = ReadOnlyState.NAME
         if index_in_sheet is not None:
-            _as_dynamic(param)._extra_fields["IndexInSheet"] = str(index_in_sheet)
+            param.index_in_sheet = index_in_sheet
         added = self.add_object(param)
         if owner_index is not None:
             added.owner_index = owner_index
@@ -3090,7 +3163,7 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 if raw_record.get("__BINARY_RECORD__"):
                     # Serialize OOP PIN to binary and update raw_record
                     new_binary = pin._serialize_binary()
-                    loaded = self._pin_binary_as_loaded.get(record_index)
+                    loaded = self._pin_binary_as_loaded.get(id(pin))
                     if loaded is not None and new_binary == loaded[0]:
                         # An unchanged pin keeps its stored record: loading adds PinFrac
                         # to the location (Altium's pin fractional coordinate update),
@@ -3109,10 +3182,11 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
 
     def sync_graphics_to_raw_records(self) -> int:
         """
-        Sync OOP graphical/text records back to raw_records.
+        Sync modeled OOP Data records back to raw_records.
 
-        Includes `graphic_primitives`, `labels`, `designators`, and `parameters` so style
-        edits on symbol text records are persisted during SchLib saves.
+        Persists in-place edits on all modeled non-pin Data records (including
+        graphics, images, labels, designators, parameters, text frames, notes,
+        and implementation-family records) during SchLib saves.
 
         Returns:
             Number of records synced.
@@ -3121,32 +3195,47 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
 
         synced_count = 0
         seen_record_indices: set[int] = set()
-        for record_obj in [
-            *self.graphic_primitives,
-            *self.images,
-            *self.labels,
-            *self.designators,
-            *self.parameters,
-        ]:
+        seen_object_ids: set[int] = set()
+        for record_obj in [*self._objects, *self.images]:
+            obj_id = id(record_obj)
+            if obj_id in seen_object_ids:
+                continue
+            seen_object_ids.add(obj_id)
+            if getattr(record_obj, "_source_stream", "Data") == "Additional":
+                continue
             # PIN objects are handled by sync_pins_to_raw_records().
             if isinstance(record_obj, AltiumSchPin):
+                continue
+            serialize = getattr(record_obj, "serialize_to_record", None)
+            if not callable(serialize):
                 continue
             record_index = getattr(record_obj, "_record_index", None)
             if record_index is None and isinstance(record_obj, AltiumSchImage):
                 record_index = len(self.raw_records)
                 _as_dynamic(record_obj)._record_index = record_index
-                self.raw_records.append(record_obj.serialize_to_record())
+                self.raw_records.append(cast(dict[str, Any], serialize()))
                 seen_record_indices.add(record_index)
                 synced_count += 1
                 continue
-            if record_index is None or record_index >= len(self.raw_records):
+            if not isinstance(record_index, int) or not (
+                0 < record_index < len(self.raw_records)
+            ):
                 continue
             if record_index in seen_record_indices:
                 continue
             raw_record = self.raw_records[record_index]
             if raw_record.get("__BINARY_RECORD__"):
                 continue
-            self.raw_records[record_index] = record_obj.serialize_to_record()
+            record_type = getattr(record_obj, "record_type", None)
+            if record_type is not None:
+                expected_record = str(
+                    record_type.value
+                    if isinstance(record_type, SchRecordType)
+                    else record_type
+                )
+                if str(raw_record.get("RECORD", "")) != expected_record:
+                    continue
+            self.raw_records[record_index] = cast(dict[str, Any], serialize())
             seen_record_indices.add(record_index)
             synced_count += 1
         return synced_count
@@ -3281,6 +3370,8 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         ignored_ids: Collection[int],
         attachment_role: Callable[[AltiumSchParameter, object | None], str],
     ) -> set[int]:
+        from .altium_text_semantics import altium_name_key
+
         omitted: set[int] = set()
         fields: dict[tuple[int, str], int] = {}
         for source in candidates:
@@ -3294,6 +3385,12 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 continue
             owner = parents.get(id(source))
             role = attachment_role(source, owner)
+            if role == "unattached" and (
+                owner is _MANAGED_COMPONENT_ROOT
+                or getattr(owner, "record_type", None) == SchRecordType.IMPL_PARAMS
+            ):
+                if altium_name_key(source.name) in {"DESCRIPTION", "NET"}:
+                    role = "ordinary"
             if role in {"unattached", "pin_state"}:
                 omitted.add(id(source))
             elif role != "ordinary":
@@ -3603,7 +3700,9 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             for key in list(record):
                 if key.casefold() == "ownerindexadditionallist":
                     record.pop(key)
-            self._normalize_index_in_sheet_field(record, sibling_indices[id(source)])
+            self._normalize_data_index_in_sheet_field(
+                record, sibling_indices[id(source)]
+            )
             new_index = len(records)
             _as_dynamic(source)._record_index = new_index
             records.append(record)
@@ -3619,17 +3718,25 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         cls,
         ordered: Collection[object],
         owners: Mapping[int, object | None],
-    ) -> dict[int, int]:
+    ) -> dict[int, int | None]:
+        wrapper_omitted_types = {
+            SchRecordType.IMPLEMENTATION_LIST,
+            SchRecordType.MAP_DEFINER_LIST,
+            SchRecordType.IMPL_PARAMS,
+        }
         next_index: dict[int | None, int] = {}
-        result: dict[int, int] = {}
+        result: dict[int, int | None] = {}
         for source in ordered:
             parent = owners[id(source)]
             parent_id = id(parent) if parent is not None else None
             if not cls._is_container_list_member_for_parent(source, parent):
-                result[id(source)] = -1
+                record_type = getattr(source, "record_type", None)
+                result[id(source)] = (
+                    None if record_type in wrapper_omitted_types else -1
+                )
                 continue
             result[id(source)] = next_index.get(parent_id, 0)
-            next_index[parent_id] = result[id(source)] + 1
+            next_index[parent_id] = (result[id(source)] or 0) + 1
         return result
 
     def _remap_pin_parameter_owners(
@@ -3803,16 +3910,28 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         return records
 
     @staticmethod
-    def _normalize_index_in_sheet_field(
-        record: dict[str, object], index_in_sheet: int
+    def _normalize_data_index_in_sheet_field(
+        record: dict[str, object], index_in_sheet: int | None
     ) -> None:
         if record.get("__BINARY_RECORD__"):
             return
-        for key in list(record):
-            if key.casefold() == "indexinsheet":
+        existing_keys = [key for key in record if key.casefold() == "indexinsheet"]
+        if index_in_sheet in (None, 0):
+            for key in existing_keys:
                 record.pop(key)
-        if index_in_sheet >= 0:
-            record["IndexInSheet"] = str(index_in_sheet)
+            return
+        if existing_keys:
+            record[existing_keys[0]] = str(index_in_sheet)
+            for duplicate in existing_keys[1:]:
+                record.pop(duplicate)
+            return
+        record["IndexInSheet"] = str(index_in_sheet)
+
+    @staticmethod
+    def _normalize_index_in_sheet_field(
+        record: dict[str, object], index_in_sheet: int
+    ) -> None:
+        AltiumSymbol._normalize_data_index_in_sheet_field(record, index_in_sheet)
 
     def _complete_additional_index_remap(
         self,
@@ -3969,6 +4088,11 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 SchRecordType.MAP_DEFINER_LIST,
                 SchRecordType.IMPL_PARAMS,
             }
+        if parent_type in {
+            SchRecordType.IMPLEMENTATION_LIST,
+            SchRecordType.IMPL_PARAMS,
+        }:
+            return False
         if parent_type == SchRecordType.RTF_LINK and isinstance(
             source, AltiumSchParameter
         ):
@@ -4280,28 +4404,36 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
         # phases, as _managed_component_sort_key orders them: ordinary records
         # in insertion order, the Designator, the Comment, then records whose
         # binary code is above 225.
-        for obj in sorted(self.objects, key=self._synthesis_phase):
-            if getattr(obj, "_source_stream", "Data") == "Additional":
-                continue
-            if self._is_implementation_related_object(obj):
-                continue
-            if hasattr(obj, "serialize_to_record"):
-                raw = obj.serialize_to_record()
-                if raw:
-                    _as_dynamic(obj)._record_index = len(records)
-                    # PIN records produce binary records with __BINARY_DATA__
-                    if raw.get("__BINARY_RECORD__"):
-                        # Ensure length bytes are set for binary records
-                        if (
-                            "__ORIGINAL_LENGTH_BYTES__" not in raw
-                            and "__BINARY_DATA__" in raw
-                        ):
-                            binary_data = raw["__BINARY_DATA__"]
-                            new_length = len(binary_data) | 0x01000000
-                            raw["__ORIGINAL_LENGTH_BYTES__"] = struct.pack(
-                                "<I", new_length
-                            )
-                    records.append(raw)
+        synth_objects = [
+            obj
+            for obj in sorted(self.objects, key=self._synthesis_phase)
+            if getattr(obj, "_source_stream", "Data") != "Additional"
+            and not self._is_implementation_related_object(obj)
+            and hasattr(obj, "serialize_to_record")
+        ]
+        synth_owners: dict[int, object | None] = {
+            id(obj): getattr(obj, "parent", None) for obj in synth_objects
+        }
+        synth_sibling_indices = self._data_sibling_indices(synth_objects, synth_owners)
+        for obj in synth_objects:
+            raw = obj.serialize_to_record()
+            if raw:
+                sibling_idx = synth_sibling_indices[id(obj)]
+                if hasattr(obj, "index_in_sheet"):
+                    _as_dynamic(obj).index_in_sheet = sibling_idx
+                self._normalize_data_index_in_sheet_field(raw, sibling_idx)
+                _as_dynamic(obj)._record_index = len(records)
+                # PIN records produce binary records with __BINARY_DATA__
+                if raw.get("__BINARY_RECORD__"):
+                    # Ensure length bytes are set for binary records
+                    if (
+                        "__ORIGINAL_LENGTH_BYTES__" not in raw
+                        and "__BINARY_DATA__" in raw
+                    ):
+                        binary_data = raw["__BINARY_DATA__"]
+                        new_length = len(binary_data) | 0x01000000
+                        raw["__ORIGINAL_LENGTH_BYTES__"] = struct.pack("<I", new_length)
+                records.append(raw)
 
         implementation_list, implementation_groups = (
             self._collect_implementation_groups_for_synthesis()
@@ -4311,7 +4443,9 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
             if implementation_list is not None
             else {"RECORD": "44"}
         )
-        records.append(clean_implementation_record_fields(dict(marker_record)))
+        cleaned_marker = clean_implementation_record_fields(dict(marker_record))
+        self._normalize_data_index_in_sheet_field(cleaned_marker, None)
+        records.append(cleaned_marker)
         implementation_list_index = len(records) - 1
 
         for implementation, children in implementation_groups:
@@ -4319,24 +4453,37 @@ class AltiumSymbol(_ManagedUniqueIdOwner):
                 implementation.serialize_to_record()
             )
             implementation_record["OwnerIndex"] = str(implementation_list_index)
+            self._normalize_data_index_in_sheet_field(implementation_record, -1)
             records.append(implementation_record)
             implementation_index = len(records) - 1
             map_list_index: int | None = None
+            map_definer_index = 0
             for child in children:
+                child_index_in_sheet: int | None
                 if isinstance(child, AltiumSchMapDefinerList):
                     owner_index = implementation_index
                     map_list_index = len(records)
+                    child_index_in_sheet = None
                 elif isinstance(child, AltiumSchMapDefiner):
                     if map_list_index is None:
                         raise ValueError(
                             "a MapDefiner requires an earlier MapDefinerList child"
                         )
                     owner_index = map_list_index
+                    child_index_in_sheet = map_definer_index
+                    map_definer_index += 1
+                elif isinstance(child, AltiumSchImplParams):
+                    owner_index = implementation_index
+                    child_index_in_sheet = None
                 else:
                     owner_index = implementation_index
+                    child_index_in_sheet = -1
                 child_record = clean_implementation_child_record_fields(
                     child.serialize_to_record(),
                     owner_index=owner_index,
+                )
+                self._normalize_data_index_in_sheet_field(
+                    child_record, child_index_in_sheet
                 )
                 records.append(child_record)
 
@@ -4790,8 +4937,10 @@ class AltiumSchLib(JsonApplyMixin):
         symbol._pin_binary_as_loaded = {}
         for pin in pins:
             index = getattr(pin, "_record_index", None)
-            if isinstance(index, int) and symbol.raw_records[index].get(
-                "__BINARY_RECORD__"
+            if (
+                isinstance(index, int)
+                and 0 <= index < len(symbol.raw_records)
+                and symbol.raw_records[index].get("__BINARY_RECORD__")
             ):
                 try:
                     serialized = pin._serialize_binary()
@@ -4799,7 +4948,7 @@ class AltiumSchLib(JsonApplyMixin):
                     # A value the binary record cannot hold; a save reports it.
                     continue
                 stored = dict(symbol.raw_records[index])
-                symbol._pin_binary_as_loaded[index] = (serialized, stored)
+                symbol._pin_binary_as_loaded[id(pin)] = (serialized, stored)
 
     def _attach_embedded_images(self) -> None:
         """
@@ -4877,10 +5026,9 @@ class AltiumSchLib(JsonApplyMixin):
         if _record_instruction(root, stream) != SchRecordType.COMPONENT.value:
             return 0
         if root.get("__BINARY_RECORD__"):
-            # Not implemented: Altium imports a binary component from binary fields and
-            # refuses only a read past the record (probe run
-            # 20260928T192143-reader-probes-sch refused 20-byte ones at Altium's
-            # graphical object import); Monkey has no binary field reader for it.
+            # Not implemented: Altium imports a binary component from binary
+            # fields and refuses truncated records; Altium Monkey has no binary
+            # field reader for component records.
             raise SchLibContainerError(
                 "unsupported",
                 "only compact binary PIN records are supported",
@@ -4977,12 +5125,9 @@ class AltiumSchLib(JsonApplyMixin):
         record: dict[str, object], instruction: int, index: int, stream: str
     ) -> None:
         if record.get("__BINARY_RECORD__") and instruction != SchRecordType.PIN.value:
-            # Not implemented: Altium imports a binary object other than a PIN
-            # from binary fields in Altium's per-record import order and
-            # refuses only a read past the record (probe run
-            # 20260928T192143-reader-probes-sch: a_data_binary_line opened,
-            # a_data_binary_line_short refused); Monkey has no binary field
-            # reader for those types.
+            # Not implemented: Altium imports binary objects other than PIN
+            # records field by field; Altium Monkey has no binary field reader
+            # for those object types.
             raise SchLibContainerError(
                 "unsupported",
                 "only compact binary PIN records are supported",
@@ -5589,6 +5734,9 @@ class AltiumSchLib(JsonApplyMixin):
                     header[f"Underline{font_id}"] = "T"
                 if info.get("strikeout"):
                     header[f"StrikeOut{font_id}"] = "T"
+                rotation = int(info.get("rotation", 0))
+                if rotation:
+                    header[f"Rotation{font_id}"] = str(rotation)
         else:
             header["FontIdCount"] = "1"
             header["FontName1"] = "Times New Roman"
@@ -6096,15 +6244,31 @@ class AltiumSchLib(JsonApplyMixin):
             source_keys,
             storage_rebases,
         )
-        if not sync_pin_text_data:
-            return original_pin_aux_streams
         for symbol in self.symbols:
-            self._capture_original_pin_aux_streams(
-                ole_writer,
-                symbol,
-                original_pin_aux_streams,
-            )
+            if self._symbol_needs_pin_aux_sync(
+                symbol, sync_pin_text_data=sync_pin_text_data
+            ):
+                self._capture_original_pin_aux_streams(
+                    ole_writer,
+                    symbol,
+                    original_pin_aux_streams,
+                )
         return original_pin_aux_streams
+
+    @staticmethod
+    def _symbol_needs_pin_aux_sync(
+        symbol: AltiumSymbol, *, sync_pin_text_data: bool
+    ) -> bool:
+        if sync_pin_text_data:
+            return True
+        if not symbol.raw_records:
+            return False
+        pins = symbol.pins
+        loaded = symbol._pins_as_loaded
+        return not (
+            len(pins) == len(loaded)
+            and all(pin is loaded_pin for pin, loaded_pin in zip(pins, loaded))
+        )
 
     def _copy_source_entries(
         self,
@@ -6174,7 +6338,9 @@ class AltiumSchLib(JsonApplyMixin):
             membership_rebuilt = symbol._prepare_managed_membership_rebuild()
             symbol._reconcile_data_membership()
             pins_synced = symbol.sync_pins_to_raw_records()
-            graphics_synced = symbol.sync_graphics_to_raw_records()
+            graphics_synced = (
+                0 if membership_rebuilt else symbol.sync_graphics_to_raw_records()
+            )
             symbol._sync_description_to_component_record()
             if membership_rebuilt:
                 symbol._clear_data_additional_owner_flags()
@@ -6390,9 +6556,12 @@ class AltiumSchLib(JsonApplyMixin):
                 f"  Serialized {symbol.name}: {len(records_to_write)} records -> {len(serialized)} bytes"
             )
 
+        effective_sync_pin_text_data = self._symbol_needs_pin_aux_sync(
+            symbol, sync_pin_text_data=sync_pin_text_data
+        )
         if is_oop_built_symbol:
             self._write_oop_symbol_aux_streams(ole_writer, symbol, debug=debug)
-        elif sync_pin_text_data:
+        elif effective_sync_pin_text_data:
             self._write_synced_pin_aux_streams(
                 ole_writer,
                 symbol,
@@ -6403,7 +6572,7 @@ class AltiumSchLib(JsonApplyMixin):
         self._write_preserved_symbol_streams(
             ole_writer,
             symbol,
-            skip_synced_pin_streams=sync_pin_text_data,
+            skip_synced_pin_streams=effective_sync_pin_text_data,
         )
         self._write_pin_text_streams(ole_writer, symbol)
         self._write_pin_value_streams(
@@ -6856,6 +7025,10 @@ class AltiumSchLib(JsonApplyMixin):
             symbol._original_streams = staged_symbol._original_streams
             symbol._normalized_owner_indices = staged_symbol._normalized_owner_indices
             self._commit_symbol_data_positions(symbol, staged_symbol)
+            if symbol.raw_records:
+                self._record_pins_as_loaded(
+                    symbol, [cast(AltiumSchPin, pin) for pin in symbol.pins]
+                )
 
     @staticmethod
     def _commit_symbol_data_positions(
@@ -7260,10 +7433,20 @@ class AltiumSchLib(JsonApplyMixin):
         """
         Get a symbol by name.
         """
-        for symbol in self.symbols:
-            if symbol.name == name:
-                return symbol
-        return None
+        return self._index().find_by_name(name)
+
+    def get_symbol_references(self) -> list[str]:
+        """
+        Return full library references (``LibReference``) in library order.
+        """
+        return [symbol.original_name or symbol.name for symbol in self.symbols]
+
+    def get_symbol_by_reference(self, reference: str) -> AltiumSymbol | None:
+        """
+        Find the first symbol whose full library reference matches ``reference``
+        case-insensitively.
+        """
+        return self._index().find_by_reference(reference)
 
     def _symbol_asset_summaries(self) -> tuple[AltiumAssetSummary, ...]:
         """
@@ -8717,6 +8900,9 @@ class AltiumSchLib(JsonApplyMixin):
         self._validate_symbol_owners(symbol, f"{name}/Data", strict_json=True)
         self._attach_pin_parameters(symbol)
         symbol._rebuild_implementation_structure()
+        self._record_pins_as_loaded(
+            symbol, [cast(AltiumSchPin, pin) for pin in symbol.pins]
+        )
         if template is not None:
             symbol._original_streams = dict(template._original_streams)
             self._transfer_json_symbol_image_payloads(template, symbol, context)

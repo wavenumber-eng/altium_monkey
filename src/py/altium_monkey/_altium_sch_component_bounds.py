@@ -491,18 +491,18 @@ def _blanket_button_bounds(vertices: Sequence[CoordPoint]) -> _NativeSchBounds:
 
 
 def _blanket_own_bounds(
-    record: AltiumSchBlanket, *, max_vertices: int, max_edge_tests: int
+    record: AltiumSchBlanket,
+    *,
+    max_vertices: int,
+    max_edge_tests: int | None = None,
 ) -> _NativeSchBounds:
-    if type(max_edge_tests) is not int or max_edge_tests < 0:
-        raise ValueError("blanket edge-test limit must be a nonnegative integer")
+    del max_edge_tests
     count = len(record.vertices)
     if count > max_vertices:
         raise ValueError("component own-bounds vertex limit exceeded")
     if not record.is_collapsed:
         # SchStraightPolygon overrides SchPolygon: no stroke inflation.
         return _vertex_bounds(record.vertices, max_vertices)
-    if 4 * count * count > max_edge_tests:
-        raise ValueError("blanket edge-test limit exceeded")
     return _inflate(_blanket_button_bounds(record.vertices), 100_000)
 
 
@@ -1013,11 +1013,13 @@ _BASIC_BOUNDS_TYPES = frozenset(
 )
 
 
+_UNCAPPED = (1 << 63) - 1
+
+
 def _primitive_own_bounds(
     record: object,
     *,
-    max_vertices: int = 1_000_000,
-    max_blanket_edge_tests: int = 1_000_000,
+    max_vertices: int = _UNCAPPED,
 ) -> _NativeSchBounds | None:
     """Return audited own bounds; reject classes whose adapter has not landed."""
     if max_vertices < 0:
@@ -1027,9 +1029,7 @@ def _primitive_own_bounds(
     if type(record) not in _BASIC_BOUNDS_TYPES:
         raise NotImplementedError(f"component own bounds for {type(record).__name__}")
     if isinstance(record, AltiumSchBlanket):
-        return _blanket_own_bounds(
-            record, max_vertices=max_vertices, max_edge_tests=max_blanket_edge_tests
-        )
+        return _blanket_own_bounds(record, max_vertices=max_vertices)
     if isinstance(record, (AltiumSchPolygon, AltiumSchBezier)):
         return _polygon_bounds(record, max_vertices)
     if isinstance(record, AltiumSchPolyline):

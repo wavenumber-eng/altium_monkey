@@ -1,13 +1,10 @@
 """The output a Fab layer is drawn for.
 
-Altium resolves some PCB special strings only when it writes an output
-(ADDevelop 26.10.1.6). A layer
-drawn with a ``PcbFabOutputStrings`` draws them with its values; without
-one it draws the view's ``default_output_strings``, and a string neither
-gives is drawn as written, with an info ``special_string_at_output``.
-The context feeds only the special strings; writers stay lowerings of the
-items.
-"""
+Altium resolves some PCB special strings only when it writes an output. A layer
+drawn with a ``PcbFabOutputStrings`` draws them with its values; without one it
+draws the view's ``default_output_strings``, and a string neither gives is
+drawn as written, with an info ``special_string_at_output``. The context feeds
+only the special strings; writers stay lowerings of the items."""
 
 from __future__ import annotations
 

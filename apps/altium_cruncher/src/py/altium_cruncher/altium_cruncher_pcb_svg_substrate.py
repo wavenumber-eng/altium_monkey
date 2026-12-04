@@ -4,7 +4,7 @@ The board material is the Fab profile's outer outline less its cutouts, the
 inner cutouts united as the occlusion mask paints them. A board whose profile
 does not resolve, whose outline is invalid, or with a cutout not strictly
 inside its outline, has no trusted material: every test that would hide
-artwork then answers that it may show, so nothing is dropped (ADR-0012). BOARD_SUBSTRATE
+artwork then answers that it may show, so nothing is dropped. BOARD_SUBSTRATE
 itself is drawn from the Fab profile and holes by ``pcb_svg_overlay_surfaces``.
 """
 

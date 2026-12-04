@@ -3,15 +3,15 @@
 Produces a clean, human- and agent-navigable review bundle from an Altium
 ``.SchDoc``, ``.PrjPcb``, or ``.PrjMbd`` project:
 
-- ``README.md`` — concise review guide + pointers to other ``acr`` commands
-- ``design_review_manifest.json`` — machine index (schema ``d0``)
-- ``design_review_report.json`` — schematic page outcomes & diagnostic counts
-- ``review_summary.json`` — compact LLM-first index (components, nets, notes, sheets, boards)
-- ``compilation.json`` — authoritative compiled connectivity graph (``CompilationC0``)
-- ``bom.csv`` — variant-resolved flat BOM
-- ``notes.json`` — single consolidated non-empty notes file with SVG bounding boxes
-- ``schematics/<sheet>.svg`` + ``<sheet>.layout.json`` — clean Altium sheet names + SVG-space bbox index
-- ``pcb/`` — ``pnp.csv``, ``board_summary.json``, ``routing_context.json``, ``manifest.json``,
+- ``README.md`` - concise review guide + pointers to other ``acr`` commands
+- ``design_review_manifest.json`` - machine index (schema ``d0``)
+- ``design_review_report.json`` - schematic page outcomes & diagnostic counts
+- ``review_summary.json`` - compact LLM-first index (components, nets, notes, sheets, boards)
+- ``compilation.json`` - authoritative compiled connectivity graph (``CompilationC0``)
+- ``bom.csv`` - variant-resolved flat BOM
+- ``notes.json`` - single consolidated non-empty notes file with SVG bounding boxes
+- ``schematics/<sheet>.svg`` + ``<sheet>.layout.json`` - clean Altium sheet names + SVG-space bbox index
+- ``pcb/`` - ``pnp.csv``, ``board_summary.json``, ``routing_context.json``, ``manifest.json``,
   ``layers/<LAYER>.svg`` (populated copper layers), and ``views/<view>.svg`` (assembly & diode overlays)
 
 Multi-board ``.PrjMbd`` projects keep system-level ``compilation.json`` and

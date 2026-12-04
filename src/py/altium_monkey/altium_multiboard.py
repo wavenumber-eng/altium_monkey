@@ -43,7 +43,8 @@ from ._altium_multiboard_resolution import (
     resolve_module_sources,
 )
 from ._logical_source_identity import _logical_source_identity_key
-from .altium_mbsdoc import AltiumMbsDoc
+from .altium_mbadoc import AltiumMbaDoc, MbaPart
+from .altium_mbsdoc import AltiumMbsDoc, MbsObjectRef, MbsRefLike
 from ._altium_multiboard_child_join import compile_child_project
 from .altium_multiboard_netlist import MbsSystemNetlist, _build_system_netlist
 from .altium_prjmbd import AltiumPrjMbd, PrjMbdMember
@@ -156,6 +157,57 @@ class AltiumMultiboardProject:
             missing=(*self._project.diagnostics, *self._diagnostics),
         )
 
+    def open_assembly(self) -> AltiumMbaDoc | None:
+        """Lazily open the first Altium-visible ``.MbaDoc`` member, or return None.
+
+        This is opt-in and is never called during ``from_file``. When the
+        ``PrjMbd`` assembly member carries a ``DocumentUniqueId``, it is
+        cross-checked case-insensitively against ``docdata.json`` ``UniqueId``,
+        appending a ``system_unique_id_mismatch`` warning diagnostic to the
+        returned assembly on disagreement.
+        """
+        member = self._project.assembly_member
+        if member is None or not member.exists or not member.resolved_path:
+            return None
+        assembly = AltiumMbaDoc.from_file(member.resolved_path)
+        doc_name = (
+            self._source_path.name
+            if self._source_path is not None
+            else _file_name(member)
+        )
+        mismatch = _cross_check_assembly(doc_name, member, assembly)
+        if not mismatch:
+            return assembly
+        return assembly._with_extra_diagnostics(mismatch)
+
+    def assembly_part_for_module(
+        self,
+        module_ref: MbsRefLike,
+        assembly: AltiumMbaDoc | None = None,
+    ) -> MbaPart | None:
+        """Return the ``MbaPart`` matching a logical module full id, or None.
+
+        Pass an already opened ``assembly`` to avoid re-reading the ``.MbaDoc``
+        from disk on repeated lookups.
+        """
+        doc = assembly if assembly is not None else self.open_assembly()
+        if doc is None:
+            return None
+        target = (
+            module_ref.full_id if isinstance(module_ref, MbsObjectRef) else module_ref
+        )
+        exact = doc.part_by_source_uid(target)
+        if exact is not None:
+            return exact
+        folded = _logical_source_identity_key(target)
+        for part in doc.parts:
+            if (
+                part.source_uid is not None
+                and _logical_source_identity_key(part.source_uid) == folded
+            ):
+                return part
+        return None
+
 
 def _file_name(member: PrjMbdMember) -> str:
     return PureWindowsPath(member.authored_path).name
@@ -185,6 +237,31 @@ def _cross_check(
             MultiboardDiagnosticCode.SYSTEM_UNIQUE_ID_MISMATCH,
             f"{member.section} DocumentUniqueId {expected} differs from the "
             f"MbsDoc uniqueId {actual}",
+            document=document,
+            section=member.section,
+        ),
+    )
+
+
+def _cross_check_assembly(
+    document: str,
+    member: PrjMbdMember,
+    assembly: AltiumMbaDoc,
+) -> tuple[MultiboardDiagnostic, ...]:
+    """``system_unique_id_mismatch`` when PrjMbd and MbaDoc identities disagree."""
+    if member.document_unique_id is None:
+        return ()
+    expected = member.document_unique_id
+    actual = assembly.document_unique_id
+    if actual is not None and _logical_source_identity_key(
+        expected
+    ) == _logical_source_identity_key(actual):
+        return ()
+    return (
+        MultiboardDiagnostic.create(
+            MultiboardDiagnosticCode.SYSTEM_UNIQUE_ID_MISMATCH,
+            f"{member.section} DocumentUniqueId {expected} differs from the "
+            f"MbaDoc docdata UniqueId {actual}",
             document=document,
             section=member.section,
         ),

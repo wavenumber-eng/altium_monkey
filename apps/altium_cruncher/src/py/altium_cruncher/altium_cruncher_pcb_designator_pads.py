@@ -5,6 +5,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from altium_monkey.fab.geometry.placed import (
+    PlacedShape,
+    PlacedShapeError,
+    shape_from_geometry,
+)
 from altium_monkey.geom import geometry_bounds
 from altium_monkey.geom.generated import (
     GeomAffine2D,
@@ -21,6 +26,7 @@ if TYPE_CHECKING:
     from altium_monkey.fab.view.queries import FabView
     from altium_monkey.fab_view_contracts.generated import (
         FabComponent as ViewComponent,
+        FabHole,
         FabLand,
     )
 
@@ -55,6 +61,7 @@ class DesignatorPads:
     def __init__(self, query: FabView) -> None:
         self._query = query
         self._lands: dict[str, dict[str, list[FabLand]]] = {}
+        self._holes_by_owner: dict[str, FabHole] | None = None
 
     def geometry(
         self,
@@ -99,15 +106,21 @@ class DesignatorPads:
         self, component: ViewComponent, side: str
     ) -> tuple[float, float, float, float] | None:
         """The box of ``component``'s pad lands on ``side``'s outer copper
-        key in mils (left, bottom, right, top), whatever their shape; None
-        when it has none there."""
+        key in mils (left, bottom, right, top), whatever their shape; falls
+        back to its pin holes when it has no copper lands there; None when
+        it has neither."""
         key = "BOTTOM" if side == "bottom" else "TOP"
+        items: list[FabLand | FabHole] = list(
+            self._component_lands(key).get(component.id, ())
+        )
+        if not items:
+            items = list(self._component_holes(component))
         boxes = [
             geometry_bounds(
-                land.shape,
-                xform=None if isinstance(land.placement, UnsetType) else land.placement,
+                item.shape,
+                xform=None if isinstance(item.placement, UnsetType) else item.placement,
             )
-            for land in self._component_lands(key).get(component.id, ())
+            for item in items
         ]
         if not boxes:
             return None
@@ -117,6 +130,26 @@ class DesignatorPads:
             max(box.max.x for box in boxes) / _NM_PER_MIL,
             max(box.max.y for box in boxes) / _NM_PER_MIL,
         )
+
+    def single_pad_shape(
+        self, component: ViewComponent, side: str
+    ) -> PlacedShape | None:
+        """The exact placed shape of ``component``'s sole pad on ``side``
+        (its copper land, or its sole pin hole when it has no copper land),
+        or None when it has zero or multiple pads."""
+        key = "BOTTOM" if side == "bottom" else "TOP"
+        first: dict[str, FabLand] = {}
+        for land in self._component_lands(key).get(component.id, ()):
+            first.setdefault(str(land.source), land)
+        if len(first) > 1:
+            return None
+        if len(first) == 1:
+            land = next(iter(first.values()))
+            return _placed_item_shape(land.shape, land.placement)
+        holes = self._component_holes(component)
+        if len(holes) == 1:
+            return _placed_item_shape(holes[0].shape, holes[0].placement)
+        return None
 
     def _component_lands(self, key: str) -> dict[str, list[FabLand]]:
         """The pad lands on ``key`` that name a pad and a component, by
@@ -133,6 +166,38 @@ class DesignatorPads:
                     found.setdefault(land.component, []).append(land)
             self._lands[key] = found
         return found
+
+    def _component_holes(self, component: ViewComponent) -> list[FabHole]:
+        """The unique holes owned by ``component``'s pins, in pin order."""
+        by_owner = self._holes_by_owner
+        if by_owner is None:
+            by_owner = {}
+            for hole in self._query.holes():
+                by_owner[hole.id] = hole
+                if isinstance(hole.source, str) and hole.source:
+                    by_owner[hole.source] = hole
+            self._holes_by_owner = by_owner
+        found: list[FabHole] = []
+        seen: set[str] = set()
+        for pin in component.pins:
+            owner = pin.owner if isinstance(pin.owner, str) else None
+            if owner is None or owner in seen:
+                continue
+            seen.add(owner)
+            hole = by_owner.get(owner)
+            if hole is not None:
+                found.append(hole)
+        return found
+
+
+def _placed_item_shape(
+    shape: object, placement: GeomAffine2D | UnsetType
+) -> PlacedShape | None:
+    xform = _IDENTITY if isinstance(placement, UnsetType) else placement
+    try:
+        return shape_from_geometry(shape, xform)
+    except (PlacedShapeError, TypeError, ValueError):
+        return None
 
 
 def _land_pad(land: FabLand, frame: GeomAffine2D | None) -> CcaPad:

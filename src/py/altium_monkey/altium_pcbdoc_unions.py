@@ -5,11 +5,15 @@ from __future__ import annotations
 import struct
 from collections import defaultdict
 from dataclasses import dataclass, field
-from enum import IntEnum
+from enum import Enum, IntEnum
 from types import MappingProxyType
 from typing import Mapping
 
 from .altium_pcb_text_codec import decode_pcb_ansi, decode_pcb_utf16, encode_pcb_utf16
+
+_VIA_STITCHING_UNION_ID_BASE = 0x100000
+_VIA_SHIELDING_UNION_ID_BASE = 0x200000
+_VIA_PATTERN_UNION_ID_SPAN = 0x100000
 
 SMART_UNION_TYPE_NAMES: Mapping[int, str] = MappingProxyType(
     {
@@ -156,12 +160,10 @@ def decode_pcb_union_name_records(data: bytes) -> tuple[PcbUnionNameRecord, ...]
     """
     Decode Altium `UnionNames/Data` bytes.
 
-    Altium reads as far as the stream goes: a count past the records stops
-    at the stream end, a name whose byte count runs past the stream reads
-    the bytes present, and bytes after the declared records are ignored
-    (probe run 20260928T190000-reader-probes-pcbdoc-b; issue 134 audit
-    PY_PCBDOC-038..041). A name without its NUL terminator reads as the text
-    it holds.
+    Altium reads as far as the stream goes: a count past the records stops at
+    the stream end, a name whose byte count runs past the stream reads the
+    bytes present, and bytes after the declared records are ignored. A name
+    without its NUL terminator reads as the text it holds.
     """
     record_count = _read_u32(data, 0)
     records: list[PcbUnionNameRecord] = []
@@ -187,9 +189,8 @@ def decode_pcb_smart_union_records(data: bytes) -> tuple[PcbSmartUnionRecord, ..
     """
     Decode Altium `SmartUnions/Data` length-prefixed property records.
 
-    A last record cut short keeps the fields present, and fewer than 4
-    bytes after the last record are ignored (probe run
-    20260928T190000-reader-probes-pcbdoc-b; issue 134 audit PY_PCBDOC-042).
+    A last record cut short keeps the fields present, and fewer than 4 bytes
+    after the last record are ignored.
     """
     records: list[PcbSmartUnionRecord] = []
     pos = 0
@@ -203,9 +204,8 @@ def decode_pcb_smart_union_records(data: bytes) -> tuple[PcbSmartUnionRecord, ..
             key, separator, value = item.partition("=")
             if separator and key:
                 items.append((key, value.rstrip("\x00")))
-            # The first value of a repeated key wins, as in every PCB
-            # property record (probe run
-            # 20260928T185144-reader-probes-pcbdoc-priority).
+            # The first value of a repeated key wins, as in every PCB property
+            # record.
             if separator and key and key.upper() not in {k.upper() for k in properties}:
                 properties[key] = value
         records.append(
@@ -289,9 +289,9 @@ def pcb_track_user_union_index(track: object) -> int | None:
     """
     Return the Altium-visible user-union id encoded on a track record.
 
-    AD25/AD26 keep the TRACK header union field at the no-union sentinel for
-    user unions and store the semantic id in the high bytes of the trailing
-    field currently named `solder_mask_expansion`.
+    Altium Designer 25/26 keep the TRACK header union field at the no-union
+    sentinel for user unions and store the semantic id in the high bytes of the
+    trailing field currently named `solder_mask_expansion`.
     """
 
     return pcb_packed_mask_user_union_index(track)
@@ -391,3 +391,93 @@ def build_pcb_user_unions(pcbdoc: object) -> tuple[PcbUserUnion, ...]:
             )
         )
     return tuple(user_unions)
+
+
+class PcbUnbackedViaPatternKind(str, Enum):
+    """Allocation-namespace category for an unbacked via-pattern union id."""
+
+    VIA_STITCHING = "via_stitching"
+    VIA_SHIELDING = "via_shielding"
+
+    @classmethod
+    def from_union_index(cls, union_index: int) -> PcbUnbackedViaPatternKind | None:
+        """Classify a full native via union id by its allocation namespace."""
+        stitch_end = _VIA_STITCHING_UNION_ID_BASE + _VIA_PATTERN_UNION_ID_SPAN
+        shield_end = _VIA_SHIELDING_UNION_ID_BASE + _VIA_PATTERN_UNION_ID_SPAN
+        if _VIA_STITCHING_UNION_ID_BASE <= union_index < stitch_end:
+            return cls.VIA_STITCHING
+        if _VIA_SHIELDING_UNION_ID_BASE <= union_index < shield_end:
+            return cls.VIA_SHIELDING
+        return None
+
+
+@dataclass(frozen=True)
+class PcbUnbackedViaPatternUnion:
+    """Read-only group of vias with an unbacked via-pattern union id.
+
+    Represents vias carrying a full native union id in `[0x100000, 0x300000)`
+    when neither `SmartUnions` nor `UnionNames` backs that id. No controller
+    settings or union names are fabricated.
+    """
+
+    union_index: int
+    kind: PcbUnbackedViaPatternKind
+    via_record_indexes: tuple[int, ...]
+    members: tuple[PcbUnionMemberRef, ...] = field(default=(), repr=False)
+
+    @property
+    def via_count(self) -> int:
+        """Return the number of member vias in this unbacked group."""
+        return len(self.via_record_indexes)
+
+
+def _backed_via_pattern_union_indexes(pcbdoc: object) -> set[int]:
+    backed: set[int] = {
+        int(record.union_index) for record in getattr(pcbdoc, "union_name_records", ())
+    }
+    for record in getattr(pcbdoc, "smart_unions", ()):
+        for key, raw_value in record.properties.items():
+            if key.upper() not in {"UNIONINDEX", "FUNIONINDEX"}:
+                continue
+            cleaned = (
+                raw_value.rstrip("\x00").strip()
+                if isinstance(raw_value, str)
+                else raw_value
+            )
+            coerced = _coerce_union_index(cleaned)
+            if coerced is not None and coerced > 0:
+                backed.add(coerced)
+    return backed
+
+
+def build_pcb_unbacked_via_pattern_unions(
+    pcbdoc: object,
+) -> tuple[PcbUnbackedViaPatternUnion, ...]:
+    """Build read-only unbacked via-pattern union views from a parsed PcbDoc."""
+    backed = _backed_via_pattern_union_indexes(pcbdoc)
+    grouped: dict[int, tuple[PcbUnbackedViaPatternKind, list[PcbUnionMemberRef]]] = {}
+    for record_index, via in enumerate(getattr(pcbdoc, "vias", ())):
+        native_id = _coerce_union_index(getattr(via, "native_union_index", None))
+        if native_id is None or native_id in backed:
+            continue
+        kind = PcbUnbackedViaPatternKind.from_union_index(native_id)
+        if kind is None:
+            continue
+        entry = grouped.setdefault(native_id, (kind, []))
+        entry[1].append(
+            PcbUnionMemberRef(
+                collection="vias",
+                object_index=record_index,
+                union_index=native_id,
+                obj=via,
+            )
+        )
+    return tuple(
+        PcbUnbackedViaPatternUnion(
+            union_index=union_index,
+            kind=kind,
+            via_record_indexes=tuple(member.object_index for member in members),
+            members=tuple(members),
+        )
+        for union_index, (kind, members) in sorted(grouped.items())
+    )

@@ -8,6 +8,7 @@ Normalize schematic symbol/document styles for SchDoc, SchLib, and PrjPcb files,
 | --- | --- |
 | **Command** | `acr clean` *(or `altium-cruncher clean`)* |
 | **Category** | Libraries, Assets & Importers |
+| **Runtime** | `Python (acr)` |
 | **Config File** | `altium-clean.json` (`--config-type schematic`) or `altium-pcblib-clean.json` (`--config-type pcblib`) |
 
 ## Usage

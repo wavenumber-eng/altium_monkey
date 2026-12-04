@@ -272,6 +272,7 @@ class _BoardNotes:
 class _Lowered:
     image: GerberLayerImage
     items: tuple[PlacedItem, ...]
+    virtual_diagnostics: tuple[FabDiagnostic, ...] = ()
 
 
 def _lowered(
@@ -285,7 +286,7 @@ def _lowered(
     """One request's image; a failure costs only this request."""
 
     try:
-        image, items = _image(
+        image, items, virtual_diagnostics = _image(
             view,
             target,
             lowering,
@@ -294,7 +295,7 @@ def _lowered(
         )
     except (ValueError, ArithmeticError) as error:
         return f"{type(error).__name__}: {error}"
-    return _Lowered(image, items)
+    return _Lowered(image, items, virtual_diagnostics)
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,7 +324,11 @@ def _made(
         return _Made(target.role, "unavailable", None, lowered, (), None)
     image, items = lowered.image, lowered.items
     written = [_writer_diagnostic(item, target, items) for item in image.diagnostics]
-    diagnostics = [*_stated(view, target, items, board.child), *written]
+    diagnostics = [
+        *lowered.virtual_diagnostics,
+        *_stated(view, target, items, board.child),
+        *written,
+    ]
     if board.origin is not None:
         diagnostics.append(board.origin)
     count = _count(image)
@@ -348,7 +353,7 @@ def _image(
     *,
     profile_cutouts: bool = False,
     virtual_options: VirtualLayerOptions | None = None,
-) -> tuple[GerberLayerImage, tuple[PlacedItem, ...]]:
+) -> tuple[GerberLayerImage, tuple[PlacedItem, ...], tuple[FabDiagnostic, ...]]:
     options, designators = lowering
     if target.role == "profile":
         use_cutout_callouts = profile_cutouts or (
@@ -357,21 +362,28 @@ def _image(
         items = tuple(
             build_profile_with_cutout_callouts(
                 view,
-                virtual_options if virtual_options is not None else VirtualLayerOptions(),
+                virtual_options
+                if virtual_options is not None
+                else VirtualLayerOptions(),
             )
             if use_cutout_callouts
             else view_profile_items(view)
         )
-        return lower_items(items, PROFILE_LAYER, options), items
+        return lower_items(items, PROFILE_LAYER, options), items, ()
     if target.empty is not None:
-        return lower_items((), target.empty, options), ()
+        return lower_items((), target.empty, options), (), ()
     assert target.key is not None
     if is_virtual_layer_key(target.key):
         result: VirtualLayerResult = build_virtual_layer(
             view, target.key, virtual_options
         )
-        return lower_items(result.placed, result.layer, options), result.placed
-    return lowered_view_layer(view, target.key, options, designators)
+        return (
+            lower_items(result.placed, result.layer, options),
+            result.placed,
+            result.diagnostics,
+        )
+    img, placed_items = lowered_view_layer(view, target.key, options, designators)
+    return img, placed_items, ()
 
 
 def _count(image: GerberLayerImage) -> int:

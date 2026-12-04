@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import tarfile
 from pathlib import Path
 
 from altium_monkey import AltiumDesign
@@ -18,14 +20,13 @@ from altium_monkey.fab import (
 
 SAMPLE_DIR = Path(__file__).resolve().parent
 EXAMPLES_DIR = SAMPLE_DIR.parent
-PROJECT_FILE = (
-    EXAMPLES_DIR / "assets" / "projects" / "hydroscope" / "Hydroscope.PrjPcb"
-)
+PROJECT_FILE = EXAMPLES_DIR / "assets" / "projects" / "hydroscope" / "Hydroscope.PrjPcb"
 OUTPUT_DIR = SAMPLE_DIR / "output"
 GERBERS_X2_DIR = OUTPUT_DIR / "gerbers_x2"
 GERBERS_X1_DIR = OUTPUT_DIR / "gerbers_x1"
 DRILL_DIR = OUTPUT_DIR / "nc_drill"
 IPC_DIR = OUTPUT_DIR / "ipc2581"
+ODBPP_DIR = OUTPUT_DIR / "odbpp"
 ASSEMBLY_DIR = OUTPUT_DIR / "assembly"
 TOP_SVG_PATH = OUTPUT_DIR / "board_top.svg"
 BOTTOM_SVG_PATH = OUTPUT_DIR / "board_bottom.svg"
@@ -49,7 +50,7 @@ VIRTUAL_LAYERS: tuple[str, ...] = (
 VIRTUAL_SVG_LAYERS: tuple[str, ...] = (
     "PROFILE",
     "TOP",
-    "TOPSOLDER",
+    "TOPSOLDERCOVER",
     "DRILLS",
     "CUTOUTS",
     "ASSEMBLY_OUTLINES_TOP",
@@ -59,9 +60,9 @@ VIRTUAL_SVG_LAYERS: tuple[str, ...] = (
 )
 
 VIRTUAL_SVG_COLOURS: dict[str, str] = {
-    "PROFILE": "#ECEEE9",
-    "TOP": "#D4D8DE",
-    "TOPSOLDER": "rgba(235, 193, 74, 0.65)",
+    "PROFILE": "#D9DDD4",
+    "TOP": "#E2B43C",
+    "TOPSOLDERCOVER": "rgba(236, 238, 233, 0.82)",
     "DRILLS": "#2B3038",
     "ASSEMBLY_OUTLINES_TOP": "#374151",
     "ASSEMBLY_DESIGNATORS_TOP": "#111827",
@@ -148,6 +149,14 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
         virtual_layers=VIRTUAL_LAYERS,
         virtual_options=opts_omit,
     )
+    # ODB++Design v8.1u4 (.tgz archive, positive internal planes) with the same
+    # virtual layers emitted as CONTEXT=MISC, TYPE=DOCUMENT layers outside the
+    # physical BOARD stackup (empty virtual layers such as CUTOUTS on a cutout-free
+    # board are omitted automatically, matching IPC-2581B).
+    odbpp = fab_variant_a.to_odbpp(
+        virtual_layers=VIRTUAL_LAYERS,
+        virtual_options=opts_omit,
+    )
     pnp = fab_variant_a.to_pnp()
     bom = fab_variant_a.to_bom()
 
@@ -155,11 +164,11 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
     # physical black solder mask, ENIG gold pads, and white silkscreen legend.
     top_svg = fab_variant_a.to_svg(
         scale=8.0,
-        layers=("PROFILE", "TOP", "TOPSOLDER", "TOPOVERLAY", "DRILLS"),
+        layers=("PROFILE", "TOP", "TOPSOLDERCOVER", "TOPOVERLAY", "DRILLS"),
         layer_colours={
-            "PROFILE": "#1E242C",
-            "TOP": "#3A4656",
-            "TOPSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "TOP": "#EBC14A",
+            "TOPSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "TOPOVERLAY": "#F4F5F2",
             "DRILLS": "#0E1116",
         },
@@ -169,11 +178,11 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
     )
     bottom_svg = fab_variant_a.to_svg(
         scale=8.0,
-        layers=("PROFILE", "BOTTOM", "BOTTOMSOLDER", "BOTTOMOVERLAY", "DRILLS"),
+        layers=("PROFILE", "BOTTOM", "BOTTOMSOLDERCOVER", "BOTTOMOVERLAY", "DRILLS"),
         layer_colours={
-            "PROFILE": "#1E242C",
-            "BOTTOM": "#3A4656",
-            "BOTTOMSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "BOTTOM": "#EBC14A",
+            "BOTTOMSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "BOTTOMOVERLAY": "#F4F5F2",
             "DRILLS": "#0E1116",
         },
@@ -228,6 +237,7 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
     gerbers_x1.write(output_dir / "gerbers_x1")
     nc_drill.write(output_dir / "nc_drill")
     ipc2581.write(output_dir / "ipc2581")
+    odbpp_written = odbpp.write(output_dir / "odbpp")
     pnp.write(output_dir / "assembly")
     bom.write(output_dir / "assembly")
 
@@ -235,7 +245,9 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
     bottom_svg_path = output_dir / "board_bottom.svg"
     virtual_no_variant_path = output_dir / "board_top_virtual_no_variant.svg"
     virtual_var_a_omit_path = output_dir / "board_top_virtual_variant_a_omit.svg"
-    virtual_var_a_crossout_path = output_dir / "board_top_virtual_variant_a_crossout.svg"
+    virtual_var_a_crossout_path = (
+        output_dir / "board_top_virtual_variant_a_crossout.svg"
+    )
     virtual_var_b_path = output_dir / "board_top_virtual_variant_b.svg"
 
     top_svg_path.write_bytes(top_svg["board.svg"].data)
@@ -246,6 +258,35 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
         virtual_variant_a_crossout_svg["board.svg"].data
     )
     virtual_var_b_path.write_bytes(virtual_variant_b_svg["board.svg"].data)
+
+    # Inspect the generated ODB++ .tgz archive for member count and virtual layers.
+    odbpp_archive_path = odbpp_written[0]
+    odbpp_size_bytes = odbpp_archive_path.stat().st_size
+    odbpp_member_count = 0
+    odbpp_virtual_layers: list[str] = []
+    expected_virtual_names = {layer.lower() for layer in VIRTUAL_LAYERS}
+    with tarfile.open(odbpp_archive_path, mode="r:gz") as tf:
+        members = tf.getmembers()
+        odbpp_member_count = sum(1 for m in members if m.isfile())
+        for member in members:
+            if member.isfile() and member.name.endswith("/matrix/matrix"):
+                extracted = tf.extractfile(member)
+                if extracted is not None:
+                    matrix_text = extracted.read().decode("utf-8")
+                    for block in re.findall(r"LAYER\s*\{([^}]*)\}", matrix_text):
+                        name_m = re.search(r"NAME=([^\s]+)", block)
+                        ctx_m = re.search(r"CONTEXT=([^\s]+)", block)
+                        type_m = re.search(r"TYPE=([^\s]+)", block)
+                        if (
+                            name_m
+                            and ctx_m
+                            and type_m
+                            and ctx_m.group(1) == "MISC"
+                            and type_m.group(1) == "DOCUMENT"
+                            and name_m.group(1) in expected_virtual_names
+                        ):
+                            odbpp_virtual_layers.append(name_m.group(1))
+                break
 
     # Summarize fitted vs DNP component counts for each assembly variant.
     dnp_a = sorted(
@@ -286,6 +327,15 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
                 "file_count": len(ipc2581),
                 "files": sorted(ipc2581.keys()),
             },
+            "odbpp": {
+                "file_count": len(odbpp),
+                "files": sorted(odbpp.keys()),
+                "archive": _sample_relative(odbpp_archive_path),
+                "size_bytes": odbpp_size_bytes,
+                "member_count": odbpp_member_count,
+                "virtual_layers": odbpp_virtual_layers,
+                "diagnostics": len(odbpp.diagnostics),
+            },
             "pnp": {
                 "file_count": len(pnp),
                 "files": sorted(pnp.keys()),
@@ -309,6 +359,7 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
             "gerbers_x2": len(gerbers_x2.diagnostics),
             "nc_drill": len(nc_drill.diagnostics),
             "ipc2581": len(ipc2581.diagnostics),
+            "odbpp": len(odbpp.diagnostics),
             "pnp": len(pnp.diagnostics),
             "bom": len(bom.diagnostics),
         },
@@ -333,6 +384,12 @@ def main() -> None:
     print(f"Gerber X1 files: {outputs['gerbers_x1']['file_count']}")
     print(f"NC Drill files: {outputs['nc_drill']['file_count']}")
     print(f"IPC-2581 files: {outputs['ipc2581']['file_count']}")
+    print(
+        f"ODB++ archive: {outputs['odbpp']['archive']} "
+        f"({outputs['odbpp']['size_bytes']} bytes, "
+        f"{outputs['odbpp']['member_count']} members, "
+        f"{len(outputs['odbpp']['virtual_layers'])} virtual layers)"
+    )
     print(f"PnP files: {outputs['pnp']['file_count']}")
     print(f"BOM files: {outputs['bom']['file_count']}")
     print(f"Wrote manifest: {_sample_relative(MANIFEST_PATH)}")

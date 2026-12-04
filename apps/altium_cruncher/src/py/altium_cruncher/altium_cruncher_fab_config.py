@@ -1,10 +1,10 @@
-"""The fab, gerbz, and ipc2581 commands' configuration (`fab.jsonc`).
+"""The fab, gerbz, ipc2581, and odbpp commands' configuration (`fab.jsonc`).
 
-``fab``, ``gerbz``, and ``ipc2581`` read ``fab.jsonc`` beside the board or
-project, or the file ``--config`` names. Where that file does not exist they
-write a commented template with the defaults and run with them. Paths in the
-file are relative to its folder; the flags' paths are relative to the current
-directory.
+``fab``, ``gerbz``, ``ipc2581``, and ``odbpp`` read ``fab.jsonc`` beside the
+board or project, or the file ``--config`` names. Where that file does not exist
+they write a commented template with the defaults and run with them. Paths in
+the file are relative to its folder; the flags' paths are relative to the
+current directory.
 """
 
 from __future__ import annotations
@@ -140,6 +140,21 @@ class Ipc2581Settings:
 
 
 @dataclass(frozen=True, slots=True)
+class OdbppSettings:
+    """ODB++Design v8.1u4 output settings."""
+
+    units: Literal["inch", "mm"] = "inch"
+    archive: Literal["tgz", "zip", "directory"] = "tgz"
+    plane_mode: Literal["positive", "negative"] = "positive"
+    job_name: str | None = None
+    creation_date: str | None = None
+    # None means all non-empty document layers (["all"]); () means none.
+    document_layers: tuple[str, ...] | None = ()
+    include_virtual_layers: bool = True
+    virtual_layers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class BakeToPcbdocSettings:
     """Opt-in mechanical-layer baking settings for ``acr fab``."""
 
@@ -164,6 +179,7 @@ class FabSettings:
     gerbers: GerberSettings = field(default_factory=GerberSettings)
     nc_drill: NcDrillSettings = field(default_factory=NcDrillSettings)
     ipc2581: Ipc2581Settings = field(default_factory=Ipc2581Settings)
+    odbpp: OdbppSettings = field(default_factory=OdbppSettings)
     virtual_layers: VirtualLayerSettings = field(default_factory=VirtualLayerSettings)
     bake_to_pcbdoc: BakeToPcbdocSettings = field(default_factory=BakeToPcbdocSettings)
 
@@ -330,6 +346,7 @@ def fab_settings(
         ),
     )
 
+    odbpp = _resolve_odbpp(cast(Mapping[str, object], config.get("odbpp", {})))
     virtual_layers = _resolve_virtual_layers(
         cast(Mapping[str, object], config.get("virtual_layers", {}))
     )
@@ -343,8 +360,52 @@ def fab_settings(
         gerbers=gerbers,
         nc_drill=nc_drill,
         ipc2581=ipc2581,
+        odbpp=odbpp,
         virtual_layers=virtual_layers,
         bake_to_pcbdoc=bake_to_pcbdoc,
+    )
+
+
+def _resolve_odbpp(raw: Mapping[str, object]) -> OdbppSettings:
+    odb_def = _default_section("odbpp")
+    raw_docs = cast(list[str], raw.get("document_layers", odb_def["document_layers"]))
+    if len(raw_docs) == 1 and raw_docs[0].strip().lower() == "all":
+        doc_layers: tuple[str, ...] | None = None
+    else:
+        doc_layers = tuple(str(item) for item in raw_docs)
+    raw_job = raw.get("job_name")
+    job_name = (
+        str(raw_job).strip() if isinstance(raw_job, str) and raw_job.strip() else None
+    )
+    raw_date = raw.get("creation_date")
+    creation_date = (
+        str(raw_date).strip()
+        if isinstance(raw_date, str) and raw_date.strip()
+        else None
+    )
+    return OdbppSettings(
+        units=cast(Literal["inch", "mm"], raw.get("units", odb_def["units"])),
+        archive=cast(
+            Literal["tgz", "zip", "directory"],
+            raw.get("archive", odb_def["archive"]),
+        ),
+        plane_mode=cast(
+            Literal["positive", "negative"],
+            raw.get("plane_mode", odb_def["plane_mode"]),
+        ),
+        job_name=job_name,
+        creation_date=creation_date,
+        document_layers=doc_layers,
+        include_virtual_layers=bool(
+            raw.get("include_virtual_layers", odb_def["include_virtual_layers"])
+        ),
+        virtual_layers=tuple(
+            str(item)
+            for item in cast(
+                list[str],
+                raw.get("virtual_layers", odb_def["virtual_layers"]),
+            )
+        ),
     )
 
 
@@ -479,6 +540,7 @@ __all__ = [
     "InductorSettings",
     "Ipc2581Settings",
     "NcDrillSettings",
+    "OdbppSettings",
     "OutputSettings",
     "PadLabelSettings",
     "Pin1OverrideSettings",

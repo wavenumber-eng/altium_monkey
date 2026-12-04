@@ -344,12 +344,8 @@ def build_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, object]:
 
         # Bottom and top edges of each board (3 tabs each)
         for tx in h_tab_xs:
-            mouse_bite_holes += _add_mouse_bite_cluster(
-                panel, tx, by0, horizontal=True
-            )
-            mouse_bite_holes += _add_mouse_bite_cluster(
-                panel, tx, by1, horizontal=True
-            )
+            mouse_bite_holes += _add_mouse_bite_cluster(panel, tx, by0, horizontal=True)
+            mouse_bite_holes += _add_mouse_bite_cluster(panel, tx, by1, horizontal=True)
             mouse_bite_clusters += 2
 
         # Left and right edges of each board (1 tab each)
@@ -393,22 +389,23 @@ def build_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, object]:
         layers=(
             "PROFILE",
             "TOP",
-            "TOPSOLDER",
+            "TOPSOLDERCOVER",
             "TOPOVERLAY",
             "MECHANICAL1",
             "MECHANICAL2",
             "DRILLS",
         ),
         layer_colours={
-            "PROFILE": "#14171C",
-            "TOP": "#2C333D",
-            "TOPSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "TOP": "#EBC14A",
+            "TOPSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "TOPOVERLAY": "#F5F7FA",
             "MECHANICAL1": "#F5C542",
             "MECHANICAL2": "#38BDF8",
             "DRILLS": "#FFFFFF",
         },
         clip_to_outline=True,
+        clip_holes=True,
         metadata=True,
     )
     top_svg_path.write_bytes(top_svg["board.svg"].data)
@@ -418,16 +415,16 @@ def build_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, object]:
         layers=(
             "PROFILE",
             "BOTTOM",
-            "BOTTOMSOLDER",
+            "BOTTOMSOLDERCOVER",
             "BOTTOMOVERLAY",
             "MECHANICAL1",
             "MECHANICAL2",
             "DRILLS",
         ),
         layer_colours={
-            "PROFILE": "#14171C",
-            "BOTTOM": "#2C333D",
-            "BOTTOMSOLDER": "rgba(235, 193, 74, 0.90)",
+            "PROFILE": "#2E372F",
+            "BOTTOM": "#EBC14A",
+            "BOTTOMSOLDERCOVER": "rgba(18, 22, 27, 0.86)",
             "BOTTOMOVERLAY": "#F5F7FA",
             "MECHANICAL1": "#F5C542",
             "MECHANICAL2": "#38BDF8",
@@ -435,6 +432,7 @@ def build_panel_example(output_dir: Path = OUTPUT_DIR) -> dict[str, object]:
         },
         mirror=True,
         clip_to_outline=True,
+        clip_holes=True,
         metadata=True,
     )
     bottom_svg_path.write_bytes(bottom_svg["board.svg"].data)

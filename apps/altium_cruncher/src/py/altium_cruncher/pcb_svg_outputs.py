@@ -155,8 +155,47 @@ def _render_inputs(
                 output_dir=output_dir,
                 job=job,
                 ui=ui,
+                design=design,
             )
     return 0, written
+
+
+def _compile_design_for_fallback(design: object, config: PcbSvgConfig) -> object | None:
+    """Return an existing or newly compiled design when schematic fallback is active."""
+    compiled = getattr(design, "_compiled_design", None)
+    if compiled is not None:
+        return compiled
+    from altium_monkey.fab.view.schematic_params import _skipped_project_schematics
+
+    from .pcb_svg_virtual_options import resolve_pcb_svg_virtual_settings
+
+    if (
+        resolve_pcb_svg_virtual_settings(config).parameter_source
+        != "pcb_then_schematic"
+    ):
+        return None
+    if not getattr(design, "schdocs", None) or _skipped_project_schematics(design):
+        return None
+    try:
+        return design.compile()  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 - never stop; let FabView record diagnostic
+        return None
+
+
+def _maybe_attach_compiled_design(
+    query_view: object,
+    design: object | None,
+    config: PcbSvgConfig,
+) -> None:
+    """Reuse an already-loaded project AltiumDesign on query_view to avoid parsing .SchDoc files twice."""
+    if design is None or not hasattr(query_view, "attach_compiled_design"):
+        return
+    project = getattr(design, "project", None)
+    if project is None or getattr(project, "filepath", None) is None:
+        return
+    compiled = _compile_design_for_fallback(design, config)
+    if compiled is not None:
+        query_view.attach_compiled_design(compiled)  # type: ignore[attr-defined]
 
 
 def render_board_outputs(
@@ -167,6 +206,7 @@ def render_board_outputs(
     output_dir: Path,
     job: PcbSvgRenderJob | None = None,
     ui: CruncherUI | None = None,
+    design: object | None = None,
 ) -> int:
     """Write one board's outputs and manifest; return the files written."""
     console = ui if ui is not None else CruncherUI()
@@ -179,13 +219,15 @@ def render_board_outputs(
             render_input.project_parameters,
             render_input.context,
         )
+        query_view = job.query_view(fab)
+        _maybe_attach_compiled_design(query_view, design, config)
         session = BoardSvgSession(
             fab,
             config,
             board=board,
             source_name=render_input.pcb_path.name,
             overlays=pcb_svg_overlays(job),
-            query_view=job.query_view(fab),
+            query_view=query_view,
         )
         requests, diagnostics = session.output_requests()
     console.step_ok(
@@ -222,7 +264,7 @@ def render_board_outputs(
                 ):
                     output = session.render(request)
         except (ValueError, LookupError) as error:
-            # Never stop the command on one output's data (ADR-0012).
+            # Never stop the command on one output's data.
             console.step_err(f"{board} {request.name}:", str(error))
             continue
         if output.result is None:
@@ -240,7 +282,7 @@ def render_board_outputs(
                 write_or_update_view_svg(
                     path, output.svg or output.result.svg, group_id=request.group_id
                 )
-        warn_count = sum(1 for d in output.diagnostics if d["severity"] != "error")
+        warn_count = sum(1 for d in output.diagnostics if d["severity"] == "warning")
         err_count = sum(1 for d in output.diagnostics if d["severity"] == "error")
         badge_parts: list[str] = []
         if err_count:
@@ -311,8 +353,15 @@ def _log_diagnostics(
     ui: CruncherUI,
 ) -> None:
     where = board if output is None else f"{board} {output}"
+    seen: set[tuple[str, str]] = set()
     for diagnostic in diagnostics:
+        key = (str(diagnostic["severity"]), str(diagnostic["message"]))
+        if key in seen:
+            continue
+        seen.add(key)
         if diagnostic["severity"] == "error":
             ui.step_err(f"{where}:", diagnostic["message"])
+        elif diagnostic["severity"] == "info":
+            ui.step_info(f"{where}:", diagnostic["message"])
         else:
             ui.step_warn(f"{where}:", diagnostic["message"])

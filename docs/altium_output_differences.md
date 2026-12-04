@@ -3,7 +3,7 @@
 This register lists the places where Altium Monkey's fabrication outputs
 differ from what Altium writes for the same board and Altium Monkey keeps
 the difference. Differences still being fixed are tracked separately and are not entries here. The outputs are Gerber, NC
-drill, IPC-2581 and SVG. Altium's side is Altium 26.10.1.6, as
+drill, IPC-2581, ODB++ and SVG. Altium's side is Altium 26.10.1.6, as
 captured from that build. A bug report alone never decides what Altium
 writes: each entry's evidence says how Altium's behaviour was established,
 nearly always by a capture.
@@ -29,6 +29,13 @@ nearly always by a capture.
   back drills, one stack context of a rigid-flex board, output-time special
   strings. The IPC-2581 export draws its own Fab view, so of the options
   that reproduce Altium's output it takes only those its entries name.
+- **ODB++ follows Altium's Gerber and ODB++Design v8.1u4.** Where Altium's
+  ODB++ contradicts its own Gerber and NC drill or breaks the ODB++Design v8.1
+  Update 4 specification, Altium Monkey follows the Gerber, NC drill and
+  specification, as listed in the ODB++ section below (`AOD-077` through
+  `AOD-090`). Because ODB++ lowers from the same shared Fab view, every
+  Fab-view difference below applies identically to ODB++ even on entries
+  originally tagged before ODB++ was added.
 - **SVG has no Altium counterpart.** It draws the same Fab view as the other
   outputs, so every difference below that the Fab view makes applies to SVG
   too.
@@ -137,6 +144,20 @@ thread, its **Evidence** bullet links directly to those discussions.
 | [AOD-070](#aod-070) | Pick and Place: the file line, rotations and some centres' last place | Not reproduced | Recorded |
 | [AOD-075](#aod-075) | IPC-2581: custom pads' percent paste openings | Not reproduced | Recorded |
 | [AOD-076](#aod-076) | Custom pad bodies whose arcs disagree with their vertices | Heal of bad source data | Done |
+| [AOD-077](#aod-077) | ODB++: space-separated attributes in ROUT feature files | Altium bug fixed | Done |
+| [AOD-078](#aod-078) | ODB++: panel STEP-REPEAT rotation truncated to integer degrees | Altium bug fixed | Done |
+| [AOD-079](#aod-079) | ODB++: mirrored or flipped embedded board arrays | Altium bug fixed | Done |
+| [AOD-080](#aod-080) | ODB++: metric UNITS=MM scaling errors | Altium bug fixed | Done |
+| [AOD-081](#aod-081) | ODB++: microscopic arcs quantizing into 360-degree circles | Altium bug fixed | Done |
+| [AOD-082](#aod-082) | ODB++: interior board cutouts omitted from profile and wrong rout cutter compensation | Altium bug fixed | Done |
+| [AOD-083](#aod-083) | ODB++: self-intersecting surfaces, inverted TrueType boxes and coarse chorded arcs | Altium bug fixed | Done |
+| [AOD-084](#aod-084) | ODB++: bottom component mirror flag, shared packages and TOP pin rotation | Altium bug fixed | Done |
+| [AOD-085](#aod-085) | ODB++: backdrill, microvia and counterhole layer metadata | Altium bug fixed | Done |
+| [AOD-086](#aod-086) | ODB++: dropped inner layers, 32-layer cap, missing coverlays and corrupt zones layer IDs | Altium bug fixed | Done |
+| [AOD-087](#aod-087) | ODB++: omitted eda/data on componentless boards, illegal net characters and dropped inner net-ties | Altium bug fixed | Done |
+| [AOD-088](#aod-088) | ODB++: undeclared user attributes, duplicate attributes, layer-name collisions and missing matrix/symbol metadata | Altium bug fixed | Done |
+| [AOD-089](#aod-089) | ODB++: deep unpacked paths hitting Windows MAX_PATH and case-collision hazards | Deliberate divergence | Done |
+| [AOD-090](#aod-090) | ODB++: counterclockwise island contours in rigid-flex zones files | Altium bug fixed | Done |
 
 ## Strokes and apertures
 
@@ -144,7 +165,7 @@ thread, its **Evidence** bullet links directly to those discussions.
 ### AOD-001: Zero-length strokes and zero-radius arcs
 
 - **Kind:** Altium bug fixed.
-- **Outputs:** Gerber, IPC-2581 and SVG. Every layer, manufacturing and
+- **Outputs:** Gerber, IPC-2581, ODB++ and SVG. Every layer, manufacturing and
   drawing: copper, solder mask, paste, silkscreen and mechanical.
 - **Altium writes:** nothing in its Gerber for a stroke that is zero long in
   internal units: the default stroke font's i and j dots, zero-length tracks,
@@ -158,6 +179,7 @@ thread, its **Evidence** bullet links directly to those discussions.
     two half-turn arcs with `.AperFunction` `Conductor` (`NonConductor` for
     a text's dot);
   - in IPC-2581, a circle feature;
+  - in ODB++, a round `P` feature (`r<diameter>` symbol);
   - in SVG, a circle.
 - **To get Altium's output:** `degenerate_strokes="omit"`.
   - Gerber: Python `fab.to_gerbers(degenerate_strokes="omit")`, Rust
@@ -166,7 +188,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   - IPC-2581 (Python): `fab.to_ipc2581(degenerate_strokes="omit")`. The
     tracks and arcs are left out and the text dots kept, as Altium's
     IPC-2581 does.
-- **Evidence:** [BugCrunch [BugCrunch #1345](https://bugcrunch.live.altium.com/#/bug/1345)](https://bugcrunch.live.altium.com/#/bug/1345) (2012, still open, 45 votes; duplicates
+- **Evidence:** [BugCrunch #1345](https://bugcrunch.live.altium.com/#/bug/1345) (2012, still open, 45 votes; duplicates
   [BugCrunch #2055](https://bugcrunch.live.altium.com/#/bug/2055), [BugCrunch #6200](https://bugcrunch.live.altium.com/#/bug/6200) and [BugCrunch #10802](https://bugcrunch.live.altium.com/#/bug/10802)). [BugCrunch #6200](https://bugcrunch.live.altium.com/#/bug/6200) reports the dots still missing in Altium
   Designer 14.3 and 15.1, after the 14.2 release notes (item #1655) claimed a
   fix. Forum threads [190484](https://forum.live.altium.com/#/posts/190484) and [202465](https://forum.live.altium.com/#/posts/202465). Captured in Altium 26.10.1.6.
@@ -209,7 +231,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   out of every output, with an info diagnostic.
 - **To get Altium's output:** none.
 - **Evidence:** a 7.62 mm track of no width on Top Layer, captured in Altium
-  26.10.1.6. [BugCrunch [BugCrunch #4384](https://bugcrunch.live.altium.com/#/bug/4384)](https://bugcrunch.live.altium.com/#/bug/4384) ([BugCrunch #2313](https://bugcrunch.live.altium.com/#/bug/2313) merged into it); forum threads [205440](https://forum.live.altium.com/#/posts/205440)
+  26.10.1.6. [BugCrunch #4384](https://bugcrunch.live.altium.com/#/bug/4384) ([BugCrunch #2313](https://bugcrunch.live.altium.com/#/bug/2313) merged into it); forum threads [205440](https://forum.live.altium.com/#/posts/205440)
   and [188262](https://forum.live.altium.com/#/posts/188262), and [54883](https://forum.live.altium.com/#/posts/54883) (2005: a zero-size line aperture traced to a
   designator drawn with a stroke of no width). The 16.1 fixes: items #8940
   and #9469 of the Altium Designer 16.1 release notes (2 May 2016), forum
@@ -328,7 +350,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   of equal lobes and of lobes whose signed areas cancel, a bow tie whose
   lobes meet at one point, a figure eight with a square hole in one lobe,
   and two 40-point teardrop regions copied from a real board, whose lobes
-  cancel. [BugCrunch [BugCrunch #10937](https://bugcrunch.live.altium.com/#/bug/10937)](https://bugcrunch.live.altium.com/#/bug/10937) (AD 19.0.14), [BugCrunch [BugCrunch #8375](https://bugcrunch.live.altium.com/#/bug/8375)](https://bugcrunch.live.altium.com/#/bug/8375) (AD 17.1.6), and
+  cancel. [BugCrunch #10937](https://bugcrunch.live.altium.com/#/bug/10937) (AD 19.0.14), [BugCrunch #8375](https://bugcrunch.live.altium.com/#/bug/8375) (AD 17.1.6), and
   forum threads [66214](https://forum.live.altium.com/#/posts/66214) (2007) and [199744](https://forum.live.altium.com/#/posts/199744) (2013) report self-intersecting
   polygons and fills breaking Gerber viewers.
 - **Status:** done.
@@ -553,8 +575,8 @@ thread, its **Evidence** bullet links directly to those discussions.
   four-layer board (whose OutJob plots Mid-Layer 1 to 30: `.G4` to `.G30`
   after the used `.G1` and `.G2`), and on the plain boards of the same
   OutJob. Panels whose child is missing are written by Altium not at all
-  ([AOD-040](#aod-040)). [BugCrunch [BugCrunch #17236](https://bugcrunch.live.altium.com/#/bug/17236)](https://bugcrunch.live.altium.com/#/bug/17236) (2021, reproduced by Altium,
-  archived) and [BugCrunch [BugCrunch #26819](https://bugcrunch.live.altium.com/#/bug/26819)](https://bugcrunch.live.altium.com/#/bug/26819) (AD 25.8.1, "Excess gerber files of
+  ([AOD-040](#aod-040)). [BugCrunch #17236](https://bugcrunch.live.altium.com/#/bug/17236) (2021, reproduced by Altium,
+  archived) and [BugCrunch #26819](https://bugcrunch.live.altium.com/#/bug/26819) (AD 25.8.1, "Excess gerber files of
   panelized PCB after reducing the layer count") report empty internal
   layer films from a board with an embedded board array; forum thread
   [184488](https://forum.live.altium.com/#/posts/184488) (2011) reports empty inner
@@ -592,7 +614,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   whose embedded board has embedded board arrays of its own.
 - **Altium writes:** in its Gerber and NC drill, one level of embedded
   boards: the inner board's own arrays are left out, with no warning. Users
-  report this as a bug ([BugCrunch [BugCrunch #26295](https://bugcrunch.live.altium.com/#/bug/26295)](https://bugcrunch.live.altium.com/#/bug/26295), Altium Designer 25.8.1: "the
+  report this as a bug ([BugCrunch #26295](https://bugcrunch.live.altium.com/#/bug/26295), Altium Designer 25.8.1: "the
   'lower level' boards are not included"; [forum thread 258707](https://forum.live.altium.com/#/posts/258707), Altium
   Designer 24.3; [forum thread 190918](https://forum.live.altium.com/#/posts/190918), 2012) and ask for nesting as a
   feature ([BugCrunch idea #18174](https://bugcrunch.live.altium.com/#/idea/18174)).
@@ -674,7 +696,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   Every output of that `Fab` then draws no land and no mask opening on the
   start face, as Altium's Gerber does. Altium's IPC-2581 land of the back
   drill's size and its `VIA` hole are not reproduced.
-- **Evidence:** [BugCrunch [BugCrunch #20902](https://bugcrunch.live.altium.com/#/bug/20902)](https://bugcrunch.live.altium.com/#/bug/20902), "Backdrill Begining Pad and Soldermask
+- **Evidence:** [BugCrunch #20902](https://bugcrunch.live.altium.com/#/bug/20902), "Backdrill Begining Pad and Soldermask
   Missing" (New Unsorted, reported in Altium Designer 23.3 and 23.4, still
   reported in Altium Designer 25), and [BugCrunch #20907](https://bugcrunch.live.altium.com/#/bug/20907); [forum thread 247742](https://forum.live.altium.com/#/posts/247742),
   "BackDrilling Removing Start Pad" (2021 to 2024: "Without the pad the via
@@ -724,7 +746,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   a PasteMaskExpansion rule so scoped for none of the pads. Each such object
   takes the next rule, while an `InNet` rule inserted the same way applies.
   Other rule kinds on pads and vias are not captured. Users report the
-  rules' reach changing with the session: [BugCrunch [BugCrunch #19126](https://bugcrunch.live.altium.com/#/bug/19126)](https://bugcrunch.live.altium.com/#/bug/19126) (Altium Designer
+  rules' reach changing with the session: [BugCrunch #19126](https://bugcrunch.live.altium.com/#/bug/19126) (Altium Designer
   22.7.1, merged into [BugCrunch #17736](https://bugcrunch.live.altium.com/#/bug/17736)) and [forum thread 249742](https://forum.live.altium.com/#/posts/249742) (versions 20, 21 and
   22) find a differential pair PlaneClearance rule missing from vias until
   they are selected, in the Gerber too.
@@ -739,7 +761,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   differential pair class on free and component vias and through pads, with
   an `InNet` SolderMaskExpansion rule as a positive control;
   SolderMaskExpansion and PasteMaskExpansion on free and component surface
-  pads; single-ended controls); [BugCrunch [BugCrunch #19126](https://bugcrunch.live.altium.com/#/bug/19126)](https://bugcrunch.live.altium.com/#/bug/19126) and [forum thread 249742](https://forum.live.altium.com/#/posts/249742).
+  pads; single-ended controls); [BugCrunch #19126](https://bugcrunch.live.altium.com/#/bug/19126) and [forum thread 249742](https://forum.live.altium.com/#/posts/249742).
 - **Status:** done.
 
 <a id="aod-056"></a>
@@ -1000,7 +1022,7 @@ thread, its **Evidence** bullet links directly to those discussions.
 - **To get Altium's output:** keep Altium's default Substitution font, with
   the advanced setting off.
 - **Evidence:** Altium's preferences page, the warning dialog quoted in
-  AOD-048, [BugCrunch [BugCrunch #23278](https://bugcrunch.live.altium.com/#/bug/23278)](https://bugcrunch.live.altium.com/#/bug/23278) (AD 24.4, `TTFontSaving` and Arial
+  AOD-048, [BugCrunch #23278](https://bugcrunch.live.altium.com/#/bug/23278) (AD 24.4, `TTFontSaving` and Arial
   substitution), and [forum thread 217442](https://forum.live.altium.com/#/posts/217442).
 - **Status:** done.
 
@@ -1045,7 +1067,7 @@ thread, its **Evidence** bullet links directly to those discussions.
   every object but Text ([forum thread 230400](https://forum.live.altium.com/#/posts/230400)), so a keepout Text comes from
   older files, paste or the API. Altium has fixed other keepouts written as
   copper as bugs: keepout regions on Top and Bottom Layer in its IPC-2581
-  ([BugCrunch [BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905)](https://bugcrunch.live.altium.com/#/bug/20905), fixed in Altium Designer 25.8.1) and single-layer
+  ([BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905), fixed in Altium Designer 25.8.1) and single-layer
   keepouts in its 3D PDF (Altium Designer 18.0.3 release notes, item
   #16714).
 - **Status:** done.
@@ -1115,11 +1137,11 @@ Altium's ODB++, the entry cites it.
   not copper (info `region_not_copper_opens_no_paste`), and its solder mask
   opening by its own mode.
 - **To get Altium's output:** none, not reproduced.
-- **Evidence:** captured in Altium 26.10.1.6. [BugCrunch [BugCrunch #27220](https://bugcrunch.live.altium.com/#/bug/27220)](https://bugcrunch.live.altium.com/#/bug/27220) (New
+- **Evidence:** captured in Altium 26.10.1.6. [BugCrunch #27220](https://bugcrunch.live.altium.com/#/bug/27220) (New
   Unsorted, Altium Designer 26.3) reports the same in Altium's ODB++: paste
   over board cutouts where its Gerber has none, which Altium reproduced
   and traced to the Paste Mask Expansion set on the cutout regions; see also
-  [BugCrunch [BugCrunch #23149](https://bugcrunch.live.altium.com/#/bug/23149)](https://bugcrunch.live.altium.com/#/bug/23149) and [forum thread 258873](https://forum.live.altium.com/#/posts/258873) (AD 23.9.2, polygon cutout
+  [BugCrunch #23149](https://bugcrunch.live.altium.com/#/bug/23149) and [forum thread 258873](https://forum.live.altium.com/#/posts/258873) (AD 23.9.2, polygon cutout
   solder/paste mask openings in ODB++).
 - **Status:** recorded.
 
@@ -1161,7 +1183,7 @@ Altium's ODB++, the entry cites it.
 - **Altium Monkey writes:** the dot, in every output.
 - **To get Altium's output:** none, not reproduced.
 - **Evidence:** captured in Altium 26.10.1.6. [Forum thread 259877](https://forum.live.altium.com/#/posts/259877)
-  (Altium Designer 24.7) and [BugCrunch [BugCrunch #20152](https://bugcrunch.live.altium.com/#/bug/20152)](https://bugcrunch.live.altium.com/#/bug/20152) (Altium Designer 22.10.1)
+  (Altium Designer 24.7) and [BugCrunch #20152](https://bugcrunch.live.altium.com/#/bug/20152) (Altium Designer 22.10.1)
   report the same effect in Altium's ODB++: a degenerate arc written as a
   full circle.
 - **Status:** recorded.
@@ -1353,7 +1375,7 @@ Altium's ODB++, the entry cites it.
 - **Altium Monkey writes:** `nx` and `ny` as the number of copies in each
   direction, the first included: 1 and 1 for one copy, 2 and 3 for 2 by 3.
 - **To get Altium's output:** none, not reproduced.
-- **Evidence:** IPC-2581C, `StepRepeat`; [BugCrunch [BugCrunch #17754](https://bugcrunch.live.altium.com/#/bug/17754)](https://bugcrunch.live.altium.com/#/bug/17754) (Altium Designer
+- **Evidence:** IPC-2581C, `StepRepeat`; [BugCrunch #17754](https://bugcrunch.live.altium.com/#/bug/17754) (Altium Designer
   21.9.2: "3x12 exports as 2x11", viewers drop the last row and column) and
   its duplicate [BugCrunch #21861](https://bugcrunch.live.altium.com/#/bug/21861) (Altium Designer 23.9.2), and [forum thread 246436](https://forum.live.altium.com/#/posts/246436)
   (AD 21.3.1/21.6.1). Captured in Altium 26.10.1.6.
@@ -1392,7 +1414,7 @@ Altium's ODB++, the entry cites it.
   board draws nothing for any of them: a keepout restricts routing and is
   not manufactured. A fabricator that builds from the IPC-2581 gets copper
   where the design has none. Users reported the same for keepouts on
-  electrical layers ([BugCrunch [BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905)](https://bugcrunch.live.altium.com/#/bug/20905), reported in Altium Designer 23.4.1;
+  electrical layers ([BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905), reported in Altium Designer 23.4.1;
   a later comment finds it still in 24.3.1, "a VERY serious bug
   that produces incorrect manufacturing data"; [forum thread 258916](https://forum.live.altium.com/#/posts/258916), Altium
   Designer 24.3.1). Altium's fix in Altium Designer 25.8.1
@@ -1404,7 +1426,7 @@ Altium's ODB++, the entry cites it.
 - **Evidence:** captured in Altium 26.10.1.6 (Multi-Layer keepouts with
   restrictions 1 and 7, alone and on the outline of a Multi-Layer polygon
   cutout, one across the board's edge; a Top Layer keepout; a Multi-Layer
-  polygon cutout alone); [BugCrunch [BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905)](https://bugcrunch.live.altium.com/#/bug/20905) and [forum thread 258916](https://forum.live.altium.com/#/posts/258916). Forum
+  polygon cutout alone); [BugCrunch #20905](https://bugcrunch.live.altium.com/#/bug/20905) and [forum thread 258916](https://forum.live.altium.com/#/posts/258916). Forum
   thread [230055](https://forum.live.altium.com/#/posts/230055) (2018) reports a viewer showing a top-side keepout of
   Altium's IPC-2581 as copper on the top layer.
 - **Status:** done.
@@ -1433,7 +1455,7 @@ Altium's ODB++, the entry cites it.
 - **Evidence:** captured in Altium 26.10.1.6 (a regular and a microvia
   pair on one span, a via of each type; a microvia-only span with a via of
   each type; vias saving the regular type on microvia-only spans).
-  [BugCrunch [BugCrunch #11078](https://bugcrunch.live.altium.com/#/bug/11078)](https://bugcrunch.live.altium.com/#/bug/11078) (Altium Designer 19.0.14, fixed) reports the NC drill of
+  [BugCrunch #11078](https://bugcrunch.live.altium.com/#/bug/11078) (Altium Designer 19.0.14, fixed) reports the NC drill of
   such a board dropping the regular vias.
 - **Status:** done.
 
@@ -1453,9 +1475,9 @@ Altium's ODB++, the entry cites it.
 - **To get Altium's output:** Python
   `fab.to_ipc2581(negative_standoffs="as_saved")` writes a negative
   standoff as saved, as Altium does; such a document may fail the schema. Nothing else has an option. Rust has no IPC-2581 writer yet.
-- **Evidence:** the IPC-2581B schema (V3.0). [BugCrunch [BugCrunch #6553](https://bugcrunch.live.altium.com/#/bug/6553)](https://bugcrunch.live.altium.com/#/bug/6553) (Altium
+- **Evidence:** the IPC-2581B schema (V3.0). [BugCrunch #6553](https://bugcrunch.live.altium.com/#/bug/6553) (Altium
   Designer 16.0.8) reported the same class: layer names written as saved,
-  spaces included, against the schema's qualified names; [BugCrunch [BugCrunch #21317](https://bugcrunch.live.altium.com/#/bug/21317)](https://bugcrunch.live.altium.com/#/bug/21317)
+  spaces included, against the schema's qualified names; [BugCrunch #21317](https://bugcrunch.live.altium.com/#/bug/21317)
   (Altium Designer 23.3.1) reports the ODB++ counterpart for special
   characters in net names.
 - **Status:** done.
@@ -1580,7 +1602,7 @@ Altium's ODB++, the entry cites it.
 - **Evidence:** captured in Altium 26.10.1.6: a real board saving 16
   cutouts, 3 of them on its outline, writes 13 `Cutout`s and its `.GM`
   fills all 16; a board whose one cutout lies outside it writes none.
-  [BugCrunch [BugCrunch #27118](https://bugcrunch.live.altium.com/#/bug/27118)](https://bugcrunch.live.altium.com/#/bug/27118) (open, 2026; AD 26.3): footprints with a board cutout
+  [BugCrunch #27118](https://bugcrunch.live.altium.com/#/bug/27118) (open, 2026; AD 26.3): footprints with a board cutout
   placed on the board's edge break Altium's ODB++, Gerber and Draftsman
   outputs, while the PCB editor shows the outline with the notch; it lists
   [BugCrunch #22932](https://bugcrunch.live.altium.com/#/bug/22932) (the Draftsman board outline of such footprints) as related. No
@@ -1641,7 +1663,7 @@ Altium's ODB++, the entry cites it.
 - **To get Altium's output:** none, not reproduced.
 - **Evidence:** captured in Altium 26.10.1.6: a board of Texts of no height
   on Top Overlay and Top Layer, stroke and TrueType, beside their controls.
-  [BugCrunch [BugCrunch #22010](https://bugcrunch.live.altium.com/#/bug/22010)](https://bugcrunch.live.altium.com/#/bug/22010) (2023, open): Texts of no height are shown in the PCB
+  [BugCrunch #22010](https://bugcrunch.live.altium.com/#/bug/22010) (2023, open): Texts of no height are shown in the PCB
   editor, Draftsman and 3D PDF, and not generated in the Gerber.
 - **Status:** done in the Fab view.
 
@@ -1679,7 +1701,7 @@ Altium's ODB++, the entry cites it.
   leftmost ink on the text.
 - **To get Altium's output:** none (deliberate): drill drawings are
   documentation layers, where Altium's bugs are fixed and not copied.
-- **Evidence:** [BugCrunch [BugCrunch #4600](https://bugcrunch.live.altium.com/#/bug/4600)](https://bugcrunch.live.altium.com/#/bug/4600) (2014, "All Drill Tables overlap in Gerber
+- **Evidence:** [BugCrunch #4600](https://bugcrunch.live.altium.com/#/bug/4600) (2014, "All Drill Tables overlap in Gerber
   Output"), [BugCrunch #5698](https://bugcrunch.live.altium.com/#/bug/5698) (Altium Designer 15), and [BugCrunch #8939](https://bugcrunch.live.altium.com/#/bug/8939) and [BugCrunch #9023](https://bugcrunch.live.altium.com/#/bug/9023) (Altium Designer
   18, "All layer pairs (separate tables)"), and forum threads [248563](https://forum.live.altium.com/#/posts/248563)
   (AD 21.7.1) and [257874](https://forum.live.altium.com/#/posts/257874) (AD 24.0.1). Captured in Altium 26.10.1.6, and on
@@ -1898,14 +1920,349 @@ Altium's ODB++, the entry cites it.
   cell is Altium's, characters outside
   Windows-1252 written by Windows' best fit as Altium writes them. Users
   ask Altium to leave the absolute path out of its file headers, Pick and
-  Place's included ([forum thread 243977](https://forum.live.altium.com/#/posts/243977); [BugCrunch [BugCrunch #5517](https://bugcrunch.live.altium.com/#/bug/5517)](https://bugcrunch.live.altium.com/#/bug/5517)). Altium writes a
+  Place's included ([forum thread 243977](https://forum.live.altium.com/#/posts/243977); [BugCrunch #5517](https://bugcrunch.live.altium.com/#/bug/5517)). Altium writes a
   rotation with the system's decimal separator whatever the Pick and Place
-  Separator setting ([BugCrunch [BugCrunch #15331](https://bugcrunch.live.altium.com/#/bug/15331)](https://bugcrunch.live.altium.com/#/bug/15331)); Altium Monkey writes `.`, as the
+  Separator setting ([BugCrunch #15331](https://bugcrunch.live.altium.com/#/bug/15331)); Altium Monkey writes `.`, as the
   reference captures do. A rotation saved as 360 is written `360`, as
   Altium writes it (forum threads [65401](https://forum.live.altium.com/#/posts/65401) and [66396](https://forum.live.altium.com/#/posts/66396); 56 such rows on three
   more real-world boards' captures). No public forum or BugCrunch report of Pick and Place centre rounding was
   found.
 - **Status:** recorded.
+
+## ODB++
+
+In each entry below, Altium's ODB++ v8.1 output contradicts its own Gerber and
+NC drill or breaks the Siemens ODB++Design v8.1 Update 4 specification. Altium
+Monkey lowers ODB++ from the Fab view to follow the Gerber, NC drill and
+specification.
+
+<a id="aod-077"></a>
+### AOD-077: ODB++: space-separated attributes in ROUT feature files
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `rout` layers (manufacturing).
+- **Altium writes:** space-separated attribute assignments on `rout` feature
+  records (`;0=2 1=1`), which breaks the ODB++Design v8.1 specification's
+  comma-separated attribute syntax and causes Genesis, Valor NPI and CAM350
+  parsers to reject or misread the attributes.
+- **Altium Monkey writes:** comma-separated attribute assignments (`;0=2,1=1`)
+  on every `rout` feature record, matching the ODB++Design v8.1u4
+  specification.
+- **To get Altium's output:** none (Altium's syntax violates the
+  specification).
+- **Evidence:** captured in Altium 26.10.1.6 across all 22 `ROUT`-layer boards
+  in a 533-board ODB++ v8.1 reference corpus.
+  [BugCrunch #23774](https://bugcrunch.live.altium.com/#/bug/23774).
+- **Status:** done.
+
+<a id="aod-078"></a>
+### AOD-078: ODB++: panel STEP-REPEAT rotation truncated to integer degrees
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `steps/<panel>/stephdr` `STEP-REPEAT` records
+  (manufacturing).
+- **Altium writes:** `STEP-REPEAT` `ANGLE` truncated to integer degrees (for
+  example, a 37.5 degree embedded board array placement written as
+  `ANGLE=323`), misaligning non-orthogonal panelized boards.
+- **Altium Monkey writes:** exact floating-point clockwise `ANGLE` values,
+  decomposing each rotated placement (`ANGLE != 0`) into single-instance
+  `NX=1, NY=1` `STEP-REPEAT` records so array pitch axes cannot skew under
+  rotation.
+- **To get Altium's output:** none (Altium's integer truncation misplaces
+  rotated child boards).
+- **Evidence:** captured in Altium 26.10.1.6 across 15 `STEP-REPEAT` panel
+  boards in the 533-board ODB++ v8.1 reference corpus, including a 37.5 degree
+  rotated panel array written with `ANGLE=323`.
+  [BugCrunch #26375](https://bugcrunch.live.altium.com/#/bug/26375) and
+  [BugCrunch #26348](https://bugcrunch.live.altium.com/#/bug/26348).
+- **Status:** done.
+
+<a id="aod-079"></a>
+### AOD-079: ODB++: mirrored or flipped embedded board arrays
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `steps/<panel>/stephdr` `STEP-REPEAT` records and
+  `attrlist` (manufacturing).
+- **Altium writes:** `MIRROR=NO` on mirrored embedded boards in a panel and
+  marks the flip only via an undeclared `_board_flipped=1` custom attribute,
+  which standard ODB++ CAM tools ignore.
+- **Altium Monkey writes:** `FLIP=YES` with `MIRROR=NO` when the child board's
+  layer buildup is provably symmetric in layer types, polarities and
+  mechanical layer pairs; otherwise emits a dedicated flipped child step or
+  flattens safely with a diagnostic.
+- **To get Altium's output:** none (Altium's output fails to flip the
+  panelized child board in compliant CAM viewers).
+- **Evidence:** captured in Altium 26.10.1.6 on mirrored embedded board
+  panels. [BugCrunch #28048](https://bugcrunch.live.altium.com/#/bug/28048) and
+  [BugCrunch #14380](https://bugcrunch.live.altium.com/#/bug/14380).
+- **Status:** done.
+
+<a id="aod-080"></a>
+### AOD-080: ODB++: metric UNITS=MM scaling errors
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. All unit-bearing files under `UNITS=MM` (manufacturing).
+- **Altium writes:** under metric export, Altium fails to convert
+  `STEP-REPEAT` coordinates consistently and corrupts pad and symbol scales
+  across mixed unit domains. (Altium's default reference captures emit
+  `UNITS=INCH` on all 533 valid boards.)
+- **Altium Monkey writes:** every numeric field from exact integer nanometres
+  through explicit per-field ODB++Design v8.1u4 unit-domain converters
+  (`INCH_MM` for coordinates, `.layer_dielectric` and `.comp_height`;
+  `MIL_MICRON` for standard symbols, drill `tools` and backdrill depths;
+  `OZ_MICRON` for `.copper_weight`; `MIL_MM` for `tools` `THICKNESS`; literal
+  `0.002` for `cadnet` SMD pads), producing 7-decimal `INCH` and 6-decimal
+  `MM` outputs with zero scale drift.
+- **To get Altium's output:** none (metric scale corruption breaks
+  manufacturing geometry).
+- **Evidence:** [BugCrunch #20828](https://bugcrunch.live.altium.com/#/bug/20828),
+  [BugCrunch #14489](https://bugcrunch.live.altium.com/#/bug/14489) and
+  [forum thread 251412](https://forum.live.altium.com/#/posts/251412);
+  corroborated against the ODB++Design v8.1u4 unit-domain tables and all 533
+  `UNITS=INCH` captures in Altium 26.10.1.6.
+- **Status:** done.
+
+<a id="aod-081"></a>
+### AOD-081: ODB++: microscopic arcs quantizing into 360-degree circles
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. Copper, solder mask, paste, silkscreen, profile and
+  document `features` (manufacturing and drawing).
+- **Altium writes:** an `A` arc record whose quantized start and end
+  coordinates coincide for a microscopic sweep; because ODB++ defines
+  `start == end` on an `A` record as a full 360-degree circle, this turns a
+  tiny arc into a full circle that can short copper. (The same underlying
+  defect appears in Altium's IPC-2581; see AOD-018.)
+- **Altium Monkey writes:** a sweep-aware post-quantization arc guard: tiny
+  sweeps whose quantized endpoints coincide downgrade to an `L` chord (or
+  dot); genuine full or near-360-degree arcs remain 360-degree `A` records
+  (and split into at least three `OC` segments in `S` surfaces and `profile`);
+  huge-radius flat arcs whose quantized centre violates arc equidistance
+  downgrade cleanly to `L` chords.
+- **To get Altium's output:** none (Altium's output creates unintended
+  360-degree copper shorts).
+- **Evidence:** captured in Altium 26.10.1.6 on tiny-sweep arcs (same board
+  class as AOD-018).
+  [BugCrunch #20152](https://bugcrunch.live.altium.com/#/bug/20152) and
+  [forum thread 259877](https://forum.live.altium.com/#/posts/259877).
+- **Status:** done.
+
+<a id="aod-082"></a>
+### AOD-082: ODB++: interior board cutouts omitted from profile and wrong rout cutter compensation
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `steps/<step>/profile` and `rout` layers
+  (manufacturing).
+- **Altium writes:** omits interior board cutouts from `steps/<step>/profile`
+  and walks cutout chains clockwise with `.comp=left` in `rout`, placing
+  cutter compensation into the PCB material instead of inside the waste
+  cutout.
+- **Altium Monkey writes:** strictly interior cutouts as CCW `H` holes inside
+  `steps/<step>/profile` (with edge-touching notches folded into the outer `I`
+  contour) and lowers `rout` cutout paths from `FabView` `profile().cutouts`
+  with cutter compensation inside the waste cutout (`CW` with `.comp=right` or
+  `CCW` with `.comp=left`).
+- **To get Altium's output:** none (Altium's `rout` compensation mills into
+  the board).
+- **Evidence:** captured in Altium 26.10.1.6 on boards with interior board
+  cutouts and `ROUT` layers.
+  [BugCrunch #18963](https://bugcrunch.live.altium.com/#/bug/18963).
+- **Status:** done.
+
+<a id="aod-083"></a>
+### AOD-083: ODB++: self-intersecting surfaces, inverted TrueType boxes and coarse chorded arcs
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. Copper, keepout, silkscreen, profile and document
+  `features` (manufacturing and drawing).
+- **Altium writes:** self-intersecting copper and keepout `S` surfaces,
+  inverted TrueType text knockout boxes, and coarsely chorded polygon
+  approximations for curved profile and region arcs.
+- **Altium Monkey writes:** simple, non-self-crossing `S` surfaces with CW
+  islands and CCW holes derived from the `FabView` `geometry="plotted"`
+  boundary, and exact `OC` arc segments (with full circles split into at least
+  three `OC` segments per ODB++Design v8.1u4).
+- **To get Altium's output:** none (self-intersecting surfaces violate ODB++
+  surface rules).
+- **Evidence:** captured in Altium 26.10.1.6 on boards with curved outlines,
+  custom regions and inverted TrueType text.
+  [BugCrunch #14477](https://bugcrunch.live.altium.com/#/bug/14477),
+  [BugCrunch #16840](https://bugcrunch.live.altium.com/#/bug/16840),
+  [BugCrunch #24069](https://bugcrunch.live.altium.com/#/bug/24069),
+  [BugCrunch #17687](https://bugcrunch.live.altium.com/#/bug/17687) and
+  [forum thread 264404](https://forum.live.altium.com/#/posts/264404).
+- **Status:** done.
+
+<a id="aod-084"></a>
+### AOD-084: ODB++: bottom component mirror flag, shared packages and TOP pin rotation
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `comp_+_top`, `comp_+_bot` and `eda/data` `PKG` records
+  (manufacturing and assembly).
+- **Altium writes:** shares a single un-mirrored (top-view) `PKG` definition
+  in `eda/data` across top and bottom placements, yet writes `mirror=N` on
+  100% of bottom `CMP` records (7,662 of 7,662 components across all 92
+  `comp_+_bot` boards in the 533-board corpus; zero `M` flags) and 100% of
+  bottom `TOP` records (21,793 of 21,793 toeprint records; zero `M` flags),
+  even though the emitted `TOP` coordinates follow the X-mirrored transform
+  `M_x * R_cw(rot)` (equivalently `R_ccw(rot) * M_x`, verified to under
+  1e-14 in on rotated asymmetric bottom parts, while `R_cw(rot) * M_x` fails).
+  Altium also writes each pad's absolute board rotation into `TOP` `rot`
+  rather than the component's `CMP` `rot` (for example, a 0-degree component
+  whose pads are rotated 270 degrees has `TOP rot=270`, and a 90-degree
+  component can emit `TOP rot=180` or mixed pad rotations).
+- **Altium Monkey writes:** `mirror=M` on bottom-side `CMP` and `TOP` records
+  in `comp_+_bot` (with `mirror=N` on `comp_+_top`) against the shared
+  top-view `PKG` definition in `eda/data`, while locking every `TOP (x, y)`
+  center to its exact board copper pad center — avoiding Altium's
+  contradictory un-mirrored `PKG` plus `mirror=N` combination.
+- **To get Altium's output:** none (Altium's `mirror=N` contradicts its own
+  un-mirrored `PKG` and mirrored `TOP` coordinates).
+- **Evidence:** captured in Altium 26.10.1.6 across all 92 boards with
+  `comp_+_bot` in the 533-board ODB++ v8.1 reference corpus (7,662 bottom
+  `CMP` records and 21,793 bottom `TOP` records, all with `mirror=N` and `TOP`
+  coordinates matching `M_x * R_cw(rot)` against shared un-mirrored `PKG`
+  definitions), triangulated against Siemens ODB++Design v8.1u4
+  (pp. 112-114, 152-153) and KiCad 10.0.8 ODB++ exports (which emit separate
+  pre-mirrored bottom `PKG` records with `mirror=M` and `R_cw(rot)`).
+  [BugCrunch #27857](https://bugcrunch.live.altium.com/#/bug/27857).
+- **Status:** done.
+
+<a id="aod-085"></a>
+### AOD-085: ODB++: backdrill, microvia and counterhole layer metadata
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `matrix/matrix`, drill `attrlist`, `tools` and
+  `features` (manufacturing).
+- **Altium writes:** backdrill layers with a zero-length span
+  (`START_NAME=END_NAME=TOP_LAYER`) and missing stop-layer, stub-length and
+  direction attributes; microvia drill layers with non-standard
+  `ADD_TYPE=MICRO_VIA`; and counterhole drill layers mislabeled with
+  `.drill=via`.
+- **Altium Monkey writes:** real non-zero backdrill spans
+  (`START_NAME != END_NAME`) with `ADD_TYPE=BACKDRILL`,
+  `.drill_layer_direction`, `.backdrill_max_depth` and
+  `.backdrill_max_stub_drill`; spec-compliant laser/microvia typing
+  (`.via_type=Laser`, `tools TYPE2=LASER`); and counterhole layers with
+  `ADD_TYPE=DUAL_DIAMETER` and accurate `.drill` classification.
+- **To get Altium's output:** none (Altium's drill metadata omits required
+  backdrill stop and stub facts and uses non-standard subtypes).
+- **Evidence:** captured in Altium 26.10.1.6 across 10 backdrill boards, 5
+  counterhole boards, 4 microvia boards and 24 blind/buried-via boards in the
+  533-board ODB++ v8.1 reference corpus.
+  [BugCrunch #20902](https://bugcrunch.live.altium.com/#/bug/20902).
+- **Status:** done.
+
+<a id="aod-086"></a>
+### AOD-086: ODB++: dropped inner layers, 32-layer cap, missing coverlays and corrupt zones layer IDs
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `matrix/matrix`, copper, dielectric and coverlay layers
+  and `steps/<step>/zones` (manufacturing).
+- **Altium writes:** drops empty inner copper and dielectric layers, drops
+  copper layers past Mid-Layer 30 (the corpus maximum observed in Altium's
+  ODB++ output is 32 copper layers; see also AOD-031 for IPC-2581), omits
+  coverlay layers from the matrix, and writes inconsistent `zones` `LYR` layer
+  identifiers on rigid-flex substacks.
+- **Altium Monkey writes:** every physical stackup layer without a 32-layer
+  cap (when `unconnected_inner_lands="draw"`), coverlay layers using
+  `TYPE=SOLDER_MASK` with `ADD_TYPE=COVERLAY`, and `steps/<step>/zones` `LYR`
+  lists referencing the exact `ID=<uid>` values declared in `matrix/matrix`.
+- **To get Altium's output:** none (dropping physical stackup layers and
+  corrupting zone IDs misrepresents the board stackup).
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+  reference corpus, including 24 rigid-flex and cavity `zones` boards and a
+  32-copper-layer board.
+  [BugCrunch #21141](https://bugcrunch.live.altium.com/#/bug/21141) and
+  [BugCrunch #26412](https://bugcrunch.live.altium.com/#/bug/26412).
+- **Status:** done.
+
+<a id="aod-087"></a>
+### AOD-087: ODB++: omitted eda/data on componentless boards, illegal net characters and dropped inner net-ties
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `steps/<step>/eda/data` and `steps/<step>/eda/shortf`
+  (manufacturing and netlist).
+- **Altium writes:** omits `eda/data` completely on boards that have copper
+  and nets but no components (only 262 of 533 corpus boards contain
+  `eda/data`), emits unescaped spaces and semicolons in net names that break
+  ODB++ tokenization, and drops inner-layer net-tie shorts.
+- **Altium Monkey writes:** `eda/data` whenever any net or feature exists on
+  the board, sanitizes net and entity names to the ODB++Design v8.1u4 allowed
+  character set, and records net-tie bridges in `eda/shortf`
+  (`SRTF <net_uids>` with bridging `FID` references).
+- **To get Altium's output:** none (omitting `eda/data` or emitting illegal
+  token delimiters breaks netlist import).
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+  reference corpus (262 boards with `eda/data`, 271 componentless boards
+  without it).
+  [BugCrunch #23479](https://bugcrunch.live.altium.com/#/bug/23479),
+  [BugCrunch #21317](https://bugcrunch.live.altium.com/#/bug/21317),
+  [BugCrunch #25583](https://bugcrunch.live.altium.com/#/bug/25583),
+  [BugCrunch #28192](https://bugcrunch.live.altium.com/#/bug/28192) and
+  [forum thread 266021](https://forum.live.altium.com/#/posts/266021).
+- **Status:** done.
+
+<a id="aod-088"></a>
+### AOD-088: ODB++: undeclared user attributes, duplicate attributes, layer-name collisions and missing matrix/symbol metadata
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `misc/userattr`, `matrix/matrix`, `layers/*/attrlist`
+  and `symbols/*/attrlist` (manufacturing).
+- **Altium writes:** undeclared custom attributes (such as `_board_material`),
+  duplicate attribute lines (such as repeated `.drc_trace_keepout_lyr`),
+  colliding layer names, `.layer_dielectric` copied from an adjacent
+  dielectric onto copper layers and `.layer_hdi_type` on mismatched layers,
+  and omits `symbols/*/attrlist` and `matrix/matrix` `FORM` fields.
+- **Altium Monkey writes:** declarations in `misc/userattr` for every custom
+  user attribute, deduplicated layer `attrlist` files with attributes placed
+  only on their applicable layer types, `symbols/<name>/attrlist` for every
+  custom symbol, explicit `TYPE`, `ADD_TYPE` and `FORM` fields in
+  `matrix/matrix`, and deterministic collision-free layer names.
+- **To get Altium's output:** none (Altium's metadata omissions and collisions
+  violate ODB++Design v8.1u4).
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+  reference corpus, including 30 boards with custom `symbols/` directories and
+  multi-layer stackup `attrlist` files.
+- **Status:** done.
+
+<a id="aod-089"></a>
+### AOD-089: ODB++: deep unpacked paths hitting Windows MAX_PATH and case-collision hazards
+
+- **Kind:** deliberate divergence.
+- **Outputs:** ODB++. Archive container and entity directory names.
+- **Altium writes:** long unpacked folder trees with mixed-case or verbose
+  entity names that can exceed the Windows `MAX_PATH` limit when extracted.
+- **Altium Monkey writes:** a deterministic POSIX `ustar` `.tgz` archive by
+  default (`archive="tgz"`, with `archive="zip"` and `archive="directory"`
+  opt-ins), compact lowercase ASCII entity names of at most 64 characters
+  (`[a-z0-9_.+-]`), and validates every relative path segment in directory mode
+  against traversal, Windows reserved device names and NTFS case-insensitive
+  collisions.
+- **To get Altium's output:** select `archive="directory"` for an unpacked
+  directory tree; entity-name length and safety guards remain active.
+- **Evidence:** [BugCrunch #22918](https://bugcrunch.live.altium.com/#/bug/22918)
+  and ODB++Design v8.1u4 entity naming rules.
+- **Status:** done.
+
+<a id="aod-090"></a>
+### AOD-090: ODB++: counterclockwise island contours in rigid-flex zones files
+
+- **Kind:** Altium bug fixed.
+- **Outputs:** ODB++. `steps/<step>/zones` (manufacturing).
+- **Altium writes:** counterclockwise (`CCW`) `I` island contours inside
+  `steps/<step>/zones`, violating the ODB++Design v8.1u4 surface polygon
+  winding rule (pp. 39, 144) that requires clockwise islands and
+  counterclockwise holes.
+- **Altium Monkey writes:** strictly clockwise (`CW`) `I` islands and
+  counterclockwise (`CCW`) `H` holes in `steps/<step>/zones` (matching the
+  winding rules used in `profile` and `S` surface features).
+- **To get Altium's output:** none (counterclockwise islands violate the
+  ODB++Design v8.1u4 specification).
+- **Evidence:** captured in Altium 26.10.1.6 across the 24 rigid-flex and
+  cavity boards with `steps/<step>/zones` files in the 533-board ODB++ v8.1
+  reference corpus.
+- **Status:** done.
 
 ## Not differences
 
@@ -1926,7 +2283,7 @@ differences.
 ### AOD-033: TrueType text draws the installed font before the board's copy
 
 - **Kind:** Altium bug matched.
-- **Outputs:** Gerber, IPC-2581 and SVG. Every layer with TrueType text or a
+- **Outputs:** Gerber, IPC-2581, ODB++ and SVG. Every layer with TrueType text or a
   barcode caption, copper included (manufacturing and drawing).
 - **Altium writes:** a TrueType text in the font installed on the machine
   that makes the output, whenever an installed TrueType face of the text's
@@ -1964,7 +2321,7 @@ differences.
 ### AOD-048: TrueType fonts Altium replaces with its default font
 
 - **Kind:** Altium bug matched.
-- **Outputs:** Gerber, IPC-2581 and SVG. Every layer with TrueType text or
+- **Outputs:** Gerber, IPC-2581, ODB++ and SVG. Every layer with TrueType text or
   a barcode caption (manufacturing and drawing).
 - **Altium writes:** Arial, its PCB preferences' default substitution font,
   in the text's style, in place of a TrueType font its font check does not
@@ -1997,5 +2354,5 @@ differences.
   Monkey's ink of every text lies within 10 um of it. [Forum thread 233361](https://forum.live.altium.com/#/posts/233361)
   (AD 19.0.14): a
   bold "Franklin Gothic Book" text replaced with Arial though the family is
-  installed; see also [BugCrunch [BugCrunch #23278](https://bugcrunch.live.altium.com/#/bug/23278)](https://bugcrunch.live.altium.com/#/bug/23278) (AD 24.4) and [forum thread 217442](https://forum.live.altium.com/#/posts/217442).
+  installed; see also [BugCrunch #23278](https://bugcrunch.live.altium.com/#/bug/23278) (AD 24.4) and [forum thread 217442](https://forum.live.altium.com/#/posts/217442).
 - **Status:** done.

@@ -22,6 +22,7 @@ faces and no folders.
 from __future__ import annotations
 
 import ctypes
+import struct
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -34,6 +35,7 @@ RASTER_FONTTYPE = 0x1
 TRUETYPE_FONTTYPE = 0x4
 NTM_PS_OPENTYPE = 0x00020000
 GDI_ERROR = 0xFFFFFFFF
+GGO_NATIVE = 2
 # GetFontData's table tag of a collection's header, as GDI takes a tag: its
 # four bytes in reading order, little-endian ('ttcf').
 _TTCF = int.from_bytes(b"ttcf", "little")
@@ -79,6 +81,18 @@ class FaceData:
 
     data: bytes
     collection: bool
+
+
+@dataclass(frozen=True)
+class GdiGlyphWidth:
+    """Horizontal extent and advance of one GDI-hinted glyph outline in whole
+    GDI pixels (``GetGlyphOutlineW`` with ``GGO_NATIVE``, Rust
+    ``GdiGlyphWidth``), truncated toward zero per Altium's ``POINTFX``
+    conversion."""
+
+    min_x: int | None
+    max_x: int | None
+    advance_x: int
 
 
 if sys.platform == "win32":
@@ -148,6 +162,31 @@ if sys.platform == "win32":
         wintypes.LPARAM,
     )
 
+    class _POINT(ctypes.Structure):
+        _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+    class _GLYPHMETRICS(ctypes.Structure):
+        _fields_ = [
+            ("gmBlackBoxX", wintypes.UINT),
+            ("gmBlackBoxY", wintypes.UINT),
+            ("gmptGlyphOrigin", _POINT),
+            ("gmCellIncX", ctypes.c_short),
+            ("gmCellIncY", ctypes.c_short),
+        ]
+
+    class _FIXED(ctypes.Structure):
+        _fields_ = [("fract", wintypes.WORD), ("value", ctypes.c_short)]
+
+    class _MAT2(ctypes.Structure):
+        _fields_ = [
+            ("eM11", _FIXED),
+            ("eM12", _FIXED),
+            ("eM21", _FIXED),
+            ("eM22", _FIXED),
+        ]
+
+    _IDENTITY_MAT2 = _MAT2(_FIXED(0, 1), _FIXED(0, 0), _FIXED(0, 0), _FIXED(0, 1))
+
     def _gdi32() -> ctypes.WinDLL:
         gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
         gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
@@ -176,6 +215,16 @@ if sys.platform == "win32":
             wintypes.DWORD,
         ]
         gdi32.GetFontData.restype = wintypes.DWORD
+        gdi32.GetGlyphOutlineW.argtypes = [
+            wintypes.HDC,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(_GLYPHMETRICS),
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(_MAT2),
+        ]
+        gdi32.GetGlyphOutlineW.restype = wintypes.DWORD
         return gdi32
 
     _GDI32 = _gdi32()
@@ -337,16 +386,21 @@ if sys.platform == "win32":
     def _has_cff_outlines(dc: int) -> bool:
         return _has_table(dc, _CFF) and not _has_table(dc, _GLYF)
 
-    def _selected[T](
-        family: str, weight: int, italic: bool, read: Callable[[int], T | None]
+    def _selected_at_height[T](
+        family: str,
+        height: int,
+        weight: int,
+        italic: bool,
+        read: Callable[[int], T | None],
     ) -> T | None:
         """``read`` of a memory device context with the font of ``family``,
-        ``weight`` and ``italic`` selected (CreateFontIndirectW), the font
+        ``height``, ``weight`` and ``italic`` selected (CreateFontIndirectW),
         deleted after."""
         dc = _GDI32.CreateCompatibleDC(None)
         if not dc:
             return None
         request = _logfont(family)
+        request.lfHeight = height
         request.lfWeight = weight
         request.lfItalic = int(italic)
         font = _GDI32.CreateFontIndirectW(ctypes.byref(request))
@@ -360,6 +414,11 @@ if sys.platform == "win32":
             _GDI32.SelectObject(dc, earlier)
             _GDI32.DeleteObject(font)
             _GDI32.DeleteDC(dc)
+
+    def _selected[T](
+        family: str, weight: int, italic: bool, read: Callable[[int], T | None]
+    ) -> T | None:
+        return _selected_at_height(family, 0, weight, italic, read)
 
     def _font_data(dc: int, table: int) -> bytes | None:
         """The font data of ``table`` (0 for the face's file) of the font
@@ -381,6 +440,88 @@ if sys.platform == "win32":
         whole = _font_data(dc, 0)
         return None if whole is None else FaceData(whole, False)
 
+    def _polygon_xs(raw: bytes, pos: int, end: int) -> list[int]:
+        """Truncated ``POINTFX.x`` values of one ``TTPOLYGONHEADER`` record."""
+        xs = [int(struct.unpack_from("<i", raw, pos + 8)[0] / 65536.0)]
+        cpos = pos + 16
+        while cpos + 4 <= end:
+            count = struct.unpack_from("<H", raw, cpos + 2)[0]
+            cpos += 4
+            curve_bytes = count * 8
+            if cpos + curve_bytes > end:
+                break
+            xs.extend(
+                int(struct.unpack_from("<i", raw, cpos + idx * 8)[0] / 65536.0)
+                for idx in range(count)
+            )
+            cpos += curve_bytes
+        return xs
+
+    def _native_outline_x_bounds(raw: bytes) -> tuple[int, int] | None:
+        """Minimum and maximum truncated ``POINTFX.x`` across a ``GGO_NATIVE``
+        polygon buffer (``TTPOLYGONHEADER`` + ``TTPOLYCURVE``)."""
+        xs: list[int] = []
+        pos = 0
+        total = len(raw)
+        while pos + 16 <= total:
+            cb = struct.unpack_from("<I", raw, pos)[0]
+            if cb < 16 or pos + cb > total:
+                break
+            xs.extend(_polygon_xs(raw, pos, pos + cb))
+            pos += cb
+        return (min(xs), max(xs)) if xs else None
+
+    def _single_glyph_width(dc: int, code_unit: int) -> GdiGlyphWidth:
+        gm = _GLYPHMETRICS()
+        size = _GDI32.GetGlyphOutlineW(
+            dc,
+            code_unit,
+            GGO_NATIVE,
+            ctypes.byref(gm),
+            0,
+            None,
+            ctypes.byref(_IDENTITY_MAT2),
+        )
+        if size == GDI_ERROR:
+            return GdiGlyphWidth(None, None, 0)
+        if size == 0:
+            return GdiGlyphWidth(None, None, int(gm.gmCellIncX))
+        buf = ctypes.create_string_buffer(size)
+        read = _GDI32.GetGlyphOutlineW(
+            dc,
+            code_unit,
+            GGO_NATIVE,
+            ctypes.byref(gm),
+            size,
+            buf,
+            ctypes.byref(_IDENTITY_MAT2),
+        )
+        if read == GDI_ERROR:
+            return GdiGlyphWidth(None, None, 0)
+        bounds = _native_outline_x_bounds(buf.raw[:read])
+        if bounds is None:
+            return GdiGlyphWidth(None, None, int(gm.gmCellIncX))
+        return GdiGlyphWidth(bounds[0], bounds[1], int(gm.gmCellIncX))
+
+    def _glyph_widths(
+        family: str,
+        pixel_height: int,
+        weight: int,
+        italic: bool,
+        chars: str,
+    ) -> dict[str, GdiGlyphWidth] | None:
+        if pixel_height <= 0 or any(ord(ch) > 0xFFFF for ch in chars):
+            return None
+
+        def read(dc: int) -> dict[str, GdiGlyphWidth]:
+            out: dict[str, GdiGlyphWidth] = {}
+            for ch in chars:
+                if ch not in out:
+                    out[ch] = _single_glyph_width(dc, ord(ch))
+            return out
+
+        return _selected_at_height(family, pixel_height, weight, italic, read)
+
 else:
 
     def _faces(family: str | None) -> list[GdiFace]:
@@ -394,6 +535,15 @@ else:
 
     def _font_folders() -> tuple[Path, ...]:
         return ()
+
+    def _glyph_widths(
+        family: str,
+        pixel_height: int,
+        weight: int,
+        italic: bool,
+        chars: str,
+    ) -> dict[str, GdiGlyphWidth] | None:
+        return None
 
 
 def font_folders() -> tuple[Path, ...]:
@@ -430,3 +580,17 @@ def face_data(face: GdiFace) -> FaceData | None:
     """A face's font data (Rust ``face_data``); none where GDI gives none,
     and on Linux and macOS."""
     return _face_data(face)
+
+
+def gdi_glyph_widths(
+    family: str,
+    pixel_height: int,
+    weight: int,
+    italic: bool,
+    chars: str,
+) -> dict[str, GdiGlyphWidth] | None:
+    """Horizontal extent and advance of each unique BMP character in ``chars``
+    measured by Windows GDI ``GetGlyphOutlineW(GGO_NATIVE)`` at positive cell
+    height ``pixel_height``, ``weight`` and ``italic`` (Rust
+    ``gdi_glyph_widths``); none on non-Windows or outside the BMP."""
+    return _glyph_widths(family, pixel_height, weight, italic, chars)

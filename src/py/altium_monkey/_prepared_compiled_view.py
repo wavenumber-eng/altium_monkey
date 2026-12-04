@@ -64,12 +64,23 @@ def _source_keys(
     return keys
 
 
+def _canonical_target_seeds(view: _PreparedDesignGraph) -> list[tuple[str, str]]:
+    reverse = {native: canonical for canonical, native in view.native_net_keys.items()}
+    seeds = [(native, canonical) for canonical, native in view.native_net_keys.items()]
+    seeds.extend(
+        (lone_net, reverse[owner_net])
+        for lone_net, owner_net in view.partition_proof.lone_copy_owners.items()
+        if owner_net in reverse
+    )
+    return seeds
+
+
 def _canonical_targets(
     compiled: AltiumCompiledDesign, view: _PreparedDesignGraph
 ) -> dict[str, set[str]]:
     targets: dict[str, set[str]] = defaultdict(set)
     by_id = {net.id: net for net in compiled.nets}
-    for canonical, native in view.native_net_keys.items():
+    for native, canonical in _canonical_target_seeds(view):
         pending = [native]
         visited: set[str] = set()
         while pending:

@@ -25,7 +25,12 @@ from .altium_pcb_stream_helpers import (
     parse_altium_bool_token as _parse_altium_bool_token,
 )
 from .altium_pcb_stream_helpers import parse_altium_int_token as _parse_int_token
-from .altium_pcb_layer_ref import PcbLayerFamily, PcbLayerRef, PcbLayerResolutionError
+from .altium_pcb_layer_ref import (
+    PcbLayerFamily,
+    PcbLayerRef,
+    PcbLayerResolutionError,
+    is_v7_stack_dielectric,
+)
 from .altium_pcb_enums import PcbV7SavedLayerId
 from .altium_record_types import PcbLayer
 from .altium_text_helpers import normalized_object_text as _text
@@ -469,10 +474,9 @@ def default_cache_layer_name(layer_id: int) -> str:
     """
     The name Altium restores for a V9 cache layer stored with a blank NAME.
 
-    Altium keeps the layer and writes its default name back (reader probe
-    PY_STACK-004, run 20260928T190001-reader-probes-pcbdoc-c: a blank
-    Multi-Layer cache name saves as ``Multi-Layer``). Empty for an id with no
-    known default name.
+    Altium keeps the layer and writes its default name back (for example, a
+    blank Multi-Layer cache name saves as ``Multi-Layer``). Empty for an id
+    with no known default name.
     """
     legacy_layer_id = _legacy_layer_id_from_v7_save_id(layer_id)
     if legacy_layer_id is not None:
@@ -560,70 +564,92 @@ _FIXED_LAYER_FAMILIES = {
     PcbLayer.TOP_SOLDER: "solder_mask",
     PcbLayer.BOTTOM_SOLDER: "solder_mask",
     PcbLayer.KEEPOUT: "keepout",
+    PcbLayer.DRILL_GUIDE: "drill",
+    PcbLayer.DRILL_DRAWING: "drill",
 }
+
+
+_V7_LAYER_FAMILIES = {
+    PcbLayerFamily.SIGNAL: "copper",
+    PcbLayerFamily.MECHANICAL: "mechanical",
+    PcbLayerFamily.DIELECTRIC: "dielectric",
+}
+
+
+def _v7_identity_layer_family(layer_id: int | None) -> str | None:
+    if layer_id is None or not 0 <= layer_id <= 0xFFFFFFFF:
+        return None
+    if is_v7_stack_dielectric(layer_id):
+        return "dielectric"
+    ref = PcbLayerRef.from_v7_saved_layer_id(layer_id)
+    family = _V7_LAYER_FAMILIES.get(ref.family)
+    if family is not None:
+        return family
+    if ref.legacy_layer is None:
+        return None
+    return _FIXED_LAYER_FAMILIES.get(ref.legacy_layer)
+
+
+def _legacy_identity_layer_family(legacy_layer_id: int | None) -> str | None:
+    if legacy_layer_id is None:
+        return None
+    try:
+        layer = PcbLayer(legacy_layer_id)
+    except ValueError:
+        return None
+    if layer.is_copper():
+        return "copper"
+    if layer.is_mechanical():
+        return "mechanical"
+    return _FIXED_LAYER_FAMILIES.get(layer)
+
+
+def _identity_layer_family(
+    *,
+    layer_id: int | None,
+    legacy_layer_id: int | None,
+) -> str | None:
+    """A layer's family from its saved V7 or legacy identity, never its name."""
+    return _v7_identity_layer_family(layer_id) or _legacy_identity_layer_family(
+        legacy_layer_id
+    )
+
+
+def _has_dielectric_row_fields(fields: Mapping[str, str]) -> bool:
+    """Return True when a stack row carries structured dielectric fields."""
+    diel_type = _parse_int_token(fields.get("DIELTYPE"))
+    if diel_type is not None and diel_type > 0:
+        return True
+    return any(
+        _text(fields.get(key))
+        for key in ("DIELMATERIAL", "DIELCONST", "DIELLOSSTANGENT", "$LSM$LossTangent")
+    )
 
 
 def _layer_family(
     *,
-    display_name: str,
     legacy_layer_id: int | None,
     type_id: str | None = None,
     copper_thickness_mils: float | None = None,
     dielectric_height_mils: float | None = None,
+    has_dielectric_fields: bool = False,
     layer_id: int | None = None,
 ) -> str:
     type_family = _layer_family_from_type_id(type_id)
     if type_family:
         return type_family
-    # A V8 board lists its mechanical layers as stack rows: a renamed
-    # Mechanical 17 is still mechanical, by its saved identity.
-    if _is_mechanical_save_id(layer_id):
-        return "mechanical"
-    name = display_name.upper()
-    if legacy_layer_id is not None:
-        try:
-            layer = PcbLayer(legacy_layer_id)
-        except ValueError:
-            layer = None
-        if layer is not None:
-            if layer.is_copper():
-                return "copper"
-            if layer.is_mechanical():
-                return "mechanical"
-            # A fixed layer's identity names its role, never its name: a
-            # stack row "Bot Mask" or KiCad's "F.Mask" saved on Bottom or Top
-            # Solder (with a mask's dielectric height) is the solder mask,
-            # and Altium's Gerber writes its openings
-            # (Rust kind_of).
-            identity = _FIXED_LAYER_FAMILIES.get(layer)
-            if identity is not None:
-                return identity
-            if "SOLDER" in name:
-                return "solder_mask"
-            if "PASTE" in name:
-                return "paste"
-            if "OVERLAY" in name:
-                return "overlay"
-            if "MECHANICAL" in name:
-                return "mechanical"
-            if "DRILL" in name:
-                return "drill"
-            if layer == PcbLayer.KEEPOUT:
-                return "keepout"
+    identity_family = _identity_layer_family(
+        layer_id=layer_id,
+        legacy_layer_id=legacy_layer_id,
+    )
+    if identity_family is not None:
+        return identity_family
     if copper_thickness_mils and copper_thickness_mils > 0.0:
         return "copper"
-    if dielectric_height_mils and dielectric_height_mils > 0.0:
+    if (
+        dielectric_height_mils and dielectric_height_mils > 0.0
+    ) or has_dielectric_fields:
         return "dielectric"
-    if "SOLDER" in name:
-        return "solder_mask"
-    if "PASTE" in name:
-        return "paste"
-    if "OVERLAY" in name or "SILK" in name:
-        return "overlay"
-    if "DIELECTRIC" in name:
-        return "dielectric"
-    if "MECHANICAL" in name:
-        return "mechanical"
     return "system"
 
 
@@ -2163,10 +2189,10 @@ class AltiumBoardBendLine:
     """
     Native top-level Board6/Data bend-line cache entry.
 
-    AD26 stores bend lines twice: the board-region-local geometry lives in
-    BoardRegions/Data, while the top-level Board6 segment carries the Layer
-    Stack Manager cache used by the editor. The coordinate systems are not
-    interchangeable, so this model keeps the Board6 value source-aware.
+    Altium Designer stores bend lines twice: the board-region-local geometry
+    lives in BoardRegions/Data, while the top-level Board6 segment carries the
+    Layer Stack Manager cache used by the editor. The coordinate systems are
+    not interchangeable, so this model keeps the Board6 value source-aware.
     """
 
     angle_deg: float | None = None
@@ -4619,12 +4645,12 @@ def _semantic_v8_lsm_board_entry_strings(
     """
     Return V8 Layer Stack Manager rows needed by native PcbDoc authoring.
 
-    AD26 still writes and consumes these Board6/Data rows for the opened board
-    editor, even when the richer V9 StackupX cache is present. This Board6
-    table is intentionally not the same as the `.stackup` export: PcbDoc keeps
-    paste and editor-only layer rows in the V8 table, while `.stackup` omits
-    those rows. Branch topology remains in V9_STACKCUSTOMDATA; AD-exported
-    PcbDoc fixtures do not carry BRANCH_V8 rows in Board6/Data.
+    Altium Designer still writes and consumes these Board6/Data rows for the
+    opened board editor, even when the richer V9 StackupX cache is present.
+    This Board6 table is intentionally not the same as the `.stackup` export:
+    PcbDoc keeps paste and editor-only layer rows in the V8 table, while
+    `.stackup` omits those rows. Branch topology remains in V9_STACKCUSTOMDATA;
+    AD-exported PcbDoc fixtures do not carry BRANCH_V8 rows in Board6/Data.
     """
     if not document.physical_stacks:
         return ()
@@ -6094,10 +6120,9 @@ def _master_stack_fields(
     """
     Master stack id, name and ISFLEX from the selected Board6 family.
 
-    The selected family alone supplies them (ADDevelop 26.10.1.6
-    the Layer Stack Interchange notes); there is no per-field fall-through
-    between V9 and V8.
-    Without a decided family the earlier V9-then-V8 rule applies.
+    The selected family alone supplies them; there is no per-field
+    fall-through between V9 and V8. Without a decided family the earlier
+    V9-then-V8 rule applies.
     """
     if family == "v9":
         return _MasterStackFields(
@@ -6178,11 +6203,11 @@ def _build_indexed_stack_layers(
             advanced_family
             if advanced_family
             else _layer_family(
-                display_name=display_name,
                 legacy_layer_id=legacy_layer_id,
                 type_id=fields.get("TYPEID"),
                 copper_thickness_mils=copper_thickness,
                 dielectric_height_mils=dielectric_height,
+                has_dielectric_fields=_has_dielectric_row_fields(fields),
                 layer_id=layer_id,
             )
         )
@@ -6328,9 +6353,9 @@ def _build_legacy_stack_layers(
 def _legacy_active_stack_layers(
     raw_record: dict[str, str],
 ) -> tuple["AltiumLayerStackup", ...]:
-    # The stack is the layers Altium's LAYERnNEXT walk reaches: a chain cut
-    # by a missing or non-copper layer keeps the layers before it (reader
-    # probe PY_STACK-003); a looping chain fails Board6 (`AltiumBoard`).
+    # The stack is the layers Altium's LAYERnNEXT walk reaches: a chain cut by
+    # a missing or non-copper layer keeps the layers before it; a looping chain
+    # fails Board6 (`AltiumBoard`).
     from .altium_board import LegacyLayerChainLoopError, legacy_layer_chain
 
     try:
@@ -6349,7 +6374,8 @@ def _legacy_active_stack_layer(
     return AltiumLayerStackup(
         layer_id=layer_id,
         name=_legacy_active_layer_name(raw_record, layer_id),
-        copper_thickness=_length_value_to_mils(raw_record.get(f"{prefix}COPTHICK")) or 0.0,
+        copper_thickness=_length_value_to_mils(raw_record.get(f"{prefix}COPTHICK"))
+        or 0.0,
         diel_constant=_float_token(raw_record.get(f"{prefix}DIELCONST")) or 0.0,
         diel_height=_length_value_to_mils(raw_record.get(f"{prefix}DIELHEIGHT")) or 0.0,
         diel_material=_text(raw_record.get(f"{prefix}DIELMATERIAL")),
@@ -6451,14 +6477,10 @@ def _is_legacy_layer_key_for(key: str, legacy_layer_id: int) -> bool:
     return bool(suffix) and not suffix[0].isdigit()
 
 
-def _cache_registry_layer_family(
-    *, layer_id: int, display_name: str, legacy_layer_id: int | None
-) -> str:
-    """Use exact saved mechanical identity before display-name compatibility."""
+def _cache_registry_layer_family(*, layer_id: int, legacy_layer_id: int | None) -> str:
+    """Resolve a V9 cache layer's family from its saved V7 or legacy identity."""
 
-    if _is_mechanical_save_id(layer_id):
-        return "mechanical"
-    return _layer_family(display_name=display_name, legacy_layer_id=legacy_layer_id)
+    return _layer_family(legacy_layer_id=legacy_layer_id, layer_id=layer_id)
 
 
 def _is_mechanical_save_id(layer_id: int | None) -> bool:
@@ -6484,8 +6506,7 @@ def _append_cache_registry_entries(
         fields = cache_groups[index]
         layer_id = _parse_int_token(fields.get("LAYERID"))
         if layer_id is None:
-            # Altium drops a cache layer whose LAYERID is not a number
-            # (reader probe PY_STACK-004).
+            # Altium drops a cache layer whose LAYERID is not a number.
             continue
         display_name = _text(fields.get("NAME")) or default_cache_layer_name(layer_id)
         if not display_name:
@@ -6502,7 +6523,6 @@ def _append_cache_registry_entries(
             continue
         family = _cache_registry_layer_family(
             layer_id=layer_id,
-            display_name=display_name,
             legacy_layer_id=legacy_layer_id,
         )
         registry_entries[registry_ref] = AltiumLayerRegistryEntry(
@@ -6543,7 +6563,6 @@ def _append_legacy_registry_entries(
                 model_id=registry_ref,
                 display_name=display_name,
                 family=_layer_family(
-                    display_name=display_name,
                     legacy_layer_id=legacy_layer_id,
                     copper_thickness_mils=float(
                         getattr(layer, "copper_thickness", 0.0) or 0.0
@@ -6621,7 +6640,7 @@ def _with_stack_custom_data_layer_flags(
     """
     Overlay StackupX-only per-layer metadata by native layer GUID.
 
-    AD26 stores adhesive rows in embedded `V9_STACKCUSTOMDATA` as
+    Altium Designer stores adhesive rows in embedded `V9_STACKCUSTOMDATA` as
     `IsAdhesive`, while the ordinary Board6 V8/V9 rows keep the row shaped like
     prepreg. Some advanced rigid-flex data, including surface-finish rows, can
     live only in StackupX. The GUIDs match, so this is a source-safe join.

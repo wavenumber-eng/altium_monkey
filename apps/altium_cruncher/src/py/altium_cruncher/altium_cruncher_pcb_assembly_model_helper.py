@@ -21,14 +21,45 @@ def _identity_matrix() -> list[list[float]]:
     ]
 
 
-def _multiply_matrix(left: list[list[float]], right: list[list[float]]) -> list[list[float]]:
-    return [
-        [
-            sum(float(left[row][k]) * float(right[k][col]) for k in range(4))
-            for col in range(4)
-        ]
-        for row in range(4)
-    ]
+def _multiply_matrix(
+    left: list[list[float]], right: list[list[float]]
+) -> list[list[float]]:
+    r00, r01, r02, r03 = (
+        float(right[0][0]),
+        float(right[0][1]),
+        float(right[0][2]),
+        float(right[0][3]),
+    )
+    r10, r11, r12, r13 = (
+        float(right[1][0]),
+        float(right[1][1]),
+        float(right[1][2]),
+        float(right[1][3]),
+    )
+    r20, r21, r22, r23 = (
+        float(right[2][0]),
+        float(right[2][1]),
+        float(right[2][2]),
+        float(right[2][3]),
+    )
+    r30, r31, r32, r33 = (
+        float(right[3][0]),
+        float(right[3][1]),
+        float(right[3][2]),
+        float(right[3][3]),
+    )
+    out: list[list[float]] = []
+    for row in left:
+        a0, a1, a2, a3 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        out.append(
+            [
+                a0 * r00 + a1 * r10 + a2 * r20 + a3 * r30,
+                a0 * r01 + a1 * r11 + a2 * r21 + a3 * r31,
+                a0 * r02 + a1 * r12 + a2 * r22 + a3 * r32,
+                a0 * r03 + a1 * r13 + a2 * r23 + a3 * r33,
+            ]
+        )
+    return out
 
 
 def _translation_matrix(x: float, y: float, z: float) -> list[list[float]]:
@@ -39,7 +70,9 @@ def _translation_matrix(x: float, y: float, z: float) -> list[list[float]]:
     return matrix
 
 
-def _rotation_matrix(angle_rad: float, axis: tuple[float, float, float]) -> list[list[float]]:
+def _rotation_matrix(
+    angle_rad: float, axis: tuple[float, float, float]
+) -> list[list[float]]:
     x, y, z = axis
     length = math.sqrt((x * x) + (y * y) + (z * z))
     if length <= 0.0:
@@ -65,7 +98,9 @@ def _concatenate_matrices(*matrices: list[list[float]]) -> list[list[float]]:
     return result
 
 
-def _ring_points_to_mm(points_mils: list[tuple[float, float]]) -> list[tuple[float, float]]:
+def _ring_points_to_mm(
+    points_mils: list[tuple[float, float]],
+) -> list[tuple[float, float]]:
     return [(x * _MIL_TO_MM, y * _MIL_TO_MM) for x, y in points_mils]
 
 
@@ -126,7 +161,9 @@ class PcbAssemblyModelHelper:
                         matched_entry_index = embedded_entry_cursor
                 if matched_entry_index is not None:
                     unused_entry_indices.remove(matched_entry_index)
-                    embedded_entry_cursor = max(embedded_entry_cursor, matched_entry_index + 1)
+                    embedded_entry_cursor = max(
+                        embedded_entry_cursor, matched_entry_index + 1
+                    )
                     _entry_model, entry_payload = embedded_entries[matched_entry_index]
                     if isinstance(entry_payload, bytes | bytearray):
                         model_stream = bytes(entry_payload)
@@ -153,11 +190,15 @@ class PcbAssemblyModelHelper:
                 continue
 
             step_bytes = self._decompress_model_stream(bytes(model_stream))
-            if not step_bytes or not self._is_step_payload(step_bytes, model_name=model_name):
+            if not step_bytes or not self._is_step_payload(
+                step_bytes, model_name=model_name
+            ):
                 continue
 
             discovery["step_candidate_count"] += 1
-            model_id_raw = str(getattr(model, "id", "") or "").strip().upper().strip("\x00")
+            model_id_raw = (
+                str(getattr(model, "id", "") or "").strip().upper().strip("\x00")
+            )
             catalog.append(
                 {
                     "index": model_index,
@@ -165,7 +206,9 @@ class PcbAssemblyModelHelper:
                     "id_norm": self._normalize_model_id(model_id_raw),
                     "name": model_name,
                     "name_norm": self._normalize_model_name(model_name),
-                    "checksum": self._parse_altium_int(getattr(model, "checksum", None)),
+                    "checksum": self._parse_altium_int(
+                        getattr(model, "checksum", None)
+                    ),
                     "hash": hashlib.sha256(step_bytes).hexdigest(),
                     "step_bytes": step_bytes,
                 }
@@ -226,7 +269,9 @@ class PcbAssemblyModelHelper:
             _rotation_matrix(math.radians(model_rotx_deg), (1.0, 0.0, 0.0)),
         )
 
-    def _component_body_is_bottom(self, props: dict[str, Any], component: Any | None) -> bool:
+    def _component_body_is_bottom(
+        self, props: dict[str, Any], component: Any | None
+    ) -> bool:
         projection_value = self._parse_altium_int(props.get("BODYPROJECTION"))
         if projection_value == 0:
             return False

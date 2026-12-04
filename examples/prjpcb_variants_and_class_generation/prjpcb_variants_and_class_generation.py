@@ -97,15 +97,16 @@ def build_prjpcb_variants_example(output_dir: Path = OUTPUT_DIR) -> dict[str, ob
         variant=preview_variant, parameters=project_parameters
     ).to_svg(
         scale=8.0,
-        layers=("PROFILE", "TOP", "TOPSOLDER", "TOPOVERLAY", "DRILLS"),
+        layers=("PROFILE", "TOP", "TOPSOLDERCOVER", "TOPOVERLAY", "DRILLS"),
         layer_colours={
-            "PROFILE": "#F4F5F2",
-            "TOP": "#D4D8DE",
-            "TOPSOLDER": "rgba(235, 193, 74, 0.90)",
-            "TOPOVERLAY": "#141619",
-            "DRILLS": "#2B3038",
+            "PROFILE": "#3A4A38",
+            "TOP": "#EBC14A",
+            "TOPSOLDERCOVER": "rgba(21, 92, 54, 0.85)",
+            "TOPOVERLAY": "#F4F5F2",
+            "DRILLS": "#181C20",
         },
         clip_to_outline=True,
+        clip_holes=True,
         metadata=True,
     )
     svg_path = output_dir / "variant_1v8_soic8.svg"

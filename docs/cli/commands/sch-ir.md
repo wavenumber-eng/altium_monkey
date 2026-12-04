@@ -8,6 +8,7 @@ Export schematic Paint IR JSON from Altium SchDoc, PrjPcb, or project-directory 
 | --- | --- |
 | **Command** | `acr sch-ir` *(or `altium-cruncher sch-ir`)* |
 | **Category** | PCB & Schematic Visualization |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Rendering & Design Review: acr sch-ir](../rendering.md#acr-sch-svg-acr-sch-ir-and-acr-svg) |
 
 ## Usage

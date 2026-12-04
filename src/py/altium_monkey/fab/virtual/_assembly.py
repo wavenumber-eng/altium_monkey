@@ -47,6 +47,7 @@ from altium_monkey.geom.generated import (
 )
 
 from ._cutouts import shape_to_polygon
+from ._params import VirtualDiagnosticCollector
 from ._text import centered_text_items, measure_text_aspect
 from ._types import (
     VIRTUAL_LAYER_SPECS,
@@ -256,9 +257,7 @@ def _extract_mode_lines(
     raw_segs = geom.detail_segments if detail == "detail" else geom.outline_segments
     raw_arcs = geom.detail_arcs if detail == "detail" else geom.outline_arcs
     segs = tuple(
-        (a, b)
-        for a, b in raw_segs
-        if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-4
+        (a, b) for a, b in raw_segs if math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-4
     )
     arcs = tuple(
         _ProjectedArc(
@@ -292,7 +291,9 @@ def _dedupe_hlr_segments(
     return tuple(deduped)
 
 
-def _dedupe_hlr_arcs(arcs: object, round_digits: int = 3) -> tuple[HlrProjectedArc, ...]:
+def _dedupe_hlr_arcs(
+    arcs: object, round_digits: int = 3
+) -> tuple[HlrProjectedArc, ...]:
     deduped: list[HlrProjectedArc] = []
     seen: set[tuple[object, ...]] = set()
     for arc in cast(tuple[object, ...], arcs):
@@ -416,7 +417,9 @@ def _collect_step_projection_requests(
 def _project_pending_step_models(
     view: FabView,
     pending: list[tuple[str, tuple[float, ...]]],
-    unique_inputs: dict[tuple[str, tuple[float, ...]], tuple[FabModel, tuple[float, ...]]],
+    unique_inputs: dict[
+        tuple[str, tuple[float, ...]], tuple[FabModel, tuple[float, ...]]
+    ],
     geom_cache: dict[tuple[str, tuple[float, ...]], HlrProjectedGeometry],
     *,
     side: Side,
@@ -444,25 +447,41 @@ def _project_pending_step_models(
                 model, transform = unique_inputs[key]
                 try:
                     step_bytes = view.model_bytes(model.id)
-                    opts = g.HlrProjectionOptionsA0(
+                    req = g.ModelHlrProjectionRequestC0(
                         views=(g.HlrViewSpec(id=side, direction=direction, up=up),),
                         output_outline=True,
                         output_detail=True,
                         output_bbox=False,
                         model_transform=cast(
                             tuple[
-                                float, float, float, float,
-                                float, float, float, float,
-                                float, float, float, float,
-                                float, float, float, float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
+                                float,
                             ],
                             transform,
                         ),
                         round_digits=3,
                         projection_algorithm=g.HlrProjectionAlgorithm("fast"),
                         outline_algorithm=g.HlrOutlineAlgorithm("fast-mesh-shadow"),
+                        curves=g.IllustrationCurveOptionsC0(
+                            line_mode=g.IllustrationLineModeC0.ARCS,
+                            arc_tolerance_mm=0.005,
+                        ),
                     )
-                    proj = client.model_hlr_projection(step_bytes, opts)
+                    proj = client.model_hlr_projection_c0(step_bytes, req)
                     hlr_view = next(v for v in proj.views if v.id == side)
                     geom = HlrProjectedGeometry(
                         outline_segments=_dedupe_hlr_segments(
@@ -512,7 +531,9 @@ def _project_step_models(
         return {}
 
     unique_order: list[tuple[str, tuple[float, ...]]] = []
-    unique_inputs: dict[tuple[str, tuple[float, ...]], tuple[FabModel, tuple[float, ...]]] = {}
+    unique_inputs: dict[
+        tuple[str, tuple[float, ...]], tuple[FabModel, tuple[float, ...]]
+    ] = {}
     for _, model, pose_sig, transform, _ in step_requests:
         key = (model.sha256, pose_sig)
         if key not in unique_inputs:
@@ -525,7 +546,9 @@ def _project_step_models(
     for key in unique_order:
         model_hash, pose_sig = key
         cached = (
-            hlr_cache.load(model_hash, side, pose_sig) if hlr_cache is not None else None
+            hlr_cache.load(model_hash, side, pose_sig)
+            if hlr_cache is not None
+            else None
         )
         if cached is not None:
             geom_cache[key] = cached
@@ -736,7 +759,9 @@ def _region_strokes(
 
     if include_holes and isinstance(placed, PlacedOutline):
         for h_idx, hole_pieces in enumerate(placed.holes):
-            for edge in edge_strokes(PlacedOutline(pieces=hole_pieces), stroke_width_nm):
+            for edge in edge_strokes(
+                PlacedOutline(pieces=hole_pieces), stroke_width_nm
+            ):
                 strokes.append(
                     PlacedStroke(
                         layer=layer_name,
@@ -760,7 +785,12 @@ def _region_strokes(
 def _shape_bounds(shape: PlacedShape) -> tuple[float, float, float, float]:
     if isinstance(shape, PlacedDisk):
         cx, cy = shape.center
-        return (cx - shape.radius, cy - shape.radius, cx + shape.radius, cy + shape.radius)
+        return (
+            cx - shape.radius,
+            cy - shape.radius,
+            cx + shape.radius,
+            cy + shape.radius,
+        )
     if isinstance(shape, PlacedCapsule):
         r = shape.radius
         return (
@@ -945,6 +975,7 @@ def _outline_visible(
     *,
     view: FabView | None = None,
     allow_dnp: bool = False,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> bool:
     ov = lookup_designator_override(options.assembly_outlines.overrides, comp)
     return resolve_component_visibility(
@@ -955,6 +986,8 @@ def _outline_visible(
         visibility_mode=options.assembly_outlines.visibility_mode,
         view=view,
         allow_dnp=allow_dnp,
+        parameter_source=options.parameter_source,
+        collector=collector,
     )
 
 
@@ -964,6 +997,7 @@ def _designator_visible(
     *,
     view: FabView | None = None,
     allow_dnp: bool = False,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> bool:
     ov = lookup_designator_override(options.assembly_designators.overrides, comp)
     return resolve_component_visibility(
@@ -974,11 +1008,17 @@ def _designator_visible(
         visibility_mode=options.assembly_designators.visibility_mode,
         view=view,
         allow_dnp=allow_dnp,
+        parameter_source=options.parameter_source,
+        collector=collector,
     )
 
 
 def _effective_outline_detail(
-    comp: FabComponent, options: VirtualLayerOptions
+    comp: FabComponent,
+    options: VirtualLayerOptions,
+    *,
+    view: FabView | None = None,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> AssemblyOutlineDetail:
     ov = lookup_designator_override(options.assembly_outlines.overrides, comp)
     return resolve_assembly_outline_detail(
@@ -986,6 +1026,9 @@ def _effective_outline_detail(
         options.visibility,
         options.assembly_outlines.detail,
         override_detail=(ov.detail if ov is not None else None),
+        view=view,
+        parameter_source=options.parameter_source,
+        collector=collector,
     )
 
 
@@ -1062,6 +1105,8 @@ def _collect_side_outlines(
     view: FabView,
     side: Side,
     options: VirtualLayerOptions,
+    *,
+    outline_collector: VirtualDiagnosticCollector | None = None,
 ) -> tuple[
     list[PlacedStroke],
     dict[str, list[PlacedStroke]],
@@ -1088,22 +1133,25 @@ def _collect_side_outlines(
         c
         for c in view.placements()
         if c.side == side
+        and (allow_dnp or is_component_fitted_for_assembly(c, view, options.visibility))
         and (
-            allow_dnp
-            or is_component_fitted_for_assembly(c, view, options.visibility)
-        )
-        and (
-            _outline_visible(c, options, view=view, allow_dnp=allow_dnp)
+            _outline_visible(
+                c, options, view=view, allow_dnp=allow_dnp, collector=outline_collector
+            )
             or _designator_visible(c, options, view=view, allow_dnp=allow_dnp)
         )
     ]
     comp_details: dict[str, AssemblyOutlineDetail] = {
-        c.id: _effective_outline_detail(c, options) for c in comps
+        c.id: _effective_outline_detail(
+            c, options, view=view, collector=outline_collector
+        )
+        for c in comps
     }
     visible_sig = tuple((c.id, comp_details[c.id]) for c in comps)
     cache_key = (
         f"_virtual_assembly_outlines:{side}",
         options.dnp_mode,
+        options.parameter_source,
         visible_sig,
         outline_stroke_nm,
         detail_stroke_nm,
@@ -1218,6 +1266,45 @@ def _component_annotation_region(
     return None
 
 
+_OBLIQUE_ANGLE_TOL_DEG = 0.5
+_DEFAULT_OBLIQUE_MIN_ASPECT_RATIO = 1.2
+
+
+def _resolve_designator_rotations(
+    region: Polygon,
+    comp_rot_deg: float,
+    oblique_min_aspect_ratio: float = _DEFAULT_OBLIQUE_MIN_ASPECT_RATIO,
+) -> tuple[float, ...]:
+    """Choose candidate text axis angles for ``region`` placed at ``comp_rot_deg``.
+
+    Oblique components whose local-frame aspect ratio ``long / short`` is below
+    ``oblique_min_aspect_ratio`` (squarish parts such as QFPs/BGAs/QFNs at 45 deg)
+    orient orthogonally ``(0.0, -90.0)`` so the horizontal tie-breaker keeps them
+    readable at ``0.0`` deg. Elongated oblique parts (e.g. 0805/0603 passives)
+    rotate along their component axes.
+    """
+    primary = _normalize_axis(comp_rot_deg)
+    secondary = _normalize_axis(primary + 90.0)
+    is_oblique = (
+        abs(primary) > _OBLIQUE_ANGLE_TOL_DEG
+        and abs(abs(primary) - 90.0) > _OBLIQUE_ANGLE_TOL_DEG
+    )
+    threshold = (
+        max(1.0, float(oblique_min_aspect_ratio))
+        if math.isfinite(oblique_min_aspect_ratio)
+        else _DEFAULT_OBLIQUE_MIN_ASPECT_RATIO
+    )
+    if is_oblique and threshold > 1.0:
+        local = affinity.rotate(region, -primary, origin=(0.0, 0.0))
+        lx0, ly0, lx1, ly1 = local.bounds
+        w = lx1 - lx0
+        h = ly1 - ly0
+        short_side = min(w, h)
+        if short_side > 1e-6 and (max(w, h) / short_side) < threshold:
+            return (0.0, -90.0)
+    return (primary,) if abs(primary - secondary) <= 1e-6 else (primary, secondary)
+
+
 def _fit_designator_in_region(
     region: Polygon,
     aspect: float,
@@ -1277,7 +1364,9 @@ def _fit_designator_in_region(
                     hi = mid
             height = min(lo * fill_ratio, max_height_nm)
             if height >= min_height_nm and (
-                best is None or height > best[1] + 1_000.0
+                best is None
+                or height > best[1] + 1_000.0
+                or (abs(height - best[1]) <= 1_000.0 and abs(rot) < abs(best[2]) - 1e-6)
             ):
                 best = (cand, height, rot)
     return best
@@ -1382,8 +1471,9 @@ def build_assembly_outlines_layer(
         else None
     )
     min_auto_crossout_nm = max(outline_stroke_nm * 1.25, 150_000.0)
+    collector = VirtualDiagnosticCollector()
     _, comp_strokes, comp_points, pad_fallbacks = _collect_side_outlines(
-        view, side, options
+        view, side, options, outline_collector=collector
     )
     visible_strokes: list[PlacedStroke] = []
     styles: dict[str, VirtualItemStyle] = {}
@@ -1394,7 +1484,9 @@ def build_assembly_outlines_layer(
         is_fitted = is_component_fitted_for_assembly(comp, view, options.visibility)
         if not is_fitted and not allow_dnp:
             continue
-        if not _outline_visible(comp, options, view=view, allow_dnp=allow_dnp):
+        if not _outline_visible(
+            comp, options, view=view, allow_dnp=allow_dnp, collector=collector
+        ):
             continue
         strokes = comp_strokes.get(comp.id)
         if strokes:
@@ -1424,6 +1516,7 @@ def build_assembly_outlines_layer(
         styles=styles,
         color_mode="shaded" if styles else "monochrome",
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )
 
 
@@ -1431,6 +1524,8 @@ def fit_assembly_designators(
     view: FabView,
     side: Side,
     options: VirtualLayerOptions,
+    *,
+    collector: VirtualDiagnosticCollector | None = None,
 ) -> tuple[FittedDesignator, ...]:
     """Compute fitted designator placements for all visible components on ``side``."""
     _, comp_strokes, comp_points, pad_fallbacks = _collect_side_outlines(
@@ -1440,7 +1535,7 @@ def fit_assembly_designators(
 
     ad_cfg = options.assembly_designators
     min_h_nm = max(0.0, float(ad_cfg.min_font_size_mm)) * _MM_TO_NM
-    max_h_nm = max(min_h_nm, float(ad_cfg.max_font_size_mm)) * _MM_TO_NM
+    max_h_nm = max(min_h_nm, float(ad_cfg.max_font_size_mm) * _MM_TO_NM)
     fill_ratio = max(0.05, min(1.0, float(ad_cfg.fill_ratio)))
 
     # Subtract board cutouts so designators never draw over empty air.
@@ -1448,7 +1543,9 @@ def fit_assembly_designators(
     cutout_union: BaseGeometry | None = None
     if profile is not None and profile.cutouts:
         polys = [
-            p for cutout in profile.cutouts if (p := shape_to_polygon(cutout)) is not None
+            p
+            for cutout in profile.cutouts
+            if (p := shape_to_polygon(cutout)) is not None
         ]
         if polys:
             cutout_union = unary_union(polys)
@@ -1460,7 +1557,9 @@ def fit_assembly_designators(
         is_fitted = is_component_fitted_for_assembly(comp, view, options.visibility)
         if not is_fitted and not allow_dnp:
             continue
-        if not _designator_visible(comp, options, view=view, allow_dnp=allow_dnp):
+        if not _designator_visible(
+            comp, options, view=view, allow_dnp=allow_dnp, collector=collector
+        ):
             continue
         ref = (
             comp.output_designator
@@ -1497,12 +1596,10 @@ def fit_assembly_designators(
             font_family=options.font_family,
             font_bold=options.font_bold,
         )
-        primary = _normalize_axis(_component_rotation_deg(comp))
-        secondary = _normalize_axis(primary + 90.0)
-        rotations = (
-            (primary,)
-            if abs(primary - secondary) <= 1e-6
-            else (primary, secondary)
+        rotations = _resolve_designator_rotations(
+            region,
+            _component_rotation_deg(comp),
+            ad_cfg.oblique_min_aspect_ratio,
         )
         fitted = _fit_designator_in_region(
             region,
@@ -1535,18 +1632,15 @@ def build_assembly_designators_layer(
     options: VirtualLayerOptions,
 ) -> VirtualLayerResult:
     """Build ``ASSEMBLY_DESIGNATORS_TOP`` or ``ASSEMBLY_DESIGNATORS_BOTTOM``."""
-    key = (
-        "ASSEMBLY_DESIGNATORS_TOP"
-        if side == "top"
-        else "ASSEMBLY_DESIGNATORS_BOTTOM"
-    )
+    key = "ASSEMBLY_DESIGNATORS_TOP" if side == "top" else "ASSEMBLY_DESIGNATORS_BOTTOM"
     spec = VIRTUAL_LAYER_SPECS[key]
     layer = PlacedLayer(spec.name, spec.role, spec.side)
 
     items: list[PlacedItem] = []
     styles: dict[str, VirtualItemStyle] = {}
     owners: dict[str, str] = {}
-    for fitted in fit_assembly_designators(view, side, options):
+    collector = VirtualDiagnosticCollector()
+    for fitted in fit_assembly_designators(view, side, options, collector=collector):
         rendered = centered_text_items(
             fitted.ref,
             fitted.center_nm,
@@ -1575,6 +1669,7 @@ def build_assembly_designators_layer(
         styles=styles,
         color_mode="shaded" if styles else "monochrome",
         owners=owners,
+        diagnostics=collector.to_tuple(),
     )
 
 

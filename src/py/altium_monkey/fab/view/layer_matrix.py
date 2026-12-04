@@ -123,9 +123,9 @@ def mechanical_layers(view: PcbFabView) -> list[tuple[PcbLayerRef, str]]:
     refs = view._mechanical_layers()
     names: dict[PcbLayerRef, str] = {}
     for occurrence in view._output_layers(requested_layer_refs=refs):
-        ref = occurrence.layer.layer_ref
-        if occurrence.material_role == "mechanical" and ref is not None:
-            names.setdefault(ref, occurrence.layer.display_name)
+        ref = occurrence.layer.ref
+        if occurrence.material_role == "mechanical":
+            names.setdefault(ref, occurrence.layer.name)
     return [(ref, names.get(ref, f"Mechanical {ref.number}")) for ref in refs]
 
 
@@ -188,15 +188,11 @@ def _copper_stack(view: PcbFabView) -> list[PcbLayerRef]:
     """Each copper layer's place in the board's physical stack, from 1 at
     the top; a board of several substacks lists a layer once."""
 
-    stack = list(physical_copper_stack(view._resolved_stack()))
+    stack = list(physical_copper_stack(view._layer_context()))
     if not stack:
         for occurrence in view._output_layers():
-            ref = occurrence.layer.layer_ref
-            if (
-                occurrence.material_role == "conductor"
-                and ref is not None
-                and ref not in stack
-            ):
+            ref = occurrence.layer.ref
+            if occurrence.material_role == "conductor" and ref not in stack:
                 stack.append(ref)
     return stack
 
@@ -214,7 +210,7 @@ def _walked_rows(
 
     role = cast(FabLayerRole, occurrence.material_role)
     negative = occurrence.film_baseline == "profile"
-    name = occurrence.layer.display_name
+    name = occurrence.layer.name
     films = view._surface_films(ref)
     conductor = role == "conductor" and ref in stack
     rows = [
@@ -255,8 +251,8 @@ def _stack_rows(view: PcbFabView) -> list[FabLayer]:
     rows: list[FabLayer] = []
     read: set[str] = set()
     for occurrence in view._output_layers():
-        ref = occurrence.layer.layer_ref
-        if ref is not None and ref.token not in read:
+        ref = occurrence.layer.ref
+        if ref.token not in read:
             read.add(ref.token)
             rows.extend(_walked_rows(view, occurrence, ref, stack, substacks))
     for legacy, role, side, name in STANDARD_LAYERS:

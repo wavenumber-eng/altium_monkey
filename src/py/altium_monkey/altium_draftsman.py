@@ -223,8 +223,7 @@ class DraftsmanNoteBorderStyle(IntEnum):
         """Resolve a style from current V2 data with legacy fallback."""
 
         # An undefined BorderStyleV2 reads as NONE, as Altium saves it back
-        # (probe runs 20260928T222045-reader-probes-projects-b7 and
-        # 20260928T221849-reader-probes-projects-b6: 42 saves as 0).
+        # (for example, 42 saves as 0).
         if border_style_v2 is not None:
             try:
                 return cls(border_style_v2)
@@ -332,9 +331,8 @@ class DraftsmanColor:
         Read a Draftsman color from an XML element.
 
         A missing channel element reads 0, as Altium keeps it (Save As writes
-        `<A>0</A>`; probe runs 20260928T222045-reader-probes-projects-b7 and
-        20260928T221849-reader-probes-projects-b6, ADDevelop 26.10.1.6). A nil
-        element or a present but blank channel reads as no color.
+        `<A>0</A>`). A nil element or a present but blank channel reads as no
+        color.
         """
 
         if is_nil_element(element):
@@ -2013,12 +2011,10 @@ def _font_style_from_element(element: etree._Element) -> DraftsmanFontStyle | No
     Read one FontStyleData, keeping it when a member is missing.
 
     Altium keeps a style without `<FamilyName>` (it opens the drawing with no
-    dialog and holds a null family; probe runs
-    20260928T222045-reader-probes-projects-b7 and
-    20260928T221849-reader-probes-projects-b6). A missing FamilyName reads as
-    None; a missing Id or Size reads 0, the DataContractSerializer default. A
-    present but blank Id or Size is not covered by that evidence and still
-    drops the style.
+    dialog and holds a null family). A missing FamilyName reads as None; a
+    missing Id or Size reads 0, the DataContractSerializer default. A present
+    but blank Id or Size is not covered by that evidence and still drops the
+    style.
     """
     style_id = _read_component_child(element, "Id", int)
     size = _read_component_child(element, "Size", float)
@@ -2151,11 +2147,9 @@ def _read_component_child[T: (int, float)](
     Read one member of a serialized struct (color channel, point coordinate).
 
     DataContractSerializer leaves a missing member at its default, so Altium
-    keeps the struct with that member 0 (Save As writes `<Y>0</Y>` for a
-    point without `<Y>` and `<A>0</A>` for a color without `<A>`; probe runs
-    20260928T222045-reader-probes-projects-b7 and
-    20260928T221849-reader-probes-projects-b6). A present but blank member is
-    not covered by that evidence and still reads as no value.
+    keeps the struct with that member 0 (Save As writes `<Y>0</Y>` for a point
+    without `<Y>` and `<A>0</A>` for a color without `<A>`). A present but
+    blank member is not covered by that evidence and still reads as no value.
     """
     child = first_child_by_local_name(element, child_local_name)
     if child is None:

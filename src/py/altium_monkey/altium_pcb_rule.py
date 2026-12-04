@@ -45,8 +45,7 @@ def _parse_int(value: str) -> int | None:
     try:
         return int(float(text))
     except (TypeError, ValueError, OverflowError):
-        # `inf`, `nan` or `1e999` read as absent, as a non-number does
-        # (Appz #739).
+        # `inf`, `nan` or `1e999` read as absent, as a non-number does.
         return None
 
 

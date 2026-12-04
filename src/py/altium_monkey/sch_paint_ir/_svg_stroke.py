@@ -16,13 +16,14 @@ type Point = tuple[float, float]
 type Rect = tuple[float, float, float, float]
 type Cap = Literal["flat", "square", "round", "triangle"]
 
-_MAX_STEPS = 400_000
-_MAX_INTERVALS = 200_000
-_MAX_FRAGMENTS = 600_000
-_MAX_CHARACTERS = 64 * 1_048_576
-_MAX_ARC_INTERVALS = 512
-_MAX_NATIVE_DASH_REPEATS = 100_000
-_MAX_NATIVE_GRID_DASH_REPEATS = 100_000_000
+_UNCAPPED = (1 << 63) - 1
+_MAX_STEPS = _UNCAPPED
+_MAX_INTERVALS = _UNCAPPED
+_MAX_FRAGMENTS = _UNCAPPED
+_MAX_CHARACTERS = _UNCAPPED
+_MAX_ARC_INTERVALS = _UNCAPPED
+_MAX_NATIVE_DASH_REPEATS = _UNCAPPED
+_MAX_NATIVE_GRID_DASH_REPEATS = _UNCAPPED
 _MAX_ARC_LENGTH_CACHE_ENTRIES = 4096
 _GAUSS_NODES = (
     -0.9894009349916499,
@@ -399,6 +400,13 @@ def _charge_native_dash(
     ratio = length / pattern if length > 0.0 else 0.0
     if not math.isfinite(ratio):
         raise SchPaintRenderError("render", "stroke_expansion_limit")
+    active_limit = (
+        _MAX_NATIVE_GRID_DASH_REPEATS
+        if budget.rendering_editor_grid
+        else _MAX_NATIVE_DASH_REPEATS
+    )
+    if active_limit == _UNCAPPED:
+        return
     repeats = math.ceil(ratio)
     budget.charge_native_dash_repeats(repeats)
 

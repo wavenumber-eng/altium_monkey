@@ -1871,6 +1871,18 @@
           "items": {
             "type": "string"
           }
+        },
+        "layers_removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BakeDiagnostic"
+          }
         }
       },
       "required": [
@@ -1907,6 +1919,12 @@
           "type": "integer"
         },
         "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "layers_removed": {
           "type": "array",
           "items": {
             "type": "string"
@@ -2020,6 +2038,51 @@
         "texts",
         "skipped",
         "unions_created"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "BakeDiagnostic": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "info"
+            },
+            {
+              "type": "string",
+              "const": "warning"
+            },
+            {
+              "type": "string",
+              "const": "error"
+            }
+          ]
+        },
+        "message": {
+          "type": "string"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "severity",
+        "message"
       ],
       "unevaluatedProperties": {
         "not": {}

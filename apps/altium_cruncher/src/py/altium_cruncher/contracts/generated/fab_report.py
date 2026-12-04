@@ -18,6 +18,7 @@ FabReportA0 = TypedDict("FabReportA0", {
     "error_codes": "RecordCount",
     "warning_codes": "RecordCount",
     "drill": "FabDrill | None",
+    "odbpp": NotRequired["FabOdbpp"],
     "omitted": "list[FabOmitted]",
     "font_policy": "Literal[\"altium\"] | Literal[\"embedded_first\"]",
     "installed_fonts": "FabInstalledFonts | None",
@@ -48,6 +49,19 @@ FabDrill = TypedDict("FabDrill", {
     "status": "Literal[\"written\"] | Literal[\"partial\"] | Literal[\"empty\"]",
     "seconds": "Seconds",
     "files": "list[FabDrillFile]",
+    "diagnostics": "list[FabDiagnostic]",
+}, closed=True)
+
+FabOdbpp = TypedDict("FabOdbpp", {
+    "folder": "str",
+    "units": "Literal[\"inch\"] | Literal[\"mm\"]",
+    "archive": "Literal[\"tgz\"] | Literal[\"zip\"] | Literal[\"directory\"]",
+    "plane_mode": "Literal[\"positive\"] | Literal[\"negative\"]",
+    "status": "Literal[\"written\"] | Literal[\"partial\"] | Literal[\"empty\"]",
+    "seconds": "Seconds",
+    "file_count": "Count",
+    "features": "Count | None",
+    "files": "list[FabOdbppFile]",
     "diagnostics": "list[FabDiagnostic]",
 }, closed=True)
 
@@ -106,6 +120,12 @@ FabDrillFile = TypedDict("FabDrillFile", {
     "plated": "bool | None",
     "span": "list[str] | None",
     "holes": "Count",
+}, closed=True)
+
+FabOdbppFile = TypedDict("FabOdbppFile", {
+    "file": "str",
+    "bytes": "Count",
+    "features": "Count | None",
 }, closed=True)
 
 FabFontSource = TypedDict("FabFontSource", {

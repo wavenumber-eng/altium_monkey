@@ -37,7 +37,7 @@ class BusTextStyle(IntEnum):
 
     FULL = 0
     PREFIX = 1
-    # Compatibility aliases for the pre-AD26 Python enum. V5 persists both
+    # Compatibility aliases for the earlier Python enum. V5 persists both
     # aliases canonically as Prefix.
     ABBREVIATED = PREFIX
     SHORT = PREFIX
@@ -323,13 +323,13 @@ class AltiumSchHarnessEntry(
             s.write_int(record, Fields.OWNER_INDEX, owner_index, raw)
 
         # Handle IndexInSheet for child objects
-        # -2 = suppress (first child), 1+ = subsequent children
+        # -2 = suppress, 0 = first child (omitted), 1+ = subsequent children
         # Always remove both cases first to avoid duplicates
         record.pop("INDEXINSHEET", None)
         record.pop("IndexInSheet", None)
-        if self.index_in_sheet >= 0:
+        if self.index_in_sheet > 0:
             s.write_int(record, Fields.INDEX_IN_SHEET, self.index_in_sheet, raw)
-        # Note: -2 means no IndexInSheet (already removed above)
+        # Note: -2 and 0 mean no IndexInSheet (already removed above)
 
         unique_id = str(self.unique_id or "")
         if self._used_utf8_unique_id and raw is not None:

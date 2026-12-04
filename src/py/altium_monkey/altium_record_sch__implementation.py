@@ -368,15 +368,26 @@ class AltiumSchImplementation(SchPrimitive):
         _validate_indexed_count(
             "DatafileCount", self.datafile_count, MAX_IMPLEMENTATION_DATAFILES
         )
-        result = list(self.model_datafiles[: self.datafile_count])
-        while len(result) < self.datafile_count:
+        source_count, source_entity, source_kind = self._source_legacy_datafile
+        target_count = (
+            len(self.model_datafiles)
+            if self.datafile_count == source_count
+            and tuple(self.model_datafiles) != self._source_model_datafiles
+            else self.datafile_count
+        )
+        result = list(self.model_datafiles[:target_count])
+        while len(result) < target_count:
             result.append(("", self.model_name, ""))
-        if result:
-            location, _, _ = result[0]
+        if result and (
+            self.datafile_entity != source_entity or self.datafile_kind != source_kind
+        ):
+            location, entity, kind = result[0]
             result[0] = (
                 location,
-                self.datafile_entity or self.model_name,
-                self.datafile_kind,
+                (self.datafile_entity or self.model_name)
+                if self.datafile_entity != source_entity
+                else entity,
+                self.datafile_kind if self.datafile_kind != source_kind else kind,
             )
         return result
 

@@ -10,6 +10,7 @@ List Altium Designer install roots where X2.exe exists. The command scans Progra
 | --- | --- |
 | **Command** | `acr installs` *(or `altium-cruncher installs`)* |
 | **Category** | Windows Altium Designer Automation & Utilities |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Launcher & OutJobs Guide](../../launcher_outjob.md) |
 
 ## Usage

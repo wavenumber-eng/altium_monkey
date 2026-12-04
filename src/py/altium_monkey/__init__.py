@@ -2,15 +2,11 @@
 Public Altium Python package.
 
 Core runtime code lives under ``src/py/altium_monkey``.
-Private test helpers live in the repo-level ``tests`` package in the private
-development checkout and remain importable as ``altium_monkey.tests`` for
-existing private test and oracle scripts.
 """
 
 # ruff: noqa: E402
 
 import importlib
-import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -166,27 +162,16 @@ if TYPE_CHECKING:
 _ALTIUM_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
-def _append_private_test_package_paths() -> None:
-    """
-    Keep private test helpers importable as ``altium_monkey.tests``.
-    """
-    candidates = [_ALTIUM_REPO_ROOT]
-
-    legacy_suites_root = os.environ.get("WN_TEST_SUITES_ROOT")
-    if legacy_suites_root:
-        candidates.append(
-            Path(legacy_suites_root).expanduser() / "suites" / "altium_monkey"
-        )
-
-    for candidate in candidates:
-        if not (candidate / "tests").exists():
-            continue
-        candidate_str = str(candidate)
-        if candidate_str not in __path__:
-            __path__.append(candidate_str)
+def _append_repo_test_package_paths() -> None:
+    """Keep repo-local test helpers importable as ``altium_monkey.tests``."""
+    if not (_ALTIUM_REPO_ROOT / "tests").exists():
+        return
+    candidate_str = str(_ALTIUM_REPO_ROOT)
+    if candidate_str not in __path__:
+        __path__.append(candidate_str)
 
 
-_append_private_test_package_paths()
+_append_repo_test_package_paths()
 
 # OLE file utilities (CFB/Compound Binary Format)
 from .altium_ole import (
@@ -994,6 +979,18 @@ _EXTRA_PUBLIC_SURFACES: dict[str, tuple[str, ...]] = {
         "StackupXStack",
         "StackupXTransmissionLine",
     ),
+    "altium_mbadoc": (
+        "AltiumMbaDoc",
+        "MbaComponentPlacement",
+        "MbaEngineFamily",
+        "MbaMate",
+        "MbaPart",
+        "MbaPartPose",
+        "MbaPartType",
+        "MbaSettings",
+        "MbaTransform",
+        "MbaTreeNode",
+    ),
     "altium_mbsdoc": (
         "AltiumMbsDoc",
         "MBS_NO_PIN_ID",
@@ -1233,6 +1230,7 @@ _EXTRA_PUBLIC_SURFACES: dict[str, tuple[str, ...]] = {
         "BoardPnpOptions",
         "BoardBomOptions",
         "BoardIpc2581Options",
+        "BoardOdbppOptions",
         "BoardSvgOptions",
         "FootprintSvgOptions",
     ),

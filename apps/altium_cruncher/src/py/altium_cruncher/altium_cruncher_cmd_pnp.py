@@ -43,7 +43,7 @@ def cmd_pnp(args) -> int:
     """
     Handle pnp subcommand - generate Pick-and-Place from PrjPcb files.
 
-    REQ-CLI-005: PnP generation with variant support (CSV or JSON format).
+    PnP generation with variant support (CSV or JSON format).
 
     Args:
         args: Parsed argparse namespace with file and output options.

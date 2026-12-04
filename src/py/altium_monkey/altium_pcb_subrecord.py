@@ -3,13 +3,9 @@ Read the length-prefixed subrecords of PCB primitive records.
 
 Altium loads a primitive whose subrecord is shorter than the fields a later
 version writes, and a last record cut by the end of its stream: it reads the
-bytes present and the missing fields take the reader's defaults (reader-probe
-runs 20260928T184700-reader-probes-pcblib and 20260928T185144/190000
-reader-probes-pcbdoc). For a
-Track, Arc, Fill or Pad main record those defaults come from Altium's reader
-template (`pcb_primitive_reader_template`), whose header link words are
-unlinked; elsewhere they are zero.
-"""
+bytes present and the missing fields take the reader's defaults. For a Track, Arc, Fill or Pad main record those defaults
+come from Altium's reader template (`pcb_primitive_reader_template`), whose
+header link words are unlinked; elsewhere they are zero."""
 
 from __future__ import annotations
 

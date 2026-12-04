@@ -50,10 +50,9 @@ class AltiumPcbTrack(PcbGraphicalObject):
         net_index: Links to net (uint16, PCB_UNLINKED_INDEX when unlinked)
         polygon_index: Polygon index (uint16)
         subpoly_index: Sub-polygon index (uint16)
-        union_index: Header union field (uint32, 0xFFFFFFFF=none). For
-                     AD25/AD26 user unions, Altium keeps this field at the
-                     sentinel and encodes the visible union id in
-                     `solder_mask_expansion`.
+        union_index: Header union field (uint32, 0xFFFFFFFF=none). For Altium
+            Designer 25/26 user unions, Altium keeps this field at the sentinel
+            and encodes the visible union id in `solder_mask_expansion`.
         is_locked: Locked for editing
         is_keepout: Keepout track
         is_polygon_outline: Part of polygon outline
@@ -62,7 +61,7 @@ class AltiumPcbTrack(PcbGraphicalObject):
         paste_mask_expansion: Paste mask expansion value (int16, always 0 in practice)
         v7_layer_id: V7 layer identifier field (uint32)
         keepout_restrictions: Keepout bitmask. Use `altium_pcb_keepout` helpers
-                              for the SDK-confirmed bit names.
+            for the documented bit names.
     """
 
     def __init__(self) -> None:
@@ -180,8 +179,9 @@ class AltiumPcbTrack(PcbGraphicalObject):
         pos += 2
 
         # Header union field (offset 9-12): uint32, 0xFFFFFFFF = no union.
-        # AD25/AD26 user-union tracks keep this as the sentinel and encode the
-        # visible union id in the high bytes of solder_mask_expansion.
+        # Altium Designer 25/26 user-union tracks keep this as the sentinel and
+        # encode the visible union id in the high bytes of
+        # solder_mask_expansion.
         self.union_index = struct.unpack("<I", content[pos : pos + 4])[0]
         pos += 4
 

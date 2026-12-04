@@ -190,7 +190,7 @@ result = prj.outjob().run(
 )
 ```
 
-For cross-platform Gerber, NC drill, IPC-2581B, Pick & Place, BOM, and SVG
+For cross-platform Gerber, NC drill, IPC-2581B, ODB++, Pick & Place, BOM, and SVG
 generation without desktop Altium, use `board.fab()` ([Fab & FabView](fab.md)).
 For desktop `X2.EXE` OutJob automation rules — including why PDF/Publish and
 printer containers are not reliably supported — see

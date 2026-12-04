@@ -100,9 +100,7 @@ class AltiumPcbEmbeddedBoard:
 
 def _first_values(fields: tuple[tuple[str, str], ...]) -> dict[str, str]:
     # Altium reads a PCB property record as one list: the first value of a
-    # repeated key wins, and keys match without case (reader probe runs
-    # 20260928T185144-reader-probes-pcbdoc-priority and
-    # 20260928T190000-reader-probes-pcbdoc-b).
+    # repeated key wins, and keys match without case.
     values: dict[str, str] = {}
     for key, value in fields:
         values.setdefault(_ascii_upper(key), value)
@@ -122,8 +120,7 @@ def parse_embedded_boards6_stream(data: bytes) -> tuple[AltiumPcbEmbeddedBoard, 
     records: list[AltiumPcbEmbeddedBoard] = []
     # Fewer than 4 bytes after the last record are ignored, and a record whose
     # length runs past the stream is read from the bytes present: Altium opens
-    # both with the embedded board intact (probe run
-    # 20260928T190001-reader-probes-pcbdoc-c; issue 134 audit PY_STACK-034/036).
+    # both with the embedded board intact.
     while offset + 4 <= len(data):
         length = struct.unpack_from("<I", data, offset)[0]
         offset += 4
@@ -285,7 +282,7 @@ class PcbEmbeddedBoardSource:
 
 
 # The board Altium makes when the Header counts one that Data does not hold,
-# with its constructor defaults, as ADDevelop 26.10.1.6 saves it (an
+# with its constructor defaults, as Altium Designer saves it (an
 # EmbeddedBoards6 Header counting 2 with no Data, opened and saved again).
 ALTIUM_DEFAULT_BOARD_PAYLOAD = (
     b"|SELECTION=FALSE|LAYER=TOP|LOCKED=FALSE|POLYGONOUTLINE=FALSE|USERROUTED=TRUE"
@@ -730,9 +727,8 @@ class _FieldReader:
 
 def _delphi_integer(value: str) -> int | None:
     # An integer property as Altium reads it: optional sign, then decimal
-    # digits or hex with a `$` or `0x` prefix (`$10` and `0x10` are 16);
-    # `1.0` is not one
-    # (reader probe run 20260928T190000-reader-probes-pcbdoc-b).
+    # digits or hex with a `$` or `0x` prefix (`$10` and `0x10` are 16); `1.0`
+    # is not one.
     text = value.strip(_ASCII_SPACE)
     sign = -1 if text.startswith("-") else 1
     if text[:1] in ("+", "-"):

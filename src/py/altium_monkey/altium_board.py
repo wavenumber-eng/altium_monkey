@@ -22,9 +22,8 @@ log = logging.getLogger(__name__)
 
 StackFamily = Literal["v9", "v8", "legacy"]
 
-# Master keys in Altium's reader registration order (ADDevelop 26.10.1.6):
-# the first present key selects the family (the Layer Stack Interchange
-# notes).
+# Master keys in Altium's reader registration order: the first present key
+# selects the family (the Layer Stack Interchange notes).
 _NATIVE_STACK_MASTER_KEYS: tuple[tuple[StackFamily, str], ...] = (
     ("v9", "V9_MASTERSTACK_ID"),
     ("v8", "LAYERMASTERSTACK_V8ID"),
@@ -364,7 +363,7 @@ def resolve_outline_arc_segment(
 
     sa = start_vertex.start_angle_deg
     ea = start_vertex.end_angle_deg
-    # Angles that are not finite numbers cannot disambiguate (Appz #739).
+    # Angles that are not finite numbers cannot disambiguate.
     if sa is None or ea is None or not (math.isfinite(sa) and math.isfinite(ea)):
         return clockwise, sweep
 
@@ -630,9 +629,7 @@ def legacy_layer_chain(record: Mapping[str, object]) -> tuple[int, ...]:
     The walk ends at a NEXT that names no copper or plane layer with a
     ``LAYERnCOPTHICK`` field (0, an unknown id, a mechanical layer), and the
     stack is the layers reached. A NEXT that returns to a walked layer makes
-    Altium's whole Board6 section fail (reader probes PY_STACK-003/017, runs
-    20260928T190001-reader-probes-pcbdoc-c and
-    20260928T220314-reader-probes-pcbdoc-followup: LAYER1NEXT=57 or 200
+    Altium's whole Board6 section fail (for example, LAYER1NEXT=57 or 200
     leaves Top only; 1 -> 32 -> 1 fails Board6).
 
     Raises:
@@ -854,8 +851,7 @@ class AltiumBoard:
 
             # Altium keeps a row with an empty ID as a substack with that empty
             # ID, and a repeated ID merges into the first row's slot with the
-            # later row's properties (reader probe PY_STACK-045, run
-            # 20260928T190001-reader-probes-pcbdoc-c).
+            # later row's properties.
             by_ref: dict[str, AltiumBoardSubstack] = {}
             for index in indices:
                 row = _substack_row(raw_record, field_template, index, family_name)
@@ -1096,9 +1092,8 @@ class AltiumBoard:
                 suffix (bare numbers default to mils).
 
         Returns:
-            Length in mils; 0.0 for text that is not a finite length, as Altium
-            reads it (reader probe PY_STACK-042, run
-            20260928T220314-reader-probes-pcbdoc-followup: ORIGINX=abc is 0mil).
+            Length in mils; 0.0 for text that is not a finite length, as
+            Altium reads it (for example, ORIGINX=abc is 0mil).
         """
         if s is None:
             return 0.0
@@ -1136,8 +1131,7 @@ class AltiumBoard:
 
         layer_stackup = cls._parse_legacy_stackup(record)
 
-        # Parse display unit. Altium reads DISPLAYUNIT= as 0 and 1.0 as 1
-        # (reader probe PY_PCBDOC-002, run 20260928T190001-reader-probes-pcbdoc-c).
+        # Parse display unit. Altium reads DISPLAYUNIT= as 0 and 1.0 as 1.
         display_unit = _display_unit(record.get("DISPLAYUNIT"))
 
         # Parse V9 layer stack and cache. Altium reads V9 stack rows only
@@ -1428,8 +1422,7 @@ class AltiumBoard:
         """
         vertices = []
         # A value that is not a number keeps the previous vertex's value for
-        # that field, and a KIND that is not an integer reads 0 (reader probe
-        # PY_STACK-043, run 20260928T220314-reader-probes-pcbdoc-followup:
+        # that field, and a KIND that is not an integer reads 0 (for example,
         # VX3=x takes VX2's value, KIND2=1.5 is a line). Altium was observed
         # for VX and KIND; the arc fields follow the same rule.
         previous: dict[str, float] = {}

@@ -4,12 +4,13 @@
 
 Run project OutJob files through altium-monkey's Altium launcher. The runner generates a temporary Pascal script project and calls Altium's GenerateReport action.
 
-> **Windows only:** Executes a project-bound `.OutJob` through locally installed Altium Designer (`X2.EXE`). Prefer `acr fab` for headless cross-platform Gerber/NC drill/IPC-2581B outputs.
+> **Windows only:** Executes a project-bound `.OutJob` through locally installed Altium Designer (`X2.EXE`). Prefer `acr fab` for headless cross-platform Gerber/NC drill/IPC-2581B/ODB++ outputs.
 
 | Property | Value |
 | --- | --- |
 | **Command** | `acr outjob` *(or `altium-cruncher outjob`)* |
 | **Category** | Windows Altium Designer Automation & Utilities |
+| **Runtime** | `Python (acr)` |
 | **Workflow Guide** | [Launcher & OutJobs Guide](../../launcher_outjob.md) |
 
 ## Usage
