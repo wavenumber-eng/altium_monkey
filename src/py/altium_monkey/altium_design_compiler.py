@@ -84,6 +84,8 @@ from .altium_netlist_common import (
     _sheet_entry_display_name as _inter_sheet_entry_display_name,
 )
 from .altium_compiled_design_support import (
+    _StoredHarnessPoint,
+    _SyntheticEmptySignalHarness,
     _compiler_source_rows,
     _compiler_entry_rows,
     _compiler_harness_entries,
@@ -103,6 +105,7 @@ from .altium_compiled_design_support import (
     _harness_entry_connection_point,
     _parse_entry_repeat,
     _point_on_signal_harness,
+    _point_on_signal_harness_segment,
     _signal_harness_ids,
     apply_channel_pattern,
     find_harness_bundle_info,
@@ -4707,7 +4710,7 @@ def _direct_contact_power_port_local_net(
     options: NetlistOptions | None,
 ) -> object | None:
     represented_ids = _compiled_represented_power_port_ids(local_netlist)
-    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     connector_primary_points = tuple(
         _harness_connector_master_entry_point(connector.record)
         for connector in schdoc.get_harness_connectors()
@@ -4787,7 +4790,7 @@ def _direct_contact_net_label_local_net(
         for endpoint in getattr(net, "endpoints", ())
         if getattr(endpoint, "role", "") == "net_label"
     }
-    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     connector_primary_points = tuple(
         _harness_connector_master_entry_point(connector.record)
         for connector in schdoc.get_harness_connectors()
@@ -4889,6 +4892,45 @@ def _direct_contact_net_label_local_net(
     return None
 
 
+def _wire_segment_local_net(
+    connection_point: tuple[int, int, int, int],
+    *,
+    schdoc: "AltiumSchDoc",
+    internal_tolerance: int,
+    wire_graph: object,
+    wire_index: object,
+    net_by_wire_root: Mapping[RootPoint, object],
+    compile_masks: Sequence[tuple[int, int, int, int]],
+) -> object | None:
+    if _compiled_point_inside_any_mask(connection_point, compile_masks):
+        return None
+    for wire in _schdoc_rows(schdoc, "get_wires"):
+        points = _signal_harness_points(wire)
+        if len(points) < 2:
+            continue
+        for seg_start, seg_end in zip(points, points[1:], strict=False):
+            if any(
+                _compiled_mask_contains_every_point(mask, (seg_start, seg_end))
+                for mask in compile_masks
+            ):
+                continue
+            if not _point_on_signal_harness_segment(
+                connection_point, seg_start, seg_end, internal_tolerance
+            ):
+                continue
+            for anchor in (seg_start, seg_end):
+                net = _local_net_for_precise_harness_connection_point(
+                    anchor,
+                    internal_tolerance=internal_tolerance,
+                    wire_graph=wire_graph,
+                    wire_index=wire_index,
+                    net_by_wire_root=net_by_wire_root,
+                )
+                if net is not None:
+                    return net
+    return None
+
+
 def _local_net_for_harness_entry(
     connection_point: tuple[int, int, int, int],
     *,
@@ -4912,6 +4954,18 @@ def _local_net_for_harness_entry(
     )
     if net is not None:
         return net
+    if schdoc is not None:
+        net = _wire_segment_local_net(
+            connection_point,
+            schdoc=schdoc,
+            internal_tolerance=internal_tolerance,
+            wire_graph=wire_graph,
+            wire_index=wire_index,
+            net_by_wire_root=net_by_wire_root,
+            compile_masks=compile_masks,
+        )
+        if net is not None:
+            return net
     if direct_contact_nets is not None:
         for point, candidate in direct_contact_nets:
             if precise_points_connected(connection_point, point, internal_tolerance):
@@ -5083,10 +5137,6 @@ def _annotate_harness_connector_entry(
         candidates = _harness_source_route_candidates(
             source_context, routes, source_id=entry_id
         )
-        if not routes:
-            candidates = _harness_source_direct_entry_candidates(
-                source_context, connector, entry
-            )
         endpoint_name, path = _harness_source_entry_display(
             candidates, entry_name, endpoint_name
         )
@@ -5275,13 +5325,6 @@ class _HarnessNamingObject:
 
 
 @dataclass
-class _DirectHarnessContact:
-    connector: object
-    interface: _TypedHarnessInterface
-    connection_key: str
-
-
-@dataclass
 class _HarnessSourceContext:
     schdoc: "AltiumSchDoc"
     options: NetlistOptions
@@ -5297,7 +5340,6 @@ class _HarnessSourceContext:
     label_keys: dict[str, tuple[int, tuple[str, ...], int | None]]
     local_labels: dict[tuple[int, tuple[str, ...], int | None], tuple[object, str]]
     interfaces: tuple[_TypedHarnessInterface, ...]
-    direct_contacts: tuple[_DirectHarnessContact, ...]
     port_bridges: tuple[frozenset[int], ...] = ()
     children: dict[tuple[int, ...], list[tuple[object, object, tuple[int, ...]]]] = (
         field(default_factory=dict)
@@ -5378,6 +5420,131 @@ def _harness_source_network(
     return context.networks[points]
 
 
+def _harness_direct_contact_pins(
+    schdoc: "AltiumSchDoc",
+    compile_masks: Sequence[tuple[int, int, int, int]],
+) -> list[tuple[RootPoint, bool, tuple[object, ...]]]:
+    """Collect unmasked harness-eligible pin contact points and typed flags."""
+    connectors = _schdoc_rows(schdoc, "get_harness_connectors")
+    ports = _schdoc_rows(schdoc, "get_ports")
+    symbols = _compiler_sheet_symbol_sources(schdoc)
+    has_typed = bool(connectors) or any(
+        bool(str(getattr(getattr(port, "record", port), "harness_type", "") or ""))
+        for port in ports
+    ) or any(
+        bool(str(getattr(entry, "harness_type", "") or ""))
+        for symbol in symbols
+        for entry in symbol.entries
+    )
+    if not has_typed:
+        return []
+    pins: list[tuple[RootPoint, bool, tuple[object, ...]]] = []
+    for c_idx, info in _compiler_source_rows(connectors):
+        connector = getattr(info, "record", info)
+        master = _harness_connector_master_entry_point(connector)
+        if not _compiled_point_inside_any_mask(master, compile_masks):
+            pins.append((master, True, ("connector_master", c_idx)))
+        entries = getattr(info, "entries", None)
+        if entries is None:
+            entries = _compiler_harness_entries(schdoc, connector)
+        for e_idx, entry in enumerate(entries):
+            if not str(getattr(entry, "name", "") or ""):
+                continue
+            pt = _harness_entry_connection_point(connector, entry)
+            if not _compiled_point_inside_any_mask(pt, compile_masks):
+                pins.append((pt, False, ("connector_entry", c_idx, e_idx)))
+    for p_idx, port in _compiler_source_rows(ports):
+        record = getattr(port, "record", port)
+        typed = bool(str(getattr(record, "harness_type", "") or ""))
+        for pt in tuple(getattr(port, "_precise_connection_points", ()) or ()):
+            if not _compiled_point_inside_any_mask(pt, compile_masks):
+                pins.append((pt, typed, ("port", p_idx)))
+    for s_idx, symbol in _compiler_source_rows(symbols):
+        for e_idx, entry in _compiler_entry_rows(symbol, symbol.entries):
+            pt = _sheet_entry_precise_connection_point(symbol, entry)
+            if not _compiled_point_inside_any_mask(pt, compile_masks):
+                typed = bool(str(getattr(entry, "harness_type", "") or ""))
+                pins.append((pt, typed, ("sheet_entry", s_idx, e_idx)))
+    return pins
+
+
+def _precise_point_grid_cell(point: RootPoint, cell_size: int) -> tuple[int, int]:
+    sx = point[0] * ALTIUM_COORD_SCALE + point[2]
+    sy = point[1] * ALTIUM_COORD_SCALE + point[3]
+    return (sx // cell_size, sy // cell_size)
+
+
+def _direct_contact_pin_buckets(
+    pins: Sequence[tuple[RootPoint, bool, tuple[object, ...]]],
+    cell_size: int,
+) -> dict[tuple[int, int], list[int]]:
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for idx, (pt, _, _) in enumerate(pins):
+        buckets.setdefault(_precise_point_grid_cell(pt, cell_size), []).append(idx)
+    return buckets
+
+
+def _pin_has_direct_harness_neighbor(
+    idx: int,
+    pins: Sequence[tuple[RootPoint, bool, tuple[object, ...]]],
+    buckets: Mapping[tuple[int, int], Sequence[int]],
+    cell_size: int,
+    tolerance: int,
+) -> bool:
+    left_pt, left_typed, left_owner = pins[idx]
+    cx, cy = _precise_point_grid_cell(left_pt, cell_size)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for other_idx in buckets.get((cx + dx, cy + dy), ()):
+                if other_idx <= idx:
+                    continue
+                right_pt, right_typed, right_owner = pins[other_idx]
+                if (
+                    left_owner != right_owner
+                    and (left_typed or right_typed)
+                    and precise_points_connected(left_pt, right_pt, tolerance)
+                ):
+                    return True
+    return False
+
+
+def _effective_signal_harnesses(schdoc: "AltiumSchDoc") -> tuple[object, ...]:
+    """Return real signal harnesses plus zero-segment carriers for direct harness pin contact."""
+    real = tuple(_schdoc_rows(schdoc, "get_signal_harnesses"))
+    if not real:
+        raw = getattr(schdoc, "signal_harnesses", ()) or ()
+        real = tuple(cast(Iterable[object], raw))
+    masks = _compiled_compile_mask_bounds(schdoc)
+    pins = _harness_direct_contact_pins(schdoc, masks)
+    if len(pins) < 2 or not any(typed for _, typed, _ in pins):
+        return real
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    tolerance = altium_internal_tolerance_for_display_unit(display_unit)
+    cell_size = max(tolerance, 1)
+    buckets = _direct_contact_pin_buckets(pins, cell_size)
+    synthetic: list[object] = []
+    emitted: list[RootPoint] = []
+    for idx, (left_pt, _, _) in enumerate(pins):
+        if any(
+            precise_points_connected(left_pt, prev, tolerance) for prev in emitted
+        ) or any(
+            _point_on_signal_harness(left_pt, h, tolerance) for h in real
+        ):
+            continue
+        if _pin_has_direct_harness_neighbor(idx, pins, buckets, cell_size, tolerance):
+            stored = _StoredHarnessPoint(*left_pt)
+            synthetic.append(
+                _SyntheticEmptySignalHarness(
+                    points=(stored, stored),
+                    unique_id=f"direct_harness_empty:{len(synthetic)}",
+                )
+            )
+            emitted.append(left_pt)
+    if not synthetic:
+        return real
+    return (*real, *synthetic)
+
+
 def _harness_source_context(
     schdoc: "AltiumSchDoc",
     options: NetlistOptions,
@@ -5387,7 +5554,7 @@ def _harness_source_context(
     context = _HarnessSourceContext(
         schdoc,
         options,
-        list(_schdoc_rows(schdoc, "get_signal_harnesses")),
+        list(_effective_signal_harnesses(schdoc)),
         tuple(_compiled_compile_mask_bounds(schdoc)),
         altium_internal_tolerance_for_display_unit(display_unit),
         {},
@@ -5399,12 +5566,10 @@ def _harness_source_context(
         {},
         {},
         _typed_harness_interfaces(schdoc, inferred_port_types),
-        (),
     )
     context.port_bridges = _harness_source_port_bridges(context)
     _harness_source_parent_entries(context)
     _harness_source_labels(context)
-    context.direct_contacts = tuple(_harness_source_direct_contacts(context))
     return context
 
 
@@ -5654,117 +5819,13 @@ def _harness_source_interface_keys(
         context, _typed_harness_interface_points(context.schdoc, interface)
     )
     if not network:
-        return frozenset(
-            contact.connection_key
-            for contact in context.direct_contacts
-            if contact.interface == interface
-        )
-    return (
-        frozenset(
-            (
-                _harness_source_network_key(network),
-                *_signal_harness_ids(context.harnesses, list(network)),
-            )
-        )
-        if network
-        else frozenset()
-    )
-
-
-def _harness_source_direct_contacts(
-    context: _HarnessSourceContext,
-) -> Iterator[_DirectHarnessContact]:
-    for ordinal, info in _compiler_source_rows(context.schdoc.get_harness_connectors()):
-        connector = info.record
-        point = _harness_connector_master_entry_point(connector)
-        if _harness_source_network(
-            context, (point,)
-        ) or _compiled_point_inside_any_mask(point, context.masks):
-            continue
-        type_key = altium_name_key(_harness_connector_type_name(connector))
-        if not type_key:
-            continue
-        for interface in context.interfaces:
-            if _harness_source_direct_interface_matches(
-                context, interface, point, type_key
-            ):
-                # Native SignalHarnessEmpty has connectivity and no drawn segments.
-                # This key identifies only a private prepared connection context.
-                yield _DirectHarnessContact(
-                    connector,
-                    interface,
-                    f"direct_harness:{ordinal}:{interface.source_occurrence_id}",
-                )
-
-
-def _harness_source_direct_interface_matches(
-    context: _HarnessSourceContext,
-    interface: _TypedHarnessInterface,
-    point: RootPoint,
-    type_key: str,
-) -> bool:
-    return (
-        interface.role == "port"
-        and interface in context.interfaces
-        and altium_name_key(interface.type_name) == type_key
-        and any(
-            not _compiled_point_inside_any_mask(anchor, context.masks)
-            and precise_points_connected(point, anchor, context.tolerance)
-            for anchor in _typed_harness_interface_points(context.schdoc, interface)
+        return frozenset()
+    return frozenset(
+        (
+            _harness_source_network_key(network),
+            *_signal_harness_ids(context.harnesses, list(network)),
         )
     )
-
-
-def _harness_source_direct_entry_candidates(
-    context: _HarnessSourceContext, connector: object, entry: object
-) -> tuple[_SignalHarnessNameCandidate, ...]:
-    contacts = tuple(
-        row for row in context.direct_contacts if row.connector is connector
-    )
-    if not contacts or not _harness_source_direct_scalar_entry(
-        context, connector, entry
-    ):
-        return ()
-    entry_name = str(getattr(entry, "name", "") or "")
-    return tuple(
-        _signal_harness_name_candidate(
-            value=".".join((contact.interface.name, entry_name)),
-            value_from_source_object=contact.interface.name,
-            source_kind=contact.interface.role,
-            source_priority=_managed_name_priority(
-                contact.interface.role, context.options
-            ),
-            source_element_id=contact.interface.object_id,
-            source_connection_link_id=contact.connection_key,
-            harness_entries_path=(entry_name,),
-        )
-        for contact in contacts
-    )
-
-
-def _harness_source_direct_scalar_entry(
-    context: _HarnessSourceContext, connector: object, entry: object
-) -> bool:
-    name = str(getattr(entry, "name", "") or "")
-    if not name or _managed_interface_bus_range(name) is not None:
-        return False
-    infos = _schdoc_rows(context.schdoc, "get_harness_connectors")
-    nested_type = _harness_definition_entry_nested_type(
-        entry,
-        connector=connector,
-        connector_infos=infos,
-        type_names=_harness_connector_type_names(infos),
-        signal_harnesses=context.harnesses,
-        non_harness_lines=(
-            *_schdoc_rows(context.schdoc, "get_wires"),
-            *_schdoc_rows(context.schdoc, "get_buses"),
-        ),
-        non_harness_points=_schdoc_non_harness_scalar_connection_points(context.schdoc),
-        compile_masks=context.masks,
-        internal_tolerance=context.tolerance,
-    )
-    # Direct scalar contacts do not invent a nested path or a bus ordinal.
-    return not nested_type
 
 
 def _connected_harness_name_provider(
@@ -5789,9 +5850,7 @@ def _connected_harness_name_providers(
     options: NetlistOptions,
     internal_tolerance: int,
 ) -> tuple[tuple[str, str, int, str], ...]:
-    harnesses: list[object] = list(
-        cast(Iterable[object], getattr(schdoc, "signal_harnesses", ()) or ())
-    )
+    harnesses: list[object] = list(_effective_signal_harnesses(schdoc))
     connector_master = _harness_connector_master_entry_point(connector)
     connected = _connected_signal_harness_indexes(
         harnesses,
@@ -5833,9 +5892,7 @@ def _connected_harness_link_id(
     connector: "AltiumSchHarnessConnector",
     internal_tolerance: int,
 ) -> str:
-    harnesses = list(
-        cast(Iterable[object], getattr(schdoc, "signal_harnesses", ()) or ())
-    )
+    harnesses = list(_effective_signal_harnesses(schdoc))
     connected = _connected_signal_harness_indexes(
         harnesses,
         (_harness_connector_master_entry_point(connector),),
@@ -6274,9 +6331,7 @@ def _annotate_harness_power_object_endpoints(
     local_netlist: object,
 ) -> None:
     """Attach a harness-network power object to each member net."""
-    harnesses = list(
-        cast(Iterable[object], getattr(schdoc, "signal_harnesses", ()) or ())
-    )
+    harnesses = list(_effective_signal_harnesses(schdoc))
     if not harnesses or not getattr(schdoc, "harness_connectors", None):
         return
     display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0))
@@ -6353,7 +6408,7 @@ def _append_harness_connector_wire_endpoints(
     internal_tolerance = altium_internal_tolerance_for_display_unit(display_unit)
     harness_port_name = find_harness_port_name(
         connector,
-        getattr(schdoc, "signal_harnesses", None),
+        _effective_signal_harnesses(schdoc),
         port_location_map,
         internal_tolerance,
     )
@@ -6592,7 +6647,7 @@ def _project_harness_definition_candidates(
         return ()
     type_names = _harness_connector_type_names(connector_infos)
     compile_masks = _compiled_compile_mask_bounds(schdoc)
-    signal_harnesses = tuple(_schdoc_rows(schdoc, "get_signal_harnesses"))
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     non_harness_lines = (
         *_schdoc_rows(schdoc, "get_wires"),
         *_schdoc_rows(schdoc, "get_buses"),
@@ -7187,9 +7242,31 @@ def _connected_harness_context_interfaces(
             contexts.setdefault(indexes, {}).setdefault(
                 altium_name_key(interface.type_name), interface.type_name
             )
+    harnesses = list(_effective_signal_harnesses(schdoc))
+    masks = _compiled_compile_mask_bounds(schdoc)
+    display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    tolerance = altium_internal_tolerance_for_display_unit(display_unit)
+    connectors = _schdoc_rows(schdoc, "get_harness_connectors")
+    type_names = _harness_connector_type_names(connectors)
+    for info in connectors:
+        connector = getattr(info, "record", info)
+        type_name = type_names.get(id(connector), "")
+        if not type_name:
+            continue
+        master = _harness_connector_master_entry_point(connector)
+        if _compiled_point_inside_any_mask(master, masks):
+            continue
+        indexes = tuple(
+            _connected_signal_harness_indexes(harnesses, (master,), tolerance)
+        )
+        if indexes and not all(
+            _signal_harness_object_is_masked(harnesses[i], masks) for i in indexes
+        ):
+            contexts.setdefault(indexes, {}).setdefault(
+                altium_name_key(type_name), type_name
+            )
     if not contexts:
         return ()
-    masks = _compiled_compile_mask_bounds(schdoc)
     existing = {interface.source_occurrence_id for interface in interfaces}
     return tuple(
         replace(interface, type_name=type_name)
@@ -7584,14 +7661,14 @@ def _typed_harness_carrier_indexes(
     if cache is not None and key in cache.carriers:
         return cache.carriers[key]
     display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
+    harnesses = _effective_signal_harnesses(schdoc)
     indexes = tuple(
         _connected_signal_harness_indexes(
-            list(_schdoc_rows(schdoc, "get_signal_harnesses")),
+            list(harnesses),
             _typed_harness_interface_points(schdoc, interface),
             altium_internal_tolerance_for_display_unit(display_unit),
         )
     )
-    harnesses = _schdoc_rows(schdoc, "get_signal_harnesses")
     masks = _compiled_compile_mask_bounds(schdoc)
     if indexes and all(
         _signal_harness_object_is_masked(harnesses[i], masks) for i in indexes
@@ -7622,7 +7699,7 @@ def _typed_harness_carrier_labels(
     indexes = _typed_harness_carrier_indexes(schdoc, interface)
     if not indexes:
         return ()
-    harnesses = list(_schdoc_rows(schdoc, "get_signal_harnesses"))
+    harnesses = list(_effective_signal_harnesses(schdoc))
     masks = _compiled_compile_mask_bounds(schdoc)
     display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
     tolerance = altium_internal_tolerance_for_display_unit(display_unit)
@@ -7842,7 +7919,7 @@ def _typed_harness_carrier_has_connector(
             info,
             type_names=_harness_connector_type_names(connectors),
             interface=interface,
-            signal_harnesses=_schdoc_rows(schdoc, "get_signal_harnesses"),
+            signal_harnesses=_effective_signal_harnesses(schdoc),
             port_indexes=frozenset(_typed_harness_carrier_indexes(schdoc, interface)),
             port_points=_typed_harness_interface_points(schdoc, interface),
             compile_masks=_compiled_compile_mask_bounds(schdoc),
@@ -8119,7 +8196,7 @@ def _typed_port_interface_has_signal_harness_carrier(
     port = _typed_harness_interface_port(schdoc, interface)
     if port is None:
         return False
-    signal_harnesses = tuple(_schdoc_rows(schdoc, "get_signal_harnesses"))
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     display_unit = int(getattr(getattr(schdoc, "sheet", None), "display_unit", 0) or 0)
     internal_tolerance = altium_internal_tolerance_for_display_unit(display_unit)
     port_points = tuple(getattr(port, "_precise_connection_points", ()) or ())
@@ -8388,7 +8465,7 @@ def _append_typed_harness_interface_endpoint(
 def _typed_harness_carrier_ids(
     schdoc: "AltiumSchDoc", interface: _TypedHarnessInterface
 ) -> frozenset[str]:
-    harnesses = _schdoc_rows(schdoc, "get_signal_harnesses")
+    harnesses = _effective_signal_harnesses(schdoc)
     return frozenset(
         _source_object_key(harnesses[index])
         for index in _typed_harness_carrier_indexes(schdoc, interface)
@@ -8854,7 +8931,7 @@ def _scalar_port_segments_for_wire_network(
     schdoc: "AltiumSchDoc",
     internal_tolerance: int,
 ) -> tuple[tuple[RootPoint, RootPoint], ...]:
-    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     connector_primary_points = tuple(
         _harness_connector_master_entry_point(connector.record)
         for connector in schdoc.get_harness_connectors()
@@ -12216,7 +12293,7 @@ def _port_is_floating(schdoc: "AltiumSchDoc", port: "SchPortInfo") -> bool:
     points = tuple(getattr(port, "_precise_connection_points", ()) or ())
     carriers = (
         *_schdoc_rows(schdoc, "get_buses"),
-        *_schdoc_rows(schdoc, "get_signal_harnesses"),
+        *_effective_signal_harnesses(schdoc),
     )
     if any(
         _point_on_signal_harness(point, carrier, tolerance)
@@ -12354,7 +12431,7 @@ def _compiled_isolated_power_port_groups(
 ) -> tuple[tuple[str, tuple["SchPowerPortInfo", ...]], ...]:
     represented_power_port_ids = _compiled_represented_power_port_ids(local_netlist)
     power_ports_by_name: dict[str, tuple[str, list["SchPowerPortInfo"]]] = {}
-    signal_harnesses = tuple(schdoc.get_signal_harnesses())
+    signal_harnesses = _effective_signal_harnesses(schdoc)
     connector_primary_points = tuple(
         _harness_connector_master_entry_point(connector.record)
         for connector in schdoc.get_harness_connectors()
@@ -14149,6 +14226,8 @@ def _append_harness_context_inter_sheet_links(
     child_local_definitions: Mapping[str, ResolvedHarnessDefinition],
     child_inferred_port_types: Mapping[str, tuple[str, ...]],
 ) -> None:
+    if symbol.is_repeat and _parse_entry_repeat(interface.name) is not None:
+        return
     definition = definitions.get(altium_name_key(interface.type_name))
     if definition is None:
         _append_fallback_harness_inter_sheet_links(
@@ -14308,9 +14387,7 @@ def _append_one_fallback_harness_inter_sheet_link(
         physical_document_id=parent_document.id,
         interface=parent_interface,
         member=member,
-        repeat_value=child_document._managed_repeat_channel_value
-        if symbol.is_repeat
-        else None,
+        repeat_value=None,
     )
     if parent_net is None:
         return 1
@@ -14365,7 +14442,7 @@ def _append_harness_member_inter_sheet_links(
         physical_document_id=parent_document.id,
         interface=parent_interface,
         member=member,
-        repeat_value=child_document._managed_repeat_channel_value,
+        repeat_value=None,
     )
     child_matches = _exact_child_harness_member_matches(
         physical_nets,

@@ -17,11 +17,13 @@ from typing import (
     Any,
     Collection,
     Iterable,
+    Literal,
     Mapping,
     Protocol,
     Sequence,
     TypeVar,
     Unpack,
+    cast,
 )
 
 from .altium_api_markers import public_api
@@ -164,6 +166,7 @@ from .altium_pcb_text_codec import (
 if TYPE_CHECKING:
     from .altium_pcb_layer_context import PcbLayerContext
     from .altium_pcblib_builder import (
+        PcbLibBuilder,
         PcbLibBuildProfile,
         PcbLibLayerTable,
         PcbLibLegacyLayerEntry,

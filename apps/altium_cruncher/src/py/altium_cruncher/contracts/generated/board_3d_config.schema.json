@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/board_3d_config.a0.schema.json",
+  "type": "object",
+  "properties": {
+    "outer_copper": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include top and bottom outer copper layers."
+    },
+    "inner_copper": {
+      "type": "boolean",
+      "default": false,
+      "description": "Include internal signal and plane copper without changing stack height. Defaults to false in both STEP and GLB."
+    },
+    "component_copper": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include footprint-owned copper (pads, footprint vias, polygons, tracks and text)."
+    },
+    "board_copper": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include free board-level copper (routed tracks, arcs, free vias, pours and text)."
+    },
+    "copper_polygons": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include poured copper polygons. Internal negative planes remain controlled by inner_copper and board_copper."
+    },
+    "via_barrels": {
+      "type": "boolean",
+      "default": false,
+      "description": "Emit hollow cylindrical copper barrels inside plated vias and PTH pad holes. Off by default to keep files compact."
+    },
+    "drills": {
+      "$ref": "#/$defs/BoardDrillMode",
+      "default": "cut",
+      "description": "Cut drilled holes and slots through board slabs, or omit cuts for faster enclosure models."
+    },
+    "silkscreen": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include silkscreen on both board faces."
+    },
+    "designators": {
+      "type": "boolean",
+      "description": "Include footprint-owned printed reference designators on enabled silkscreen. Defaults to false in STEP and true in GLB."
+    },
+    "footprint_graphics": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include the other footprint-owned silkscreen graphics."
+    },
+    "board_graphics": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include free board-level silkscreen artwork, logos and text."
+    },
+    "component_models": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include fitted component-owned 3D bodies."
+    },
+    "exclude_component_models": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Exclude specific component 3D bodies by designator or glob pattern (case-insensitive, e.g. [\"J1\", \"SH*\"])."
+    },
+    "board_models": {
+      "type": "boolean",
+      "default": true,
+      "description": "Include free board-level 3D bodies."
+    },
+    "mask_color": {
+      "$ref": "#/$defs/BoardMaskColor",
+      "description": "Override the solder mask RGB on both faces. Omit to use each face's board color."
+    },
+    "mask_opacity": {
+      "$ref": "#/$defs/BoardMaskOpacity",
+      "description": "Override solder mask opacity on both faces. Zero is transparent and one is opaque."
+    },
+    "step_schema": {
+      "$ref": "#/$defs/BoardStepProtocol",
+      "default": "ap242",
+      "description": "STEP application protocol."
+    },
+    "compression": {
+      "$ref": "#/$defs/BoardGlbCompression",
+      "default": "plain",
+      "description": "GLB mesh compression. Plain works with GLTFLoader alone, while Draco also requires DRACOLoader."
+    },
+    "surface_mode": {
+      "$ref": "#/$defs/BoardGlbSurfaceMode",
+      "default": "texture",
+      "description": "GLB board face representation: baked PNG face textures or extruded 3D triangle geometry."
+    },
+    "texture_pixels_per_mm": {
+      "$ref": "#/$defs/BoardTexturePixelsPerMm",
+      "description": "Baked GLB face texture density in pixels per millimeter (1..500, default 40). Mutually exclusive with texture_ppi."
+    },
+    "texture_ppi": {
+      "$ref": "#/$defs/BoardTexturePpi",
+      "description": "Baked GLB face texture density in pixels per inch (25..12700; converted via ppi / 25.4). Mutually exclusive with texture_pixels_per_mm."
+    },
+    "texture_max_size": {
+      "$ref": "#/$defs/BoardTextureMaxSize",
+      "default": 4096,
+      "description": "Maximum width or height in pixels for baked GLB face textures (16..8192, default 4096)."
+    },
+    "metadata": {
+      "$ref": "#/$defs/BoardMetadataLevel",
+      "default": "component",
+      "description": "GLB glTF node extras metadata richness: minimal (occurrence only) or component (structured instance metadata)."
+    },
+    "html_viewer": {
+      "type": "boolean",
+      "default": false,
+      "description": "Write a minimal standalone Three.js HTML viewer (<board>.html) with the GLB embedded inline (GLB only; reference/test example)."
+    }
+  },
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Layers, copper filters, 3D bodies and output options for a whole-board STEP or GLB file.",
+  "$defs": {
+    "BoardDrillMode": {
+      "type": "string",
+      "enum": [
+        "cut",
+        "none"
+      ]
+    },
+    "BoardMaskColor": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$",
+      "description": "Solder mask color in #RRGGBB notation."
+    },
+    "BoardMaskOpacity": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Solder mask opacity, where zero is transparent and one is opaque."
+    },
+    "BoardStepProtocol": {
+      "type": "string",
+      "enum": [
+        "ap242",
+        "ap214"
+      ]
+    },
+    "BoardGlbCompression": {
+      "type": "string",
+      "enum": [
+        "plain",
+        "draco"
+      ]
+    },
+    "BoardGlbSurfaceMode": {
+      "type": "string",
+      "enum": [
+        "texture",
+        "geometry"
+      ]
+    },
+    "BoardTexturePixelsPerMm": {
+      "type": "number",
+      "minimum": 1,
+      "maximum": 500,
+      "description": "Baked face-texture density in pixels per millimeter (1..500)."
+    },
+    "BoardTexturePpi": {
+      "type": "number",
+      "minimum": 25,
+      "maximum": 12700,
+      "description": "Baked face-texture density in pixels per inch (25..12700)."
+    },
+    "BoardTextureMaxSize": {
+      "type": "integer",
+      "minimum": 16,
+      "maximum": 8192,
+      "description": "Maximum edge length in pixels for baked GLB face textures (16..8192)."
+    },
+    "BoardMetadataLevel": {
+      "type": "string",
+      "enum": [
+        "minimal",
+        "component"
+      ]
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/config/board-3d.tsp. Do not edit."
+}

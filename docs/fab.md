@@ -113,6 +113,7 @@ value raises `ValueError`.
 | --- | --- | --- |
 | `project` | auto-discovered | Path to `.PrjPcb`; when omitted, searches the board's folder and parent folders for a `.PrjPcb` listing the board (`fab.project`) |
 | `parameters` | `{}` | Project parameter overrides (`dict[str, str]`) for `.Name` special strings |
+| `embedded_board_project_parameters` | `"owning_project"` | Policy for child-board `.Name` project-parameter special strings in embedded board arrays: `"owning_project"` (resolve against each child's owning `.PrjPcb`, matching Altium), `"inherit_panel"` (inherit the panel's project parameters), or `"none"` |
 | `variant` | `None` | Variant name; `None` draws `[No Variations]` |
 | `moment` | `None` | ISO 8601 local timestamp for `.Print_Date` and `.Print_Time` |
 | `build_number` | `None` | Value for `.Application_BuildNumber` ([AOD-068](altium_output_differences.md#aod-068)) |
@@ -432,10 +433,8 @@ two locations, in order:
   `embedded_board_nested_not_drawn`, [AOD-043](altium_output_differences.md#aod-043)).
   - Mirrored copies swap top/bottom copper, overlay, solder mask, paste, and
     paired mechanical layers (and reverse inner copper stack order).
-  - `TRANSMITLAYERS` excludes listed child V7 layers from the panel; the other
-    four `TRANSMIT*` flags (`TRANSMITDRILLTABLE`, `TRANSMITBOARDSHAPE`,
-    `TRANSMITDIMENSIONS`, `TRANSMITLAYERSTACKTABLE`) are preserved in the
-    record API but are not consumed by `FabView` yet.
+  - `TRANSMITLAYERS` excludes listed child V7 layers from the panel; `TRANSMITPARAMETERS` suppresses listed `.Name` special strings on flattened child copies (evaluating them to empty text; step-based IPC-2581B and ODB++ exports share one child step definition per child board and do not apply per-array parameter suppression). The other four `TRANSMIT*` flags (`TRANSMITDRILLTABLE`, `TRANSMITBOARDSHAPE`, `TRANSMITDIMENSIONS`, `TRANSMITLAYERSTACKTABLE`) are preserved in the record API but are not consumed by `FabView` yet.
+  - Child `.Name` project-parameter special strings default to `embedded_board_project_parameters="owning_project"` (resolving against the `.PrjPcb` that owns each child `.PcbDoc`, including shared panel/child projects). Pass `embedded_board_project_parameters="inherit_panel"` to inherit the panel's parameters or `"none"` to suppress project-parameter substitution on children.
   - Gerber writes only the inner copper/plane films used by the panel and its
     children rather than Altium's empty unused inner films
     ([AOD-062](altium_output_differences.md#aod-062)).

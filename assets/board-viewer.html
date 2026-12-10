@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>PCB viewer · Altium Cruncher</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto;
+           font: 1rem system-ui, sans-serif; color: #e7efec; background: #15202a; }
+    header, footer { display: flex; align-items: center; gap: .85rem; flex-wrap: wrap; padding: .85rem 1.25rem; background: #0d171d; }
+    h1 { margin: 0 auto 0 0; font-size: 1.15rem; }
+    input { max-width: 100%; font: inherit; }
+    button, input::file-selector-button { color: inherit; font: inherit; padding: .45rem .7rem; background: #21333b;
+           border: 1px solid #516870; border-radius: .3rem; cursor: pointer; }
+    button:disabled { opacity: .45; cursor: default; }
+    main { min-height: 0; position: relative; }
+    canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+    footer { min-height: 3.2rem; font-size: .9rem; }
+    output { color: #b5dfc8; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>PCB viewer</h1>
+    <input id="file" type="file" accept=".glb,model/gltf-binary" aria-label="Open a GLB file" disabled>
+    <button id="flip" disabled>Flip board</button>
+    <button id="fit" disabled>Fit board</button>
+  </header>
+  <main><canvas id="view" aria-label="3D board"></canvas></main>
+  <footer><output id="status" role="status">Loading Three.js…</output></footer>
+  <script>
+    // Add ?local to use a copy of the npm package served beside this page.
+    const threeRoot = new URL(new URLSearchParams(location.search).has('local')
+      ? './node_modules/three/' : 'https://cdn.jsdelivr.net/npm/three@0.161.0/', location.href);
+    const imports = { three: new URL('build/three.module.js', threeRoot).href,
+                      'three/addons/': new URL('examples/jsm/', threeRoot).href };
+    const map = document.createElement('script');
+    map.type = 'importmap';
+    map.textContent = JSON.stringify({ imports });
+    document.head.append(map);
+  </script>
+  <script type="module">
+    const status = document.querySelector('#status');
+    try {
+      const [THREE, { OrbitControls }, { GLTFLoader }, { DRACOLoader }] = await Promise.all([
+        import('three'), import('three/addons/controls/OrbitControls.js'),
+        import('three/addons/loaders/GLTFLoader.js'), import('three/addons/loaders/DRACOLoader.js'),
+      ]);
+      start(THREE, OrbitControls, GLTFLoader, DRACOLoader);
+    } catch (error) {
+      status.textContent = 'Could not start the viewer. ' + error.message;
+    }
+
+    function start(THREE, OrbitControls, GLTFLoader, DRACOLoader) {
+      const fileInput = document.querySelector('#file');
+      const fitButton = document.querySelector('#fit');
+      const flipButton = document.querySelector('#flip');
+      const canvas = document.querySelector('#view');
+      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+      renderer.setClearColor(0x15202a);
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.001, 100);
+      const controls = new OrbitControls(camera, canvas);
+      const ambient = new THREE.HemisphereLight(0xffffff, 0xc2cbdb, 2);
+      const sun = new THREE.DirectionalLight(0xffffff, 2);
+      sun.position.set(1, 2, 1);
+      scene.add(ambient, sun);
+      const decoder = new DRACOLoader().setDecoderPath(new URL('examples/jsm/libs/draco/gltf/', threeRoot).href);
+      const loader = new GLTFLoader().setDRACOLoader(decoder);
+      const picker = new THREE.Raycaster();
+      const instructions = 'Drag to orbit, scroll to zoom, or click a part to see its name.';
+      let board;
+      let latest = 0;
+
+      function render() {
+        renderer.render(scene, camera);
+      }
+      controls.addEventListener('change', render);
+      new ResizeObserver(() => {
+        const { width, height } = canvas.getBoundingClientRect();
+        if (width < 1 || height < 1) return;
+        renderer.setSize(width, height, false);
+        camera.aspect = width / height;
+        camera.updateProjectionMatrix();
+        render();
+      }).observe(canvas);
+
+      function fit() {
+        const sphere = new THREE.Box3().setFromObject(board).getBoundingSphere(new THREE.Sphere());
+        const radius = Math.max(sphere.radius, 0.0001);
+        const halfAngle = Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(1, camera.aspect));
+        const distance = 1.1 * radius / Math.sin(halfAngle);
+        camera.near = radius / 1000;
+        camera.far = distance * 100;
+        camera.updateProjectionMatrix();
+        controls.target.copy(sphere.center);
+        camera.position.set(.38, 1, .68).normalize().multiplyScalar(distance).add(sphere.center);
+        if (!controls.update()) render();
+      }
+      fitButton.onclick = fit;
+      flipButton.onclick = () => {
+        const offset = camera.position.clone().sub(controls.target);
+        offset.applyAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI);
+        camera.position.copy(controls.target).add(offset);
+        controls.update();
+      };
+
+      function release(root) {
+        const geometries = new Set(), materials = new Set(), textures = new Set();
+        root.traverse(node => {
+          if (!node.isMesh) return;
+          geometries.add(node.geometry);
+          for (const material of [].concat(node.material)) materials.add(material);
+        });
+        for (const material of materials) {
+          for (const value of Object.values(material)) if (value?.isTexture) textures.add(value);
+          material.dispose();
+        }
+        for (const geometry of geometries) geometry.dispose();
+        for (const texture of textures) {
+          texture.dispose();
+          texture.source.data?.close?.();
+        }
+      }
+
+      async function open(name, read) {
+        const request = ++latest;
+        const started = performance.now();
+        status.textContent = 'Opening ' + name + '…';
+        try {
+          const model = await read();
+          if (request !== latest) { release(model.scene); return; }
+          if (board) { scene.remove(board); release(board); }
+          board = model.scene;
+          scene.add(board);
+          fit();
+          performance.measure('board-first-render', { start: started, end: performance.now(),
+            detail: { name, drawCalls: renderer.info.render.calls } });
+          fitButton.disabled = flipButton.disabled = false;
+          status.textContent = name + ' · ' + instructions;
+        } catch (error) {
+          if (request === latest) status.textContent = 'Could not open ' + name + '. ' + error.message;
+        }
+      }
+
+      let press;
+      canvas.onpointerdown = event => { press = [event.clientX, event.clientY]; };
+      canvas.onpointerup = event => {
+        if (!board || !press || Math.hypot(event.clientX - press[0], event.clientY - press[1]) > 4) return;
+        const rect = canvas.getBoundingClientRect();
+        const pointer = new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
+          1 - (event.clientY - rect.top) / rect.height * 2);
+        picker.setFromCamera(pointer, camera);
+        let hit = picker.intersectObject(board)[0]?.object;
+        while (hit && !hit.userData.occurrence && !hit.userData.designator) hit = hit.parent;
+        if (!hit) {
+          status.textContent = instructions;
+          return;
+        }
+        const meta = hit.userData;
+        const parts = [meta.designator, meta.footprint, meta.value || meta.comment, meta.side].filter(Boolean);
+        status.textContent = parts.length
+          ? parts.join(' · ') + (meta.occurrence ? ' (' + meta.occurrence + ')' : '')
+          : meta.occurrence;
+      };
+      fileInput.disabled = false;
+      fileInput.onchange = () => {
+        const file = fileInput.files[0];
+        if (file) open(file.name, async () => loader.parseAsync(await file.arrayBuffer(), ''));
+      };
+      status.textContent = 'Choose a GLB file to view your board.';
+      const modelPath = new URLSearchParams(location.search).get('model');
+      if (modelPath) {
+        const url = new URL(modelPath, location.href);
+        if (url.origin === location.origin) open(url.pathname.split('/').pop(), () => loader.loadAsync(url.href));
+        else status.textContent = 'Choose a local file or a model served next to this page.';
+      }
+    }
+  </script>
+</body>
+</html>

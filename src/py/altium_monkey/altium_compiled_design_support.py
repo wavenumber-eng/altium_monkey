@@ -182,6 +182,80 @@ def _harness_entry_connection_point(
     return _normalize_precise_point(x_total, y_total)
 
 
+@dataclass(frozen=True, slots=True)
+class _SyntheticEmptySignalHarness:
+    """Zero-segment synthetic signal harness created at direct pin contact."""
+
+    points: tuple[_StoredHarnessPoint, _StoredHarnessPoint]
+    unique_id: str
+
+
+def _sheet_entry_location_parts(
+    record: object,
+    entry: object,
+) -> _PrecisePoint | None:
+    entry_side = getattr(entry, "side", None)
+    distance_from_top = getattr(entry, "distance_from_top", None)
+    if entry_side is None or distance_from_top is None:
+        return None
+    side = int(getattr(entry_side, "value", entry_side))
+    distance_frac1 = _effective_basic_entry_distance_frac1(entry)
+    loc = getattr(record, "location")
+    x_size = getattr(record, "x_size", 0)
+    x_size_frac = getattr(record, "x_size_frac", 0)
+    y_size = getattr(record, "y_size", 0)
+    y_size_frac = getattr(record, "y_size_frac", 0)
+    if side == 1:
+        entry_x, entry_x_frac = _coord_scalar_to_native_parts(
+            loc.x + x_size,
+            getattr(loc, "x_frac", 0) + x_size_frac,
+        )
+        entry_y, entry_y_frac = _coord_scalar_with_basic_entry_distance_to_native_parts(
+            loc.y,
+            getattr(loc, "y_frac", 0),
+            distance_from_top,
+            distance_frac1,
+            direction=-1,
+        )
+    elif side == 2:
+        entry_x, entry_x_frac = _coord_scalar_with_basic_entry_distance_to_native_parts(
+            loc.x,
+            getattr(loc, "x_frac", 0),
+            distance_from_top,
+            distance_frac1,
+            direction=1,
+        )
+        entry_y, entry_y_frac = _coord_scalar_to_native_parts(
+            loc.y,
+            getattr(loc, "y_frac", 0),
+        )
+    elif side == 3:
+        entry_x, entry_x_frac = _coord_scalar_with_basic_entry_distance_to_native_parts(
+            loc.x,
+            getattr(loc, "x_frac", 0),
+            distance_from_top,
+            distance_frac1,
+            direction=1,
+        )
+        entry_y, entry_y_frac = _coord_scalar_to_native_parts(
+            loc.y - y_size,
+            getattr(loc, "y_frac", 0) - y_size_frac,
+        )
+    else:
+        entry_x, entry_x_frac = _coord_scalar_to_native_parts(
+            loc.x,
+            getattr(loc, "x_frac", 0),
+        )
+        entry_y, entry_y_frac = _coord_scalar_with_basic_entry_distance_to_native_parts(
+            loc.y,
+            getattr(loc, "y_frac", 0),
+            distance_from_top,
+            distance_frac1,
+            direction=-1,
+        )
+    return (entry_x, entry_y, entry_x_frac, entry_y_frac)
+
+
 def _build_port_location_map(
     schdoc: object,
     *,
@@ -209,34 +283,10 @@ def _build_port_location_map(
             entry_name = entry.display_name or ""
             if not entry_name:
                 continue
-            entry_side = getattr(entry, "side", None)
-            distance_from_top = getattr(entry, "distance_from_top", None)
-            if entry_side is None or distance_from_top is None:
+            entry_point = _sheet_entry_location_parts(record, entry)
+            if entry_point is None:
                 continue
-            distance_from_top_frac1 = _effective_basic_entry_distance_frac1(entry)
-            if entry_side == 1:
-                entry_x, entry_x_frac = _coord_scalar_to_native_parts(
-                    record.location.x + record.x_size,
-                    getattr(record.location, "x_frac", 0)
-                    + getattr(record, "x_size_frac", 0),
-                )
-            else:
-                entry_x, entry_x_frac = _coord_scalar_to_native_parts(
-                    record.location.x,
-                    getattr(record.location, "x_frac", 0),
-                )
-            entry_y, entry_y_frac = (
-                _coord_scalar_with_basic_entry_distance_to_native_parts(
-                    record.location.y,
-                    getattr(record.location, "y_frac", 0),
-                    distance_from_top,
-                    distance_from_top_frac1,
-                    direction=-1,
-                )
-            )
-            port_location_map[(entry_x, entry_y, entry_x_frac, entry_y_frac)] = (
-                entry_name
-            )
+            port_location_map[entry_point] = entry_name
 
     return port_location_map
 

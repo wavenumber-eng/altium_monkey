@@ -167,7 +167,7 @@ uv tool install --force `
 In addition to the Python `altium-cruncher` wheel (`acr`, `altium-cruncher`, `ad`), a standalone
 native Rust CLI archive (`x3` / `x3.exe`) is built for **Windows (`windows-x64`)** and
 **macOS (`macos-arm64`)** with **zero Python runtime required**. It shares the same command flags,
-JSONC config files (`fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `mate.a0.jsonc`), and
+JSONC config files (`fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `board-3d.jsonc`, `mate.a0.jsonc`), and
 `CruncherUI` terminal formatting (progress/diagnostics on `stderr`, machine-readable JSON on
 `stdout`).
 

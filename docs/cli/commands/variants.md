@@ -125,7 +125,7 @@ acr variants clone [-h] [--unique-id UNIQUE_ID] [--allow-fabrication] [--no-allo
 | Flag | Default | Description |
 | --- | --- | --- |
 | `--unique-id` `<UNIQUE_ID>` | — | explicit new variant UniqueId |
-| `--allow-fabrication` | `None` | set AllowFabrication=1 on the cloned variant |
+| `--allow-fabrication` | — | set AllowFabrication=1 on the cloned variant |
 | `--no-allow-fabrication` | `True` | set AllowFabrication=0 on the cloned variant |
 | `--current` | `False` | make the cloned variant the current project variant |
 | `--project` `<PROJECT>` | — | explicit .PrjPcb project path |

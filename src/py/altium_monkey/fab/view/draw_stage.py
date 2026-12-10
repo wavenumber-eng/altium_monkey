@@ -34,6 +34,9 @@ if TYPE_CHECKING:
         MaskShapesWithoutRegion,
         PcbFabView,
     )
+    from altium_monkey.fab_view_contracts.generated import (
+        FabEmbeddedBoardProjectParameters,
+    )
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,11 @@ class PcbFabDrawOptions:
     panel's child board is drawn."""
 
     project_parameters: tuple[tuple[str, str], ...] | None = None
+    project_path: Path | None = None
+    embedded_board_project_parameters: FabEmbeddedBoardProjectParameters = (
+        "owning_project"
+    )
+    forbidden_special_strings: tuple[str, ...] = ()
     omit_drilled_away_inner_lands: bool = False
     mask_shapes_without_region: MaskShapesWithoutRegion = "draw"
     backdrill_start_lands: BackdrillStartLands = "draw"
@@ -64,6 +72,9 @@ class PcbFabDrawOptions:
         return PcbFabView(
             document,
             project_parameters=None if parameters is None else dict(parameters),
+            project_path=self.project_path,
+            embedded_board_project_parameters=self.embedded_board_project_parameters,
+            forbidden_special_strings=self.forbidden_special_strings,
             omit_drilled_away_inner_lands=self.omit_drilled_away_inner_lands,
             mask_shapes_without_region=self.mask_shapes_without_region,
             backdrill_start_lands=self.backdrill_start_lands,
@@ -77,11 +88,21 @@ class PcbFabDrawOptions:
         )
 
 
-def child_draw_options(view: PcbFabView) -> PcbFabDrawOptions:
-    """The draw options a panel's view draws its child boards with: its own,
-    without its project parameters, its fonts as it counts them installed."""
+def child_draw_options(
+    view: PcbFabView,
+    *,
+    project_parameters: tuple[tuple[str, str], ...] | None = None,
+    forbidden_special_strings: tuple[str, ...] = (),
+) -> PcbFabDrawOptions:
+    """The draw options a panel's view draws its child boards with: its own
+    draw flags and fonts, plus the child's resolved project parameters and
+    per-array forbidden special-string names."""
 
     return PcbFabDrawOptions(
+        project_path=view._project_path,
+        project_parameters=project_parameters,
+        embedded_board_project_parameters=view._embedded_board_project_parameters,
+        forbidden_special_strings=forbidden_special_strings,
         omit_drilled_away_inner_lands=view._omit_drilled_away_inner_lands,
         mask_shapes_without_region=view._mask_shapes_without_region,
         backdrill_start_lands=view._backdrill_start_lands,

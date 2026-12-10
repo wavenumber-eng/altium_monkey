@@ -50,6 +50,7 @@ class PcbEmbeddedBoardArraySpec:
     layer_token: str = "TOP"
     layer_v7_token: str | None = None
     untransmitted_layers: tuple[int, ...] = ()
+    untransmitted_parameters: tuple[str, ...] = ()
     transmit_drill_table: bool = True
     transmit_board_shape: bool = True
     transmit_dimensions: bool = True
@@ -232,6 +233,13 @@ def _transmit_fields(spec: PcbEmbeddedBoardArraySpec) -> dict[str, str]:
             fields[key] = _bool_text(value)
     if spec.untransmitted_layers:
         fields["TRANSMITLAYERS"] = format_transmit_layers(spec.untransmitted_layers)
+    untransmitted_parameters = tuple(
+        cleaned
+        for raw in spec.untransmitted_parameters
+        if (cleaned := str(raw).strip(" \t\r\n").lstrip("."))
+    )
+    if untransmitted_parameters:
+        fields["TRANSMITPARAMETERS"] = ",".join(untransmitted_parameters)
     return fields
 
 

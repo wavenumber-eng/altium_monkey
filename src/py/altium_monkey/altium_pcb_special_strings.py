@@ -9,7 +9,7 @@ place, a quoted name with its quotes. `+` is text, not an operator.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 
 # The characters of an unquoted special-string name: Altium 26.10.1.6's
 # name characters (digits, letters and [\]^_`; the Texts6 record notes,
@@ -51,8 +51,14 @@ _VERSION_CONTROL_TOKENS = frozenset(
 )
 
 
-def _resolve_token(token_name: str, params_ci: dict[str, str]) -> str | None:
+def _resolve_token(
+    token_name: str,
+    params_ci: dict[str, str],
+    forbidden_ci: frozenset[str] = frozenset(),
+) -> str | None:
     key = token_name.lower()
+    if key in forbidden_ci:
+        return ""
     if key in params_ci:
         return params_ci[key]
     if key == "variantname":
@@ -140,14 +146,22 @@ def convert_special_string_names(
     return "".join(out)
 
 
-def _substitute_tokens_only(text: str, params_ci: dict[str, str]) -> str:
+def _substitute_tokens_only(
+    text: str,
+    params_ci: dict[str, str],
+    forbidden_ci: frozenset[str] = frozenset(),
+) -> str:
     return convert_special_string_names(
-        text, lambda word: _resolve_token(word, params_ci)
+        text, lambda word: _resolve_token(word, params_ci, forbidden_ci)
     )
 
 
 def substitute_pcb_special_strings(
-    text: str, params_ci: dict[str, str], *, multiline: bool = False
+    text: str,
+    params_ci: dict[str, str],
+    *,
+    multiline: bool = False,
+    forbidden_names: Collection[str] = (),
 ) -> str:
     """
     Substitute PCB special strings from a case-insensitive parameter map, as
@@ -177,10 +191,20 @@ def substitute_pcb_special_strings(
     if not text or "." not in text:
         return text
 
+    forbidden_ci = (
+        frozenset(
+            cleaned
+            for raw in forbidden_names
+            if (cleaned := str(raw).strip(" \t\r\n").lstrip(".").lower())
+        )
+        if forbidden_names
+        else frozenset()
+    )
+
     if not multiline and text.startswith("."):
         if len(text) == 1:
             return ""
-        resolved = _resolve_token(text[1:], params_ci)
+        resolved = _resolve_token(text[1:], params_ci, forbidden_ci)
         return resolved if resolved is not None else text
 
-    return _substitute_tokens_only(text, params_ci)
+    return _substitute_tokens_only(text, params_ci, forbidden_ci)

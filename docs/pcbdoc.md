@@ -777,7 +777,9 @@ for src in interpret_embedded_boards(panel.embedded_boards):
 - Coordinates, pitches, and `cached_extent` on `PcbEmbeddedBoardSource` are in
   Altium internal units (`1e-4` mil); `rotation_degrees` is in degrees.
 - Absent `TRANSMIT*` flags read as `True`; `src.untransmitted_layers` lists the
-  V7 saved layer IDs excluded via `TRANSMITLAYERS`.
+  V7 saved layer IDs excluded via `TRANSMITLAYERS`, and
+  `src.untransmitted_parameters` lists the special-string parameter names
+  suppressed via `TRANSMITPARAMETERS`.
 
 ### Authoring Embedded Board Arrays
 
@@ -811,12 +813,15 @@ panel.save("panel.PcbDoc")
   `add_embedded_board_array(...)` computes Altium's cached extent (`X1..Y2`)
   automatically.
 - `untransmitted_layers` accepts `PcbLayer` / `PcbLayerRef` values with a V7
-  saved layer ID. `transmit_drill_table`, `transmit_board_shape`,
-  `transmit_dimensions`, and `transmit_layer_stack_table` all default to `True`
-  (only `False` flags are serialized, matching Altium).
+  saved layer ID, and `untransmitted_parameters` accepts special-string names
+  (with or without a leading `.`) to suppress via `TRANSMITPARAMETERS`.
+  `transmit_drill_table`, `transmit_board_shape`, `transmit_dimensions`, and
+  `transmit_layer_stack_table` all default to `True` (only `False` flags are
+  serialized, matching Altium).
 - Low-level encoding helpers (`PcbEmbeddedBoardArraySpec`,
   `embedded_board_array_extent`, `encode_embedded_board_array`,
-  `format_mil_length`, `format_rotation_text`, `format_transmit_layers`) are
+  `format_mil_length`, `format_rotation_text`, `format_transmit_layers`,
+  `format_transmit_parameters`) are
   available in `altium_monkey.altium_pcb_embedded_board_authoring`.
 - **Current scope:** `add_embedded_board_array(...)` is append-only on
   `AltiumPcbDoc` (there is no remove/edit helper or `PcbDocBuilder` wrapper

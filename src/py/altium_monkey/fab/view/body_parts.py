@@ -172,16 +172,12 @@ def _appearance(body: object) -> tuple[str, float, bool]:
 
 
 def _sized(body: object, kind: str) -> dict[str, float]:
-    """A cylinder's radius and height, a sphere's radius, as saved
-    (MODEL.CYLINDER.RADIUS and HEIGHT, MODEL.SPHERE.RADIUS); a negative one
-    is not stated."""
+    """Read a radius and, for a cylinder, its signed local-Z height."""
 
     found: dict[str, float] = {}
     if kind == "cylinder":
         radius = pcb_internal_to_nm(getattr(body, "model_cylinder_radius", 0))
-        height = pcb_internal_to_nm(getattr(body, "model_cylinder_height", 0))
-        if height >= 0:
-            found["height"] = height
+        found["height"] = pcb_internal_to_nm(getattr(body, "model_cylinder_height", 0))
     else:
         radius = pcb_internal_to_nm(getattr(body, "model_sphere_radius", 0))
     if radius >= 0:

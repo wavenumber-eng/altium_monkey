@@ -168,7 +168,7 @@ requires-dist = [
     { name = "skia-python", specifier = "==144.0.post2" },
     { name = "twine", marker = "extra == 'release'", specifier = ">=5.0" },
     { name = "uharfbuzz" },
-    { name = "wn-geometer", specifier = "==2026.12.4" },
+    { name = "wn-geometer", specifier = "==2026.12.9" },
 ]
 provides-extras = ["examples", "release", "test"]
 
@@ -2125,13 +2125,13 @@ wheels = [
 
 [[package]]
 name = "wn-geometer"
-version = "2026.12.4"
+version = "2026.12.9"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/68/ed/aa099ddee0208c6ed0a51706a360f2d3460d8988e355dd53058b9d26abaa/wn_geometer-2026.12.4-py3-none-macosx_11_0_arm64.whl", hash = "sha256:2cc109a680bb46466694ef900d7c1f4887c118902de9ac54ebe272f2b7d63a4b", size = 11503992, upload-time = "2026-12-03T19:34:30.972Z" },
-    { url = "https://files.pythonhosted.org/packages/38/f7/fb1f42b7d749e33b4f043102088a3108f46631276752d4c658df18fd1547/wn_geometer-2026.12.4-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:38831c9c7a59bf9071443ef0b869586e34f63bf9e8756eb1e8df69dcdf0e22e2", size = 14711123, upload-time = "2026-12-03T19:34:33.124Z" },
-    { url = "https://files.pythonhosted.org/packages/54/52/87a271920c0413c8fb26ca77e669a76fb2c46c753a28ab276335dcf2d4c9/wn_geometer-2026.12.4-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:bbd211b4a1a2e07bfb484120382b7a5eabf2f1b932582573f5655842b9363f32", size = 15444259, upload-time = "2026-12-03T19:34:36.181Z" },
-    { url = "https://files.pythonhosted.org/packages/1f/a2/27dcd2ff21b0fa546f6db5418b39bf5fd6e559a2c1d34c1e7305f8d4b2d2/wn_geometer-2026.12.4-py3-none-win_amd64.whl", hash = "sha256:f9207bd6c113b007ca517c9d59b3ff92bf0db8f3ff642012595139a3227974da", size = 8122233, upload-time = "2026-12-03T19:34:38.486Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/a5/ad1e63264f344e9893fc887abf54627634e21886ce031319dcb2ab200e4b/wn_geometer-2026.12.9-py3-none-macosx_11_0_arm64.whl", hash = "sha256:6b45b7a465f819f4f004cc20188b65c7badf152e9ff0a36646adebce571fca50", size = 11918430, upload-time = "2026-12-09T22:20:09.925Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/e4/7ce616daa08d4b2dcdad955287da5310415ddb1674c66905f6ae5a3b8b00/wn_geometer-2026.12.9-py3-none-manylinux_2_35_aarch64.whl", hash = "sha256:fd91c06c2d2fc5e7a00600a94061a0334b66ebaca60e7d60c1cba434d1f26975", size = 15295399, upload-time = "2026-12-09T22:20:12.98Z" },
+    { url = "https://files.pythonhosted.org/packages/44/74/fee6d06e8298fd8d15a0bc97ce20a433e9b937c29ccea55c069b3c1918f2/wn_geometer-2026.12.9-py3-none-manylinux_2_35_x86_64.whl", hash = "sha256:cff034c0eb388b920e4a51c8bb1e7b772ad79b10c4ed13fdc76fa184ed0b0b4d", size = 16049476, upload-time = "2026-12-09T22:20:15.431Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/c2/956675de56e2dcecf3b25d3b8303c019597587046b776078ff3f6a23b557/wn_geometer-2026.12.9-py3-none-win_amd64.whl", hash = "sha256:ebd9b946d9aa1bbd1d72d991bdea3488b0113dfc79621ac37af76695b398bac1", size = 8471543, upload-time = "2026-12-09T22:20:18.106Z" },
 ]
 
 [[package]]

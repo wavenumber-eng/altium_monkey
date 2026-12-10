@@ -1,5 +1,14 @@
 [
   {
+    "stem": "board_3d_config",
+    "model": "Board3DConfigInput",
+    "kind": "config",
+    "source": "src/tsp/altium_cruncher/config/board-3d.tsp",
+    "schema": "docs/contracts/board_3d_config.a0.schema.json",
+    "validator": "validate-board-3d",
+    "slug": "board-3d"
+  },
+  {
     "stem": "pcb_svg_config",
     "model": "PcbSvgConfigInput",
     "kind": "config",

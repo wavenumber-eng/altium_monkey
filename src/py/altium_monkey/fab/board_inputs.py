@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from altium_monkey.fab_view_contracts.generated import (
         FabDrawOrOmit,
         FabEdgeCutouts,
+        FabEmbeddedBoardProjectParameters,
         FabOutlineArcs,
     )
 
@@ -110,6 +111,9 @@ class BoardOptions:
     backdrill_start_lands: BackdrillStartLands = "draw"
     keepout_texts: KeepoutTexts = "omit"
     omit_drilled_away_inner_lands: bool = False
+    embedded_board_project_parameters: FabEmbeddedBoardProjectParameters = (
+        "owning_project"
+    )
     font_policy: FontPolicy = "altium"
     installed_fonts: InstalledFonts | None = None
     font_files: tuple[Path, ...] = ()
@@ -137,6 +141,15 @@ class BoardOptions:
             raise ValueError("outline_arcs must be exact or altium_chords")
         if self.edge_cutouts not in ("saved", "fold", "drop"):
             raise ValueError("edge_cutouts must be saved, fold or drop")
+        if self.embedded_board_project_parameters not in (
+            "owning_project",
+            "inherit_panel",
+            "none",
+        ):
+            raise ValueError(
+                "embedded_board_project_parameters must be "
+                "owning_project, inherit_panel, or none"
+            )
         if self.unconnected_inner_lands != "draw":
             raise ValueError(
                 "unconnected_inner_lands must be draw: omit waits for Altium's references"
@@ -344,6 +357,8 @@ class BoardInputs:
         options = self.options
         return PcbFabDrawOptions(
             project_parameters=tuple(self.special_string_parameters().items()),
+            project_path=self.project,
+            embedded_board_project_parameters=options.embedded_board_project_parameters,
             omit_drilled_away_inner_lands=options.omit_drilled_away_inner_lands,
             mask_shapes_without_region=options.mask_shapes_without_region,
             backdrill_start_lands=options.backdrill_start_lands,
@@ -448,6 +463,56 @@ def named_project(context: BoardInputs, project: Path) -> BoardInputs:
         project_parameters=_frozen(parameters),
         diagnostics=notes,
     )
+
+
+def _project_lists_board(project: Path, board: Path) -> bool:
+    from altium_monkey.altium_prjpcb import AltiumPrjPcb
+
+    wanted = _path_key(board)
+    try:
+        listed = AltiumPrjPcb(project).get_pcbdoc_paths()
+    except Exception:  # noqa: BLE001 - unreadable project lists no boards
+        return False
+    return any(_path_key(item) == wanted for item in listed)
+
+
+def child_project_parameters(
+    child_pcbdoc: Path,
+    *,
+    panel_project: Path | None,
+    panel_parameters: tuple[tuple[str, str], ...],
+    policy: str = "owning_project",
+) -> tuple[tuple[str, str], ...] | None:
+    """Resolve an embedded child board's special-string project parameters.
+
+    - ``"none"``: suppress project parameters on embedded child boards.
+    - ``"inherit_panel"``: propagate the panel's resolved project parameters.
+    - ``"owning_project"`` (default, matching Altium): if the panel's project
+      lists the child board, inherit the panel's resolved project parameters
+      (including explicit caller overrides); otherwise use the project that
+      lists the child board on disk, or none for a free child board.
+    """
+    if policy == "none":
+        return None
+    if policy == "inherit_panel":
+        return panel_parameters or None
+    child = child_pcbdoc.resolve()
+    if panel_project is not None and _project_lists_board(panel_project, child):
+        return panel_parameters or None
+    lookup = find_board_project(child)
+    if lookup.project is None:
+        return None
+    if panel_project is not None and _path_key(lookup.project) == _path_key(
+        panel_project
+    ):
+        return panel_parameters or None
+    from altium_monkey.altium_prjpcb import AltiumPrjPcb
+
+    try:
+        params = AltiumPrjPcb(lookup.project).parameters
+    except Exception:  # noqa: BLE001 - unreadable project yields no parameters
+        return None
+    return tuple((str(k), str(v)) for k, v in params.items()) or None
 
 
 __all__ = [

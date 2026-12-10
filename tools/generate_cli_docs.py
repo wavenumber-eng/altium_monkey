@@ -23,6 +23,7 @@ class CommandMeta:
     examples: tuple[str, ...] = ()
     related: tuple[tuple[str, str], ...] = ()
     extra_note: str | None = None
+    walkthrough: str | None = None
 
 
 NATIVE_COMMANDS: frozenset[str] = frozenset(
@@ -32,6 +33,7 @@ NATIVE_COMMANDS: frozenset[str] = frozenset(
         "extract",
         "fab",
         "gerbz",
+        "glb",
         "inspect",
         "ipc2581",
         "json-dump",
@@ -41,6 +43,7 @@ NATIVE_COMMANDS: frozenset[str] = frozenset(
         "refactor",
         "sch-svg",
         "split",
+        "step",
         "vdoc",
         "version",
     }
@@ -56,8 +59,8 @@ def _runtime_label(name: str) -> str:
 CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Fabrication & Manufacturing Outputs",
-        "See [Fabrication & Outputs](fab.md) for detailed workflows, `fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, and `bom.config`.",
-        ("fab", "gerbz", "ipc2581", "odbpp", "vdoc", "bom", "pnp", "jlc", "pcb-layer-step"),
+        "See [Fabrication & Outputs](fab.md) for board exports and settings in `fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `board-3d.jsonc`, and `bom.config`.",
+        ("fab", "gerbz", "ipc2581", "odbpp", "vdoc", "bom", "pnp", "jlc", "pcb-layer-step", "step", "glb"),
     ),
     (
         "PCB & Schematic Visualization",
@@ -232,6 +235,117 @@ COMMAND_META: dict[str, CommandMeta] = {
         related=(
             ("Monkey Change Orders: pcbdoc.export_layer_step", "../mco.md"),
             ("acr mate", "mate.md"),
+        ),
+    ),
+    "step": CommandMeta(
+        category="Fabrication & Manufacturing Outputs",
+        guide_link=("Board export settings", "../fab.md#whole-board-step-and-glb"),
+        config_file="`board-3d.jsonc`",
+        extra_note=(
+            "Run `acr step` (pure Python + `wn-geometer`) or `x3 step` (native Rust + `geometer`) "
+            "in your PCB project folder. For a board named `foo_board.PcbDoc`, "
+            "open `output/step/foo_board.step` in your mechanical CAD tool."
+        ),
+        examples=(
+            "# Export a populated board with compact STEP defaults (inner copper, designators, and via barrels off)\n"
+            "acr step",
+            "# Opt in to internal copper and printed reference designators, and exclude shield models\n"
+            'acr step --inner-copper --designators --exclude-component-model "SH*"',
+            "# Export component pads only, skip pours, and include plated via barrels\n"
+            "x3 step --no-board-copper --no-copper-polygons --via-barrels",
+            "# Make a shared AP214 assembly with blue, partly transparent solder mask\n"
+            'acr step --step-schema ap214 --mask-color "#245DA5" --mask-opacity 0.65',
+            "# Write a commented starter board-3d.jsonc template\n"
+            "acr step --write-config board-3d.jsonc",
+            "# Make a bare board for an enclosure fit check\n"
+            "x3 step product.PrjPcb --doc foo_board.PcbDoc --no-component-models --no-board-models -o fit-check",
+        ),
+        walkthrough="""## Find a component in CAD
+
+Expand the assembly tree and search for `foo_board__U1`. The prefix is the PcbDoc filename without its extension. Repeated packages share their stored model, and each placement has its own name and position. A component with several 3D bodies has one entry for the component with its bodies underneath.
+
+`acr step` runs in pure Python using `wn-geometer` (no `x3` binary required); `x3 step` is the standalone native Rust equivalent. Both build the analytic board stack via Geometer's Micro-STEP writer (`geometer.micro_step` / `geometer-micro-step`). Single-board bare exports write Micro-STEP directly without launching `geometer`, while populated boards and instanced panels invoke Geometer (`step-assembly`) to merge component and free board-level 3D bodies (including cylinders, spheres and extrusions drawn in Altium). Place the matching Geometer executable beside `x3`, install `wn-geometer` in your Python environment, or set `GEOMETER_EXE` to its full path.
+
+The board contains the dielectric stack, copper, solder mask and printed silk. For compact mechanical CAD assemblies, `inner_copper`, `designators`, and `via_barrels` all default to **off** in STEP; pass `--inner-copper`, `--designators`, or `--via-barrels` to include them, or `--drills none` to skip cutting holes. Removing copper layers leaves board thickness and component heights unchanged. Mask opacity runs from `0` (clear) to `1` (opaque) in both AP242 and AP214. If a supplier needs AP214, use `--step-schema ap214`.
+
+### Embedded board array panels
+
+When exporting a panel `.PcbDoc` with embedded board array steps, each unique child `.PcbDoc` is built once and instanced at every array placement (including rotated and mirrored copies) with its footprint subtracted from the parent panel slab. If a child `.PcbDoc` is missing on disk or cyclic, the command emits a warning and falls back gracefully to the flattened geometry stored inside the panel `.PcbDoc`.
+
+The main board's top copper surface is at Z = 0. A film takes its thickness from the stack. If the board has film artwork without a saved thickness, the export uses 0.015 mm for mask and 0.010 mm for silk. Counterbores use their saved depth and diameter. A countersunk hole keeps its cylindrical bore and the command reports the missing conical recess.""",
+        related=(
+            ("Open the board in Three.js with acr glb", "glb.md"),
+            ("Make a fixture alignment model with acr pcb-layer-step", "pcb-layer-step.md"),
+        ),
+    ),
+    "glb": CommandMeta(
+        category="Fabrication & Manufacturing Outputs",
+        guide_link=("Board export settings", "../fab.md#whole-board-step-and-glb"),
+        config_file="`board-3d.jsonc`",
+        extra_note=(
+            "Run `acr glb` (pure Python + `wn-geometer`) or `x3 glb` (native Rust + `geometer`) "
+            "in your PCB project folder. For `foo_board.PcbDoc`, "
+            "choose `output/glb/foo_board.glb` in the [PCB viewer](../../../assets/board-viewer.html)."
+        ),
+        examples=(
+            "# Export a textured GLB with a standalone single-file HTML viewer\n"
+            "acr glb --compression draco --html -o output/glb-draco",
+            "# Raise baked PNG face-texture density to 80 px/mm (up to 4096 px)\n"
+            "acr glb --texture-ppm 80 --texture-max-size 4096 -o output/glb-hi",
+            "# Show the board artwork and include free 3D bodies, such as a mounting bracket\n"
+            "acr glb --no-component-models --no-designators --no-footprint-graphics",
+            "# Render outer copper, mask, and silk as 3D triangles instead of face textures\n"
+            "x3 glb --surface-mode geometry --compression draco -o output/glb-geo",
+        ),
+        walkthrough="""## Show the board on your page
+
+`acr glb` runs in pure Python using `wn-geometer` (no `x3` binary required); `x3 glb` is the standalone native Rust equivalent. Both pass the board stack, surface artwork, and 3D bodies to Geometer (`glb-assembly`), which handles native C++ 2D face-texture rasterization, triangle extrusion, STEP tessellation, and optional Google Draco mesh compression.
+
+By default (`--surface-mode texture`), one GLB holds the board, its parts, and embedded PNG face textures painting outer copper, solder mask, and silkscreen while edges and drilled holes remain real 3D geometry. Control texture density with `--texture-ppm` (`1..500`, default `40`), mutually exclusive `--texture-ppi` (`25..12700`, where `1016 ppi = 40 ppm`), and `--texture-max-size` (`16..8192`, default `4096`). Mask opacity changes how much copper shows through the paint. Pass `--surface-mode geometry` to extrude outer copper, solder mask, and silkscreen (plus optional `--inner-copper`) as 3D triangle meshes instead of textures.
+
+Pass `--html` (or set `"html_viewer": true` in `board-3d.jsonc`) to emit a minimal standalone single-file Three.js viewer (`<board>.html`) beside `<board>.glb` with the GLB embedded inline, orbit/arcball camera controls with inertia, a filterable scene tree, and a node metadata inspector that opens directly in a browser without a local server.
+
+### Embedded board array panels
+
+For panel `.PcbDoc` files with embedded board arrays, each unique child `.PcbDoc` is built once with its own shared textured slab (or extruded geometry) and instanced at every array placement, including rotated and mirrored copies. If a child `.PcbDoc` is missing on disk or cyclic, a warning is emitted and the exporter falls back to the flattened geometry stored inside the panel `.PcbDoc`.
+
+In a Three.js app, add the loaded board to your existing scene. With the default `--metadata component`, each placed component node carries glTF `extras` (`occurrence`, `kind`, `designator`, `side`, plus optional `footprint`, `comment`, `description`, and `model_name`) exposed on `object.userData`, and board nodes carry `occurrence` and `kind: "board"`. Pass `--metadata minimal` to keep only `occurrence`.
+
+```javascript
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const loader = new GLTFLoader();
+const board = await loader.loadAsync("./output/glb/foo_board.glb");
+scene.add(board.scene);
+```
+
+### Open a Draco file
+
+Draco compresses the mesh geometry (`KHR_draco_mesh_compression`) per primitive while preserving glTF instancing and embedded PNG face textures. Copy the contents of `three/examples/jsm/libs/draco/gltf/` from your installed Three.js package to a `draco/` folder on your site. Set the decoder path before calling `loadAsync`.
+
+```javascript
+import { DRACOLoader } from "three/addons/loaders/DRACOLoader.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+const decoder = new DRACOLoader().setDecoderPath("./draco/");
+const loader = new GLTFLoader().setDRACOLoader(decoder);
+const board = await loader.loadAsync("./output/glb-draco/foo_board.glb");
+scene.add(board.scene);
+```
+
+### Try the viewer offline
+
+Save the [viewer HTML](../../../assets/board-viewer.html) as `board-viewer.html` in an empty folder. Run the following there, then open `http://localhost:8000/board-viewer.html?local` and choose a GLB. The browser reads both Three.js and the Draco decoder from that folder. To open a file beside the viewer directly, use `?local&model=foo_board.glb`.
+
+```shell
+npm install --no-save --package-lock=false three@0.161.0
+python -m http.server 8000 --bind 127.0.0.1
+```""",
+        related=(
+            ("Inspect the board with the PCB viewer", "../../../assets/board-viewer.html"),
+            ("Get a mechanical assembly with acr step", "step.md"),
+            ("Three.js GLTFLoader", "https://threejs.org/docs/pages/GLTFLoader.html"),
+            ("Three.js DRACOLoader", "https://threejs.org/docs/pages/DRACOLoader.html"),
         ),
     ),
     "pcb-svg": CommandMeta(
@@ -620,10 +734,10 @@ def _clean_usage(raw_usage: str) -> str:
 
 
 def _format_default(action: argparse.Action) -> str:
-    if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
-        return f"`{action.default}`"
     if action.default is None or action.default is argparse.SUPPRESS:
         return "—"
+    if isinstance(action, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
+        return f"`{action.default}`"
     if isinstance(action.default, (list, tuple)) and not action.default:
         return "—"
     if isinstance(action.default, bool):
@@ -849,6 +963,9 @@ def _render_command_page(
         lines.append("\n\n".join(meta.examples))
         lines.append("```")
         lines.append("")
+
+    if meta.walkthrough:
+        lines.extend((meta.walkthrough, ""))
 
     # Related
     lines.append("## Related")

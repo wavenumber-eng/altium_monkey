@@ -33,7 +33,7 @@ dependencies = [
     "shapely==2.1.2",
     "skia-python==144.0.post2",
     "uharfbuzz",
-    "wn-geometer==2026.12.4",
+    "wn-geometer==2026.12.9",
 ]
 classifiers = [
     "Development Status :: 3 - Alpha",

@@ -85,9 +85,9 @@ Build the Monkey-themed static HTML site locally at any time with
 
 - [CLI Quick Start & Configuration](cli/index.md) — `acr`, `altium-cruncher`,
   `ad`, `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`, `toon.config`,
-  `pcb-layer-step.jsonc`, and `bom.config`
+  `pcb-layer-step.jsonc`, `board-3d.jsonc`, and `bom.config`
 - [Fabrication & Outputs](cli/fab.md) — `acr fab`, `gerbz`, `ipc2581`, `odbpp`,
-  `vdoc`, `bom`, `pnp`, `jlc`, and `pcb-layer-step`
+  `vdoc`, `bom`, `pnp`, `jlc`, `pcb-layer-step`, `step`, and `glb`
 - [Rendering & Design Review](cli/rendering.md) — `acr pcb-svg`, `toon`,
   `sch-svg`, `sch-ir`, `svg`, and `design` (`dr`)
 - [Monkey Change Orders (MCO)](cli/mco.md) — declarative JSONC CAD automation

@@ -30,7 +30,8 @@ use altium_monkey_pcb::PcbDocOwned;
 pub fn build_fab_package(pcb_path: &Path, out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let owned = PcbDocOwned::from_file(pcb_path)?;
 
-    // Tier 1 context: optional project, variant, parameters, deterministic moment
+    // Tier 1 context: optional project, variant, parameters, embedded-board
+    // parameter policy (.with_embedded_board_project_parameters(...)), and moment
     let ctx = FabContext::default()
         .with_variant("A")
         .with_moment("2026-01-01T00:00:00Z");

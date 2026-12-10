@@ -640,7 +640,10 @@ def _transmitted_keys(
 
     own = draw_stage(
         child.view._pcbdoc,
-        child_draw_options(view._composed()),
+        child_draw_options(
+            view._composed(),
+            project_parameters=child.view._project_parameters_raw,
+        ),
         compose_embedded_boards=False,
     )
     child_view = fab_view(own, view._context, child.step, view._tree_steps())

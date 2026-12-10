@@ -248,6 +248,8 @@ def main() -> None:
             "sch-svg",
             "pcb-svg",
             "pcb-layer-step",
+            "step",
+            "glb",
             "toon",
             "jlc",
             "odbpp",

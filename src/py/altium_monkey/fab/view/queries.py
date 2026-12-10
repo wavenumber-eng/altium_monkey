@@ -411,7 +411,10 @@ class FabView:
 
         return draw_stage(
             composed._pcbdoc,
-            child_draw_options(self._composed()),
+            child_draw_options(
+                self._composed(),
+                project_parameters=composed._project_parameters_raw,
+            ),
             compose_embedded_boards=False,
         )
 

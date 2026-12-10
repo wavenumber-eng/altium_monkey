@@ -3342,6 +3342,7 @@ class AltiumPcbDoc:
         ),
         layer: PcbLayerLike = PcbLayer.TOP,
         untransmitted_layers: Sequence[PcbLayerLike] = (),
+        untransmitted_parameters: Sequence[str] = (),
         transmit_drill_table: bool = True,
         transmit_board_shape: bool = True,
         transmit_dimensions: bool = True,
@@ -3419,6 +3420,11 @@ class AltiumPcbDoc:
             layer_token=layer_token,
             layer_v7_token=layer_v7_token,
             untransmitted_layers=v7_layer_ids(untransmitted_layers),
+            untransmitted_parameters=tuple(
+                cleaned
+                for raw in untransmitted_parameters
+                if (cleaned := str(raw).strip(" \t\r\n").lstrip("."))
+            ),
             transmit_drill_table=transmit_drill_table,
             transmit_board_shape=transmit_board_shape,
             transmit_dimensions=transmit_dimensions,

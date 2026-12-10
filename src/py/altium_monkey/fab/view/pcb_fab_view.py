@@ -79,7 +79,10 @@ from altium_monkey.altium_pcb_special_strings import (
     substitute_pcb_special_strings,
 )
 from altium_monkey.altium_pcbdoc import AltiumPcbDoc
-from altium_monkey.fab_view_contracts.generated import FabDrillPairKind
+from altium_monkey.fab_view_contracts.generated import (
+    FabDrillPairKind,
+    FabEmbeddedBoardProjectParameters,
+)
 from altium_monkey.fab.view.output_strings import PcbFabOutputStrings
 from altium_monkey.altium_record_pcb__arc import AltiumPcbArc
 from altium_monkey.altium_record_pcb__component_body import AltiumPcbComponentBody
@@ -1074,6 +1077,11 @@ class PcbFabView:
         pcbdoc: AltiumPcbDoc,
         *,
         project_parameters: Mapping[str, str] | None = None,
+        project_path: Path | None = None,
+        embedded_board_project_parameters: FabEmbeddedBoardProjectParameters = (
+            "owning_project"
+        ),
+        forbidden_special_strings: Sequence[str] = (),
         omit_drilled_away_inner_lands: bool = False,
         mask_shapes_without_region: MaskShapesWithoutRegion = "draw",
         backdrill_start_lands: BackdrillStartLands = "draw",
@@ -1122,7 +1130,35 @@ class PcbFabView:
         self._footprint: AltiumPcbFootprint | None = None
         self._footprint_sources: tuple[object, ...] = ()
         self._footprint_source_ids: frozenset[int] | None = None
-        self._project_parameters_ci = normalize_project_parameters(project_parameters)
+        if embedded_board_project_parameters not in (
+            "owning_project",
+            "inherit_panel",
+            "none",
+        ):
+            raise ValueError(
+                "embedded_board_project_parameters must be "
+                "'owning_project', 'inherit_panel', or 'none'"
+            )
+        self._project_path: Path | None = (
+            Path(project_path) if project_path is not None else None
+        )
+        self._embedded_board_project_parameters: FabEmbeddedBoardProjectParameters = (
+            embedded_board_project_parameters
+        )
+        self._project_parameters_raw: tuple[tuple[str, str], ...] = (
+            tuple((str(k), str(v)) for k, v in project_parameters.items())
+            if project_parameters
+            else ()
+        )
+        self._forbidden_special_strings_ci: frozenset[str] = frozenset(
+            cleaned
+            for raw in forbidden_special_strings
+            if (cleaned := str(raw).strip(" \t\r\n").lstrip(".").lower())
+        )
+        self._project_parameters_ci: dict[str, str] = _ProjectParametersWithForbidden(
+            normalize_project_parameters(project_parameters),
+            self._forbidden_special_strings_ci,
+        )
         self._snapshot = _source_snapshot(pcbdoc)
         # A board read from bytes and unmodified when the view binds keeps its
         # revision bound to those bytes; its snapshot is read from them only
@@ -10059,6 +10095,20 @@ def _render_admitted_texts(
     )
 
 
+class _ProjectParametersWithForbidden(dict[str, str]):
+    """Case-insensitive special-string parameter map carrying forbidden names."""
+
+    __slots__ = ("forbidden_names",)
+
+    def __init__(
+        self,
+        values: Mapping[str, str],
+        forbidden_names: frozenset[str] = frozenset(),
+    ) -> None:
+        super().__init__(values)
+        self.forbidden_names = forbidden_names
+
+
 def _project_resolved_text_source(
     source: AltiumPcbText,
     pcbdoc: AltiumPcbDoc,
@@ -10081,8 +10131,14 @@ def _project_resolved_text_source(
             source, pcbdoc, footprint_sources=footprint_sources
         ),
     }
+    forbidden_names: frozenset[str] = getattr(
+        project_parameters_ci, "forbidden_names", frozenset()
+    )
     resolved = substitute_pcb_special_strings(
-        content, values, multiline=bool(source.is_frame)
+        content,
+        values,
+        multiline=bool(source.is_frame),
+        forbidden_names=forbidden_names,
     )
     if resolved == content:
         return source

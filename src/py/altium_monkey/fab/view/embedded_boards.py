@@ -563,6 +563,9 @@ class _Composition:
         self._panel_copper = _copper_layers(view)
         self._panel_tokens = _layer_tokens(view)
         self._children: dict[Path, _Child | None] = {}
+        self._child_variants: dict[tuple[Path, tuple[str, ...]], _Child | None] = {}
+        self._child_docs: dict[Path, tuple[AltiumPcbDoc, str]] = {}
+        self._child_params: dict[Path, tuple[tuple[str, str], ...] | None] = {}
         self._load_errors: dict[Path, Exception] = {}
         self._occurrences: list[tuple[PcbBoardOccurrence, _Child]] = []
         self._notes: list[_Note] = []
@@ -635,7 +638,13 @@ class _Composition:
             )
 
             # The copies' draw stage, unless the child has arrays of its own.
-            view = draw_stage(child.view._pcbdoc, child_draw_options(self._view))
+            view = draw_stage(
+                child.view._pcbdoc,
+                child_draw_options(
+                    self._view,
+                    project_parameters=self._child_project_parameters(path),
+                ),
+            )
             self._board_views[path] = view
         return view
 
@@ -741,9 +750,25 @@ class _Composition:
                 record,
             )
             return None
-        if resolved not in self._children:
-            self._children[resolved] = self._load_child(resolved)
-        child = self._children[resolved]
+        forbidden_key = tuple(
+            sorted(
+                {
+                    cleaned
+                    for raw in source.untransmitted_parameters
+                    if (cleaned := raw.strip(" \t\r\n").lstrip(".").lower())
+                }
+            )
+        )
+        variant_key = (resolved, forbidden_key)
+        if variant_key not in self._child_variants:
+            if resolved in self._load_errors:
+                loaded = None
+            else:
+                loaded = self._load_child(resolved, forbidden_key)
+            self._child_variants[variant_key] = loaded
+            if resolved not in self._children or not forbidden_key:
+                self._children[resolved] = loaded
+        child = self._child_variants[variant_key]
         if child is None:
             error = self._load_errors[resolved]
             self._missing_child(source.record_index, stored, (resolved,), error, record)
@@ -773,19 +798,43 @@ class _Composition:
             record,
         )
 
-    def _load_child(self, path: Path) -> _Child | None:
+    def _child_project_parameters(
+        self, path: Path
+    ) -> tuple[tuple[str, str], ...] | None:
+        if path not in self._child_params:
+            from altium_monkey.fab.board_inputs import child_project_parameters
+
+            self._child_params[path] = child_project_parameters(
+                path,
+                panel_project=self._view._project_path,
+                panel_parameters=self._view._project_parameters_raw,
+                policy=self._view._embedded_board_project_parameters,
+            )
+        return self._child_params[path]
+
+    def _load_child(
+        self, path: Path, forbidden_special_strings: tuple[str, ...] = ()
+    ) -> _Child | None:
         from altium_monkey.fab.view.draw_stage import child_draw_options, draw_stage
 
-        try:
-            sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-            document = AltiumPcbDoc.from_file(path)
-        except (OSError, ValueError) as error:
-            self._load_errors[path] = error
-            return None
+        if path in self._child_docs:
+            document, sha256 = self._child_docs[path]
+        else:
+            try:
+                sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+                document = AltiumPcbDoc.from_file(path)
+            except (OSError, ValueError) as error:
+                self._load_errors[path] = error
+                return None
+            self._child_docs[path] = (document, sha256)
         # The copies draw the child's own content alone (AOD-043).
         view = draw_stage(
             document,
-            child_draw_options(self._view),
+            child_draw_options(
+                self._view,
+                project_parameters=self._child_project_parameters(path),
+                forbidden_special_strings=forbidden_special_strings,
+            ),
             compose_embedded_boards=False,
         )
         return _Child(
@@ -904,7 +953,7 @@ class _Composition:
         own = cast("tuple[_Item, ...]", drawn.items)
         placed: list[object] = []
         diagnostics = [_diagnostic(note, layer_ref) for note in self._errors]
-        fetched: dict[tuple[Path, PcbLayerRef], Drawn[object] | None] = {}
+        fetched: dict[tuple[int, PcbLayerRef], Drawn[object] | None] = {}
         ordinal = _next_ordinal(own)
         for occurrence, child in self._occurrences:
             child_ref = child.layer(layer_ref.token, occurrence.flipped)
@@ -913,7 +962,7 @@ class _Composition:
             # The array's notes say which layers TRANSMITLAYERS leaves out.
             if child_ref.v7_saved_layer_id in occurrence.untransmitted_layers:
                 continue
-            key = (child.path, child_ref)
+            key = (id(child.view), child_ref)
             if key not in fetched:
                 fetched[key] = cast(
                     "Drawn[object] | None", fetch(child.view, child_ref)

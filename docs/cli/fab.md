@@ -2,8 +2,8 @@
 
 These `acr` commands lower `.PcbDoc`, `.PrjPcb`, and `.PcbLib` designs through
 the shared [`FabView`](../fab.md) pipeline to generate manufacturing packages,
-baked mechanical documentation layers, assembly tables, and 3D Micro-STEP
-alignment models.
+baked mechanical documentation layers, assembly tables, fixture alignment models,
+and populated boards for mechanical CAD or the web.
 
 ## Commands At A Glance
 
@@ -18,6 +18,8 @@ alignment models.
 | [`acr pnp`](commands/pnp.md) | Export Pick and Place placement tables (`CSV`, `JSON`, `XLSX`, `CPL`) using `bom.config` | `.PrjPcb` |
 | [`acr jlc`](commands/jlc.md) | Generate JLCPCB BOM + CPL XLSX bundle with colorized missing-JLCPCB-Part-# table | `.PrjPcb` |
 | [`acr pcb-layer-step`](commands/pcb-layer-step.md) | Generate analytic, instanced 3D layer alignment STEP models via the pure-Python Micro-STEP AP242/AP214 engine | `.PcbDoc` or `.PrjPcb` |
+| [`acr step`](commands/step.md) | Write the board stack and placed 3D bodies as a STEP assembly | `.PrjPcb` or `.PcbDoc`, or run in the project folder |
+| [`acr glb`](commands/glb.md) | Write a textured board and its parts as one GLB for the web | `.PrjPcb` or `.PcbDoc`, or run in the project folder |
 
 ## `acr fab`, `acr gerbz`, `acr ipc2581`, And `acr odbpp`
 
@@ -199,6 +201,49 @@ acr vdoc footprints.PcbLib --footprints QFN48,BGA64 -o out/footprints_vdoc.PcbLi
   "union_designators_with_component": true  // Group free designators with their component
 }
 ```
+
+## Whole-board STEP and GLB
+
+In the folder with your `.PrjPcb`, run `acr step` / `x3 step` for mechanical CAD or `acr glb` / `x3 glb` for a browser. Cruncher reads the boards listed in the project and writes one file per board under `./output/step` or `./output/glb`. To export one board from a project, use `--doc` with its name or project-relative path. If two boards have the same filename, the output keeps their project folders so each has its own file. An explicit `.PcbDoc` opens the board directly.
+
+`acr step` and `acr glb` run in pure Python using `wn-geometer` (no `x3` executable required). `x3 step` and `x3 glb` are the standalone native Rust equivalents targeting Windows x64 and macOS arm64. Place the matching Geometer executable beside `x3`, install `wn-geometer` in your Python environment, or set `GEOMETER_EXE` to its full path.
+
+Both runtimes share Geometer `2026.12.9`'s CAD-neutral assembly and GLB engine: STEP exports write the board stack via `geometer.micro_step` / `geometer-micro-step` and invoke `geometer step-assembly` whenever component models, free board-level 3D bodies, or resolved embedded board array child instances are included (single-board bare exports with both `--no-component-models` and `--no-board-models` need no external process). GLB exports invoke `geometer glb-assembly` for native C++ 2D face-texture rasterization, optional geometry-mode extrusions, STEP tessellation, and optional Google Draco mesh compression. For embedded board array panels, each unique child `.PcbDoc` is built once and instanced per array placement (including rotated and mirrored copies); missing or cyclic child `.PcbDoc` files emit a warning and fall back to the flattened geometry stored in the panel `.PcbDoc`.
+
+To keep settings with a project, save `board-3d.jsonc` beside its `.PrjPcb` (or run `acr step --write-config board-3d.jsonc`). For a standalone board, save it beside the `.PcbDoc`. Both commands read this file. You can also choose a file with `--config` or override any setting on the command line.
+
+```jsonc
+{
+  // Keep the board logo and connectors, hide footprint ink and pours, and compress GLB.
+  "designators": false,
+  "footprint_graphics": false,
+  "copper_polygons": false,
+  "via_barrels": false,
+  "mask_color": "#245DA5",
+  "mask_opacity": 0.65,
+  "compression": "draco",
+  "surface_mode": "texture",
+  "metadata": "component"
+}
+```
+
+| Setting | What it changes |
+| --- | --- |
+| `outer_copper`, `inner_copper` | Include top/bottom copper and internal copper layers independently. `outer_copper` defaults to `true`; `inner_copper` defaults to **`false` in both STEP and GLB** (pass `--inner-copper` to include internal copper layers). Omitting copper preserves board thickness and component heights. |
+| `component_copper`, `board_copper`, `copper_polygons` | Filter copper by ownership (component pads vs board-level tracks/vias/fills) and polygon pours independently. All default to `true`. |
+| `via_barrels` | Emit plated cylindrical via barrels between drill spans. Defaults to `false` to keep STEP and GLB files lean. |
+| `drills` | `"cut"` (default) subtracts drill holes from board slabs and layers; `"none"` skips cutting drills. |
+| `silkscreen` | Includes ink on both faces by default. Set to `false` for a board without printed ink. |
+| `designators`, `footprint_graphics`, `board_graphics` | Show printed reference labels, other footprint-owned marks, and free board-level silkscreen art independently. `designators` defaults to **`false` in STEP and `true` in GLB**; `footprint_graphics` and `board_graphics` default to `true`. |
+| `component_models`, `board_models` | Include fitted part bodies and free board-level 3D bodies independently. Both default to `true`. |
+| `exclude_component_models` | Array of case-insensitive designator or glob patterns to omit (e.g. `["J1", "SH*"]`; matches repeatable `--exclude-component-model`). Defaults to `[]`. |
+| `mask_color`, `mask_opacity` | Override the board's mask appearance on both faces. Use `#RRGGBB` and a number from `0` (clear) to `1` (opaque). |
+| `step_schema` | STEP application protocol: `"ap242"` (default) or `"ap214"`. Mask opacity is encoded in both schemas. |
+| `compression` | GLB mesh compression: `"plain"` (default) or `"draco"` (`KHR_draco_mesh_compression`). The [GLB command page](commands/glb.md) shows the matching browser loader. |
+| `surface_mode` | GLB surface artwork mode: `"texture"` (default, embedded PNG face maps) or `"geometry"` (extruded 3D triangles for outer copper, solder mask, and silkscreen). |
+| `texture_pixels_per_mm`, `texture_ppi`, `texture_max_size` | GLB texture-mode resolution controls: `texture_pixels_per_mm` (`1..500`, default `40`), mutually exclusive `texture_ppi` (`25..12700`, where `1016 ppi = 40 ppm`), and `texture_max_size` (`16..8192`, default `4096`). |
+| `metadata` | GLB glTF `extras` detail: `"component"` (default: `occurrence`, `kind`, `designator`, `side`, plus optional `footprint`, `comment`, `description`, `model_name`; board nodes carry `occurrence`, `kind: "board"`) or `"minimal"` (`occurrence` only). |
+| `html_viewer` | GLB only (`--html` / `--no-html`, default `false`). Writes a minimal standalone single-file Three.js viewer (`<board>.html`) with the GLB embedded inline, orbit/arcball controls, scene tree, and metadata inspector. |
 
 ## `acr pcb-layer-step` And `pcb-layer-step.jsonc`
 

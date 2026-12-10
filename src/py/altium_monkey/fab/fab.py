@@ -607,6 +607,7 @@ def _view_options(options: FabContextOptions) -> BoardOptions:
         backdrill_start_lands=options.backdrill_start_lands,
         keepout_texts=options.keepout_texts,
         omit_drilled_away_inner_lands=options.omit_drilled_away_inner_lands,
+        embedded_board_project_parameters=options.embedded_board_project_parameters,
         font_policy=fonts.policy,
         installed_fonts=InstalledFonts.standard_windows()
         if fonts.standard_only

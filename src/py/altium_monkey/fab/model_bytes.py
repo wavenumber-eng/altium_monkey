@@ -18,13 +18,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from altium_monkey.altium_pcb_embedded_board import (
-    AltiumPcbEmbeddedBoard,
-    PcbEmbeddedBoardKind,
-    interpret_embedded_boards,
-)
 from altium_monkey.altium_pcbdoc_model_storage import PcbDocModelStorage
-from altium_monkey.fab.view.embedded_boards import child_board_candidates
 
 if TYPE_CHECKING:
     from altium_monkey.fab.view.queries import FabView
@@ -76,7 +70,7 @@ def fab_step_model_bytes(
     """
 
     own = view.board().step == step
-    stepped = view if own else view.child(step)
+    stepped = view if own else _model_step(view, step)
     if stepped is None:
         raise PcbFabModelBytesError(
             STEP_NOT_FOUND, f"The Fab view states no step {step!r}."
@@ -171,6 +165,24 @@ def _model_index(model: str) -> int | None:
     return int(text)
 
 
+def _model_step(view: FabView, step: str) -> FabView | None:
+    """Follow nested panels to the board that owns the requested model."""
+    pending = [view]
+    visited = {view.board().step}
+    while pending:
+        parent = pending.pop()
+        direct = parent.child(step)
+        if direct is not None:
+            return direct
+        for repeat in parent.repeats():
+            if repeat.step not in visited:
+                visited.add(repeat.step)
+                child = parent.child(repeat.step)
+                if child is not None:
+                    pending.append(child)
+    return None
+
+
 def _child_board_bytes(view: FabView, step: str, board: FabFileIdentity) -> bytes:
     """The bytes of the child board an array of the view's board finds whose
     name and SHA-256 are ``board``'s."""
@@ -187,37 +199,20 @@ def _child_board_bytes(view: FabView, step: str, board: FabFileIdentity) -> byte
             f"Step {step!r}'s panel cannot be read: the board was read from no file",
         )
     panel = Path(document.filepath)
-    found = _child_board(panel, document.embedded_boards, board)
-    if found is None:
-        raise PcbFabModelBytesError(
-            BOARD_NOT_FOUND,
-            f"No embedded board array of {panel.name!r} finds step "
-            f"{step!r}'s board {board.file_name!r} with SHA-256 "
-            f"{board.sha256}.",
-        )
-    return found
-
-
-def _child_board(
-    panel: Path, records: Sequence[AltiumPcbEmbeddedBoard], board: FabFileIdentity
-) -> bytes | None:
-    """The bytes of the child board an array of the panel finds whose
-    resolved file name and SHA-256 are ``board``'s, or None."""
-
-    for source in interpret_embedded_boards(records):
-        if source.kind is not PcbEmbeddedBoardKind.ARRAY:
-            continue
-        tried = child_board_candidates(panel, source.document_path or "")
-        found = next((path for path in tried if path.is_file()), None)
-        if found is None or found.resolve().name != board.file_name:
+    for path, child_step in view._tree_steps().items():
+        if child_step != step or path.name != board.file_name:
             continue
         try:
-            data = found.read_bytes()
+            data = path.read_bytes()
         except OSError:
             continue
         if hashlib.sha256(data).hexdigest() == board.sha256:
             return data
-    return None
+    raise PcbFabModelBytesError(
+        BOARD_NOT_FOUND,
+        f"No embedded board array of {panel.name!r} finds step "
+        f"{step!r}'s board {board.file_name!r} with SHA-256 {board.sha256}.",
+    )
 
 
 __all__ = (

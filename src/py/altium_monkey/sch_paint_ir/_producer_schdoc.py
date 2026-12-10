@@ -252,7 +252,7 @@ class _OrdinaryDocumentRequest:
 
 def _collect_painted_document_sources(
     document: AltiumSchDoc,
-    admission: DocumentAdmission,
+    admission: _SourceAdmission,
     sheet: AltiumSchSheet,
     diagnostics: list[SchPaintDiagnostic],
     context: str,
@@ -287,7 +287,7 @@ def _prune_diagnosed_document_items(
     painted: Sequence[DocumentSource],
     components: dict[int, PreparedComponent],
     templates: dict[int, PreparedTemplate],
-    admission: DocumentAdmission,
+    admission: _SourceAdmission,
     sheet_owners: SheetOwners | None,
     *,
     contacts_unavailable: bool,

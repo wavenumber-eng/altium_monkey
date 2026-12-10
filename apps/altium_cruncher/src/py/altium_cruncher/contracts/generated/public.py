@@ -1,6 +1,7 @@
 """Generated contract transport entry points. Do not edit."""
 from typing import Literal, overload
 from .._runtime import decode_config
+from .board_3d_config import Board3DConfigInput
 from .pcb_svg_config import PcbSvgConfigInput
 from .schdoc_create_config import SchdocCreateConfigInput
 from .pcbdoc_create_config import PcbdocCreateConfigInput
@@ -75,6 +76,9 @@ from .x3_socket_server_frame import X3SocketServerFrame
 from .x3_socket_ticket import X3SocketTicket
 from .x3_worker_request import X3WorkerRequest
 from .x3_worker_response import X3WorkerResponse
+
+@overload
+def decode_contract(name: Literal["board_3d_config"], value: object) -> Board3DConfigInput: ...
 
 @overload
 def decode_contract(name: Literal["pcb_svg_config"], value: object) -> PcbSvgConfigInput: ...
@@ -300,6 +304,6 @@ def decode_contract(name: Literal["x3_worker_response"], value: object) -> X3Wor
 
 def decode_contract(name: str, value: object) -> object:
     """Validate and copy authored JSON without applying defaults."""
-    if name not in ["pcb_svg_config","schdoc_create_config","pcbdoc_create_config","project_skeleton_config","mco_input","mco_envelope","bom_pnp_config","clean_config","mate_config","pcb_layer_step_config","design_review_manifest","schematic_svg_manifest","megamaid_manifest","schematic_svg_enrichment","pcb_svg_component_layers","pcb_svg_timings","toon_warning_report","bom_array","bom_grouped","bom_legacy","bom_normalized","design_review_report","easyeda_footprint_report","easyeda_models","easyeda_symbol_report","fab_config","fab_report","installs","interface_design_manifest","intlib_extract","json_dump","json_dump_manifest","launch","libraries_scan","mate_inspection","mate_parts_input","mate_parts_manifest","mco_builtin_result","mco_execution","mco_operations","naming_review","native_build_info","native_build_receipt","notes","outjob_run","pcb_layer_step","pcb_routing_context","pcb_svg_enrichment","pcb_svg_manifest","pcb_svg_report","pnp","profiles","profiles_clean","rename_proposal","schematic_page_diagnostics","schematic_svg_report","system_net_inspection","system_rename_template","variants_list","vdoc_config","x3_altium_command","x3_altium_event","x3_altium_result","x3_bootstrap","x3_command","x3_event","x3_result","x3_session","x3_socket_client_frame","x3_socket_connect","x3_socket_server_frame","x3_socket_ticket","x3_worker_request","x3_worker_response"]:
+    if name not in ["board_3d_config","pcb_svg_config","schdoc_create_config","pcbdoc_create_config","project_skeleton_config","mco_input","mco_envelope","bom_pnp_config","clean_config","mate_config","pcb_layer_step_config","design_review_manifest","schematic_svg_manifest","megamaid_manifest","schematic_svg_enrichment","pcb_svg_component_layers","pcb_svg_timings","toon_warning_report","bom_array","bom_grouped","bom_legacy","bom_normalized","design_review_report","easyeda_footprint_report","easyeda_models","easyeda_symbol_report","fab_config","fab_report","installs","interface_design_manifest","intlib_extract","json_dump","json_dump_manifest","launch","libraries_scan","mate_inspection","mate_parts_input","mate_parts_manifest","mco_builtin_result","mco_execution","mco_operations","naming_review","native_build_info","native_build_receipt","notes","outjob_run","pcb_layer_step","pcb_routing_context","pcb_svg_enrichment","pcb_svg_manifest","pcb_svg_report","pnp","profiles","profiles_clean","rename_proposal","schematic_page_diagnostics","schematic_svg_report","system_net_inspection","system_rename_template","variants_list","vdoc_config","x3_altium_command","x3_altium_event","x3_altium_result","x3_bootstrap","x3_command","x3_event","x3_result","x3_session","x3_socket_client_frame","x3_socket_connect","x3_socket_server_frame","x3_socket_ticket","x3_worker_request","x3_worker_response"]:
         raise ValueError(f"Unknown contract: {name}")
     return decode_config(value, name, name)

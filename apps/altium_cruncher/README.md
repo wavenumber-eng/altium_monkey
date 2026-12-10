@@ -55,6 +55,10 @@ acr pcb-svg board.PcbDoc -o out/pcb_svg
 acr toon board.PcbDoc -o out/toon
 acr sch-svg project.PrjPcb -o out/sch_svg
 
+# Export populated 3D STEP assemblies or browser-ready GLB (+ standalone HTML viewer)
+acr step project.PrjPcb -o out/step
+acr glb project.PrjPcb --compression draco --html -o out/glb
+
 # Export BOM, Pick & Place, or a design-review bundle
 acr bom project.PrjPcb
 acr pnp project.PrjPcb
@@ -68,7 +72,7 @@ acr fab --help
 ## Documentation
 
 Full CLI guides, configuration references (`fab.jsonc`, `vdoc.jsonc`,
-`pcb.svg.config`, `pcb-layer-step.jsonc`, `bom.config`), and the complete
+`pcb.svg.config`, `pcb-layer-step.jsonc`, `board-3d.jsonc`, `bom.config`), and the complete
 command catalog are published in the
 [CLI documentation](../../docs/cli/index.md) alongside the `altium-monkey`
 library guides.

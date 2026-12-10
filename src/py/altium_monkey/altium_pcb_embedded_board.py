@@ -262,6 +262,7 @@ class PcbEmbeddedBoardSource:
     transmit_board_shape: bool | None
     transmit_dimensions: bool | None
     transmit_layer_stack_table: bool | None
+    untransmitted_parameters: tuple[str, ...]
     cached_extent: tuple[int, int, int, int] | None
     keepout: bool | None
     viewport: PcbEmbeddedBoardViewport
@@ -457,6 +458,7 @@ def interpret_embedded_board(
         transmit_board_shape=reader.transmit_flag("TRANSMITBOARDSHAPE"),
         transmit_dimensions=reader.transmit_flag("TRANSMITDIMENSIONS"),
         transmit_layer_stack_table=reader.transmit_flag("TRANSMITLAYERSTACKTABLE"),
+        untransmitted_parameters=reader.transmit_parameters(),
         cached_extent=reader.rectangle(("X1", "Y1", "X2", "Y2")),
         keepout=reader.boolean("KEEPOUT", required=False),
         viewport=_viewport(reader),
@@ -530,6 +532,7 @@ _TYPED_KEYS = frozenset(
         "COLSPACING",
         "ORIGINMODE",
         "TRANSMITLAYERS",
+        "TRANSMITPARAMETERS",
         "TRANSMITDRILLTABLE",
         "TRANSMITBOARDSHAPE",
         "TRANSMITDIMENSIONS",
@@ -716,6 +719,17 @@ class _FieldReader:
                     "TRANSMITLAYERS", token, "a layer=0|1 entry", required=False
                 )
         return tuple(entries)
+
+    def transmit_parameters(self) -> tuple[str, ...]:
+        value = self._stored("TRANSMITPARAMETERS", required=False)
+        if value is None:
+            return ()
+        names: list[str] = []
+        for token in value.split(","):
+            cleaned = token.strip(_ASCII_SPACE).lstrip(".")
+            if cleaned:
+                names.append(cleaned)
+        return tuple(names)
 
     def untyped_fields(self) -> tuple[tuple[str, str], ...]:
         return tuple(
