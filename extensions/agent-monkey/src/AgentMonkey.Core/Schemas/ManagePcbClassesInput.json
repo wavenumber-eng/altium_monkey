@@ -1,0 +1,156 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_pcb_classes_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list"
+                },
+                {
+                    "type": "string",
+                    "const": "create_class"
+                },
+                {
+                    "type": "string",
+                    "const": "update_class"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_class"
+                },
+                {
+                    "type": "string",
+                    "const": "create_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "update_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_diff_pair"
+                }
+            ]
+        },
+        "member_kinds": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 32,
+            "description": "Optional filter for action=list: class member kinds to include (NET, COMPONENT, DIFFERENTIAL_PAIR, PAD, LAYER, POLYGON, etc.)."
+        },
+        "include_super_classes": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include built-in system super-classes (e.g. All Nets) when listing; default false."
+        },
+        "pcb_class": {
+            "$ref": "#/$defs/PcbClassSpec",
+            "description": "Class specification for create_class / update_class (or optional member_kind disambiguator for delete_class when multiple class kinds share a name)."
+        },
+        "diff_pair": {
+            "$ref": "#/$defs/PcbDiffPairSpec",
+            "description": "Differential pair specification for create_diff_pair / update_diff_pair."
+        },
+        "target": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Class or differential pair id or name for delete_class / delete_diff_pair (or fallback target for update)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without modifying the board."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_pcb_classes.",
+    "$defs": {
+        "PcbClassSpec": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "new_name": {
+                    "type": "string"
+                },
+                "member_kind": {
+                    "type": "string",
+                    "description": "Canonical class member kind: NET, COMPONENT, DIFFERENTIAL_PAIR, PAD, LAYER, POLYGON, FROM_TO, DESIGN_CHANNEL, SPLIT_PLANE, OBJECT_CLASS, SIGNAL, XNET, or XNET_CLASS."
+                },
+                "members": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 2048,
+                    "description": "Full replacement list of member names (or layer tokens for LAYER classes)."
+                },
+                "add_members": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 2048,
+                    "description": "Member names (or layer tokens) to add to the class."
+                },
+                "remove_members": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 2048,
+                    "description": "Member names (or layer tokens) to remove from the class."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Editable specification for creating or updating a PCB object class."
+        },
+        "PcbDiffPairSpec": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "new_name": {
+                    "type": "string"
+                },
+                "positive_net": {
+                    "type": "string"
+                },
+                "negative_net": {
+                    "type": "string"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Editable specification for creating or updating a PCB differential pair."
+        }
+    }
+}

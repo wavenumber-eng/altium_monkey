@@ -4,7 +4,8 @@ This register lists the places where Altium Monkey's fabrication outputs
 differ from what Altium writes for the same board and Altium Monkey keeps
 the difference. Differences still being fixed are tracked separately and are not entries here. The outputs are Gerber, NC
 drill, IPC-2581, ODB++ and SVG. Altium's side is Altium 26.10.1.6, as
-captured from that build. A bug report alone never decides what Altium
+captured from that build, with semantic polygon repour behavior additionally
+verified against Altium 26.12.2.8. A bug report alone never decides what Altium
 writes: each entry's evidence says how Altium's behaviour was established,
 nearly always by a capture.
 
@@ -29,7 +30,7 @@ nearly always by a capture.
   back drills, one stack context of a rigid-flex board, output-time special
   strings. The IPC-2581 export draws its own Fab view, so of the options
   that reproduce Altium's output it takes only those its entries name.
-- **ODB++ follows Altium's Gerber and ODB++Design v8.1u4.** Where Altium's
+- **ODB++ follows Altium's Gerber and the ODB++ specification.** Where Altium's
   ODB++ contradicts its own Gerber and NC drill or breaks the ODB++Design v8.1
   Update 4 specification, Altium Monkey follows the Gerber, NC drill and
   specification, as listed in the ODB++ section below (`AOD-077` through
@@ -158,6 +159,8 @@ thread, its **Evidence** bullet links directly to those discussions.
 | [AOD-088](#aod-088) | ODB++: undeclared user attributes, duplicate attributes, layer-name collisions and missing matrix/symbol metadata | Altium bug fixed | Done |
 | [AOD-089](#aod-089) | ODB++: deep unpacked paths hitting Windows MAX_PATH and case-collision hazards | Deliberate divergence | Done |
 | [AOD-090](#aod-090) | ODB++: counterclockwise island contours in rigid-flex zones files | Altium bug fixed | Done |
+| [AOD-091](#aod-091) | Legacy `PolygonConnect` rules omitting `AIRGAPWIDTH` | Deliberate divergence (legacy fidelity) | Done |
+| [AOD-092](#aod-092) | True layer-to-layer Z-axis via delay (`--via-mode true-z`) | Deliberate divergence (opt-in physics) | Done |
 
 ## Strokes and apertures
 
@@ -769,16 +772,18 @@ thread, its **Evidence** bullet links directly to those discussions.
 
 - **Kind:** not reproduced: Altium's rule is known for some of these
   scopes, but none is implemented yet.
-- **Outputs:** Gerber, IPC-2581 and SVG, wherever a design rule decides the
-  output: planes, solder mask and paste (manufacturing).
-- **Altium writes:** by its query language: a net or component class the
-  board does not have reads as false, an empty name such as `InNet('')`
-  matches every netted object, and `IsFree` on a region and a free pad's
-  pad classes are evaluated.
-- **Altium Monkey writes:** such a scope is refused. The rule is passed over
-  with a `rule_scope_unevaluated` warning, and the next rule in priority
-  decides. The output differs where the refused rule would have won, for
-  example a rule scoped `not InNetClass('Missing')`.
+- **Outputs:** Gerber, IPC-2581, ODB++, SVG, DRC, and semantic polygon repour,
+  wherever a design rule decides the output (planes, solder mask, paste,
+  clearance, and polygon pours).
+- **Altium writes:** by its query language: an empty name such as `InNet('')`
+  matches every netted object, and a free pad's pad classes and `IsFree` on a
+  region without a cutout-kind fact are evaluated. (Absent net/component class
+  names, absent or duplicate `IsNamedPolygon` names, and `IsFree` on regions
+  with known board-cutout state now evaluate as Altium does.)
+- **Altium Monkey writes:** the remaining unimplemented cases are refused. The
+  rule is passed over with a `rule_scope_unevaluated` warning, and the next
+  rule in priority decides. The output differs where the refused rule would
+  have won.
 - **To get Altium's output:** none yet: give the rule a scope that names
   what the board has.
 - **Evidence:** observed in Altium 26.10.1.6's query-scope handling; not captured.
@@ -790,13 +795,14 @@ thread, its **Evidence** bullet links directly to those discussions.
 ### AOD-057: Rule scopes outside the evaluated subset
 
 - **Kind:** not reproduced.
-- **Outputs:** Gerber, IPC-2581 and SVG, wherever a design rule decides the
-  output: planes, solder mask and paste (manufacturing).
+- **Outputs:** Gerber, IPC-2581, ODB++, SVG, DRC, and semantic polygon repour,
+  wherever a design rule decides the output (planes, solder mask, paste,
+  clearance, and polygon pours).
 - **Altium writes:** by every scope its query language evaluates, such as
-  `Like`, `Between`, `WithinRoom`, a bare `ViaSize` as a whole scope,
-  `PadIsPlated` on an object that is not a pad or on a pad without a hole,
-  and numeric comparisons of fields other than the via size and hole size
-  (bare or in `AsMils` or `AsMM`).
+  `Between`, a bare `ViaSize` as a whole scope, and query functions or
+  numeric/property fields outside the evaluated subset (`ViaSize`, `HoleSize`,
+  `Width`, `PadXSize_*`, `PadYSize_*`, `PadShape_*`, `Pad_CornerRadius_*`,
+  `WithinRoom`, `TouchesRoom`, `Like`, and `PadIsPlated` are evaluated).
 - **Altium Monkey writes:** such a rule is passed over with a
   `rule_scope_unevaluated` warning, and the next rule in priority decides.
   The output differs where the passed-over rule would have applied.
@@ -1931,7 +1937,7 @@ Altium's ODB++, the entry cites it.
 
 ## ODB++
 
-In each entry below, Altium's ODB++ v8.1 output contradicts its own Gerber and
+In each entry below, Altium's ODB++ output contradicts its own Gerber and
 NC drill or breaks the Siemens ODB++Design v8.1 Update 4 specification. Altium
 Monkey lowers ODB++ from the Fab view to follow the Gerber, NC drill and
 specification.
@@ -1942,16 +1948,16 @@ specification.
 - **Kind:** Altium bug fixed.
 - **Outputs:** ODB++. `rout` layers (manufacturing).
 - **Altium writes:** space-separated attribute assignments on `rout` feature
-  records (`;0=2 1=1`), which breaks the ODB++Design v8.1 specification's
+  records (`;0=2 1=1`), which breaks the ODB++ specification's
   comma-separated attribute syntax and causes Genesis, Valor NPI and CAM350
   parsers to reject or misread the attributes.
 - **Altium Monkey writes:** comma-separated attribute assignments (`;0=2,1=1`)
-  on every `rout` feature record, matching the ODB++Design v8.1u4
+  on every `rout` feature record, matching the ODB++
   specification.
 - **To get Altium's output:** none (Altium's syntax violates the
   specification).
 - **Evidence:** captured in Altium 26.10.1.6 across all 22 `ROUT`-layer boards
-  in a 533-board ODB++ v8.1 reference corpus.
+  in a 533-board ODB++ reference corpus.
   [BugCrunch #23774](https://bugcrunch.live.altium.com/#/bug/23774).
 - **Status:** done.
 
@@ -1971,7 +1977,7 @@ specification.
 - **To get Altium's output:** none (Altium's integer truncation misplaces
   rotated child boards).
 - **Evidence:** captured in Altium 26.10.1.6 across 15 `STEP-REPEAT` panel
-  boards in the 533-board ODB++ v8.1 reference corpus, including a 37.5 degree
+  boards in the 533-board ODB++ reference corpus, including a 37.5 degree
   rotated panel array written with `ANGLE=323`.
   [BugCrunch #26375](https://bugcrunch.live.altium.com/#/bug/26375) and
   [BugCrunch #26348](https://bugcrunch.live.altium.com/#/bug/26348).
@@ -2007,7 +2013,7 @@ specification.
   across mixed unit domains. (Altium's default reference captures emit
   `UNITS=INCH` on all 533 valid boards.)
 - **Altium Monkey writes:** every numeric field from exact integer nanometres
-  through explicit per-field ODB++Design v8.1u4 unit-domain converters
+  through explicit per-field ODB++ unit-domain converters
   (`INCH_MM` for coordinates, `.layer_dielectric` and `.comp_height`;
   `MIL_MICRON` for standard symbols, drill `tools` and backdrill depths;
   `OZ_MICRON` for `.copper_weight`; `MIL_MM` for `tools` `THICKNESS`; literal
@@ -2018,7 +2024,7 @@ specification.
 - **Evidence:** [BugCrunch #20828](https://bugcrunch.live.altium.com/#/bug/20828),
   [BugCrunch #14489](https://bugcrunch.live.altium.com/#/bug/14489) and
   [forum thread 251412](https://forum.live.altium.com/#/posts/251412);
-  corroborated against the ODB++Design v8.1u4 unit-domain tables and all 533
+  corroborated against the ODB++ unit-domain tables and all 533
   `UNITS=INCH` captures in Altium 26.10.1.6.
 - **Status:** done.
 
@@ -2081,7 +2087,7 @@ specification.
 - **Altium Monkey writes:** simple, non-self-crossing `S` surfaces with CW
   islands and CCW holes derived from the `FabView` `geometry="plotted"`
   boundary, and exact `OC` arc segments (with full circles split into at least
-  three `OC` segments per ODB++Design v8.1u4).
+  three `OC` segments per the ODB++ specification).
 - **To get Altium's output:** none (self-intersecting surfaces violate ODB++
   surface rules).
 - **Evidence:** captured in Altium 26.10.1.6 on boards with curved outlines,
@@ -2119,10 +2125,10 @@ specification.
 - **To get Altium's output:** none (Altium's `mirror=N` contradicts its own
   un-mirrored `PKG` and mirrored `TOP` coordinates).
 - **Evidence:** captured in Altium 26.10.1.6 across all 92 boards with
-  `comp_+_bot` in the 533-board ODB++ v8.1 reference corpus (7,662 bottom
+  `comp_+_bot` in the 533-board ODB++ reference corpus (7,662 bottom
   `CMP` records and 21,793 bottom `TOP` records, all with `mirror=N` and `TOP`
   coordinates matching `M_x * R_cw(rot)` against shared un-mirrored `PKG`
-  definitions), triangulated against Siemens ODB++Design v8.1u4
+  definitions), triangulated against the ODB++ specification
   (pp. 112-114, 152-153) and KiCad 10.0.8 ODB++ exports (which emit separate
   pre-mirrored bottom `PKG` records with `mirror=M` and `R_cw(rot)`).
   [BugCrunch #27857](https://bugcrunch.live.altium.com/#/bug/27857).
@@ -2149,7 +2155,7 @@ specification.
   backdrill stop and stub facts and uses non-standard subtypes).
 - **Evidence:** captured in Altium 26.10.1.6 across 10 backdrill boards, 5
   counterhole boards, 4 microvia boards and 24 blind/buried-via boards in the
-  533-board ODB++ v8.1 reference corpus.
+  533-board ODB++ reference corpus.
   [BugCrunch #20902](https://bugcrunch.live.altium.com/#/bug/20902).
 - **Status:** done.
 
@@ -2170,7 +2176,7 @@ specification.
   lists referencing the exact `ID=<uid>` values declared in `matrix/matrix`.
 - **To get Altium's output:** none (dropping physical stackup layers and
   corrupting zone IDs misrepresents the board stackup).
-- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++
   reference corpus, including 24 rigid-flex and cavity `zones` boards and a
   32-copper-layer board.
   [BugCrunch #21141](https://bugcrunch.live.altium.com/#/bug/21141) and
@@ -2188,12 +2194,12 @@ specification.
   `eda/data`), emits unescaped spaces and semicolons in net names that break
   ODB++ tokenization, and drops inner-layer net-tie shorts.
 - **Altium Monkey writes:** `eda/data` whenever any net or feature exists on
-  the board, sanitizes net and entity names to the ODB++Design v8.1u4 allowed
+  the board, sanitizes net and entity names to the ODB++ allowed
   character set, and records net-tie bridges in `eda/shortf`
   (`SRTF <net_uids>` with bridging `FID` references).
 - **To get Altium's output:** none (omitting `eda/data` or emitting illegal
   token delimiters breaks netlist import).
-- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++
   reference corpus (262 boards with `eda/data`, 271 componentless boards
   without it).
   [BugCrunch #23479](https://bugcrunch.live.altium.com/#/bug/23479),
@@ -2220,8 +2226,8 @@ specification.
   custom symbol, explicit `TYPE`, `ADD_TYPE` and `FORM` fields in
   `matrix/matrix`, and deterministic collision-free layer names.
 - **To get Altium's output:** none (Altium's metadata omissions and collisions
-  violate ODB++Design v8.1u4).
-- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++ v8.1
+  violate the ODB++ specification).
+- **Evidence:** captured in Altium 26.10.1.6 across the 533-board ODB++
   reference corpus, including 30 boards with custom `symbols/` directories and
   multi-layer stackup `attrlist` files.
 - **Status:** done.
@@ -2242,7 +2248,7 @@ specification.
 - **To get Altium's output:** select `archive="directory"` for an unpacked
   directory tree; entity-name length and safety guards remain active.
 - **Evidence:** [BugCrunch #22918](https://bugcrunch.live.altium.com/#/bug/22918)
-  and ODB++Design v8.1u4 entity naming rules.
+  and ODB++ entity naming rules.
 - **Status:** done.
 
 <a id="aod-090"></a>
@@ -2251,23 +2257,91 @@ specification.
 - **Kind:** Altium bug fixed.
 - **Outputs:** ODB++. `steps/<step>/zones` (manufacturing).
 - **Altium writes:** counterclockwise (`CCW`) `I` island contours inside
-  `steps/<step>/zones`, violating the ODB++Design v8.1u4 surface polygon
+  `steps/<step>/zones`, violating the ODB++ surface polygon
   winding rule (pp. 39, 144) that requires clockwise islands and
   counterclockwise holes.
 - **Altium Monkey writes:** strictly clockwise (`CW`) `I` islands and
   counterclockwise (`CCW`) `H` holes in `steps/<step>/zones` (matching the
   winding rules used in `profile` and `S` surface features).
 - **To get Altium's output:** none (counterclockwise islands violate the
-  ODB++Design v8.1u4 specification).
+  ODB++ specification).
 - **Evidence:** captured in Altium 26.10.1.6 across the 24 rigid-flex and
-  cavity boards with `steps/<step>/zones` files in the 533-board ODB++ v8.1
+  cavity boards with `steps/<step>/zones` files in the 533-board ODB++
   reference corpus.
 - **Status:** done.
 
-## Not differences
+<a id="aod-091"></a>
+### AOD-091: Legacy `PolygonConnect` rules omitting `AIRGAPWIDTH`
 
-These match Altium. They are listed because they are easy to take for
-differences.
+- **Kind:** deliberate divergence (legacy-board fidelity).
+- **Outputs:** Semantic polygon repour (`repour_board` / `fab` repour).
+- **Altium writes:** Altium 26.10.1.6 defaults an absent `AIRGAPWIDTH` key
+  in a `PolygonConnect` rule to 10 mil when repouring. Earlier releases
+  (before `AIRGAPWIDTH` was saved in `PolygonConnect`) used the board's
+  polygon `Clearance` rule for the thermal relief air gap, and saved
+  legacy `.PcbDoc` copper reflects that clearance.
+- **Altium Monkey writes:** When a winning `PolygonConnect` rule selects
+  `Relief` and explicitly stores an `AIRGAPWIDTH` (or per-object
+  `THPAD.AIRGAPWIDTH` / `SMDPAD.AIRGAPWIDTH` / `VIA.AIRGAPWIDTH`), Altium
+  Monkey uses that exact value directly without consulting `Clearance`.
+  When a legacy `PolygonConnect` rule omits `AIRGAPWIDTH` altogether, Altium
+  Monkey resolves the thermal relief air gap from the dominant polygon
+  `Clearance` rule (falling back to 10 mil only when no `Clearance` rule
+  applies), matching the saved legacy pour copper.
+- **To get Altium 26's output:** set an explicit `AIRGAPWIDTH=10mil` on the
+  `PolygonConnect` rule.
+- **Evidence:** Verified across saved legacy boards and Altium 26.10.1.6
+  rule-loading behavior.
+- **Status:** done.
+
+<a id="aod-092"></a>
+### AOD-092: True layer-to-layer Z-axis via delay (`--via-mode true-z`)
+
+- **Kind:** deliberate divergence (opt-in physics).
+- **Outputs:** 3D Z-stack timing (`altium_monkey.timing`, `acr timing` / `x3 timing`)
+  and `Length` / `MatchedLengths` PCB DRC (`altium_monkey.drc`, `acr drc` / `x3 drc`).
+- **Altium writes:** When a via's `PropagationDelay` is unset (`0`), Altium
+  Designer's **delay-unit** tuning (`USEDELAYUNITS=TRUE`) contributes **`0.0 ps`**
+  for that via (it does not synthesize Z-axis propagation delay from the layer
+  stackup), whereas its **length-unit** tuning (`USEDELAYUNITS=FALSE`) counts
+  the connected-layer Z span (`|Zmid(max_connected) - Zmid(min_connected)|`)
+  when copper connects on two or more layers, falls back to the full drill
+  barrel span (`StartLayer` through `EndLayer`) when only one layer connects,
+  and contributes `0` for unconnected, backdrill, or stitching vias. In
+  delay-unit DRC without manual per-via `PropagationDelay` annotation, inner-
+  vs. outer-layer Z-axis via flight time is omitted completely and can mask
+  intra-pair Z-axis skew between legs transitioning different layer spans.
+  Altium's pin-pair delay calculator also assigns `0.0 ps` (while still
+  counting Euclidean distance in length mode) to direct pad-to-via and
+  via-to-via transition links.
+- **Altium Monkey writes:** Under `--via-mode true-z` (`ViaTimingMode.TRUE_Z` /
+  `ViaTimingMode::TrueZ`, the default for `timing`), Altium Monkey integrates
+  vertical travel strictly between the entry and exit copper mid-planes across
+  every intervening dielectric ply using per-ply slowness integration
+  (`sum(dz_k * sqrt(er_k)) / c_0`, assigning uncovered copper-antipad thickness
+  the local slowness average), matching Allegro-style Z-axis via timing
+  even when `Via.PropagationDelay == 0` (and retaining physical transition-link
+  delay on direct pad-to-via and via-to-via hops), and reports any unused
+  plated barrel outside `[min_connected_z, max_connected_z]` as a resonant
+  quarter-wave stub (`f_qtr`). Passing `--back-annotate-vias -o <out.PcbDoc>`
+  writes each routed signal via's computed true-Z delay back into `Vias6`
+  `PropagationDelay` so Altium Designer's own delay-unit DRC and length tuning
+  see the exact layer-to-layer via flight time.
+- **To get Altium's output:** Use `--via-mode altium` (`ViaTimingMode.ALTIUM` /
+  `ViaTimingMode::Altium`), which is the default for `drc` (`Length` and
+  `MatchedLengths`) so delay-unit and length-unit DRC match Altium Designer out
+  of the box, or use `--via-mode compare` in `timing` to view both side by side.
+- **Evidence:** Verified against Altium Designer 26.12.2.8 `Length` and
+  `MatchedLengths` Batch DRC (`USEDELAYUNITS=TRUE` and `USEDELAYUNITS=FALSE`)
+  and multi-layer xSignal timing captures. For full mathematical derivations,
+  proportional back-annotation scaling details, and primary references, see the
+  [3D Z-Stack Timing & Via-Stub Deep Dive](zstack_timing.md).
+- **Status:** done.
+
+## Intended Behavior Matches
+
+These behaviors intentionally match Altium Designer and are documented here
+because they are easy to mistake for bugs or divergences.
 
 - **`+` in PCB text is never an operator.** Altium
   26.10.1.6 draws `'Holes ' + .Hole_Count` as `'Holes ' + 14`, and Altium
@@ -2278,6 +2352,14 @@ differences.
   one contour and merges a 2D barcode's dark modules; Altium Monkey writes
   each glyph's and each module's own contour. The ink is the
   same.
+- **Modern Altium polygon repour engine and pad-hole clearances.** Under
+  default settings in Altium 26.12.2.8, polygon repour uses the CPU
+  solid/hatched engine (the optional GPU and true-arc pour modes are off by
+  default). For Multi-Layer through-hole pads, drill holes clear strictly by
+  the `Hole`-to-`Poly` clearance matrix entry (including explicit `0`
+  overrides and inner layers where pad copper is removed or eclipsed by the
+  drill hole), whereas foreign vias retain `max(Hole-Poly, Via-Poly)`.
+  Altium Monkey's semantic repour follows the same rules.
 
 <a id="aod-033"></a>
 ### AOD-033: TrueType text draws the installed font before the board's copy

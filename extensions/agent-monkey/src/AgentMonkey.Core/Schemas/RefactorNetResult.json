@@ -1,0 +1,117 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:refactor_net_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.refactor_net_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "old_name": {
+            "type": "string"
+        },
+        "new_name": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "refused": {
+            "type": "boolean"
+        },
+        "hazards": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "edits": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/RefactorNetEdit"
+            }
+        },
+        "modified_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "old_name",
+        "new_name",
+        "dry_run",
+        "refused",
+        "hazards",
+        "edits",
+        "modified_documents",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of refactor_net.",
+    "$defs": {
+        "RefactorNetEdit": {
+            "type": "object",
+            "properties": {
+                "project_path": {
+                    "type": "string"
+                },
+                "document_path": {
+                    "type": "string"
+                },
+                "object_id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "old_text": {
+                    "type": "string"
+                },
+                "new_text": {
+                    "type": "string"
+                },
+                "applied": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "project_path",
+                "document_path",
+                "object_id",
+                "kind",
+                "old_text",
+                "new_text",
+                "applied"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One planned or applied schematic net-identifier edit from refactor_net."
+        }
+    }
+}

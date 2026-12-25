@@ -90,13 +90,7 @@ def _parse_map_args(values: Sequence[str] | None) -> dict[str, str]:
     return mapping
 
 
-def _resolve_layer_map(
-    *,
-    is_pcblib: bool,
-    cli_map: Mapping[str, str],
-    cli_layers: Sequence[str],
-    config_layers: Mapping[str, str],
-) -> dict[str, str]:
+def _canonicalize_layer_filter(cli_layers: Sequence[str]) -> list[str]:
     from altium_monkey.fab.virtual import canonical_virtual_layer_key
 
     canonical_filter: list[str] = []
@@ -106,6 +100,11 @@ def _resolve_layer_map(
             raise ValueError(f"Unknown virtual layer key in --layers: {raw!r}")
         if canonical not in canonical_filter:
             canonical_filter.append(canonical)
+    return canonical_filter
+
+
+def _canonicalize_config_layer_map(config_layers: Mapping[str, str]) -> dict[str, str]:
+    from altium_monkey.fab.virtual import canonical_virtual_layer_key
 
     config_map: dict[str, str] = {}
     for raw_key, target in config_layers.items():
@@ -113,7 +112,18 @@ def _resolve_layer_map(
         if canonical is None:
             raise ValueError(f"Unknown virtual layer key in config: {raw_key!r}")
         config_map[canonical] = target
+    return config_map
 
+
+def _resolve_layer_map(
+    *,
+    is_pcblib: bool,
+    cli_map: Mapping[str, str],
+    cli_layers: Sequence[str],
+    config_layers: Mapping[str, str],
+) -> dict[str, str]:
+    canonical_filter = _canonicalize_layer_filter(cli_layers)
+    config_map = _canonicalize_config_layer_map(config_layers)
     if canonical_filter:
         result: dict[str, str] = {}
         for key in canonical_filter:
@@ -126,13 +136,10 @@ def _resolve_layer_map(
                 raise ValueError(f"No mechanical layer mapping for {key!r}")
             result[key] = target
         return result
-
     if cli_map:
         return dict(cli_map)
-
     if config_map:
         return dict(config_map)
-
     default_keys = (
         DEFAULT_VDOC_PCBLIB_LAYERS if is_pcblib else DEFAULT_VDOC_PCBDOC_LAYERS
     )
@@ -423,6 +430,157 @@ def _emit_bake_diagnostics(
         )
 
 
+def _maybe_create_vdoc_backup(
+    input_path: Path,
+    output_path: Path,
+    *,
+    dry_run: bool,
+    no_backup: bool,
+    config_backup: bool,
+    backup_path_arg: Path | None,
+    ui: CruncherUI,
+) -> bool:
+    in_place = output_path.resolve() == input_path.resolve()
+    if in_place and not dry_run and not no_backup and config_backup:
+        backup_dest = _resolve_backup_path(input_path, backup_path_arg=backup_path_arg)
+        backup_dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(input_path, backup_dest)
+        ui.step_info("Backup", str(backup_dest))
+    return in_place
+
+
+def _execute_vdoc_bake_mco(
+    *,
+    op_id: str,
+    op_name: str,
+    op_args: dict[str, object],
+    work_dir: Path,
+    output_name: str,
+    clear_only: bool,
+    dry_run: bool,
+    ui: CruncherUI,
+) -> tuple[object, bool, float]:
+    if clear_only:
+        label = "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
+        verb = "from"
+    else:
+        label = "Previewing virtual layers" if dry_run else "Baking virtual layers"
+        verb = "into"
+    started = time.perf_counter()
+    streamed_any = False
+    with ui.spinner(f"{label} {verb} {output_name}...") as spin:
+
+        def _on_progress(event: str, payload: object) -> None:
+            nonlocal streamed_any
+            if event == "stage" and isinstance(payload, str):
+                spin.update(payload)
+            elif event == "layer_done" and isinstance(payload, tuple) and len(payload) == 2:
+                rep, layer_elapsed = payload
+                streamed_any = True
+                _emit_layer_report_line(
+                    ui,
+                    virtual_key=str(getattr(rep, "virtual_key", "")),
+                    mechanical_layer=str(getattr(rep, "mechanical_layer", "")),
+                    tracks=int(getattr(rep, "tracks", 0)),
+                    arcs=int(getattr(rep, "arcs", 0)),
+                    regions=int(getattr(rep, "regions", 0)),
+                    texts=int(getattr(rep, "texts", 0)),
+                    cleared=int(getattr(rep, "cleared", 0)),
+                    clear_only=clear_only,
+                    elapsed_s=float(layer_elapsed),
+                )
+
+        mco_result = execute_mco(
+            {
+                "schema": MCO_SCHEMA,
+                "operations": [{"id": op_id, "op": op_name, "args": op_args}],
+            },
+            McoExecutionContext(
+                work_dir=work_dir,
+                dry_run=dry_run,
+                progress_callback=_on_progress,
+            ),
+        )
+    return mco_result, streamed_any, time.perf_counter() - started
+
+
+def _emit_unstreamed_bake_rows(
+    ui: CruncherUI,
+    layers: Sequence[Mapping[str, object]],
+    *,
+    clear_only: bool,
+) -> None:
+    for row in layers:
+        _emit_layer_report_line(
+            ui,
+            virtual_key=str(row.get("virtual_key", "")),
+            mechanical_layer=str(row.get("mechanical_layer", "")),
+            tracks=int(cast(int, row.get("tracks", 0))),
+            arcs=int(cast(int, row.get("arcs", 0))),
+            regions=int(cast(int, row.get("regions", 0))),
+            texts=int(cast(int, row.get("texts", 0))),
+            cleared=int(cast(int, row.get("cleared", 0))),
+            clear_only=clear_only,
+        )
+
+
+def _report_vdoc_bake_result(
+    ui: CruncherUI,
+    *,
+    input_name: str,
+    output_name: str,
+    mco_result: object,
+    streamed_any: bool,
+    elapsed: float,
+    clear_only: bool,
+    dry_run: bool,
+    is_pcblib: bool,
+) -> bool:
+    if not getattr(mco_result, "ok"):
+        last = getattr(mco_result, "results")[-1]
+        ui.step_err(input_name, last.error or last.message)
+        return False
+    outputs = cast(dict[str, object], getattr(mco_result, "results")[0].outputs)
+    if not streamed_any:
+        _emit_unstreamed_bake_rows(
+            ui,
+            cast(list[dict[str, object]], outputs.get("layers", [])),
+            clear_only=clear_only,
+        )
+    _emit_bake_diagnostics(
+        ui,
+        cast(list[str], outputs.get("warnings", [])),
+        cast(list[dict[str, object]], outputs.get("diagnostics", [])),
+    )
+    summary_text = _format_vdoc_bake_summary(
+        outputs, clear_only=clear_only, is_pcblib=is_pcblib
+    )
+    mode_badge = "dry-run" if dry_run else ("cleared" if clear_only else "")
+    ui.step_ok(output_name, summary_text, elapsed_s=elapsed, badge=mode_badge)
+    return True
+
+
+def _format_vdoc_bake_summary(
+    outputs: Mapping[str, object],
+    *,
+    clear_only: bool,
+    is_pcblib: bool,
+) -> str:
+    layers_removed = cast(list[str], outputs.get("layers_removed", []))
+    removed_suffix = f", {len(layers_removed)} layer(s) hidden" if layers_removed else ""
+    total_written = int(cast(int, outputs.get("total_written", 0)))
+    total_cleared = int(cast(int, outputs.get("total_cleared", 0)))
+    if is_pcblib:
+        fp_count = int(cast(int, outputs.get("footprints_processed", 0)))
+        if clear_only:
+            return f"{fp_count} footprints, {total_cleared} primitives cleared{removed_suffix}"
+        return f"{fp_count} footprints, {total_written} primitives written, {total_cleared} cleared"
+    if clear_only:
+        return f"{total_cleared} primitives cleared{removed_suffix}"
+    unions = int(cast(int, outputs.get("unions_created", 0)))
+    return f"{total_written} primitives written, {total_cleared} cleared, {unions} unions"
+
+
 def _bake_single_pcbdoc(
     *,
     pcbdoc_path: Path,
@@ -455,13 +613,15 @@ def _bake_single_pcbdoc(
     ):
         return False
 
-    in_place = output_path.resolve() == pcbdoc_path.resolve()
-    if in_place and not dry_run and not no_backup and vdoc_cfg.backup:
-        backup_dest = _resolve_backup_path(pcbdoc_path, backup_path_arg=backup_path_arg)
-        backup_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(pcbdoc_path, backup_dest)
-        ui.step_info("Backup", str(backup_dest))
-
+    in_place = _maybe_create_vdoc_backup(
+        pcbdoc_path,
+        output_path,
+        dry_run=dry_run,
+        no_backup=no_backup,
+        config_backup=vdoc_cfg.backup,
+        backup_path_arg=backup_path_arg,
+        ui=ui,
+    )
     op_args: dict[str, object] = {
         "input": str(pcbdoc_path),
         "layer_map": dict(layer_map),
@@ -482,107 +642,27 @@ def _bake_single_pcbdoc(
     if variant:
         op_args["variant"] = variant
 
-    started = time.perf_counter()
-    if clear_only:
-        label = (
-            "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
-        )
-        verb = "from"
-    else:
-        label = "Previewing virtual layers" if dry_run else "Baking virtual layers"
-        verb = "into"
-
-    streamed_any = False
-    with ui.spinner(f"{label} {verb} {output_path.name}...") as spin:
-
-        def _on_progress(event: str, payload: object) -> None:
-            nonlocal streamed_any
-            if event == "stage" and isinstance(payload, str):
-                spin.update(payload)
-            elif (
-                event == "layer_done"
-                and isinstance(payload, tuple)
-                and len(payload) == 2
-            ):
-                rep, layer_elapsed = payload
-                streamed_any = True
-                _emit_layer_report_line(
-                    ui,
-                    virtual_key=str(getattr(rep, "virtual_key", "")),
-                    mechanical_layer=str(getattr(rep, "mechanical_layer", "")),
-                    tracks=int(getattr(rep, "tracks", 0)),
-                    arcs=int(getattr(rep, "arcs", 0)),
-                    regions=int(getattr(rep, "regions", 0)),
-                    texts=int(getattr(rep, "texts", 0)),
-                    cleared=int(getattr(rep, "cleared", 0)),
-                    clear_only=clear_only,
-                    elapsed_s=float(layer_elapsed),
-                )
-
-        mco_result = execute_mco(
-            {
-                "schema": MCO_SCHEMA,
-                "operations": [
-                    {
-                        "id": "vdoc_bake_pcbdoc",
-                        "op": "pcbdoc.bake_virtual_layers",
-                        "args": op_args,
-                    }
-                ],
-            },
-            McoExecutionContext(
-                work_dir=pcbdoc_path.parent,
-                dry_run=dry_run,
-                progress_callback=_on_progress,
-            ),
-        )
-    elapsed = time.perf_counter() - started
-    if not mco_result.ok:
-        err = mco_result.results[-1].error or mco_result.results[-1].message
-        ui.step_err(pcbdoc_path.name, err)
-        return False
-
-    outputs = mco_result.results[0].outputs
-    layers = cast(list[dict[str, object]], outputs.get("layers", []))
-    total_written = int(cast(int, outputs.get("total_written", 0)))
-    total_cleared = int(cast(int, outputs.get("total_cleared", 0)))
-    unions_created = int(cast(int, outputs.get("unions_created", 0)))
-    layers_removed = cast(list[str], outputs.get("layers_removed", []))
-    warnings = cast(list[str], outputs.get("warnings", []))
-    diagnostics = cast(list[dict[str, object]], outputs.get("diagnostics", []))
-
-    if not streamed_any:
-        for row in layers:
-            _emit_layer_report_line(
-                ui,
-                virtual_key=str(row.get("virtual_key", "")),
-                mechanical_layer=str(row.get("mechanical_layer", "")),
-                tracks=int(cast(int, row.get("tracks", 0))),
-                arcs=int(cast(int, row.get("arcs", 0))),
-                regions=int(cast(int, row.get("regions", 0))),
-                texts=int(cast(int, row.get("texts", 0))),
-                cleared=int(cast(int, row.get("cleared", 0))),
-                clear_only=clear_only,
-            )
-
-    _emit_bake_diagnostics(ui, warnings, diagnostics)
-
-    mode_badge = "dry-run" if dry_run else ("cleared" if clear_only else "")
-    removed_suffix = (
-        f", {len(layers_removed)} layer(s) hidden" if layers_removed else ""
+    mco_result, streamed_any, elapsed = _execute_vdoc_bake_mco(
+        op_id="vdoc_bake_pcbdoc",
+        op_name="pcbdoc.bake_virtual_layers",
+        op_args=op_args,
+        work_dir=pcbdoc_path.parent,
+        output_name=output_path.name,
+        clear_only=clear_only,
+        dry_run=dry_run,
+        ui=ui,
     )
-    summary_text = (
-        f"{total_cleared} primitives cleared{removed_suffix}"
-        if clear_only
-        else f"{total_written} primitives written, {total_cleared} cleared, {unions_created} unions"
+    return _report_vdoc_bake_result(
+        ui,
+        input_name=pcbdoc_path.name,
+        output_name=output_path.name,
+        mco_result=mco_result,
+        streamed_any=streamed_any,
+        elapsed=elapsed,
+        clear_only=clear_only,
+        dry_run=dry_run,
+        is_pcblib=False,
     )
-    ui.step_ok(
-        output_path.name,
-        summary_text,
-        elapsed_s=elapsed,
-        badge=mode_badge,
-    )
-    return True
 
 
 def _bake_pcblib(
@@ -616,13 +696,15 @@ def _bake_pcblib(
     ):
         return False
 
-    in_place = output_path.resolve() == pcblib_path.resolve()
-    if in_place and not dry_run and not no_backup and vdoc_cfg.backup:
-        backup_dest = _resolve_backup_path(pcblib_path, backup_path_arg=backup_path_arg)
-        backup_dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(pcblib_path, backup_dest)
-        ui.step_info("Backup", str(backup_dest))
-
+    in_place = _maybe_create_vdoc_backup(
+        pcblib_path,
+        output_path,
+        dry_run=dry_run,
+        no_backup=no_backup,
+        config_backup=vdoc_cfg.backup,
+        backup_path_arg=backup_path_arg,
+        ui=ui,
+    )
     op_args: dict[str, object] = {
         "input": str(pcblib_path),
         "layer_map": dict(layer_map),
@@ -639,107 +721,27 @@ def _bake_pcblib(
     if footprints:
         op_args["footprints"] = list(footprints)
 
-    started = time.perf_counter()
-    if clear_only:
-        label = (
-            "Previewing virtual layer clear" if dry_run else "Clearing virtual layers"
-        )
-        verb = "from"
-    else:
-        label = "Previewing virtual layers" if dry_run else "Baking virtual layers"
-        verb = "into"
-
-    streamed_any = False
-    with ui.spinner(f"{label} {verb} {output_path.name}...") as spin:
-
-        def _on_progress(event: str, payload: object) -> None:
-            nonlocal streamed_any
-            if event == "stage" and isinstance(payload, str):
-                spin.update(payload)
-            elif (
-                event == "layer_done"
-                and isinstance(payload, tuple)
-                and len(payload) == 2
-            ):
-                rep, layer_elapsed = payload
-                streamed_any = True
-                _emit_layer_report_line(
-                    ui,
-                    virtual_key=str(getattr(rep, "virtual_key", "")),
-                    mechanical_layer=str(getattr(rep, "mechanical_layer", "")),
-                    tracks=int(getattr(rep, "tracks", 0)),
-                    arcs=int(getattr(rep, "arcs", 0)),
-                    regions=int(getattr(rep, "regions", 0)),
-                    texts=int(getattr(rep, "texts", 0)),
-                    cleared=int(getattr(rep, "cleared", 0)),
-                    clear_only=clear_only,
-                    elapsed_s=float(layer_elapsed),
-                )
-
-        mco_result = execute_mco(
-            {
-                "schema": MCO_SCHEMA,
-                "operations": [
-                    {
-                        "id": "vdoc_bake_pcblib",
-                        "op": "pcblib.bake_virtual_layers",
-                        "args": op_args,
-                    }
-                ],
-            },
-            McoExecutionContext(
-                work_dir=pcblib_path.parent,
-                dry_run=dry_run,
-                progress_callback=_on_progress,
-            ),
-        )
-    elapsed = time.perf_counter() - started
-    if not mco_result.ok:
-        err = mco_result.results[-1].error or mco_result.results[-1].message
-        ui.step_err(pcblib_path.name, err)
-        return False
-
-    outputs = mco_result.results[0].outputs
-    layers = cast(list[dict[str, object]], outputs.get("layers", []))
-    total_written = int(cast(int, outputs.get("total_written", 0)))
-    total_cleared = int(cast(int, outputs.get("total_cleared", 0)))
-    footprints_processed = int(cast(int, outputs.get("footprints_processed", 0)))
-    layers_removed = cast(list[str], outputs.get("layers_removed", []))
-    warnings = cast(list[str], outputs.get("warnings", []))
-    diagnostics = cast(list[dict[str, object]], outputs.get("diagnostics", []))
-
-    if not streamed_any:
-        for row in layers:
-            _emit_layer_report_line(
-                ui,
-                virtual_key=str(row.get("virtual_key", "")),
-                mechanical_layer=str(row.get("mechanical_layer", "")),
-                tracks=int(cast(int, row.get("tracks", 0))),
-                arcs=int(cast(int, row.get("arcs", 0))),
-                regions=int(cast(int, row.get("regions", 0))),
-                texts=int(cast(int, row.get("texts", 0))),
-                cleared=int(cast(int, row.get("cleared", 0))),
-                clear_only=clear_only,
-            )
-
-    _emit_bake_diagnostics(ui, warnings, diagnostics)
-
-    mode_badge = "dry-run" if dry_run else ("cleared" if clear_only else "")
-    removed_suffix = (
-        f", {len(layers_removed)} layer(s) hidden" if layers_removed else ""
+    mco_result, streamed_any, elapsed = _execute_vdoc_bake_mco(
+        op_id="vdoc_bake_pcblib",
+        op_name="pcblib.bake_virtual_layers",
+        op_args=op_args,
+        work_dir=pcblib_path.parent,
+        output_name=output_path.name,
+        clear_only=clear_only,
+        dry_run=dry_run,
+        ui=ui,
     )
-    summary_text = (
-        f"{footprints_processed} footprints, {total_cleared} primitives cleared{removed_suffix}"
-        if clear_only
-        else f"{footprints_processed} footprints, {total_written} primitives written, {total_cleared} cleared"
+    return _report_vdoc_bake_result(
+        ui,
+        input_name=pcblib_path.name,
+        output_name=output_path.name,
+        mco_result=mco_result,
+        streamed_any=streamed_any,
+        elapsed=elapsed,
+        clear_only=clear_only,
+        dry_run=dry_run,
+        is_pcblib=True,
     )
-    ui.step_ok(
-        output_path.name,
-        summary_text,
-        elapsed_s=elapsed,
-        badge=mode_badge,
-    )
-    return True
 
 
 def _cmd_init_vdoc_config(args: argparse.Namespace, ui: CruncherUI) -> int:
@@ -769,188 +771,208 @@ def _cmd_init_vdoc_config(args: argparse.Namespace, ui: CruncherUI) -> int:
     return 0
 
 
-def cmd_vdoc(args: argparse.Namespace) -> int:
-    """Execute ``acr vdoc``."""
-    ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
-    if bool(getattr(args, "init_config", False)):
-        return _cmd_init_vdoc_config(args, ui)
-
+def _resolve_vdoc_input_path(args: argparse.Namespace, ui: CruncherUI) -> Path | None:
     raw_input = getattr(args, "input", None)
     try:
-        if raw_input is None:
-            input_path = discover_project(Path.cwd()).resolve()
-        else:
-            input_path = Path(raw_input).resolve()
+        input_path = (
+            discover_project(Path.cwd()).resolve()
+            if raw_input is None
+            else Path(raw_input).resolve()
+        )
     except ValueError as error:
         ui.step_err("Input", str(error))
-        return 1
-
+        return None
     if not input_path.is_file():
         ui.step_err("Input not found", str(input_path))
-        return 1
-
-    suffix = input_path.suffix.lower()
-    if suffix not in {_PRJPCB_SUFFIX, _PCBDOC_SUFFIX, _PCBLIB_SUFFIX}:
+        return None
+    if input_path.suffix.lower() not in {_PRJPCB_SUFFIX, _PCBDOC_SUFFIX, _PCBLIB_SUFFIX}:
         ui.step_err(
             "Unsupported input",
             f"{input_path.name} (expected .PrjPcb, .PcbDoc, or .PcbLib)",
         )
-        return 1
+        return None
+    return input_path
 
-    dry_run = bool(getattr(args, "dry_run", False))
+
+def _resolve_vdoc_boards(
+    input_path: Path,
+    output_arg: Path | None,
+    ui: CruncherUI,
+) -> tuple[list[Path], Path | None] | None:
+    if input_path.suffix.lower() != _PRJPCB_SUFFIX:
+        from altium_monkey.fab import find_board_project
+
+        return [input_path], find_board_project(input_path).project
+    try:
+        boards = [p for p in _listed_prjpcb_boards(input_path) if p.is_file()]
+    except ValueError as error:
+        ui.step_err("Project", str(error))
+        return None
+    if not boards:
+        ui.step_err("Project", f"{input_path.name} lists no existing .PcbDoc")
+        return None
+    if output_arg is not None and len(boards) > 1:
+        ui.step_err(
+            "Output",
+            "-o/--output cannot target a single file when a project has multiple boards",
+        )
+        return None
+    return boards, input_path
+
+
+def _resolve_vdoc_runtime_flags(
+    args: argparse.Namespace, vdoc_cfg: VdocConfig
+) -> dict[str, object]:
+    designator_mode_arg = getattr(args, "designator_mode", None)
+    clear_only = bool(getattr(args, "clear", False))
+    no_clear = bool(getattr(args, "no_clear", False))
+    output_arg_raw = getattr(args, "output", None)
+    backup_path_raw = getattr(args, "backup_path", None)
+    return {
+        "designator_mode": (
+            cast(Literal["strokes", "native_text"], designator_mode_arg)
+            if designator_mode_arg is not None
+            else vdoc_cfg.designator_mode
+        ),
+        "clear_only": clear_only,
+        "remove_cleared_layers": not bool(getattr(args, "keep_layers", False)),
+        "clear_existing": True if clear_only else (False if no_clear else vdoc_cfg.clear_existing),
+        "set_layer_names": False if getattr(args, "no_layer_names", False) else vdoc_cfg.set_layer_names,
+        "set_layer_pairs": False if getattr(args, "no_layer_pairs", False) else vdoc_cfg.set_layer_pairs,
+        "no_backup": bool(getattr(args, "no_backup", False)),
+        "force": bool(getattr(args, "force", False)),
+        "output_arg": Path(output_arg_raw).resolve() if output_arg_raw else None,
+        "backup_path_arg": Path(backup_path_raw) if backup_path_raw else None,
+        "variant": getattr(args, "variant", None),
+    }
+
+
+def _emit_vdoc_header(
+    ui: CruncherUI,
+    input_path: Path,
+    *,
+    clear_only: bool,
+    config_path: Path | None,
+    created_config: bool,
+    fab_cfg_path: Path | None,
+) -> None:
+    ui.section("Virtual Document Clear" if clear_only else "Virtual Document Bake", input_path.name)
+    if config_path is not None:
+        ui.step_info("Config (created)" if created_config else "Config", str(config_path))
+    if not clear_only and fab_cfg_path is not None and fab_cfg_path != config_path:
+        ui.step_info("Virtual opts", str(fab_cfg_path))
+
+
+def _load_vdoc_invocation(
+    args: argparse.Namespace,
+    input_path: Path,
+    dry_run: bool,
+    ui: CruncherUI,
+) -> tuple[VdocConfig, Path | None, bool, Path | None, dict[str, str], dict[str, object], list[str]] | None:
     explicit_config_raw = getattr(args, "config", None)
     explicit_config = Path(explicit_config_raw) if explicit_config_raw else None
     try:
-        (
-            vdoc_cfg,
-            config_path,
-            created_config,
-            base_virtual,
-            fab_cfg_path,
-        ) = _resolve_vdoc_configs(
-            explicit_config=explicit_config,
-            input_path=input_path,
-            dry_run=dry_run,
+        vdoc_cfg, config_path, created_config, base_virtual, fab_cfg_path = _resolve_vdoc_configs(
+            explicit_config=explicit_config, input_path=input_path, dry_run=dry_run
         )
         cli_map = _parse_map_args(getattr(args, "map", None))
         cli_layers = _split_csv_args(getattr(args, "layers", None))
         cli_footprints = _split_csv_args(getattr(args, "footprints", None))
     except (OSError, ValueError) as error:
         ui.step_err("Configuration", str(error))
-        return 1
-
-    is_pcblib = suffix == _PCBLIB_SUFFIX
-    config_layers = vdoc_cfg.pcblib_layers if is_pcblib else vdoc_cfg.layers
+        return None
+    is_pcblib = input_path.suffix.lower() == _PCBLIB_SUFFIX
     try:
         layer_map = _resolve_layer_map(
             is_pcblib=is_pcblib,
             cli_map=cli_map,
             cli_layers=cli_layers,
-            config_layers=config_layers,
+            config_layers=vdoc_cfg.pcblib_layers if is_pcblib else vdoc_cfg.layers,
         )
     except ValueError as error:
         ui.step_err("Layer map", str(error))
-        return 1
-
-    virtual_layers_raw = _merge_virtual_layer_dict(
-        base_virtual, vdoc_cfg.virtual_layers_overrides
-    )
+        return None
+    virtual_layers_raw = _merge_virtual_layer_dict(base_virtual, vdoc_cfg.virtual_layers_overrides)
     parameter_source_arg = getattr(args, "parameter_source", None)
     if parameter_source_arg is not None:
         virtual_layers_raw["parameter_source"] = str(parameter_source_arg)
+    return vdoc_cfg, config_path, created_config, fab_cfg_path, layer_map, virtual_layers_raw, cli_footprints
 
-    designator_mode_arg = getattr(args, "designator_mode", None)
-    designator_mode: Literal["strokes", "native_text"] = (
-        cast(Literal["strokes", "native_text"], designator_mode_arg)
-        if designator_mode_arg is not None
-        else vdoc_cfg.designator_mode
-    )
-    clear_only = bool(getattr(args, "clear", False))
-    remove_cleared_layers = not bool(getattr(args, "keep_layers", False))
-    clear_existing = (
-        True
-        if clear_only
-        else (
-            False if bool(getattr(args, "no_clear", False)) else vdoc_cfg.clear_existing
-        )
-    )
-    set_layer_names = (
-        False
-        if bool(getattr(args, "no_layer_names", False))
-        else vdoc_cfg.set_layer_names
-    )
-    set_layer_pairs = (
-        False
-        if bool(getattr(args, "no_layer_pairs", False))
-        else vdoc_cfg.set_layer_pairs
-    )
-    no_backup = bool(getattr(args, "no_backup", False))
-    force = bool(getattr(args, "force", False))
-    output_arg_raw = getattr(args, "output", None)
-    output_arg = Path(output_arg_raw).resolve() if output_arg_raw else None
-    backup_path_raw = getattr(args, "backup_path", None)
-    backup_path_arg = Path(backup_path_raw) if backup_path_raw else None
-    variant = getattr(args, "variant", None)
 
-    section_title = "Virtual Document Clear" if clear_only else "Virtual Document Bake"
-    ui.section(section_title, input_path.name)
-    if config_path is not None:
-        cfg_label = "Config (created)" if created_config else "Config"
-        ui.step_info(cfg_label, str(config_path))
-    if not clear_only and fab_cfg_path is not None and fab_cfg_path != config_path:
-        ui.step_info("Virtual opts", str(fab_cfg_path))
+def cmd_vdoc(args: argparse.Namespace) -> int:
+    """Execute ``acr vdoc``."""
+    ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
+    if bool(getattr(args, "init_config", False)):
+        return _cmd_init_vdoc_config(args, ui)
 
-    if is_pcblib:
-        target_output = output_arg if output_arg is not None else input_path
+    input_path = _resolve_vdoc_input_path(args, ui)
+    if input_path is None:
+        return 1
+    dry_run = bool(getattr(args, "dry_run", False))
+    loaded = _load_vdoc_invocation(args, input_path, dry_run, ui)
+    if loaded is None:
+        return 1
+    vdoc_cfg, config_path, created_config, fab_cfg_path, layer_map, virtual_layers_raw, cli_footprints = loaded
+    flags = _resolve_vdoc_runtime_flags(args, vdoc_cfg)
+    _emit_vdoc_header(
+        ui,
+        input_path,
+        clear_only=bool(flags["clear_only"]),
+        config_path=config_path,
+        created_config=created_config,
+        fab_cfg_path=fab_cfg_path,
+    )
+    output_arg = cast("Path | None", flags["output_arg"])
+    if input_path.suffix.lower() == _PCBLIB_SUFFIX:
         ok = _bake_pcblib(
             pcblib_path=input_path,
-            output_path=target_output,
+            output_path=output_arg if output_arg is not None else input_path,
             footprints=cli_footprints,
             layer_map=layer_map,
             virtual_layers_raw=virtual_layers_raw,
             vdoc_cfg=vdoc_cfg,
-            designator_mode=designator_mode,
-            clear_existing=clear_existing,
-            clear_only=clear_only,
-            remove_cleared_layers=remove_cleared_layers,
-            set_layer_names=set_layer_names,
-            set_layer_pairs=set_layer_pairs,
+            designator_mode=cast(Literal["strokes", "native_text"], flags["designator_mode"]),
+            clear_existing=bool(flags["clear_existing"]),
+            clear_only=bool(flags["clear_only"]),
+            remove_cleared_layers=bool(flags["remove_cleared_layers"]),
+            set_layer_names=bool(flags["set_layer_names"]),
+            set_layer_pairs=bool(flags["set_layer_pairs"]),
             dry_run=dry_run,
-            no_backup=no_backup,
-            backup_path_arg=backup_path_arg,
-            force=force,
+            no_backup=bool(flags["no_backup"]),
+            backup_path_arg=cast("Path | None", flags["backup_path_arg"]),
+            force=bool(flags["force"]),
             ui=ui,
         )
         return 0 if ok else 1
 
-    if suffix == _PRJPCB_SUFFIX:
-        try:
-            boards = [p for p in _listed_prjpcb_boards(input_path) if p.is_file()]
-        except ValueError as error:
-            ui.step_err("Project", str(error))
-            return 1
-        if not boards:
-            ui.step_err("Project", f"{input_path.name} lists no existing .PcbDoc")
-            return 1
-        if output_arg is not None and len(boards) > 1:
-            ui.step_err(
-                "Output",
-                "-o/--output cannot target a single file when a project has multiple boards",
-            )
-            return 1
-        project_path: Path | None = input_path
-    else:
-        boards = [input_path]
-        from altium_monkey.fab import find_board_project
-
-        project_path = find_board_project(input_path).project
-
-    all_ok = True
-    for board_path in boards:
-        target_output = output_arg if output_arg is not None else board_path
-        ok = _bake_single_pcbdoc(
+    resolved_boards = _resolve_vdoc_boards(input_path, output_arg, ui)
+    if resolved_boards is None:
+        return 1
+    boards, project_path = resolved_boards
+    results = [
+        _bake_single_pcbdoc(
             pcbdoc_path=board_path,
             project_path=project_path,
-            output_path=target_output,
+            output_path=output_arg if output_arg is not None else board_path,
             layer_map=layer_map,
             virtual_layers_raw=virtual_layers_raw,
             vdoc_cfg=vdoc_cfg,
-            variant=variant,
-            designator_mode=designator_mode,
-            clear_existing=clear_existing,
-            clear_only=clear_only,
-            remove_cleared_layers=remove_cleared_layers,
-            set_layer_names=set_layer_names,
-            set_layer_pairs=set_layer_pairs,
+            variant=cast("str | None", flags["variant"]),
+            designator_mode=cast(Literal["strokes", "native_text"], flags["designator_mode"]),
+            clear_existing=bool(flags["clear_existing"]),
+            clear_only=bool(flags["clear_only"]),
+            remove_cleared_layers=bool(flags["remove_cleared_layers"]),
+            set_layer_names=bool(flags["set_layer_names"]),
+            set_layer_pairs=bool(flags["set_layer_pairs"]),
             dry_run=dry_run,
-            no_backup=no_backup,
-            backup_path_arg=backup_path_arg,
-            force=force,
+            no_backup=bool(flags["no_backup"]),
+            backup_path_arg=cast("Path | None", flags["backup_path_arg"]),
+            force=bool(flags["force"]),
             ui=ui,
         )
-        if not ok:
-            all_ok = False
-    return 0 if all_ok else 1
+        for board_path in boards
+    ]
+    return 0 if all(results) else 1
 
 
 def register_parser(subparsers: argparse._SubParsersAction) -> None:

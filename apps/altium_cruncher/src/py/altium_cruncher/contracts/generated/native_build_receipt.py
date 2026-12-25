@@ -11,6 +11,7 @@ NativeBuildReceiptA0 = TypedDict("NativeBuildReceiptA0", {
     "artifact": "NativeBuildFile",
     "packages": "list[NativeBuildPackage]",
     "licenses": NotRequired["list[NativeBuildFile]"],
+    "companions": NotRequired["list[NativeBuildFile]"],
 }, closed=True)
 
 NativeBuildFile = TypedDict("NativeBuildFile", {

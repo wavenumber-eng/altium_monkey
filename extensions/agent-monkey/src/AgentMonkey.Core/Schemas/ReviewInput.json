@@ -1,0 +1,69 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:review_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file."
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewSection"
+            },
+            "maxItems": 6,
+            "description": "Parts to return besides the compile result and summary. Defaults to\nviolations only; components, nets and net items can be large."
+        },
+        "force_compile": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to force a full recompile via DM_MainCompile(eCompile_All, forceCompile: true, showMessagePanel: false)."
+        },
+        "include_muted_checks": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to also report project ERC error kinds currently muted (eNoReport) in project options."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Which project to review, and which parts to return.",
+    "$defs": {
+        "ReviewSection": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "violations"
+                },
+                {
+                    "type": "string",
+                    "const": "physical_documents"
+                },
+                {
+                    "type": "string",
+                    "const": "components"
+                },
+                {
+                    "type": "string",
+                    "const": "sheet_symbols"
+                },
+                {
+                    "type": "string",
+                    "const": "nets"
+                },
+                {
+                    "type": "string",
+                    "const": "net_items"
+                }
+            ],
+            "description": "Parts of a live review:\n- violations: Altium's compile messages and ERC violations;\n- physical_documents: the compiled document instances, one per sheet use;\n- components, sheet_symbols, nets: the flattened design;\n- net_items: the pins, ports, sheet entries, net labels and power objects of\neach net (adds nets)."
+        }
+    }
+}

@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:resolve_component_source_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open schematic sheet (.SchDoc) or board (.PcbDoc)."
+        },
+        "component_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Component UniqueId (from query_objects) or designator (for example \"U1\" or \"R12\")."
+        },
+        "target": {
+            "type": "string",
+            "default": "both",
+            "maxLength": 16,
+            "description": "Which source(s) to resolve: \"both\" (default), \"symbol\", or \"footprint\"."
+        },
+        "footprint_name": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional specific footprint model name override when a component has multiple footprint links."
+        }
+    },
+    "required": [
+        "document_path",
+        "component_id"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for resolve_component_source."
+}

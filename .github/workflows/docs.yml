@@ -41,6 +41,11 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v8.2.0
 
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
@@ -49,7 +54,8 @@ jobs:
           UV_LINK_MODE: copy
           DOCS_CHANNEL: ${{ github.event_name == 'release' && 'stable' || inputs.channel || 'prerelease' }}
         run: |
-          uv run --locked --python 3.14 python tools/build_docs.py --out _site --channel "${DOCS_CHANNEL}"
+          uv run --locked --python 3.14 python tools/build_docs.py --out _site --channel "${DOCS_CHANNEL}" --agent-monkey-url agent-monkey/index.html
+          node extensions/agent-monkey/docs/scripts/build-docs.mjs --out _site/agent-monkey --main-docs-url ../index.html --channel "${DOCS_CHANNEL}"
           touch _site/.nojekyll
 
       - name: Upload Pages artifact

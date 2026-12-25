@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_installed_libraries_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 24,
+            "description": "Action: \"install\", \"uninstall\", \"activate\", or \"deactivate\"."
+        },
+        "library_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 64,
+            "description": "Absolute paths to .SchLib, .PcbLib, .IntLib, .DbLib, or .SvnDbLib files."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate paths and preview changes without mutating Altium's installed library list."
+        }
+    },
+    "required": [
+        "action",
+        "library_paths"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_installed_libraries."
+}

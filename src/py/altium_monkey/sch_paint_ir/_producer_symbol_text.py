@@ -20,6 +20,7 @@ from ._producer_label import (
     _extent,
     _justified_corner,
     _quarter_turn,
+    _readable_orientation,
     _rotate,
 )
 from ._producer_pin import PinPainter, _require_plain_pin
@@ -131,13 +132,20 @@ def emit_symbol_text(
     builder: SceneBuilder, prepared: PreparedSymbolText, labels: LabelPainter
 ) -> None:
     """Draw the stored nine-cell justification in the native document frame."""
-    angle = prepared.turn * 90.0
+    display_turn = _readable_orientation(
+        prepared.turn, labels.display_strings_as_rotated
+    )
+    angle = display_turn * 90.0
     labels.check_output(
         builder, prepared.text, prepared.font_id, prepared.color, rotation=angle
     )
     width, height = labels.measure(prepared.text, prepared.font_id)
     bounds = _bounds(prepared, round(width), round(height))
-    x, y = _justified_corner(bounds, prepared.turn)
+    x, y = _justified_corner(
+        bounds,
+        prepared.turn,
+        display_strings_as_rotated=labels.display_strings_as_rotated,
+    )
     anchor = _rotate((x, y + height), (x, y), angle)
     labels.draw(
         builder,
@@ -180,7 +188,10 @@ class SymbolTextPainter:
         # Preserve the early actual-output guard before resolving font data.
         builder.check_text_input(prepared.text)
         self.labels._font(prepared.font_id)
-        key = self._key(prepared.font_id, prepared.turn * 90)
+        display_turn = _readable_orientation(
+            prepared.turn, self.labels.display_strings_as_rotated
+        )
+        key = self._key(prepared.font_id, display_turn * 90)
         if key is None:
             raise SchPaintRenderError("render", "unsupported_direct_document_font")
         if key in self._first:

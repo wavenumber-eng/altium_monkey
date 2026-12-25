@@ -1,0 +1,90 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_managed_project_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/ManagedProjectAdminAction",
+            "description": "Action: update_project, set_parameters, add_sharing, or delete_sharing."
+        },
+        "project_guid": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Managed project GUID in Altium 365."
+        },
+        "name": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Updated project name (for update_project)."
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Updated project description (for update_project)."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 100,
+            "description": "Project parameters to upsert (required for set_parameters)."
+        },
+        "trustee_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Collaborator user or role GUID (required for add_sharing and delete_sharing)."
+        },
+        "trustee_type": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0,
+            "description": "Trustee type code (0=user, 1=role; default 0 for add_sharing/delete_sharing)."
+        },
+        "access_rights": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1024,
+            "default": 1,
+            "description": "Access rights bitmask (1=read, 2=write, 3=read+write; default 1 for add_sharing; must be >= 1)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates permissions and inputs without mutating A365 (default false)."
+        }
+    },
+    "required": [
+        "action",
+        "project_guid"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_managed_project.",
+    "$defs": {
+        "ManagedProjectAdminAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "update_project"
+                },
+                {
+                    "type": "string",
+                    "const": "set_parameters"
+                },
+                {
+                    "type": "string",
+                    "const": "add_sharing"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_sharing"
+                }
+            ],
+            "description": "Allowed actions for manage_managed_project."
+        }
+    }
+}

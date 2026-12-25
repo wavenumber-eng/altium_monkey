@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_session",
-    "source": "../x3/host",
-    "title": "X3 session",
-    "kind": "output",
-    "rust": true
-  }
-}

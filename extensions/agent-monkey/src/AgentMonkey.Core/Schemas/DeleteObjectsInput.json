@@ -1,0 +1,39 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:delete_objects_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a schematic sheet (.SchDoc), schematic library (.SchLib), footprint library (.PcbLib), board (.PcbDoc), or multi-board assembly (.MbaDoc)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 500,
+            "description": "Ids from query_objects."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to check everything and return the receipt without changing anything."
+        }
+    },
+    "required": [
+        "document_path",
+        "ids"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Objects to delete from one document."
+}

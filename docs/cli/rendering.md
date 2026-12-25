@@ -9,7 +9,7 @@ review packages for single-board and multi-board systems.
 | Command | Purpose | Primary Inputs |
 | --- | --- | --- |
 | [`acr pcb-svg`](commands/pcb-svg.md) | Configurable physical & virtual PCB SVG compositor with HLR illustrations, fitted designators, and pad labels | `.PcbDoc` or `.PrjPcb` |
-| [`acr toon`](commands/toon.md) | Turnkey top/bottom illustrated PCB assembly SVG presets | `.PcbDoc` or `.PrjPcb` |
+| [`acr toon`](commands/toon.md) | Ready-to-run top/bottom illustrated PCB assembly SVG presets | `.PcbDoc` or `.PrjPcb` |
 | [`acr sch-svg`](commands/sch-svg.md) | Export logical or compiled physical schematic SVGs | `.SchDoc`, `.SchLib`, or `.PrjPcb` |
 | [`acr sch-ir`](commands/sch-ir.md) | Export Schematic Paint IR A0 JSON display lists | `.SchDoc`, `.PrjPcb`, or folder |
 | [`acr svg`](commands/svg.md) | Combined schematic + PCB SVG export wrapper | `.PrjPcb`, `.SchDoc`, `.SchLib`, or `.PcbDoc` |
@@ -70,6 +70,9 @@ Notable defaults and overlay features:
   - `--warnings summary|all|none` and `--warning-report <FILE>`: summarize or
     write structured non-fatal rendering diagnostics.
   - `--timings <FILE>`: write per-view and cache timing diagnostics as JSON.
+  - `--repour`: *(experimental, first release)* recompute active signal-layer
+    polygon pours from semantic rules before rendering copper layers (cached
+    copper remains the default). See [PCB DRC & Semantic Polygon Repour](../drc_and_pour.md).
   - Variant support: automatically loads sibling `.PrjPcb` metadata without
     parsing schematics, hides DNP component bodies and designators, and applies
     parameter overrides.

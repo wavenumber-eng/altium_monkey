@@ -1,0 +1,66 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:objects:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.objects"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document": {
+            "$ref": "urn:agent-monkey:schema:document_frame:a0"
+        },
+        "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of matching objects."
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "objects": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:design_object:a0"
+            },
+            "description": "Sheets: in sheet order, each component or sheet symbol followed by its own objects. Boards: layers, then unions, then objects in board order, each component followed by its own."
+        },
+        "has_more": {
+            "type": "boolean",
+            "description": "True when objects remain after this page; ask again with offset + objects.length."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Objects or fields that could not be read."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document",
+        "total",
+        "offset",
+        "objects",
+        "has_more",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One page of objects from one document."
+}

@@ -1,0 +1,54 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_outjob_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.create_outjob_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "file_path": {
+            "type": "string"
+        },
+        "outputs_configured": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "added_to_project": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "file_path",
+        "outputs_configured",
+        "added_to_project",
+        "dry_run",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of create_outjob."
+}

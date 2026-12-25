@@ -1379,6 +1379,8 @@ def _resolve_auto_labeled_groups(
             collector=collector,
         )
         if resolved_diode is not None:
+            if resolved_diode.diode_type == "bidirectional_tvs":
+                return ("pin1_diode_label", ())
             return (
                 "pin1_diode_label",
                 (

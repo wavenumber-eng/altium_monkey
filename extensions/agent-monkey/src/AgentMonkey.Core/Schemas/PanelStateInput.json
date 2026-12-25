@@ -1,0 +1,17 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:panel_state_input:a0",
+    "type": "object",
+    "properties": {
+        "image_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of a PNG file to write with the panel as it is drawn now."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Where to write a picture of the panel, if anywhere."
+}

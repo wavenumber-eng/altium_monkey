@@ -77,7 +77,7 @@ layers through Mechanical53 with `PcbLayerRef` or semantic tokens. Do not pass
 serialized V7 saved layer ids as ordinary `layer=` values unless a method
 explicitly documents that override. See
 [PCB Layers & Layer Stacks](pcb_layer_stacks.md) for the full layer ID schemes
-and authoring matrix (including the still-gated PcbLib V7-only signal-layer
+and authoring matrix (including the unsupported PcbLib V7-only signal-layer
 cases).
 
 ## Pads, Mask, And Paste

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 import math
 from pathlib import Path
 import re
@@ -73,3 +74,99 @@ def layer_step_output_name(board_name: str, layer: PcbLayer) -> str:
     """Return the conventional filename for one generated layer STEP artifact."""
     layer_name = re.sub(r"[^A-Za-z0-9]+", "_", layer.to_json_name().lower()).strip("_")
     return f"{_step_name(board_name)}__{layer_name}_layer.step"
+
+
+@dataclass(slots=True)
+class _Segment:
+    kind: str = "line"
+    center: tuple[float, float] | None = None
+    sweep: str | None = None
+
+    def to_json(self) -> dict[str, object]:
+        data: dict[str, object] = {"kind": self.kind}
+        if self.center is not None:
+            data["center"] = [self.center[0], self.center[1]]
+        if self.sweep is not None:
+            data["sweep"] = self.sweep
+        return data
+
+
+def _prefer_arc_segment(current: _Segment, candidate: _Segment) -> _Segment:
+    return candidate if current.kind != "arc" and candidate.kind == "arc" else current
+
+
+def _dedupe_ring_points_and_segments(
+    raw_points: list[tuple[float, float]],
+    raw_segments: list[_Segment],
+) -> tuple[list[tuple[float, float]], list[_Segment]]:
+    dedup_pts: list[tuple[float, float]] = []
+    dedup_segs: list[_Segment] = []
+    for pt, seg in zip(raw_points, raw_segments, strict=True):
+        if dedup_pts and _points_close(dedup_pts[-1], pt):
+            dedup_segs[-1] = _prefer_arc_segment(dedup_segs[-1], seg)
+            continue
+        dedup_pts.append(pt)
+        dedup_segs.append(seg)
+    if len(dedup_pts) > 1 and _points_close(dedup_pts[0], dedup_pts[-1]):
+        last_seg = dedup_segs.pop()
+        dedup_pts.pop()
+        dedup_segs[0] = _prefer_arc_segment(dedup_segs[0], last_seg)
+    return dedup_pts, dedup_segs
+
+
+@dataclass(slots=True)
+class _Ring:
+    points: list[tuple[float, float]]
+    segments: list[_Segment] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        raw_points = [(float(x), float(y)) for x, y in self.points]
+        if not self.segments:
+            self.points = _dedupe_closed_points(raw_points)
+            self.segments = [_Segment() for _ in self.points]
+            return
+        if len(self.segments) != len(raw_points):
+            raise ValueError("ring segments must match ring points")
+        self.points, self.segments = _dedupe_ring_points_and_segments(
+            raw_points, self.segments
+        )
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "points": [[x, y] for x, y in self.points],
+            "segments": [segment.to_json() for segment in self.segments],
+        }
+
+
+@dataclass(slots=True)
+class _Region:
+    outer: _Ring
+    holes: list[_Ring] = field(default_factory=list)
+
+    def to_json(self) -> dict[str, object]:
+        data: dict[str, object] = {"outer": self.outer.to_json()}
+        if self.holes:
+            data["holes"] = [hole.to_json() for hole in self.holes]
+        return data
+
+
+@dataclass(frozen=True, slots=True)
+class _SourceFeature:
+    kind: str
+    region: _Region
+    component_designator: str | None = None
+    pad_designator: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _DrillFeature:
+    region: _Region
+    center: tuple[float, float]
+    diameter_mm: float
+    slot_length_mm: float | None = None
+    rotation_degrees: float = 0.0
+    plated: bool = True
+    pad_region: _Region | None = None
+    source_kind: str = "pad"
+    component_designator: str | None = None
+    pad_designator: str | None = None

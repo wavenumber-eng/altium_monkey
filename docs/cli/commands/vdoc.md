@@ -52,6 +52,13 @@ acr vdoc [-h] [--config CONFIG] [--init-config] [--force-config] [--force] [--ma
 | `--dry-run` | `False` | Validate inputs and preview without writing files. |
 | `--no-color` | `False` | Disable ANSI colors on stderr. |
 
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--cache-dir` `<DIR>` | — | Directory for the persistent 3D model and HLR projection disk cache. |
+| `--no-cache` | `False` | Disable the persistent disk HLR projection cache for this run. |
+
 ## Examples
 
 ```powershell

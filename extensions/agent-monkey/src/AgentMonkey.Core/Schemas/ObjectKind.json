@@ -1,0 +1,179 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:object_kind:a0",
+    "anyOf": [
+        {
+            "type": "string",
+            "const": "symbol"
+        },
+        {
+            "type": "string",
+            "const": "footprint"
+        },
+        {
+            "type": "string",
+            "const": "component"
+        },
+        {
+            "type": "string",
+            "const": "pin"
+        },
+        {
+            "type": "string",
+            "const": "parameter"
+        },
+        {
+            "type": "string",
+            "const": "footprint_link"
+        },
+        {
+            "type": "string",
+            "const": "wire"
+        },
+        {
+            "type": "string",
+            "const": "bus"
+        },
+        {
+            "type": "string",
+            "const": "bus_entry"
+        },
+        {
+            "type": "string",
+            "const": "junction"
+        },
+        {
+            "type": "string",
+            "const": "net_label"
+        },
+        {
+            "type": "string",
+            "const": "port"
+        },
+        {
+            "type": "string",
+            "const": "power_port"
+        },
+        {
+            "type": "string",
+            "const": "no_erc"
+        },
+        {
+            "type": "string",
+            "const": "parameter_set"
+        },
+        {
+            "type": "string",
+            "const": "sheet_symbol"
+        },
+        {
+            "type": "string",
+            "const": "sheet_entry"
+        },
+        {
+            "type": "string",
+            "const": "off_sheet_connector"
+        },
+        {
+            "type": "string",
+            "const": "harness_connector"
+        },
+        {
+            "type": "string",
+            "const": "harness_entry"
+        },
+        {
+            "type": "string",
+            "const": "text"
+        },
+        {
+            "type": "string",
+            "const": "note"
+        },
+        {
+            "type": "string",
+            "const": "text_frame"
+        },
+        {
+            "type": "string",
+            "const": "line"
+        },
+        {
+            "type": "string",
+            "const": "polyline"
+        },
+        {
+            "type": "string",
+            "const": "rectangle"
+        },
+        {
+            "type": "string",
+            "const": "rounded_rectangle"
+        },
+        {
+            "type": "string",
+            "const": "polygon"
+        },
+        {
+            "type": "string",
+            "const": "ellipse"
+        },
+        {
+            "type": "string",
+            "const": "pad"
+        },
+        {
+            "type": "string",
+            "const": "track"
+        },
+        {
+            "type": "string",
+            "const": "arc"
+        },
+        {
+            "type": "string",
+            "const": "via"
+        },
+        {
+            "type": "string",
+            "const": "fill"
+        },
+        {
+            "type": "string",
+            "const": "region"
+        },
+        {
+            "type": "string",
+            "const": "body_3d"
+        },
+        {
+            "type": "string",
+            "const": "board_outline"
+        },
+        {
+            "type": "string",
+            "const": "union"
+        },
+        {
+            "type": "string",
+            "const": "layer"
+        },
+        {
+            "type": "string",
+            "const": "module"
+        },
+        {
+            "type": "string",
+            "const": "connection"
+        },
+        {
+            "type": "string",
+            "const": "part"
+        },
+        {
+            "type": "string",
+            "const": "mate"
+        }
+    ],
+    "description": "Kinds of objects across sheets, boards, libraries, and multi-board documents."
+}

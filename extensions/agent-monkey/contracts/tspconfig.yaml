@@ -1,0 +1,17 @@
+emit:
+  - "@typespec/json-schema"
+  - "@typespec/openapi3"
+
+options:
+  "@typespec/json-schema":
+    # The C# project reads these schemas directly; there is no second copy.
+    emitter-output-dir: "{project-root}/../src/AgentMonkey.Core/Schemas"
+    file-type: json
+    seal-object-schemas: true
+  "@typespec/openapi3":
+    emitter-output-dir: "{project-root}/generated/openapi"
+    file-type: json
+    openapi-versions:
+      - "3.2.0"
+
+warn-as-error: true

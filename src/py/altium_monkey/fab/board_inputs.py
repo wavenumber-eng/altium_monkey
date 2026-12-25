@@ -127,6 +127,7 @@ class BoardOptions:
     merge_net_ties: bool = False
     edge_cutouts: FabEdgeCutouts = "saved"
     _altium_code39_table: bool = False
+    repour_polygons: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "font_files", tuple(map(Path, self.font_files)))

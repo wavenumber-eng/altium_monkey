@@ -8,7 +8,7 @@ import csv
 import io
 from pathlib import Path
 import re
-from typing import Any
+from typing import cast
 
 from altium_monkey.altium_record_sch__blanket import AltiumSchBlanket
 from altium_monkey.altium_record_sch__no_erc import AltiumSchNoErc
@@ -82,10 +82,25 @@ def _lookup_alias(params: Mapping[str, str], field: str) -> str:
     return ""
 
 
+def _variant_change_row(ov: object) -> dict[str, object]:
+    row: dict[str, object] = {}
+    fitted = getattr(ov, "fitted", None)
+    if isinstance(fitted, bool):
+        row["fitted"] = fitted
+    for attr in ("value", "footprint"):
+        val = getattr(ov, attr, None)
+        if isinstance(val, str) and val:
+            row[attr] = val
+    params = getattr(ov, "parameters", None)
+    if isinstance(params, Mapping) and params:
+        row["parameters"] = dict(params)
+    return row
+
+
 def _resolve_variant_overrides(
     definition: dto.CompilationDefinition,
     variant_name: str | None,
-) -> tuple[str | None, dict[str, dict[str, Any]]]:
+) -> tuple[str | None, dict[str, dict[str, object]]]:
     """Return (effective_variant_name, {instance_ref: override_dict})."""
     selected: str | None = variant_name
     if not selected and isinstance(definition.selected_variant, str):
@@ -94,19 +109,7 @@ def _resolve_variant_overrides(
         return None, {}
     for variant in definition.variants:
         if variant.name.casefold() == selected.casefold():
-            overrides: dict[str, dict[str, Any]] = {}
-            for ov in variant.changes:
-                row: dict[str, Any] = {}
-                if isinstance(ov.fitted, bool):
-                    row["fitted"] = ov.fitted
-                if isinstance(ov.value, str) and ov.value:
-                    row["value"] = ov.value
-                if isinstance(ov.footprint, str) and ov.footprint:
-                    row["footprint"] = ov.footprint
-                if isinstance(ov.parameters, Mapping) and ov.parameters:
-                    row["parameters"] = dict(ov.parameters)
-                overrides[ov.instance_ref] = row
-            return variant.name, overrides
+            return variant.name, {ov.instance_ref: _variant_change_row(ov) for ov in variant.changes}
     return selected, {}
 
 
@@ -132,11 +135,11 @@ def extract_design_components(
     definition: dto.CompilationDefinition,
     *,
     variant: str | None = None,
-) -> tuple[str | None, list[dict[str, Any]]]:
+) -> tuple[str | None, list[dict[str, object]]]:
     """Extract clean, variant-resolved component rows sorted by designator."""
     effective_variant, overrides = _resolve_variant_overrides(definition, variant)
     sheets_by_inst = _component_sheets(definition)
-    rows: list[dict[str, Any]] = []
+    rows: list[dict[str, object]] = []
     for inst in definition.instances:
         comp = inst.component
         if not isinstance(comp, dto.CompilationComponent):
@@ -144,42 +147,42 @@ def extract_design_components(
         base = comp.base
         ov = overrides.get(inst.id, {})
         params = dict(base.parameters)
-        if "parameters" in ov:
-            params.update(ov["parameters"])
+        ov_params = ov.get("parameters")
+        if isinstance(ov_params, Mapping):
+            params.update({str(k): str(v) for k, v in ov_params.items()})
         designator = base.designator.strip() or inst.id
         value = str(ov.get("value", base.value) or "").strip()
         footprint = str(ov.get("footprint", base.footprint) or "").strip()
         description = str(ov.get("description", base.description) or "").strip()
         fitted = bool(ov.get("fitted", base.fitted))
-        manufacturer = _lookup_alias(params, "manufacturer")
-        mpn = _lookup_alias(params, "mpn")
-        supplier = _lookup_alias(params, "supplier")
-        spn = _lookup_alias(params, "supplier_part")
         rows.append(
             {
                 "instance_ref": inst.id,
                 "designator": designator,
                 "value": value,
                 "footprint": footprint,
-                "manufacturer": manufacturer,
-                "mpn": mpn,
-                "supplier": supplier,
-                "spn": spn,
+                "manufacturer": _lookup_alias(params, "manufacturer"),
+                "mpn": _lookup_alias(params, "mpn"),
+                "supplier": _lookup_alias(params, "supplier"),
+                "spn": _lookup_alias(params, "supplier_part"),
                 "description": description,
                 "sheets": sheets_by_inst.get(inst.id, []),
                 "fitted": fitted,
             }
         )
-    rows.sort(key=lambda r: (designator_sort_key(r["designator"]), r["instance_ref"]))
+    rows.sort(
+        key=lambda r: (designator_sort_key(str(r["designator"])), str(r["instance_ref"]))
+    )
     return effective_variant, rows
 
 
-def encode_bom_csv(components: Sequence[Mapping[str, Any]]) -> bytes:
+def encode_bom_csv(components: Sequence[Mapping[str, object]]) -> bytes:
     """Encode variant-resolved flat BOM CSV (UTF-8, naturally sorted by designator)."""
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(BOM_COLUMNS)
     for row in components:
+        sheets = cast("Sequence[str]", row.get("sheets", ()))
         writer.writerow(
             [
                 row["designator"],
@@ -190,73 +193,79 @@ def encode_bom_csv(components: Sequence[Mapping[str, Any]]) -> bytes:
                 row["supplier"],
                 row["spn"],
                 row["description"],
-                ", ".join(row.get("sheets", ())),
+                ", ".join(sheets),
                 "No" if row["fitted"] else "Yes",
             ]
         )
     return buf.getvalue().encode("utf-8")
 
 
+def _format_pin_label(des: str, pin: object) -> str:
+    if not isinstance(pin, dto.CompilationPin):
+        return des
+    pin_num = pin.hardware_designation.strip() if pin.hardware_designation else ""
+    pin_name = pin.pin_name.strip() if pin.pin_name else ""
+    if pin_num and pin_name and pin_name != pin_num:
+        return f"{des}.{pin_num}({pin_name})"
+    if pin_num:
+        return f"{des}.{pin_num}"
+    if pin_name:
+        return f"{des}.{pin_name}"
+    return des
+
+
+def _collect_net_pins_and_sheets(
+    net: dto.CompilationNet,
+    terminal_by_id: Mapping[str, dto.CompilationTerminal],
+    designator_by_inst: Mapping[str, str],
+    sheets_by_inst: Mapping[str, Sequence[str]],
+) -> tuple[list[str], list[str]]:
+    pins: list[str] = []
+    sheets: set[str] = set()
+    for member in net.members:
+        if not isinstance(member, dto.StructuralTerminalMember):
+            continue
+        term = terminal_by_id.get(member.terminal_ref)
+        if term is None:
+            continue
+        inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
+        des = designator_by_inst.get(inst_ref, inst_ref or term.id)
+        sheets.update(sheets_by_inst.get(inst_ref, ()))
+        pins.append(_format_pin_label(des, term.pin))
+    pins.sort(key=lambda s: designator_sort_key(s.split(".", 1)[0]))
+    return pins, sorted(sheets)
+
+
 def extract_design_nets(
     definition: dto.CompilationDefinition,
-    components: Sequence[Mapping[str, Any]],
-) -> dict[str, dict[str, Any]]:
+    components: Sequence[Mapping[str, object]],
+) -> dict[str, dict[str, object]]:
     """Build compact human-readable netlist: net_name -> {auto_named, sheets, pins}."""
     designator_by_inst = {
-        row["instance_ref"]: row["designator"] for row in components
+        str(row["instance_ref"]): str(row["designator"]) for row in components
     }
     sheets_by_inst = {
-        row["instance_ref"]: row.get("sheets", []) for row in components
+        str(row["instance_ref"]): cast("Sequence[str]", row.get("sheets", ()))
+        for row in components
     }
     terminal_by_id = {term.id: term for term in definition.terminals}
 
-    nets_out: dict[str, dict[str, Any]] = {}
+    nets_out: dict[str, dict[str, object]] = {}
     for net in sorted(
         definition.nets,
         key=lambda n: ((n.name if isinstance(n.name, str) else n.id).casefold(), n.id),
     ):
         net_name = net.name if isinstance(net.name, str) and net.name else net.id
-        pins: list[str] = []
-        sheets: set[str] = set()
-        for member in net.members:
-            if not isinstance(member, dto.StructuralTerminalMember):
-                continue
-            term = terminal_by_id.get(member.terminal_ref)
-            if term is None:
-                continue
-            inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
-            des = designator_by_inst.get(inst_ref, inst_ref or term.id)
-            sheets.update(sheets_by_inst.get(inst_ref, ()))
-            pin = term.pin
-            pin_num = (
-                pin.hardware_designation.strip()
-                if isinstance(pin, dto.CompilationPin) and pin.hardware_designation
-                else ""
-            )
-            pin_name = (
-                pin.pin_name.strip()
-                if isinstance(pin, dto.CompilationPin) and pin.pin_name
-                else ""
-            )
-            if pin_num and pin_name and pin_name != pin_num:
-                label = f"{des}.{pin_num}({pin_name})"
-            elif pin_num:
-                label = f"{des}.{pin_num}"
-            elif pin_name:
-                label = f"{des}.{pin_name}"
-            else:
-                label = des
-            pins.append(label)
-        pins.sort(key=lambda s: designator_sort_key(s.split(".", 1)[0]))
+        pins, sheets = _collect_net_pins_and_sheets(
+            net, terminal_by_id, designator_by_inst, sheets_by_inst
+        )
         auto_named = bool(
             isinstance(net.naming, dto.NetNamingSummary) and net.naming.auto_named
         )
-        key = net_name
-        if key in nets_out:
-            key = f"{net_name} ({net.id[:8]})"
+        key = f"{net_name} ({net.id[:8]})" if net_name in nets_out else net_name
         nets_out[key] = {
             "auto_named": auto_named,
-            "sheets": sorted(sheets),
+            "sheets": sheets,
             "pin_count": len(pins),
             "pins": pins,
         }
@@ -266,10 +275,10 @@ def extract_design_nets(
 def collect_sheet_notes(
     document_path: str,
     records: Sequence[SchematicTextRecord],
-) -> list[dict[str, Any]]:
+) -> list[dict[str, object]]:
     """Collect non-empty authored notes and free text for one schematic sheet."""
     sheet_name = Path(document_path).name
-    items: list[dict[str, Any]] = []
+    items: list[dict[str, object]] = []
     for record in records:
         if record.owner_index not in (None, 0):
             continue
@@ -278,15 +287,12 @@ def collect_sheet_notes(
             continue
         kind = "note" if record.kind in {"note", "text_frame"} else "free_text"
         x, y = record.position_mils
-        entry: dict[str, Any] = {
+        entry: dict[str, object] = {
             "sheet": sheet_name,
             "kind": kind,
             "uid": (record.unique_id or "").strip(),
             "text": text,
-            "position_mils": {
-                "x": round(float(x), 1),
-                "y": round(float(y), 1),
-            },
+            "position_mils": {"x": round(float(x), 1), "y": round(float(y), 1)},
         }
         if record.corner_mils is not None:
             cx, cy = record.corner_mils
@@ -297,39 +303,43 @@ def collect_sheet_notes(
     return items
 
 
+def _enrich_sheet_notes(
+    raw_items: Sequence[Mapping[str, object]],
+    enrichment: Mapping[str, Mapping[str, object]],
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    notes_list: list[dict[str, object]] = []
+    free_list: list[dict[str, object]] = []
+    for item in raw_items:
+        enriched = dict(item)
+        enriched.pop("sheet", None)
+        enriched.pop("_corner_mils", None)
+        extra = enrichment.get(str(enriched.get("uid") or ""))
+        if extra:
+            enriched.update(extra)
+        (notes_list if enriched.get("kind") == "note" else free_list).append(enriched)
+    return notes_list, free_list
+
+
 def build_consolidated_notes_payload(
     *,
     source_input: str,
-    notes_by_sheet: Mapping[str, Sequence[Mapping[str, Any]]],
-    note_enrichment: Mapping[str, Mapping[str, Any]] | None = None,
-) -> dict[str, Any]:
+    notes_by_sheet: Mapping[str, Sequence[Mapping[str, object]]],
+    note_enrichment: Mapping[str, Mapping[str, object]] | None = None,
+) -> dict[str, object]:
     """Build single consolidated notes.json grouped by real .SchDoc filename."""
     enrichment = note_enrichment or {}
-    sheets_out: list[dict[str, Any]] = []
+    sheets_out: list[dict[str, object]] = []
     total_notes = 0
     total_free_text = 0
     for sheet_name, raw_items in notes_by_sheet.items():
         if not raw_items:
             continue
-        notes_list: list[dict[str, Any]] = []
-        free_list: list[dict[str, Any]] = []
-        for item in raw_items:
-            enriched = dict(item)
-            enriched.pop("sheet", None)
-            enriched.pop("_corner_mils", None)
-            uid = str(enriched.get("uid") or "")
-            extra = enrichment.get(uid)
-            if extra:
-                enriched.update(extra)
-            if enriched.get("kind") == "note":
-                notes_list.append(enriched)
-            else:
-                free_list.append(enriched)
+        notes_list, free_list = _enrich_sheet_notes(raw_items, enrichment)
         if not notes_list and not free_list:
             continue
         total_notes += len(notes_list)
         total_free_text += len(free_list)
-        sheet_row: dict[str, Any] = {"sheet": sheet_name}
+        sheet_row: dict[str, object] = {"sheet": sheet_name}
         if notes_list:
             sheet_row["notes"] = notes_list
         if free_list:
@@ -415,112 +425,131 @@ def _designator_prefix(designator: str) -> str:
     return match.group(0).upper() if match else ""
 
 
-def extract_design_erc_hints(
-    definition: dto.CompilationDefinition,
-    components: Sequence[Mapping[str, Any]],
-    *,
-    mated_net_ids: set[str] | frozenset[str] | None = None,
-) -> dict[str, Any]:
-    """Derive lightweight electrical review hints (single-pin nets, unconnected pins, driver checks)."""
-    comp_by_inst = {row["instance_ref"]: row for row in components}
-    terminal_by_id = {term.id: term for term in definition.terminals}
-    terminal_nets: dict[str, list[str]] = defaultdict(list)
-    mated_ids = mated_net_ids or frozenset()
+_DRIVING_ELECTRICAL_TYPES: frozenset[str] = frozenset(
+    {
+        "output",
+        "i/o",
+        "io",
+        "power",
+        "passive",
+        "open collector",
+        "open emitter",
+        "unspecified",
+    }
+)
 
-    single_pin_nets: list[dict[str, Any]] = []
-    mated_single_pin_nets: list[dict[str, Any]] = []
-    multi_output_nets: list[dict[str, Any]] = []
-    undriven_input_nets: list[dict[str, Any]] = []
 
-    for net in sorted(
-        definition.nets,
-        key=lambda n: ((n.name if isinstance(n.name, str) else n.id).casefold(), n.id),
+def _pin_electrical_type(pin: object) -> str:
+    if (
+        isinstance(pin, dto.CompilationPin)
+        and isinstance(pin.electrical_type, str)
+        and pin.electrical_type.strip()
     ):
-        net_name = net.name if isinstance(net.name, str) and net.name else net.id
-        auto_named = bool(
-            isinstance(net.naming, dto.NetNamingSummary) and net.naming.auto_named
-        )
-        member_pins: list[tuple[str, str, bool]] = []
-        for member in net.members:
-            if not isinstance(member, dto.StructuralTerminalMember):
-                continue
-            term = terminal_by_id.get(member.terminal_ref)
-            if term is None:
-                continue
-            terminal_nets[term.id].append(net_name)
-            inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
-            comp_row = comp_by_inst.get(inst_ref)
-            fitted = bool(comp_row["fitted"]) if comp_row is not None else True
-            des = str(comp_row["designator"]) if comp_row is not None else (inst_ref or term.id)
-            pin = term.pin
-            pin_num = (
-                pin.hardware_designation.strip()
-                if isinstance(pin, dto.CompilationPin) and pin.hardware_designation
-                else ""
-            )
-            pin_name = (
-                pin.pin_name.strip()
-                if isinstance(pin, dto.CompilationPin) and pin.pin_name
-                else ""
-            )
-            etype = (
-                pin.electrical_type.strip()
-                if isinstance(pin, dto.CompilationPin)
-                and isinstance(pin.electrical_type, str)
-                and pin.electrical_type.strip()
-                else "Unspecified"
-            )
-            if pin_num and pin_name and pin_name != pin_num:
-                label = f"{des}.{pin_num}({pin_name})"
-            elif pin_num:
-                label = f"{des}.{pin_num}"
-            elif pin_name:
-                label = f"{des}.{pin_name}"
-            else:
-                label = des
-            member_pins.append((label, etype, fitted))
+        return pin.electrical_type.strip()
+    return "Unspecified"
 
-        fitted_pins = [(lbl, et) for lbl, et, fit in member_pins if fit]
-        if len(fitted_pins) == 1 and not auto_named:
-            row = {
-                "net": net_name,
-                "pin": fitted_pins[0][0],
-                "electrical_type": fitted_pins[0][1],
-            }
-            if net.id in mated_ids:
-                row["mated_cross_board"] = True
-                mated_single_pin_nets.append(row)
-            else:
-                single_pin_nets.append(row)
-        if len(fitted_pins) >= 2:
-            outputs = [lbl for lbl, et in fitted_pins if et.casefold() == "output"]
-            if len(outputs) >= 2:
-                multi_output_nets.append({"net": net_name, "outputs": outputs})
-            etypes_low = {et.casefold() for _, et in fitted_pins}
-            if (
-                "input" in etypes_low
-                and not (
-                    etypes_low
-                    & {
-                        "output",
-                        "i/o",
-                        "io",
-                        "power",
-                        "passive",
-                        "open collector",
-                        "open emitter",
-                        "unspecified",
-                    }
-                )
-                and not is_power_net_name(net_name)
-            ):
-                undriven_input_nets.append(
-                    {
-                        "net": net_name,
-                        "inputs": [lbl for lbl, _ in fitted_pins],
-                    }
-                )
 
+def _net_fitted_pins(
+    net: dto.CompilationNet,
+    net_name: str,
+    terminal_by_id: Mapping[str, dto.CompilationTerminal],
+    comp_by_inst: Mapping[str, Mapping[str, object]],
+    terminal_nets: dict[str, list[str]],
+) -> list[tuple[str, str]]:
+    fitted_pins: list[tuple[str, str]] = []
+    for member in net.members:
+        if not isinstance(member, dto.StructuralTerminalMember):
+            continue
+        term = terminal_by_id.get(member.terminal_ref)
+        if term is None:
+            continue
+        terminal_nets[term.id].append(net_name)
+        inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
+        comp_row = comp_by_inst.get(inst_ref)
+        if comp_row is not None and not comp_row["fitted"]:
+            continue
+        des = str(comp_row["designator"]) if comp_row is not None else (inst_ref or term.id)
+        fitted_pins.append((_format_pin_label(des, term.pin), _pin_electrical_type(term.pin)))
+    return fitted_pins
+
+
+def _record_single_pin_net(
+    net_id: str,
+    net_name: str,
+    pin_entry: tuple[str, str],
+    mated_ids: set[str] | frozenset[str],
+    single_pin_nets: list[dict[str, object]],
+    mated_single_pin_nets: list[dict[str, object]],
+) -> None:
+    row: dict[str, object] = {
+        "net": net_name,
+        "pin": pin_entry[0],
+        "electrical_type": pin_entry[1],
+    }
+    if net_id in mated_ids:
+        row["mated_cross_board"] = True
+        mated_single_pin_nets.append(row)
+    else:
+        single_pin_nets.append(row)
+
+
+def _is_undriven_input_net(
+    net_name: str, fitted_pins: list[tuple[str, str]]
+) -> bool:
+    etypes_low = {et.casefold() for _, et in fitted_pins}
+    if "input" not in etypes_low:
+        return False
+    if etypes_low & _DRIVING_ELECTRICAL_TYPES:
+        return False
+    return not is_power_net_name(net_name)
+
+
+def _classify_net_erc(
+    net: dto.CompilationNet,
+    net_name: str,
+    fitted_pins: list[tuple[str, str]],
+    mated_ids: set[str] | frozenset[str],
+    single_pin_nets: list[dict[str, object]],
+    mated_single_pin_nets: list[dict[str, object]],
+    multi_output_nets: list[dict[str, object]],
+    undriven_input_nets: list[dict[str, object]],
+) -> None:
+    auto_named = isinstance(net.naming, dto.NetNamingSummary) and bool(net.naming.auto_named)
+    if len(fitted_pins) == 1:
+        if not auto_named:
+            _record_single_pin_net(
+                net.id, net_name, fitted_pins[0], mated_ids, single_pin_nets, mated_single_pin_nets
+            )
+        return
+    if len(fitted_pins) < 2:
+        return
+    outputs = [lbl for lbl, et in fitted_pins if et.casefold() == "output"]
+    if len(outputs) >= 2:
+        multi_output_nets.append({"net": net_name, "outputs": outputs})
+    if _is_undriven_input_net(net_name, fitted_pins):
+        undriven_input_nets.append({"net": net_name, "inputs": [lbl for lbl, _ in fitted_pins]})
+
+
+def _unconnected_pin_label(term: dto.CompilationTerminal) -> str | None:
+    pin = term.pin
+    if not isinstance(pin, dto.CompilationPin):
+        return term.id
+    pin_num = (pin.hardware_designation or "").strip()
+    pin_name = (pin.pin_name or "").strip()
+    if _NC_PIN_NAME_RE.match(pin_name):
+        return None
+    if not pin_num:
+        return pin_name or term.id
+    if not pin_name or pin_name == pin_num:
+        return pin_num
+    return f"{pin_num}({pin_name})"
+
+
+def _collect_unconnected_pins(
+    definition: dto.CompilationDefinition,
+    comp_by_inst: Mapping[str, Mapping[str, object]],
+    terminal_nets: Mapping[str, list[str]],
+) -> list[dict[str, object]]:
     unconnected_by_comp: dict[str, list[str]] = defaultdict(list)
     for term in definition.terminals:
         if terminal_nets.get(term.id):
@@ -532,45 +561,72 @@ def extract_design_erc_hints(
         des = str(comp_row["designator"]) if comp_row is not None else inst_ref
         if not des:
             continue
-        pin = term.pin
-        pin_num = (
-            pin.hardware_designation.strip()
-            if isinstance(pin, dto.CompilationPin) and pin.hardware_designation
-            else ""
-        )
-        pin_name = (
-            pin.pin_name.strip()
-            if isinstance(pin, dto.CompilationPin) and pin.pin_name
-            else ""
-        )
-        if pin_name and _NC_PIN_NAME_RE.match(pin_name):
-            continue
-        label = f"{pin_num}({pin_name})" if pin_num and pin_name and pin_name != pin_num else (pin_num or pin_name or term.id)
-        unconnected_by_comp[des].append(label)
-
-    unconnected_pins = [
+        label = _unconnected_pin_label(term)
+        if label is not None:
+            unconnected_by_comp[des].append(label)
+    return [
         {"designator": des, "pins": sorted(pins)}
         for des, pins in sorted(
             unconnected_by_comp.items(), key=lambda kv: designator_sort_key(kv[0])
         )
     ]
 
-    compiler_issues: list[dict[str, Any]] = []
-    for issue_list in (
-        definition.issues,
-        definition.schematic.issues
-        if isinstance(definition.schematic, dto.CompilationSchematic)
-        else (),
-    ):
-        for issue in issue_list or ():
-            row: dict[str, Any] = {}
-            for attr in ("severity", "code", "message", "summary"):
-                val = getattr(issue, attr, None)
-                if isinstance(val, str) and val:
-                    row[attr] = val
+
+def _collect_compiler_issues(
+    definition: dto.CompilationDefinition,
+) -> list[dict[str, object]]:
+    issues_sources = [definition.issues or ()]
+    if isinstance(definition.schematic, dto.CompilationSchematic):
+        issues_sources.append(definition.schematic.issues or ())
+    compiler_issues: list[dict[str, object]] = []
+    for issue_list in issues_sources:
+        for issue in issue_list:
+            row = {
+                attr: val
+                for attr in ("severity", "code", "message", "summary")
+                if isinstance((val := getattr(issue, attr, None)), str) and val
+            }
             if row:
                 compiler_issues.append(row)
+    return compiler_issues
 
+
+def extract_design_erc_hints(
+    definition: dto.CompilationDefinition,
+    components: Sequence[Mapping[str, object]],
+    *,
+    mated_net_ids: set[str] | frozenset[str] | None = None,
+) -> dict[str, object]:
+    """Derive lightweight electrical review hints (single-pin nets, unconnected pins, driver checks)."""
+    comp_by_inst = {str(row["instance_ref"]): row for row in components}
+    terminal_by_id = {term.id: term for term in definition.terminals}
+    terminal_nets: dict[str, list[str]] = defaultdict(list)
+    mated_ids = mated_net_ids or frozenset()
+
+    single_pin_nets: list[dict[str, object]] = []
+    mated_single_pin_nets: list[dict[str, object]] = []
+    multi_output_nets: list[dict[str, object]] = []
+    undriven_input_nets: list[dict[str, object]] = []
+
+    for net in sorted(
+        definition.nets,
+        key=lambda n: ((n.name if isinstance(n.name, str) else n.id).casefold(), n.id),
+    ):
+        net_name = net.name if isinstance(net.name, str) and net.name else net.id
+        fitted_pins = _net_fitted_pins(net, net_name, terminal_by_id, comp_by_inst, terminal_nets)
+        _classify_net_erc(
+            net,
+            net_name,
+            fitted_pins,
+            mated_ids,
+            single_pin_nets,
+            mated_single_pin_nets,
+            multi_output_nets,
+            undriven_input_nets,
+        )
+
+    unconnected_pins = _collect_unconnected_pins(definition, comp_by_inst, terminal_nets)
+    compiler_issues = _collect_compiler_issues(definition)
     counts: dict[str, int] = {
         "single_pin_nets": len(single_pin_nets),
         "unconnected_pin_components": len(unconnected_pins),
@@ -578,7 +634,7 @@ def extract_design_erc_hints(
         "undriven_input_nets": len(undriven_input_nets),
         "compiler_issues": len(compiler_issues),
     }
-    result: dict[str, Any] = {
+    result: dict[str, object] = {
         "counts": counts,
         "single_pin_nets": single_pin_nets,
         "unconnected_pins": unconnected_pins,
@@ -592,140 +648,173 @@ def extract_design_erc_hints(
     return result
 
 
+def _record_rail_component(
+    comp_row: Mapping[str, object],
+    sheets: set[str],
+    ics: set[str],
+    caps: set[str],
+) -> None:
+    sheets.update(cast("Sequence[str]", comp_row.get("sheets", ())))
+    if not comp_row["fitted"]:
+        return
+    des = str(comp_row["designator"])
+    pref = _designator_prefix(des)
+    if pref in {"U", "IC"}:
+        ics.add(des)
+    elif pref in {"C", "CP", "CT", "CE"}:
+        caps.add(des)
+
+
+def _collect_rail_members(
+    net: dto.CompilationNet,
+    terminal_by_id: Mapping[str, dto.CompilationTerminal],
+    comp_by_inst: Mapping[str, Mapping[str, object]],
+) -> tuple[int, bool, set[str], set[str], set[str]]:
+    has_power_pin = False
+    sheets: set[str] = set()
+    ics: set[str] = set()
+    caps: set[str] = set()
+    pin_count = 0
+    for member in net.members:
+        if not isinstance(member, dto.StructuralTerminalMember):
+            continue
+        term = terminal_by_id.get(member.terminal_ref)
+        if term is None:
+            continue
+        pin_count += 1
+        has_power_pin = has_power_pin or (_pin_electrical_type(term.pin).casefold() == "power")
+        comp_row = comp_by_inst.get(term.instance_ref) if isinstance(term.instance_ref, str) else None
+        if comp_row is not None:
+            _record_rail_component(comp_row, sheets, ics, caps)
+    return pin_count, has_power_pin, sheets, ics, caps
+
+
+def _summarize_power_net(
+    net: dto.CompilationNet,
+    terminal_by_id: Mapping[str, dto.CompilationTerminal],
+    comp_by_inst: Mapping[str, Mapping[str, object]],
+) -> dict[str, object] | None:
+    net_name = net.name if isinstance(net.name, str) and net.name else net.id
+    if is_non_power_signal_name(net_name):
+        return None
+    pin_count, has_power_pin, sheets, ics, caps = _collect_rail_members(
+        net, terminal_by_id, comp_by_inst
+    )
+    auto_named = isinstance(net.naming, dto.NetNamingSummary) and bool(net.naming.auto_named)
+    if not has_power_pin and (auto_named or not is_power_net_name(net_name)):
+        return None
+    sorted_caps = sorted(caps, key=designator_sort_key)
+    return {
+        "net": net_name,
+        "pin_count": pin_count,
+        "ic_count": len(ics),
+        "decoupling_cap_count": len(sorted_caps),
+        "decoupling_caps": sorted_caps,
+        "sheets": sorted(sheets),
+    }
+
+
 def extract_power_rails(
     definition: dto.CompilationDefinition,
-    components: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+    components: Sequence[Mapping[str, object]],
+) -> list[dict[str, object]]:
     """Summarize power and ground rails with pin counts, IC counts, and attached capacitors."""
-    comp_by_inst = {row["instance_ref"]: row for row in components}
+    comp_by_inst = {str(row["instance_ref"]): row for row in components}
     terminal_by_id = {term.id: term for term in definition.terminals}
-    rails: list[dict[str, Any]] = []
-
-    for net in definition.nets:
-        net_name = net.name if isinstance(net.name, str) and net.name else net.id
-        auto_named = bool(
-            isinstance(net.naming, dto.NetNamingSummary) and net.naming.auto_named
-        )
-        has_power_pin = False
-        sheets: set[str] = set()
-        ics: set[str] = set()
-        caps: set[str] = set()
-        pin_count = 0
-
-        for member in net.members:
-            if not isinstance(member, dto.StructuralTerminalMember):
-                continue
-            term = terminal_by_id.get(member.terminal_ref)
-            if term is None:
-                continue
-            pin_count += 1
-            if (
-                isinstance(term.pin, dto.CompilationPin)
-                and isinstance(term.pin.electrical_type, str)
-                and term.pin.electrical_type.strip().casefold() == "power"
-            ):
-                has_power_pin = True
-            inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
-            comp_row = comp_by_inst.get(inst_ref)
-            if comp_row is not None:
-                sheets.update(comp_row.get("sheets", ()))
-                if comp_row["fitted"]:
-                    des = str(comp_row["designator"])
-                    pref = _designator_prefix(des)
-                    if pref in {"U", "IC"}:
-                        ics.add(des)
-                    elif pref in {"C", "CP", "CT", "CE"}:
-                        caps.add(des)
-
-        if is_non_power_signal_name(net_name):
-            continue
-        if not has_power_pin and (auto_named or not is_power_net_name(net_name)):
-            continue
-        sorted_caps = sorted(caps, key=designator_sort_key)
-        rails.append(
-            {
-                "net": net_name,
-                "pin_count": pin_count,
-                "ic_count": len(ics),
-                "decoupling_cap_count": len(sorted_caps),
-                "decoupling_caps": sorted_caps,
-                "sheets": sorted(sheets),
-            }
-        )
-
-    rails.sort(key=lambda r: (-int(r["pin_count"]), str(r["net"]).casefold()))
+    rails = [
+        row
+        for net in definition.nets
+        if (row := _summarize_power_net(net, terminal_by_id, comp_by_inst)) is not None
+    ]
+    rails.sort(key=lambda r: (-int(cast(int, r["pin_count"])), str(r["net"]).casefold()))
     return rails
 
 
-def extract_sheet_directives(
-    document_paths: Sequence[str],
-    nets: Mapping[str, Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Summarize schematic directives (DiffPairs, ParameterSets, Blankets, NoERC)."""
-    parameter_sets: list[dict[str, Any]] = []
-    explicit_diff_pairs: list[dict[str, Any]] = []
-    blankets: list[dict[str, Any]] = []
-    no_erc_by_sheet: dict[str, int] = defaultdict(int)
+def _parameter_set_row(
+    sheet_name: str,
+    obj: AltiumSchParameterSet,
+    children: Sequence[AltiumSchParameter],
+) -> tuple[bool, dict[str, object]]:
+    child_params = {
+        (p.name or "").strip(): (p.text or "").strip()
+        for p in children
+        if (p.name or "").strip()
+    }
+    is_diff = any(
+        k.casefold() == "differentialpair" and v.casefold() in {"true", "1", "yes"}
+        for k, v in child_params.items()
+    )
+    loc = getattr(obj, "location", None)
+    row: dict[str, object] = {
+        "sheet": sheet_name,
+        "name": (getattr(obj, "name", "") or "").strip(),
+        "parameters": child_params,
+    }
+    if loc is not None:
+        row["position_mils"] = {"x": round(float(loc.x), 1), "y": round(float(loc.y), 1)}
+    return is_diff, row
 
-    for raw_path in document_paths:
-        path = Path(raw_path)
-        if not path.is_file():
-            continue
-        try:
-            doc = AltiumSchDoc(path)
-        except Exception:  # noqa: BLE001
-            continue
-        sheet_name = path.name
-        objs = list(doc.all_objects)
-        children_by_owner: dict[int, list[AltiumSchParameter]] = defaultdict(list)
-        for obj in objs:
-            if isinstance(obj, AltiumSchParameter) and isinstance(obj.owner_index, int):
-                children_by_owner[obj.owner_index].append(obj)
 
-        for idx, obj in enumerate(objs):
-            if isinstance(obj, AltiumSchNoErc):
-                if getattr(obj, "is_active", True):
-                    no_erc_by_sheet[sheet_name] += 1
-            elif isinstance(obj, AltiumSchBlanket):
-                blankets.append(
-                    {
-                        "sheet": sheet_name,
-                        "collapsed": bool(getattr(obj, "is_collapsed", False)),
-                        "vertex_count": len(getattr(obj, "vertices", ()) or ()),
-                    }
-                )
-            elif isinstance(obj, AltiumSchParameterSet):
-                child_params = {
-                    (p.name or "").strip(): (p.text or "").strip()
-                    for p in children_by_owner.get(idx, ())
-                    if (p.name or "").strip()
-                }
-                is_diff = any(
-                    k.casefold() == "differentialpair"
-                    and v.casefold() in {"true", "1", "yes"}
-                    for k, v in child_params.items()
-                )
-                loc = getattr(obj, "location", None)
-                pos = (
-                    {"x": round(float(loc.x), 1), "y": round(float(loc.y), 1)}
-                    if loc is not None
-                    else None
-                )
-                row: dict[str, Any] = {
-                    "sheet": sheet_name,
-                    "name": (getattr(obj, "name", "") or "").strip(),
-                    "parameters": child_params,
-                }
-                if pos is not None:
-                    row["position_mils"] = pos
-                if is_diff:
-                    explicit_diff_pairs.append(row)
-                else:
-                    parameter_sets.append(row)
+def _record_sheet_directive(
+    idx: int,
+    obj: object,
+    sheet_name: str,
+    children_by_owner: Mapping[int, Sequence[AltiumSchParameter]],
+    parameter_sets: list[dict[str, object]],
+    explicit_diff_pairs: list[dict[str, object]],
+    blankets: list[dict[str, object]],
+    no_erc_by_sheet: dict[str, int],
+) -> None:
+    if isinstance(obj, AltiumSchNoErc):
+        if getattr(obj, "is_active", True):
+            no_erc_by_sheet[sheet_name] += 1
+    elif isinstance(obj, AltiumSchBlanket):
+        blankets.append(
+            {
+                "sheet": sheet_name,
+                "collapsed": bool(getattr(obj, "is_collapsed", False)),
+                "vertex_count": len(getattr(obj, "vertices", ()) or ()),
+            }
+        )
+    elif isinstance(obj, AltiumSchParameterSet):
+        is_diff, row = _parameter_set_row(sheet_name, obj, children_by_owner.get(idx, ()))
+        (explicit_diff_pairs if is_diff else parameter_sets).append(row)
 
-    # Also infer differential pairs from named nets (*_P/*_N, *_DP/*_DN, *+/*-).
+
+def _collect_directives_from_sheet(
+    path: Path,
+    parameter_sets: list[dict[str, object]],
+    explicit_diff_pairs: list[dict[str, object]],
+    blankets: list[dict[str, object]],
+    no_erc_by_sheet: dict[str, int],
+) -> None:
+    if not path.is_file():
+        return
+    try:
+        doc = AltiumSchDoc(path)
+    except Exception:  # noqa: BLE001
+        return
+    objs = list(doc.all_objects)
+    children_by_owner: dict[int, list[AltiumSchParameter]] = defaultdict(list)
+    for obj in objs:
+        if isinstance(obj, AltiumSchParameter) and isinstance(obj.owner_index, int):
+            children_by_owner[obj.owner_index].append(obj)
+    for idx, obj in enumerate(objs):
+        _record_sheet_directive(
+            idx,
+            obj,
+            path.name,
+            children_by_owner,
+            parameter_sets,
+            explicit_diff_pairs,
+            blankets,
+            no_erc_by_sheet,
+        )
+
+
+def _infer_diff_pairs(nets: Mapping[str, Mapping[str, object]]) -> list[dict[str, str]]:
     net_names = {name.casefold(): name for name in nets}
-    inferred_diff_pairs: list[dict[str, str]] = []
+    inferred: list[dict[str, str]] = []
     seen_bases: set[str] = set()
     for name in sorted(nets, key=str.casefold):
         upper = name.upper()
@@ -735,19 +824,32 @@ def extract_sheet_directives(
                 mate = net_names.get((base + neg_suf).casefold())
                 if mate and base.casefold() not in seen_bases:
                     seen_bases.add(base.casefold())
-                    inferred_diff_pairs.append(
-                        {"base": base, "positive": name, "negative": mate}
-                    )
+                    inferred.append({"base": base, "positive": name, "negative": mate})
                 break
+    return inferred
 
-    total_no_erc = sum(no_erc_by_sheet.values())
+
+def extract_sheet_directives(
+    document_paths: Sequence[str],
+    nets: Mapping[str, Mapping[str, object]],
+) -> dict[str, object]:
+    """Summarize schematic directives (DiffPairs, ParameterSets, Blankets, NoERC)."""
+    parameter_sets: list[dict[str, object]] = []
+    explicit_diff_pairs: list[dict[str, object]] = []
+    blankets: list[dict[str, object]] = []
+    no_erc_by_sheet: dict[str, int] = defaultdict(int)
+    for raw_path in document_paths:
+        _collect_directives_from_sheet(
+            Path(raw_path), parameter_sets, explicit_diff_pairs, blankets, no_erc_by_sheet
+        )
+    inferred_diff_pairs = _infer_diff_pairs(nets)
     return {
         "counts": {
             "explicit_diff_pair_directives": len(explicit_diff_pairs),
             "inferred_diff_pairs": len(inferred_diff_pairs),
             "parameter_sets": len(parameter_sets),
             "blankets": len(blankets),
-            "no_erc_markers": total_no_erc,
+            "no_erc_markers": sum(no_erc_by_sheet.values()),
         },
         "differential_pairs": inferred_diff_pairs,
         "explicit_diff_pair_directives": explicit_diff_pairs,
@@ -757,48 +859,49 @@ def extract_sheet_directives(
     }
 
 
-def build_design_summary_section(
-    *,
-    definition: dto.CompilationDefinition,
-    effective_variant: str | None,
-    components: Sequence[Mapping[str, Any]],
-    nets: Mapping[str, Mapping[str, Any]],
-    sheets: Sequence[Mapping[str, Any]],
-    notes_payload: Mapping[str, Any],
-    bom_relpath: str | None,
-    notes_relpath: str | None,
-    boards: Sequence[Mapping[str, Any]],
-    erc_hints: Mapping[str, Any] | None = None,
-    power_rails: Sequence[Mapping[str, Any]] | None = None,
-    directives: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build the compact LLM-first summary for one Design definition."""
-    comp_map: dict[str, dict[str, Any]] = {}
+def _build_component_summary_map(
+    components: Sequence[Mapping[str, object]],
+) -> tuple[dict[str, dict[str, object]], int, int]:
+    comp_map: dict[str, dict[str, object]] = {}
     fitted_count = 0
-    dnp_count = 0
     for row in components:
         if row["fitted"]:
             fitted_count += 1
-        else:
-            dnp_count += 1
-        key = row["designator"]
+        key = str(row["designator"])
         if key in comp_map:
-            key = f"{key} ({row['instance_ref'][:8]})"
-        entry: dict[str, Any] = {
+            key = f"{key} ({str(row['instance_ref'])[:8]})"
+        entry: dict[str, object] = {
             "value": row["value"],
             "footprint": row["footprint"],
             "fitted": row["fitted"],
             "sheets": row["sheets"],
         }
-        if row["manufacturer"]:
-            entry["manufacturer"] = row["manufacturer"]
-        if row["mpn"]:
-            entry["mpn"] = row["mpn"]
-        if row["description"]:
-            entry["description"] = row["description"]
+        for opt in ("manufacturer", "mpn", "description"):
+            if row[opt]:
+                entry[opt] = row[opt]
         comp_map[key] = entry
+    return comp_map, fitted_count, len(components) - fitted_count
 
-    summary: dict[str, Any] = {
+
+def build_design_summary_section(
+    *,
+    definition: dto.CompilationDefinition,
+    effective_variant: str | None,
+    components: Sequence[Mapping[str, object]],
+    nets: Mapping[str, Mapping[str, object]],
+    sheets: Sequence[Mapping[str, object]],
+    notes_payload: Mapping[str, object],
+    bom_relpath: str | None,
+    notes_relpath: str | None,
+    boards: Sequence[Mapping[str, object]],
+    erc_hints: Mapping[str, object] | None = None,
+    power_rails: Sequence[Mapping[str, object]] | None = None,
+    directives: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Build the compact LLM-first summary for one Design definition."""
+    comp_map, fitted_count, dnp_count = _build_component_summary_map(components)
+    notes_counts = cast("Mapping[str, object]", notes_payload.get("counts", {}))
+    summary: dict[str, object] = {
         "definition_id": definition.id,
         "variant": effective_variant,
         "available_variants": [v.name for v in definition.variants],
@@ -810,16 +913,11 @@ def build_design_summary_section(
             "nets": len(nets),
             "power_rails": len(power_rails) if power_rails is not None else 0,
             "boards": len(boards),
-            "notes": notes_payload.get("counts", {}).get("notes", 0),
-            "free_text": notes_payload.get("counts", {}).get("free_text", 0),
+            "notes": notes_counts.get("notes", 0),
+            "free_text": notes_counts.get("free_text", 0),
         },
         "files": {
-            k: v
-            for k, v in (
-                ("bom", bom_relpath),
-                ("notes", notes_relpath),
-            )
-            if v is not None
+            k: v for k, v in (("bom", bom_relpath), ("notes", notes_relpath)) if v is not None
         },
         "sheets": list(sheets),
         "boards": list(boards),
@@ -836,27 +934,16 @@ def build_design_summary_section(
     return summary
 
 
-def build_system_connections_summary(
+def _build_system_instance_map(
     system_def: dto.CompilationDefinition,
-    definitions: Sequence[dto.CompilationDefinition],
     design_slug_by_id: Mapping[str, str],
-) -> dict[str, Any]:
-    """Summarize system-level board instances and inter-board nets for a .PrjMbd."""
-    net_name_by_def: dict[str, dict[str, str]] = {}
-    for defn in definitions:
-        net_name_by_def[defn.id] = {
-            net.id: (net.name if isinstance(net.name, str) and net.name else net.id)
-            for net in defn.nets
-        }
-
-    # Count occurrences per child definition so repeated board instances get clear #1/#2 labels.
+) -> dict[str, dict[str, object]]:
     def_counts: dict[str, int] = defaultdict(int)
     for inst in system_def.instances:
         if isinstance(inst.definition_ref, str):
             def_counts[inst.definition_ref] += 1
-
     seen_per_def: dict[str, int] = defaultdict(int)
-    inst_map: dict[str, dict[str, Any]] = {}
+    inst_map: dict[str, dict[str, object]] = {}
     for inst in system_def.instances:
         def_ref = inst.definition_ref if isinstance(inst.definition_ref, str) else None
         if def_ref and def_ref in design_slug_by_id:
@@ -870,48 +957,86 @@ def build_system_connections_summary(
             label = inst.component.base.designator
         else:
             label = inst.id
-        inst_map[inst.id] = {
-            "id": inst.id,
-            "name": label,
-            "definition_ref": def_ref,
-        }
+        inst_map[inst.id] = {"id": inst.id, "name": label, "definition_ref": def_ref}
+    return inst_map
 
-    term_map = {term.id: term for term in system_def.terminals}
-    system_nets: list[dict[str, Any]] = []
-    for net in system_def.nets:
-        net_name = net.name if isinstance(net.name, str) and net.name else None
-        endpoints: list[str] = []
-        for member in net.members:
-            if isinstance(member, dto.StructuralChildNetMember):
-                inst_info = inst_map.get(member.instance_ref)
-                inst_name = inst_info["name"] if inst_info else member.instance_ref
-                def_ref = inst_info.get("definition_ref") if inst_info else None
-                child_net = (
-                    net_name_by_def.get(def_ref, {}).get(member.net_ref, member.net_ref)
-                    if isinstance(def_ref, str)
-                    else member.net_ref
-                )
-                endpoints.append(f"{inst_name}.{child_net}")
-            elif isinstance(member, dto.StructuralTerminalMember):
-                term = term_map.get(member.terminal_ref)
-                if term is None:
-                    continue
-                inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
-                inst_name = inst_map.get(inst_ref, {}).get("name", inst_ref or term.id)
-                pin_obj = term.pin
-                pin = (
-                    (pin_obj.pin_name or pin_obj.hardware_designation)
-                    if isinstance(pin_obj, dto.CompilationPin)
-                    else term.id
-                )
-                endpoints.append(f"{inst_name}.{pin}")
-        endpoints.sort()
-        row: dict[str, Any] = {"id": net.id, "members": endpoints}
-        if net_name:
-            row["name"] = net_name
-        system_nets.append(row)
-    system_nets.sort(key=lambda r: (str(r.get("name") or ""), tuple(r["members"]), r["id"]))
-    return {
-        "instances": list(inst_map.values()),
-        "system_nets": system_nets,
+
+def _child_net_endpoint(
+    member: dto.StructuralChildNetMember,
+    inst_map: Mapping[str, Mapping[str, object]],
+    net_name_by_def: Mapping[str, Mapping[str, str]],
+) -> str:
+    inst_info = inst_map.get(member.instance_ref)
+    inst_name = str(inst_info["name"]) if inst_info else member.instance_ref
+    def_ref = inst_info.get("definition_ref") if inst_info else None
+    child_net = (
+        net_name_by_def.get(def_ref, {}).get(member.net_ref, member.net_ref)
+        if isinstance(def_ref, str)
+        else member.net_ref
+    )
+    return f"{inst_name}.{child_net}"
+
+
+def _terminal_endpoint(
+    term: dto.CompilationTerminal,
+    inst_map: Mapping[str, Mapping[str, object]],
+) -> str:
+    inst_ref = term.instance_ref if isinstance(term.instance_ref, str) else ""
+    inst_name = str(inst_map.get(inst_ref, {}).get("name", inst_ref or term.id))
+    pin_obj = term.pin
+    pin = (
+        (pin_obj.pin_name or pin_obj.hardware_designation)
+        if isinstance(pin_obj, dto.CompilationPin)
+        else term.id
+    )
+    return f"{inst_name}.{pin}"
+
+
+def _system_net_endpoint(
+    member: object,
+    inst_map: Mapping[str, Mapping[str, object]],
+    net_name_by_def: Mapping[str, Mapping[str, str]],
+    term_map: Mapping[str, dto.CompilationTerminal],
+) -> str | None:
+    if isinstance(member, dto.StructuralChildNetMember):
+        return _child_net_endpoint(member, inst_map, net_name_by_def)
+    if isinstance(member, dto.StructuralTerminalMember):
+        term = term_map.get(member.terminal_ref)
+        return _terminal_endpoint(term, inst_map) if term is not None else None
+    return None
+
+
+def build_system_connections_summary(
+    system_def: dto.CompilationDefinition,
+    definitions: Sequence[dto.CompilationDefinition],
+    design_slug_by_id: Mapping[str, str],
+) -> dict[str, object]:
+    """Summarize system-level board instances and inter-board nets for a .PrjMbd."""
+    net_name_by_def = {
+        defn.id: {
+            net.id: (net.name if isinstance(net.name, str) and net.name else net.id)
+            for net in defn.nets
+        }
+        for defn in definitions
     }
+    inst_map = _build_system_instance_map(system_def, design_slug_by_id)
+    term_map = {term.id: term for term in system_def.terminals}
+    system_nets: list[dict[str, object]] = []
+    for net in system_def.nets:
+        endpoints = sorted(
+            ep
+            for member in net.members
+            if (ep := _system_net_endpoint(member, inst_map, net_name_by_def, term_map)) is not None
+        )
+        row: dict[str, object] = {"id": net.id, "members": endpoints}
+        if isinstance(net.name, str) and net.name:
+            row["name"] = net.name
+        system_nets.append(row)
+    system_nets.sort(
+        key=lambda r: (
+            str(r.get("name") or ""),
+            tuple(cast("list[str]", r["members"])),
+            str(r["id"]),
+        )
+    )
+    return {"instances": list(inst_map.values()), "system_nets": system_nets}

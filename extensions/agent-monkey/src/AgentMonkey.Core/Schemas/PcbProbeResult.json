@@ -1,0 +1,243 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:pcb_probe_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.pcb_probe"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "action": {
+            "$ref": "#/$defs/PcbProbeAction"
+        },
+        "board_path": {
+            "type": "string"
+        },
+        "current_before": {
+            "type": "string",
+            "description": "The path of the document of the current view, before and after the step."
+        },
+        "current_after": {
+            "type": "string"
+        },
+        "modified_before": {
+            "type": "boolean"
+        },
+        "modified_after": {
+            "type": "boolean"
+        },
+        "object_count_before": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "All objects on the board, before and after the step."
+        },
+        "object_count_after": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "objects": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PcbProbeObject"
+            }
+        },
+        "layers": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PcbProbeLayer"
+            }
+        },
+        "union_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "With union_name: the union's index after the step, 0 when the board has no union of that name."
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "What the step observed, one finding per line."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "action",
+        "board_path",
+        "current_before",
+        "current_after",
+        "modified_before",
+        "modified_after",
+        "object_count_before",
+        "object_count_after",
+        "objects",
+        "layers",
+        "union_index",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "What one probe step did.",
+    "$defs": {
+        "PcbProbeAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "layers"
+                },
+                {
+                    "type": "string",
+                    "const": "draw"
+                },
+                {
+                    "type": "string",
+                    "const": "find"
+                },
+                {
+                    "type": "string",
+                    "const": "remove"
+                },
+                {
+                    "type": "string",
+                    "const": "undo"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                },
+                {
+                    "type": "string",
+                    "const": "net_copper"
+                },
+                {
+                    "type": "string",
+                    "const": "enable_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "all"
+                },
+                {
+                    "type": "string",
+                    "const": "move"
+                }
+            ],
+            "description": "What host_test_pcb_probe does on an open board:\n- layers: lists the board's layers, mechanical ones included;\n- draw: adds one each of a track, an arc, a stroke text, a TrueType text, a\nfill and a region to a layer, all carrying the tag;\n- find: reports the objects that carry the tag;\n- remove: removes the objects that carry the tag;\n- undo: shows the board and runs Altium's PCB Undo (PCB:Undo), as Ctrl+Z does;\n- save: saves the board to its file;\n- net_copper: adds a track and a via on a copper layer and a net, as routing\nwould, all carrying the tag;\n- enable_layer: enables a mechanical layer;\n- all: reports every object on the board, each component followed by its\nown objects;\n- move: moves the objects that carry the tag 1 mil to the right, as an edit.\n\ndraw, undo and enable_layer given a mechanical layer also report that layer\nafterwards."
+        },
+        "PcbProbeObject": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "unique_id": {
+                    "type": "string"
+                },
+                "handle": {
+                    "type": "string",
+                    "description": "Altium's handle for the object, IPCB_Primitive.GetState_Handle."
+                },
+                "guid": {
+                    "type": "string",
+                    "description": "The object's GUID, IPCB_Primitive2.GetGUID, as Altium's own comparison formats it."
+                },
+                "union_index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "layer": {
+                    "type": "string"
+                },
+                "net": {
+                    "type": "string"
+                },
+                "x1": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "y1": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "x2": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "y2": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "kind",
+                "unique_id",
+                "handle",
+                "guid",
+                "union_index",
+                "layer",
+                "net",
+                "x1",
+                "y1",
+                "x2",
+                "y2"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A board object the probe added or found. Coordinates are Altium's internal units."
+        },
+        "PcbProbeLayer": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "v7_id": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "mechanical": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Mechanical layers only: whether the layer is enabled on the board."
+                },
+                "displayed": {
+                    "type": "boolean"
+                },
+                "kind": {
+                    "type": "string",
+                    "description": "Mechanical layers only: Altium's layer kind, for example Assembly Top."
+                }
+            },
+            "required": [
+                "name",
+                "v7_id",
+                "mechanical",
+                "enabled",
+                "displayed",
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A layer of the board."
+        }
+    }
+}

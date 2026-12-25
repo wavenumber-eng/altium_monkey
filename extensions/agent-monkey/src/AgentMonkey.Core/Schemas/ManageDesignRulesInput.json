@@ -1,0 +1,106 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_design_rules_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list"
+                },
+                {
+                    "type": "string",
+                    "const": "create"
+                },
+                {
+                    "type": "string",
+                    "const": "update"
+                },
+                {
+                    "type": "string",
+                    "const": "delete"
+                },
+                {
+                    "type": "string",
+                    "const": "reorder"
+                },
+                {
+                    "type": "string",
+                    "const": "export_rul"
+                },
+                {
+                    "type": "string",
+                    "const": "import_rul"
+                }
+            ]
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "rule_kinds": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Optional filter for action=list: canonical rule kinds to include."
+        },
+        "enabled_only": {
+            "type": "boolean",
+            "description": "Optional filter for action=list: return only enabled rules."
+        },
+        "include_raw_parameters": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, include raw Altium |KEY=VALUE| parameters on every returned rule (also included automatically on rules without a dedicated typed codec)."
+        },
+        "rule": {
+            "$ref": "urn:agent-monkey:schema:design_rule_spec:a0",
+            "description": "Rule fields for action=create or action=update."
+        },
+        "target": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Rule id or name for action=delete, or target for action=update (use target + rule.name to rename a rule, or pass rule.id)."
+        },
+        "rule_kind": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Rule kind for action=reorder."
+        },
+        "rule_order": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 256,
+            "description": "Ordered list of rule names or ids (highest priority first) for action=reorder. Rules of rule_kind omitted from rule_order remain appended in their existing relative order."
+        },
+        "file_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Absolute path to an Agent Monkey UTF-8 |KEY=VALUE| rule bundle file for action=export_rul or action=import_rul (modal-free Export_ToParameters/Import_FromParameters format; not Altium's GUI binary OLE .RUL format)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without modifying the board."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_design_rules."
+}

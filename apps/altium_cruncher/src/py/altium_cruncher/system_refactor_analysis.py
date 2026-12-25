@@ -108,6 +108,70 @@ def _net_names(system: AltiumSystem) -> dict[tuple[str, str], str]:
     }
 
 
+def _is_unbound_connection_endpoint(endpoint: object | None) -> bool:
+    if endpoint is None:
+        return False
+    return all(
+        getattr(endpoint, attr) is None
+        for attr in ("endpoint", "instance_id", "definition_id", "project_path")
+    )
+
+
+def _matching_connection_count(
+    root_source: SystemSource, document_path: Path, owner_path: tuple[int, ...]
+) -> int:
+    resolved_doc = document_path.resolve()
+    return sum(
+        row.source_key.object_kind == "connection"
+        and Path(row.source_key.document_path).resolve() == resolved_doc
+        and tuple(row.source_key.owner_path) == owner_path
+        for row in root_source.connections
+    )
+
+
+def _admitted_connection_reason(
+    system: AltiumSystem,
+    document: AltiumMbsDoc,
+    document_path: Path,
+    root_source: SystemSource,
+    sources: Mapping[tuple[int, ...], list[SystemPin]],
+    endpoints: Mapping[str, object],
+    pin: object,
+) -> str | None:
+    key = str(getattr(getattr(pin, "ref"), "full_id"))
+    if document.connection(getattr(pin, "owner_ref")) is None or document.pin(getattr(pin, "ref")) is None:
+        return None
+    if not _is_unbound_connection_endpoint(endpoints.get(key)):
+        return None
+    matches = sources.get(getattr(getattr(pin, "ref"), "path"), [])
+    if len(matches) != 1:
+        return None
+    if _matching_connection_count(root_source, document_path, getattr(getattr(pin, "owner_ref"), "path")) != 1:
+        return None
+    source = matches[0]
+    if (
+        isinstance(source.child_binding, NotApplicable)
+        and isinstance(source.system_net_binding, ExactNet)
+        and source.system_net_binding.net_ref == system.net_for_endpoint(key)
+    ):
+        return source.child_binding.reason
+    return None
+
+
+def _system_pin_sources(
+    root_source: SystemSource, document_path: Path
+) -> dict[tuple[int, ...], list[SystemPin]]:
+    resolved_doc = document_path.resolve()
+    sources: dict[tuple[int, ...], list[SystemPin]] = {}
+    for row in root_source.pins:
+        if (
+            row.source_key.object_kind == "pin"
+            and Path(row.source_key.document_path).resolve() == resolved_doc
+        ):
+            sources.setdefault(tuple(row.source_key.owner_path), []).append(row)
+    return sources
+
+
 def _connection_bindings(
     system: AltiumSystem, document: AltiumMbsDoc | None, document_path: Path | None
 ) -> dict[str, str]:
@@ -125,46 +189,35 @@ def _connection_bindings(
     root = next(row for row in dto.definitions if row.id == dto.root_definition_ref)
     if not isinstance(root.source, SystemSource):
         return {}
-    sources: dict[tuple[int, ...], list[SystemPin]] = {}
-    for row in root.source.pins:
-        if (
-            row.source_key.object_kind == "pin"
-            and Path(row.source_key.document_path).resolve() == document_path.resolve()
-        ):
-            sources.setdefault(tuple(row.source_key.owner_path), []).append(row)
+    sources = _system_pin_sources(root.source, document_path)
     endpoints = {row.terminal_source_key: row for row in system.endpoints}
-    admitted = {}
+    admitted: dict[str, str] = {}
     for pin in candidates:
-        key = pin.ref.full_id
-        endpoint = endpoints.get(key)
-        matches = sources.get(pin.ref.path, [])
-        if (
-            document.connection(pin.owner_ref) is None
-            or document.pin(pin.ref) is None
-            or endpoint is None
-            or endpoint.endpoint is not None
-            or endpoint.instance_id is not None
-            or endpoint.definition_id is not None
-            or endpoint.project_path is not None
-            or len(matches) != 1
-            or sum(
-                row.source_key.object_kind == "connection"
-                and Path(row.source_key.document_path).resolve()
-                == document_path.resolve()
-                and tuple(row.source_key.owner_path) == pin.owner_ref.path
-                for row in root.source.connections
-            )
-            != 1
-        ):
-            continue
-        source = matches[0]
-        if (
-            isinstance(source.child_binding, NotApplicable)
-            and isinstance(source.system_net_binding, ExactNet)
-            and source.system_net_binding.net_ref == system.net_for_endpoint(key)
-        ):
-            admitted[key] = source.child_binding.reason
+        reason = _admitted_connection_reason(
+            system, document, document_path, root.source, sources, endpoints, pin
+        )
+        if reason is not None:
+            admitted[pin.ref.full_id] = reason
     return admitted
+
+
+def _endpoint_document_fields(
+    document: AltiumMbsDoc | None,
+    module_source_key: str,
+    pin_ref: object,
+) -> dict[str, str]:
+    if document is None:
+        return {}
+    module = document.module(module_source_key)
+    parent_ref = getattr(pin_ref, "parent", None)
+    component = document.component(parent_ref) if parent_ref else None
+    entry = document.entry_for_pin(pin_ref)  # type: ignore[arg-type]
+    return {
+        "module_designator": (module.designator or "") if module else "",
+        "connector_designator": (component.designator or "") if component else "",
+        "connector_source_key": component.ref.full_id if component else "",
+        "port_designator": (entry.designator or "") if entry else "",
+    }
 
 
 def _endpoint_rows(
@@ -177,7 +230,6 @@ def _endpoint_rows(
     connections = _connection_bindings(system, document, document_path)
     native = {row.ref.full_id: row for row in system.netlist.terminals}
     for row in system.endpoints:
-        endpoint = row.endpoint
         pin = native[row.terminal_source_key]
         result: dict[str, str] = dict.fromkeys(_ENDPOINT_COLUMNS, "")
         result.update(
@@ -195,22 +247,13 @@ def _endpoint_rows(
                 "snapshot_name": pin.snapshot_name or "",
             }
         )
-        result.update(_endpoint_identity(endpoint))
+        result.update(_endpoint_identity(row.endpoint))
         if row.terminal_source_key in connections:
             result.update(
                 status="not_applicable", reason=connections[row.terminal_source_key]
             )
         result["net_name"] = names.get((result["definition_id"], result["net_id"]), "")
-        if document is not None:
-            module = document.module(row.module_source_key)
-            component = document.component(pin.ref.parent) if pin.ref.parent else None
-            entry = document.entry_for_pin(pin.ref)
-            result.update(
-                module_designator=module.designator or "" if module else "",
-                connector_designator=component.designator or "" if component else "",
-                connector_source_key=component.ref.full_id if component else "",
-                port_designator=entry.designator or "" if entry else "",
-            )
+        result.update(_endpoint_document_fields(document, row.module_source_key, pin.ref))
         yield result
 
 
@@ -398,6 +441,19 @@ def _rename_template_rows(
     return rows
 
 
+def _module_designators_by_instance(
+    system: AltiumSystem, document: AltiumMbsDoc | None
+) -> dict[str, str]:
+    module_names: dict[str, str] = {}
+    if document is None:
+        return module_names
+    for endpoint in system.endpoints:
+        module = document.module(endpoint.module_source_key)
+        if module is not None and endpoint.instance_id is not None:
+            module_names[endpoint.instance_id] = module.designator or ""
+    return module_names
+
+
 def _system_member_rows(
     system: AltiumSystem, output: Path, document: AltiumMbsDoc | None
 ) -> Iterable[dict[str, str]]:
@@ -405,12 +461,7 @@ def _system_member_rows(
     root = next(row for row in dto.definitions if row.id == dto.root_definition_ref)
     definitions = {row.id: row.definition_ref for row in root.instances}
     names = _net_names(system)
-    module_names: dict[str, str] = {}
-    if document is not None:
-        for endpoint in system.endpoints:
-            module = document.module(endpoint.module_source_key)
-            if module is not None and endpoint.instance_id is not None:
-                module_names[endpoint.instance_id] = module.designator or ""
+    module_names = _module_designators_by_instance(system, document)
     for net in root.nets:
         for member in net.members:
             if not isinstance(member, StructuralChildNetMember):
@@ -525,6 +576,11 @@ def _alias_rows(system: AltiumSystem, nets: Iterable[str]) -> Iterable[dict[str,
             }
 
 
+def _system_design_document_path(loaded: AltiumMultiboardProject) -> Path | None:
+    member = loaded.project.system_design_member
+    return member.resolved_path if member is not None else None
+
+
 def write_system_refactor_analysis(
     project: Path,
     output: Path,
@@ -546,21 +602,16 @@ def write_system_refactor_analysis(
     loaded = AltiumMultiboardProject.from_file(project)
     system = AltiumSystem(loaded)
     eligibility = _system_project_issues(system)
-    selected = system_net_id
     issues = [*system.structural_graph.gaps, *_project_issue_rows(eligibility, output)]
-    selected, fields = _resolve_selection(system, endpoint_key, selected, issues)
+    selected, fields = _resolve_selection(system, endpoint_key, system_net_id, issues)
+    doc_path = _system_design_document_path(loaded)
     templates_allowed = all(row.project_path not in eligibility for row in fields)
     if not templates_allowed:
         issues.append(
             "Selected child project is outside qualified refactor eligibility; templates omitted"
         )
     if endpoint_key is not None and not _selected_endpoint_has_child_binding(
-        system,
-        endpoint_key,
-        loaded.system_document,
-        loaded.project.system_design_member.resolved_path
-        if loaded.project.system_design_member
-        else None,
+        system, endpoint_key, loaded.system_document, doc_path
     ):
         templates_allowed = False
         issues.append(
@@ -570,14 +621,7 @@ def write_system_refactor_analysis(
     _write_csv(
         output / "endpoints.csv",
         _ENDPOINT_COLUMNS,
-        _endpoint_rows(
-            system,
-            output,
-            loaded.system_document,
-            loaded.project.system_design_member.resolved_path
-            if loaded.project.system_design_member
-            else None,
-        ),
+        _endpoint_rows(system, output, loaded.system_document, doc_path),
     )
     _write_links(system, output)
     _write_csv(
@@ -585,11 +629,7 @@ def write_system_refactor_analysis(
     )
     if selected is not None:
         _write_selection(
-            system,
-            selected,
-            fields,
-            output,
-            templates_allowed=templates_allowed,
+            system, selected, fields, output, templates_allowed=templates_allowed
         )
     return not issues
 

@@ -259,6 +259,13 @@ from .altium_record_pcb__shapebased_region import (
 from .altium_record_pcb__text import AltiumPcbText
 from .altium_record_pcb__track import AltiumPcbTrack
 from .altium_record_pcb__via import AltiumPcbVia, _removed_land_copper_indexes
+from .altium_record_pcb__xsignal import (
+    AltiumImpedancePropagationEntry,
+    AltiumPcbXSignal,
+    parse_board_impedance_propagation,
+    parse_board_xsignals,
+    parse_pin_pair_record,
+)
 from .altium_record_types import PCB_UNLINKED_INDEX, PcbLayer, PcbRecordType
 
 log = logging.getLogger(__name__)
@@ -1581,6 +1588,14 @@ class AltiumPcbDoc:
             AltiumPcbNet
         ] = []  # Changed from list[str] to list[AltiumPcbNet]
         self.net_classes: list[AltiumPcbNetClass] = []
+        self.xsignal_classes: list[AltiumPcbNetClass] = []
+        self.xnet_classes: list[AltiumPcbNetClass] = []
+        self.xsignals: list[AltiumPcbXSignal] = []
+        self._xsignals_dirty: bool = False
+        self._xsignal_classes_dirty: bool = False
+        self._dirty_xsignal_class_names: set[str] = set()
+        self.impedance_propagation_entries: list[AltiumImpedancePropagationEntry] = []
+        self._pad_unique_ids: dict[str, int] = {}
         self.embedded_boards: tuple[AltiumPcbEmbeddedBoard, ...] = ()
         # Section-level notes: stored records the Header count leaves unread,
         # and boards it counts beyond them.
@@ -1849,6 +1864,17 @@ class AltiumPcbDoc:
         self.component_bodies = builder.component_bodies
         self.shapebased_component_bodies = builder.shapebased_component_bodies
         self.board = builder.board_data.board
+        self.xsignals = parse_board_xsignals(builder.board_data.as_record_dict())
+        self.xsignal_classes = [
+            AltiumPcbNetClass.from_record(
+                {
+                    entry.key.upper(): entry.value
+                    for entry in seg.entries
+                    if entry.key is not None and entry.value is not None
+                }
+            )
+            for seg in builder.signal_classes_data.records
+        ]
         self._layer_kind_mapping_data = builder.layer_kind_mapping_data
         self.mechanical_layer_kinds = builder.mechanical_layer_kinds
 
@@ -3188,6 +3214,8 @@ class AltiumPcbDoc:
         is_assy_testpoint_bottom: bool = False,
         solder_mask_expansion_bottom_mils: float | None = None,
         jumper_id: int = 0,
+        pin_package_length_mils: float | None = None,
+        propagation_delay_ps: float | None = None,
         guid: uuid.UUID | None = None,
         unique_id: str | None = None,
         is_locked: bool = False,
@@ -3317,6 +3345,8 @@ class AltiumPcbDoc:
             is_assy_testpoint_bottom=is_assy_testpoint_bottom,
             solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
             jumper_id=jumper_id,
+            pin_package_length_mils=pin_package_length_mils,
+            propagation_delay_ps=propagation_delay_ps,
             guid=guid,
             unique_id=unique_id,
         )
@@ -3324,6 +3354,109 @@ class AltiumPcbDoc:
         pad = self.pads[-1]
         pad.is_locked = is_locked
         return pad
+
+    def add_xsignal(
+        self,
+        name: str,
+        pins: Sequence[str],
+        *,
+        pin_unique_ids: Sequence[str] = (),
+        color: int | None = None,
+        override_color_for_draw: bool = False,
+        guid: str | None = None,
+    ) -> AltiumPcbXSignal:
+        """Add or replace an xSignal (`Board6/Data` `PINPAIR*` entry)."""
+        from .altium_pcbdoc_builder import _validate_and_build_xsignal
+
+        xs = _validate_and_build_xsignal(
+            name=name,
+            pins=pins,
+            pin_unique_ids=pin_unique_ids,
+            color=color,
+            override_color_for_draw=override_color_for_draw,
+            guid=guid,
+        )
+        if self._authoring_builder is not None:
+            self._authoring_builder.add_xsignal(
+                name=xs.name,
+                pins=xs.pins,
+                pin_unique_ids=xs.pin_unique_ids,
+                color=xs.color,
+                override_color_for_draw=xs.override_color_for_draw,
+                guid=xs.guid,
+            )
+            self._mirror_authoring_builder_state()
+            return xs
+        target = xs.name.strip().upper()
+        for idx, existing in enumerate(self.xsignals):
+            if existing.name.strip().upper() == target:
+                self.xsignals[idx] = xs
+                self._xsignals_dirty = True
+                self.mark_modified()
+                return xs
+        self.xsignals.append(xs)
+        self._xsignals_dirty = True
+        self.mark_modified()
+        return xs
+
+    def remove_xsignal(self, name: str) -> bool:
+        """Remove an xSignal by case-insensitive name."""
+        if self._authoring_builder is not None:
+            removed = self._authoring_builder.remove_xsignal(name)
+            if removed:
+                self._mirror_authoring_builder_state()
+            return removed
+        target = name.strip().upper()
+        before = len(self.xsignals)
+        self.xsignals = [
+            xs for xs in self.xsignals if xs.name.strip().upper() != target
+        ]
+        if len(self.xsignals) != before:
+            self._xsignals_dirty = True
+            self.mark_modified()
+            return True
+        return False
+
+    def add_xsignal_class(
+        self,
+        name: str,
+        members: Sequence[str],
+        *,
+        unique_id: str | None = None,
+    ) -> AltiumPcbNetClass:
+        """Add or replace an xSignal class (`SignalClasses/Data`, `KIND=10`)."""
+        from .altium_pcbdoc_builder import _build_signal_class_segment
+
+        seg = _build_signal_class_segment(name, members, unique_id=unique_id)
+        if self._authoring_builder is not None:
+            self._authoring_builder.add_xsignal_class(
+                name, members, unique_id=unique_id
+            )
+            self._mirror_authoring_builder_state()
+            target = name.strip().upper()
+            for existing in self.xsignal_classes:
+                if not existing.super_class and existing.name.strip().upper() == target:
+                    return existing
+            return self.xsignal_classes[-1]
+        cls_obj = AltiumPcbNetClass.from_record(
+            {
+                entry.key.upper(): entry.value
+                for entry in seg.entries
+                if entry.key is not None and entry.value is not None
+            }
+        )
+        target = cls_obj.name.strip().upper()
+        self._dirty_xsignal_class_names.add(target)
+        for idx, existing in enumerate(self.xsignal_classes):
+            if not existing.super_class and existing.name.strip().upper() == target:
+                self.xsignal_classes[idx] = cls_obj
+                self._xsignal_classes_dirty = True
+                self.mark_modified()
+                return cls_obj
+        self.xsignal_classes.append(cls_obj)
+        self._xsignal_classes_dirty = True
+        self.mark_modified()
+        return cls_obj
 
     def add_embedded_board_array(
         self,
@@ -4136,6 +4269,18 @@ class AltiumPcbDoc:
             ({}, {}),
         )
         guard("Board6", lambda: self._parse_board_metadata(ole, verbose=verbose), None)
+        if not self.xsignals and ole.exists(["PinPairsSection", "Data"]):
+            guard(
+                "PinPairsSection",
+                lambda: self._parse_legacy_pin_pairs_section(ole),
+                None,
+            )
+        if ole.exists(["UniqueIDPrimitiveInformation", "Data"]):
+            guard(
+                "UniqueIDPrimitiveInformation",
+                lambda: self._parse_pad_unique_ids_section(ole),
+                None,
+            )
         parameter_map = guard(
             "PrimitiveParameters",
             lambda: self._parse_component_parameter_map(ole, verbose=verbose),
@@ -4262,6 +4407,10 @@ class AltiumPcbDoc:
             return
         _strip_board_segment_breaks(board_records[0])
         self.board = AltiumBoard.from_record(board_records[0])
+        self.xsignals = parse_board_xsignals(board_records[0])
+        self.impedance_propagation_entries = parse_board_impedance_propagation(
+            board_records[0]
+        )
         fields = _board_source_scalar_fields(board_records[0])
         self._board_stack_declaration_source = _BoardStackDeclarationSource(
             board=self.board,
@@ -4277,6 +4426,18 @@ class AltiumPcbDoc:
             log.info(
                 f"    Board origin: ({self.board.origin_x}, {self.board.origin_y}) mils"
             )
+
+    def _parse_legacy_pin_pairs_section(self, ole: AltiumOleFile) -> None:
+        """Fallback reader for legacy PinPairsSection/Data when Board6 has no pin pairs."""
+        try:
+            records, _ = _read_pcb_text_records(ole, "PinPairsSection/Data")
+        except Exception as exc:
+            log.warning(f"    Error parsing PinPairsSection/Data: {exc}")
+            return
+        for record in records:
+            parsed = parse_pin_pair_record(record)
+            if parsed is not None:
+                self.xsignals.append(parsed)
 
     def _parse_component_parameter_map(
         self,
@@ -4569,6 +4730,22 @@ class AltiumPcbDoc:
             label="net classes",
             record_factory=AltiumPcbNetClass.from_record,
             target=self.net_classes,
+            verbose=verbose,
+        )
+        self._parse_optional_record_collection(
+            ole,
+            section_name="SignalClasses/Data",
+            label="xSignal classes",
+            record_factory=AltiumPcbNetClass.from_record,
+            target=self.xsignal_classes,
+            verbose=verbose,
+        )
+        self._parse_optional_record_collection(
+            ole,
+            section_name="xNetClassesSection/Data",
+            label="xNet classes",
+            record_factory=AltiumPcbNetClass.from_record,
+            target=self.xnet_classes,
             verbose=verbose,
         )
         self._parse_optional_record_collection(
@@ -5135,6 +5312,13 @@ class AltiumPcbDoc:
         )
         for stream_name, data in self._raw_streams.items():
             if owns_via_structure_streams and stream_name in VIA_STRUCTURE_STREAM_NAMES:
+                continue
+            if self._xsignals_dirty and stream_name == "Board6/Data":
+                continue
+            if self._xsignal_classes_dirty and stream_name in {
+                "SignalClasses/Header",
+                "SignalClasses/Data",
+            }:
                 continue
             writer.add_stream(stream_name, data)
             if verbose:
@@ -5712,6 +5896,45 @@ class AltiumPcbDoc:
                 data=self._serialize_custom_shapes(),
                 force=True,
             )
+
+        self._write_xsignal_streams(writer)
+
+    def _write_xsignal_streams(self, writer: AltiumOleWriter) -> None:
+        """Write modified Board6 PINPAIR* xSignals and SignalClasses streams."""
+        if self._xsignals_dirty and "Board6/Data" in self._raw_streams:
+            from .altium_pcbdoc_builder import PcbDocBoardData
+
+            updated_board6 = (
+                PcbDocBoardData.from_bytes(self._raw_streams["Board6/Data"])
+                .with_xsignals(self.xsignals)
+                .build_stream()
+            )
+            writer.add_stream("Board6/Data", updated_board6)
+
+        if self._xsignal_classes_dirty:
+            from .altium_pcbdoc_builder import PcbDocSignalClassesData
+
+            raw_sig = self._raw_streams.get("SignalClasses/Data")
+            sig_data = (
+                PcbDocSignalClassesData.from_bytes(raw_sig)
+                if raw_sig
+                else PcbDocSignalClassesData.default()
+            )
+            for cls_obj in self.xsignal_classes:
+                if cls_obj.super_class:
+                    continue
+                if (
+                    self._dirty_xsignal_class_names
+                    and cls_obj.name.strip().upper() not in self._dirty_xsignal_class_names
+                ):
+                    continue
+                sig_data = sig_data.with_added_class(
+                    cls_obj.name,
+                    cls_obj.members,
+                    unique_id=cls_obj.unique_id or None,
+                )
+            writer.add_stream("SignalClasses/Header", sig_data.build_header())
+            writer.add_stream("SignalClasses/Data", sig_data.build_stream())
 
     def _to_file_impl(self, filepath: Path, verbose: bool = False) -> None:
         """
@@ -7478,6 +7701,69 @@ class AltiumPcbDoc:
         for pair in self.differential_pairs:
             if pair.name.strip().upper() == normalized:
                 return pair
+        return None
+
+    @staticmethod
+    def _parse_pad_unique_id_record(text: str) -> tuple[str, int] | None:
+        """Extract (UNIQUEID, PRIMITIVEINDEX) when a row describes a Pad."""
+        obj_id = ""
+        idx_val: int | None = None
+        uid_val = ""
+        for token in text.split("|"):
+            if "=" not in token:
+                continue
+            key, val = token.split("=", 1)
+            ku = key.strip().upper()
+            vt = val.strip()
+            if ku == "PRIMITIVEOBJECTID":
+                obj_id = vt
+            elif ku == "PRIMITIVEINDEX":
+                idx_val = int(vt) if vt.isdigit() else None
+            elif ku == "UNIQUEID":
+                uid_val = vt.upper()
+        if obj_id.lower() == "pad" and idx_val is not None and uid_val:
+            return (uid_val, idx_val)
+        return None
+
+    def _parse_pad_unique_ids_section(self, ole: Any) -> None:
+        """Read pad UNIQUEID rows from UniqueIDPrimitiveInformation/Data."""
+        stream = ole.openstream(["UniqueIDPrimitiveInformation", "Data"])
+        raw = stream if isinstance(stream, (bytes, bytearray)) else stream.read()
+        pos = 0
+        limit = len(raw)
+        parsed: dict[str, int] = {}
+        while pos + 4 <= limit:
+            rec_len = struct.unpack_from("<I", raw, pos)[0]
+            pos += 4
+            if rec_len == 0 or pos + rec_len > limit:
+                break
+            chunk = raw[pos : pos + rec_len]
+            pos += rec_len
+            nul = chunk.find(0)
+            text = (chunk[:nul] if nul >= 0 else chunk).decode("cp1252", errors="replace")
+            pair = self._parse_pad_unique_id_record(text)
+            if pair is not None:
+                parsed.setdefault(pair[0], pair[1])
+        self._pad_unique_ids = parsed
+
+    def pad_index_by_unique_id(self, unique_id: str) -> int | None:
+        """Resolve a Pads6 record index from a UniqueIDPrimitiveInformation token."""
+        key = unique_id.strip().upper()
+        if not key:
+            return None
+        return self._pad_unique_ids.get(key)
+
+    def get_xsignal(
+        self,
+        name: str,
+    ) -> AltiumPcbXSignal | None:
+        """
+        Return an xSignal by name, case-insensitively.
+        """
+        normalized = name.strip().upper()
+        for xsignal in self.xsignals:
+            if xsignal.name.strip().upper() == normalized:
+                return xsignal
         return None
 
     @property

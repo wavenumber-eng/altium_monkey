@@ -4,10 +4,9 @@
 
 Each release has its own Markdown file under `docs/releases/`.
 
-Total releases: `51`
-
 | Version | Notes | Summary |
 | --- | --- | --- |
+| [`2026.12.25`](2026.12.25.md) | - | This release introduces **Agent Monkey** for live Altium Designer automation (bundled with the standalone native **`x3`** Windows CLI and its experimental **2D Quasi-TEM impedance solver & along-trace board slicer**), alongside full **ODB++** manufacturing export, whole-board populated **3D STEP and Draco GLB** export, experimental headless **15-rule PCB DRC**, **xSignals & 3D Z-Stack Timing**, opt-in semantic polygon repour, `.MbaDoc` physical assembly pose editing, Geometer `C0` arc optimization, and broad compiler, rendering, and library-authoring fixes. |
 | [`2026.11.26`](2026.11.26.md) | Breaking | This release marks the first major subsystem overhaul of `altium-monkey` and its companion CLI `altium-cruncher` (`acr`), replacing the legacy schematic GOTIR and PCB SVG pipelines with **Schematic Paint IR A0** and the unified **Fab / FabView** manufacturing architecture, adding all **17 Virtual Fab Layers** (cutouts, Pin 1/polarity, diodes/LEDs, capacitors, inductors, resistors, 3D STEP HLR outlines, designators, and pad labels) plus mechanical-layer baking (`acr vdoc`), introducing a pure-Python **Micro-STEP** engine, **Monkey Change Orders (`acr mco`)**, **Checked Compilation C0**, `PcbLayerContext`, and experimental read-only **Multi-Board Systems** support. |
 | [`2026.9.22`](2026.9.22.md) | - | This compatibility release fixes harness-entry topology in compiled schematic graphs used by downstream design and visualization tools. |
 | [`2026.9.21`](2026.9.21.md) | - | This compatibility release fixes loading of valid schematic cross-reference ownership produced by current Altium versions. |

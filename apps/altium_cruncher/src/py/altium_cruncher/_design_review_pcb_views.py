@@ -15,7 +15,7 @@ import json
 import logging
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from msgspec import UnsetType
 
@@ -88,8 +88,8 @@ class PcbBundleRenderResult:
     """Published PCB SVG artifacts for one board."""
 
     manifest_relpath: str
-    layers: tuple[dict[str, Any], ...]
-    views: tuple[dict[str, Any], ...]
+    layers: tuple[dict[str, object], ...]
+    views: tuple[dict[str, object], ...]
     written_files: tuple[str, ...]
     warnings: tuple[str, ...]
 
@@ -102,20 +102,22 @@ def needs_file_backed_pcbdoc(options: object) -> bool:
     )
 
 
+def _is_populated_layer(view: FabView, key: str) -> bool:
+    try:
+        PcbLayerRef.parse(key)
+    except ValueError:
+        return False
+    items = view.layer(key)
+    return bool(items.lands or items.areas or items.strokes or items.clears)
+
+
 def _populated_copper_layers(view: FabView) -> list[str]:
     """Return populated conductor layer tokens in stack order."""
     tokens: list[str] = []
     for row in view.layers():
         if row.role != "conductor" or not isinstance(row.base, UnsetType):
             continue
-        if row.key in tokens:
-            continue
-        try:
-            PcbLayerRef.parse(row.key)
-        except ValueError:
-            continue
-        items = view.layer(row.key)
-        if items.lands or items.areas or items.strokes or items.clears:
+        if row.key not in tokens and _is_populated_layer(view, row.key):
             tokens.append(row.key)
     return tokens or ["TOP", "BOTTOM"]
 
@@ -188,6 +190,109 @@ def _clean_output_relpath(request: OutputRequest, *, is_custom_config: bool) -> 
     return f"views/{request.name}.svg"
 
 
+def _render_single_pcb_plot(
+    session: BoardSvgSession,
+    req: OutputRequest,
+    req_idx: int,
+    total_reqs: int,
+    ui: DesignReviewUI | None,
+) -> object:
+    if ui is None:
+        return session.render(req)
+    with ui.spinner(
+        f"Rendering PCB plot [{req_idx}/{total_reqs}] {req.name}...",
+        log_when_plain=False,
+    ):
+        return session.render(req)
+
+
+def _record_rendered_pcb_plot(
+    req: OutputRequest,
+    rel_in_pcb: str,
+    rel_in_bundle: str,
+    layer_manifest: dict[str, dict[str, object]],
+    view_manifest: dict[str, dict[str, object]],
+    layers_summary: list[dict[str, object]],
+    views_summary: list[dict[str, object]],
+) -> None:
+    manifest_entry: dict[str, object] = {
+        "file": rel_in_pcb,
+        "layers": list(req.layers),
+        "group_id": req.group_id,
+        "mirrored": req.mirrored,
+    }
+    if req.kind == "layer":
+        layer_manifest[req.name] = manifest_entry
+        layers_summary.append({"name": req.name, "file": rel_in_bundle, "layers": list(req.layers)})
+    else:
+        view_manifest[req.name] = manifest_entry
+        views_summary.append(
+            {
+                "name": req.name,
+                "file": rel_in_bundle,
+                "layers": list(req.layers),
+                "mirrored": req.mirrored,
+            }
+        )
+
+
+def _process_dr_pcb_request(
+    *,
+    session: BoardSvgSession,
+    req: OutputRequest,
+    req_idx: int,
+    total_reqs: int,
+    board_key: str,
+    pcb_dir_rel: str,
+    pcb_root: Path,
+    is_custom: bool,
+    warnings: list[str],
+    written_files: list[str],
+    layer_manifest: dict[str, dict[str, object]],
+    view_manifest: dict[str, dict[str, object]],
+    layers_summary: list[dict[str, object]],
+    views_summary: list[dict[str, object]],
+    ui: DesignReviewUI | None,
+) -> None:
+    rel_in_pcb = _clean_output_relpath(req, is_custom_config=is_custom)
+    rel_in_bundle = f"{pcb_dir_rel}/{rel_in_pcb}"
+    t_req = time.perf_counter()
+    try:
+        rendered = _render_single_pcb_plot(session, req, req_idx, total_reqs, ui)
+    except (ValueError, LookupError) as error:
+        warnings.append(f"{board_key} {req.name}: {error}")
+        if ui is not None:
+            ui.step_warn(f"PCB plot [{req_idx}/{total_reqs}] {req.name}:", str(error))
+        return
+    warnings.extend(
+        f"{board_key} {req.name}: {diag.get('message', '')}"
+        for diag in getattr(rendered, "diagnostics", ())
+        if diag.get("severity") in {"warning", "error"}
+    )
+    svg_text = getattr(rendered, "svg", None)
+    if getattr(rendered, "result", None) is None or svg_text is None:
+        err = getattr(rendered, "error", None)
+        if err:
+            warnings.append(f"{board_key} {req.name}: {err}")
+        return
+
+    target = pcb_root.joinpath(*rel_in_pcb.split("/"))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(str(svg_text), encoding="utf-8")
+    written_files.append(rel_in_bundle)
+    if ui is not None:
+        ui.step_ok(
+            f"[{req_idx}/{total_reqs}] {req.name:<12}",
+            target=rel_in_bundle,
+            elapsed_s=time.perf_counter() - t_req,
+        )
+    else:
+        log.info("PCB SVG: %s", rel_in_bundle)
+    _record_rendered_pcb_plot(
+        req, rel_in_pcb, rel_in_bundle, layer_manifest, view_manifest, layers_summary, views_summary
+    )
+
+
 def render_dr_pcb_graphics(
     *,
     pcbdoc: AltiumPcbDoc,
@@ -225,88 +330,33 @@ def render_dr_pcb_graphics(
         for d in plan_diags
         if d.get("severity") in {"warning", "error"}
     ]
-
     pcb_root = bundle_root.joinpath(*pcb_dir_rel.split("/"))
     pcb_root.mkdir(parents=True, exist_ok=True)
-
-    layer_manifest: dict[str, dict[str, Any]] = {}
-    view_manifest: dict[str, dict[str, Any]] = {}
-    layers_summary: list[dict[str, Any]] = []
-    views_summary: list[dict[str, Any]] = []
+    layer_manifest: dict[str, dict[str, object]] = {}
+    view_manifest: dict[str, dict[str, object]] = {}
+    layers_summary: list[dict[str, object]] = []
+    views_summary: list[dict[str, object]] = []
     written_files: list[str] = []
-
     if requests and ui is None:
-        log.info(
-            "Rendering %d PCB plot(s) for %s...",
-            len(requests),
-            source_name,
-        )
-
-    total_reqs = len(requests)
+        log.info("Rendering %d PCB plot(s) for %s...", len(requests), source_name)
     for req_idx, req in enumerate(requests, start=1):
-        rel_in_pcb = _clean_output_relpath(req, is_custom_config=is_custom)
-        rel_in_bundle = f"{pcb_dir_rel}/{rel_in_pcb}"
-        t_req = time.perf_counter()
-        try:
-            if ui is not None:
-                with ui.spinner(
-                    f"Rendering PCB plot [{req_idx}/{total_reqs}] {req.name}...",
-                    log_when_plain=False,
-                ):
-                    rendered = session.render(req)
-            else:
-                rendered = session.render(req)
-        except (ValueError, LookupError) as error:
-            warnings.append(f"{board_key} {req.name}: {error}")
-            if ui is not None:
-                ui.step_warn(f"PCB plot [{req_idx}/{total_reqs}] {req.name}:", str(error))
-            continue
-        for diag in rendered.diagnostics:
-            if diag.get("severity") in {"warning", "error"}:
-                warnings.append(f"{board_key} {req.name}: {diag.get('message', '')}")
-        if rendered.result is None or rendered.svg is None:
-            if rendered.error:
-                warnings.append(f"{board_key} {req.name}: {rendered.error}")
-            continue
-
-        target = pcb_root.joinpath(*rel_in_pcb.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(rendered.svg, encoding="utf-8")
-        written_files.append(rel_in_bundle)
-        if ui is not None:
-            ui.step_ok(
-                f"[{req_idx}/{total_reqs}] {req.name:<12}",
-                target=rel_in_bundle,
-                elapsed_s=time.perf_counter() - t_req,
-            )
-        else:
-            log.info("PCB SVG: %s", rel_in_bundle)
-
-        if req.kind == "layer":
-            layer_manifest[req.name] = {
-                "file": rel_in_pcb,
-                "layers": list(req.layers),
-                "group_id": req.group_id,
-                "mirrored": req.mirrored,
-            }
-            layers_summary.append(
-                {"name": req.name, "file": rel_in_bundle, "layers": list(req.layers)}
-            )
-        else:
-            view_manifest[req.name] = {
-                "file": rel_in_pcb,
-                "layers": list(req.layers),
-                "group_id": req.group_id,
-                "mirrored": req.mirrored,
-            }
-            views_summary.append(
-                {
-                    "name": req.name,
-                    "file": rel_in_bundle,
-                    "layers": list(req.layers),
-                    "mirrored": req.mirrored,
-                }
-            )
+        _process_dr_pcb_request(
+            session=session,
+            req=req,
+            req_idx=req_idx,
+            total_reqs=len(requests),
+            board_key=board_key,
+            pcb_dir_rel=pcb_dir_rel,
+            pcb_root=pcb_root,
+            is_custom=is_custom,
+            warnings=warnings,
+            written_files=written_files,
+            layer_manifest=layer_manifest,
+            view_manifest=view_manifest,
+            layers_summary=layers_summary,
+            views_summary=views_summary,
+            ui=ui,
+        )
 
     manifest_payload = {
         "schema": "pcb.svg.manifest.a0",
@@ -316,13 +366,11 @@ def render_dr_pcb_graphics(
         "views": view_manifest,
     }
     manifest_rel = f"{pcb_dir_rel}/manifest.json"
-    manifest_path = pcb_root / "manifest.json"
-    manifest_path.write_text(
+    (pcb_root / "manifest.json").write_text(
         json.dumps(manifest_payload, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     written_files.append(manifest_rel)
-
     return PcbBundleRenderResult(
         manifest_relpath=manifest_rel,
         layers=tuple(layers_summary),

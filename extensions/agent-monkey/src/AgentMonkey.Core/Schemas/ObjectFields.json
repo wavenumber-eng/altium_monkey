@@ -1,0 +1,474 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:object_fields:a0",
+    "type": "object",
+    "properties": {
+        "designator": {
+            "type": "string",
+            "description": "Symbols and sheet components."
+        },
+        "comment": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "part_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "component_kind": {
+            "type": "string"
+        },
+        "value": {
+            "type": "string",
+            "description": "Parameters."
+        },
+        "hidden": {
+            "type": "boolean"
+        },
+        "name": {
+            "type": "string",
+            "description": "Symbols, pins, parameters, and board unions."
+        },
+        "union": {
+            "type": "string",
+            "description": "Board tracks, arcs, text, fills and regions: a union id, or empty to take the object out of its union."
+        },
+        "pins_moveable": {
+            "type": "boolean",
+            "description": "Schematic components: toggle direct pin movability."
+        },
+        "location": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "start": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "end": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "center": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "corner1": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "corner2": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "radius": {
+            "type": "number"
+        },
+        "secondary_radius": {
+            "type": "number"
+        },
+        "start_angle": {
+            "type": "number"
+        },
+        "end_angle": {
+            "type": "number"
+        },
+        "corner_x_radius": {
+            "type": "number"
+        },
+        "corner_y_radius": {
+            "type": "number"
+        },
+        "points": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:point:a0"
+            },
+            "minItems": 2,
+            "maxItems": 10000
+        },
+        "length": {
+            "type": "number"
+        },
+        "rotation": {
+            "type": "number"
+        },
+        "mirrored": {
+            "type": "boolean"
+        },
+        "electrical_type": {
+            "type": "string"
+        },
+        "hidden_net_name": {
+            "type": "string"
+        },
+        "show_name": {
+            "type": "boolean"
+        },
+        "show_designator": {
+            "type": "boolean"
+        },
+        "symbol_inner": {
+            "type": "string",
+            "description": "Schematic pin IEEE symbols (pass \"NONE\" or \"\" to clear)."
+        },
+        "symbol_outer": {
+            "type": "string"
+        },
+        "symbol_inner_edge": {
+            "type": "string"
+        },
+        "symbol_outer_edge": {
+            "type": "string"
+        },
+        "part": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "color": {
+            "type": "string"
+        },
+        "area_color": {
+            "type": "string"
+        },
+        "line_width_size": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "SMALLEST"
+                },
+                {
+                    "type": "string",
+                    "const": "SMALL"
+                },
+                {
+                    "type": "string",
+                    "const": "MEDIUM"
+                },
+                {
+                    "type": "string",
+                    "const": "LARGE"
+                }
+            ]
+        },
+        "filled": {
+            "type": "boolean"
+        },
+        "transparent": {
+            "type": "boolean"
+        },
+        "text": {
+            "type": "string"
+        },
+        "justification": {
+            "type": "string"
+        },
+        "model_name": {
+            "type": "string"
+        },
+        "library": {
+            "type": "string"
+        },
+        "is_current": {
+            "type": "boolean"
+        },
+        "layer": {
+            "type": "string",
+            "description": "PCB footprints, pads, tracks, arcs, text, fills, regions, and 3D bodies."
+        },
+        "width": {
+            "type": "number"
+        },
+        "height": {
+            "type": "number"
+        },
+        "line_width": {
+            "type": "number"
+        },
+        "hole": {
+            "type": "number"
+        },
+        "plated": {
+            "type": "boolean"
+        },
+        "shape": {
+            "type": "string"
+        },
+        "corner_radius": {
+            "type": "number"
+        },
+        "solder_mask_expansion": {
+            "type": "number"
+        },
+        "paste_mask_expansion": {
+            "type": "number"
+        },
+        "tenting_top": {
+            "type": "boolean"
+        },
+        "tenting_bottom": {
+            "type": "boolean"
+        },
+        "region_kind": {
+            "type": "string"
+        },
+        "is_keepout": {
+            "type": "boolean"
+        },
+        "standoff_height": {
+            "type": "number"
+        },
+        "overall_height": {
+            "type": "number"
+        },
+        "step_file": {
+            "type": "string",
+            "description": "3D body STEP model replacement: full path to a .step/.stp file to embed on the body_3d."
+        },
+        "rotation_x": {
+            "type": "number"
+        },
+        "rotation_y": {
+            "type": "number"
+        },
+        "rotation_z": {
+            "type": "number"
+        },
+        "identifier": {
+            "type": "string"
+        },
+        "lib_reference": {
+            "type": "string",
+            "description": "Schematic components, sheet symbols, ports, power ports, sheet entries."
+        },
+        "sheet_name": {
+            "type": "string"
+        },
+        "file_name": {
+            "type": "string"
+        },
+        "io_type": {
+            "type": "string"
+        },
+        "power_style": {
+            "type": "string"
+        },
+        "entry_side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "LEFT"
+                },
+                {
+                    "type": "string",
+                    "const": "RIGHT"
+                },
+                {
+                    "type": "string",
+                    "const": "TOP"
+                },
+                {
+                    "type": "string",
+                    "const": "BOTTOM"
+                }
+            ]
+        },
+        "distance_from_top": {
+            "type": "number"
+        },
+        "display_mode": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "font": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "stroke"
+                },
+                {
+                    "type": "string",
+                    "const": "truetype"
+                }
+            ],
+            "description": "PCB text font mode and stroke width."
+        },
+        "stroke_width": {
+            "type": "number"
+        },
+        "font_name": {
+            "type": "string",
+            "description": "Schematic presentation fonts, parameter autoposition, pin fonts/colors, and alternate pin functions."
+        },
+        "font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "font_bold": {
+            "type": "boolean"
+        },
+        "font_italic": {
+            "type": "boolean"
+        },
+        "font_underline": {
+            "type": "boolean"
+        },
+        "autoposition": {
+            "type": "boolean"
+        },
+        "designator_font_name": {
+            "type": "string"
+        },
+        "designator_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "designator_font_bold": {
+            "type": "boolean"
+        },
+        "designator_font_italic": {
+            "type": "boolean"
+        },
+        "designator_color": {
+            "type": "string"
+        },
+        "comment_font_name": {
+            "type": "string"
+        },
+        "comment_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "comment_font_bold": {
+            "type": "boolean"
+        },
+        "name_font_name": {
+            "type": "string"
+        },
+        "name_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "name_font_bold": {
+            "type": "boolean"
+        },
+        "name_font_italic": {
+            "type": "boolean"
+        },
+        "name_color": {
+            "type": "string"
+        },
+        "defined_functions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "selected_functions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "net": {
+            "type": "string",
+            "description": "Board routing, vias, components, and polygons."
+        },
+        "diameter": {
+            "type": "number"
+        },
+        "from_layer": {
+            "type": "string"
+        },
+        "to_layer": {
+            "type": "string"
+        },
+        "side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "top"
+                },
+                {
+                    "type": "string",
+                    "const": "bottom"
+                }
+            ]
+        },
+        "footprint": {
+            "type": "string"
+        },
+        "source_unique_id": {
+            "type": "string"
+        },
+        "source_hierarchical_path": {
+            "type": "string"
+        },
+        "parameters": {
+            "$ref": "#/$defs/RecordString",
+            "description": "Board components and PcbLib footprints: parameter patch (expect gives current values for those keys, \"\" when absent)."
+        },
+        "remove_parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Board components and PcbLib footprints: parameter names to remove (expect lists names expected to exist)."
+        },
+        "locked": {
+            "type": "boolean"
+        },
+        "primitives_locked": {
+            "type": "boolean"
+        },
+        "designator_visible": {
+            "type": "boolean"
+        },
+        "comment_visible": {
+            "type": "boolean"
+        },
+        "remove_dead": {
+            "type": "boolean"
+        },
+        "enabled": {
+            "type": "boolean",
+            "description": "Board layers and physical layer stack."
+        },
+        "mechanical_pair": {
+            "type": "string",
+            "description": "Mechanical layers: canonical token of the paired opposite-side mechanical layer (e.g. MECHANICAL37), or empty string to unpair."
+        },
+        "copper_thickness": {
+            "type": "number"
+        },
+        "dielectric_height": {
+            "type": "number"
+        },
+        "dielectric_material": {
+            "type": "string"
+        },
+        "dielectric_constant": {
+            "type": "number"
+        },
+        "z": {
+            "type": "number",
+            "description": "Multi-board assembly parts (mm)."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Fields update_objects can change.",
+    "$defs": {
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        }
+    }
+}

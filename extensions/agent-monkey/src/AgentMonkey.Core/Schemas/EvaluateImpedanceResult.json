@@ -1,0 +1,302 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:evaluate_impedance_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.impedance_evaluation"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "mode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "forward"
+                },
+                {
+                    "type": "string",
+                    "const": "reverse_width"
+                },
+                {
+                    "type": "string",
+                    "const": "reverse_gap"
+                }
+            ]
+        },
+        "supported": {
+            "type": "boolean"
+        },
+        "topology": {
+            "type": "string"
+        },
+        "solved": {
+            "$ref": "#/$defs/ImpedanceSolvedResult"
+        },
+        "effective_stackup": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PhysicalStackLayer"
+            }
+        },
+        "effective_roughness": {
+            "$ref": "#/$defs/RoughnessSettings"
+        },
+        "sweep_results": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ImpedanceSweepEntry"
+            }
+        },
+        "exported_solution_path": {
+            "type": "string"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "units",
+        "mode",
+        "supported",
+        "topology",
+        "effective_stackup",
+        "effective_roughness",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of evaluate_impedance.",
+    "$defs": {
+        "ImpedanceSolvedResult": {
+            "type": "object",
+            "properties": {
+                "trace_width": {
+                    "type": "number"
+                },
+                "diff_pair_gap": {
+                    "type": "number"
+                },
+                "clearance_to_plane": {
+                    "type": "number"
+                },
+                "etch_factor": {
+                    "type": "number"
+                },
+                "z_ohm": {
+                    "type": "number"
+                },
+                "z_diff_ohm": {
+                    "type": "number"
+                },
+                "z_common_ohm": {
+                    "type": "number"
+                },
+                "ze_ohm": {
+                    "type": "number"
+                },
+                "zo_ohm": {
+                    "type": "number"
+                },
+                "error_percent": {
+                    "type": "number"
+                },
+                "propagation_delay_ns_per_m": {
+                    "type": "number"
+                },
+                "propagation_speed_m_per_s": {
+                    "type": "number"
+                },
+                "inductance_nh_per_m": {
+                    "type": "number"
+                },
+                "capacitance_pf_per_m": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "trace_width",
+                "etch_factor",
+                "z_ohm"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Solved electromagnetic transmission-line parameters from Simbeor."
+        },
+        "PhysicalStackLayer": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "layer_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "layer_token": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "thickness": {
+                    "type": "number"
+                },
+                "z_top": {
+                    "type": "number"
+                },
+                "z_bottom": {
+                    "type": "number"
+                },
+                "material": {
+                    "type": "string"
+                },
+                "dielectric_type": {
+                    "type": "string"
+                },
+                "dielectric_constant": {
+                    "type": "number"
+                },
+                "loss_tangent": {
+                    "type": "number"
+                },
+                "pullback": {
+                    "type": "number"
+                },
+                "solder_mask_expansion": {
+                    "type": "number"
+                },
+                "copper_weight_oz": {
+                    "type": "number"
+                },
+                "copper_orientation": {
+                    "type": "string"
+                },
+                "is_stiffener": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "used_by_primitives": {
+                    "type": "boolean"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "index",
+                "name",
+                "layer_token",
+                "kind",
+                "thickness"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One physical layer in the PCB master layer stack."
+        },
+        "RoughnessSettings": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "NONE"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_HAMMERSTAD"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_SNOWBALL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_GROISS"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HEMISPHERICAL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_BRACKEN"
+                        }
+                    ]
+                },
+                "surface_roughness_mm": {
+                    "type": "number"
+                },
+                "roughness_factor_percent": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stackup copper surface roughness settings."
+        },
+        "ImpedanceSweepEntry": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string"
+                },
+                "supported": {
+                    "type": "boolean"
+                },
+                "topology": {
+                    "type": "string"
+                },
+                "solved": {
+                    "$ref": "#/$defs/ImpedanceSolvedResult"
+                },
+                "error": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "supported"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Result of one sweep point in evaluate_impedance.sweep_results."
+        }
+    }
+}

@@ -1,0 +1,215 @@
+<Window x:Class="AgentMonkeyWpf.McpSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Agent Monkey — MCP &amp; API Setup"
+        Width="600"
+        Height="560"
+        MinWidth="520"
+        MinHeight="420"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip">
+  <Grid x:Name="RootGrid" Margin="16">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <ScrollViewer Grid.Row="0"
+                  VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollBarVisibility="Disabled">
+      <StackPanel>
+        <!-- Header -->
+        <TextBlock x:Name="TitleText"
+                   Text="Agent Monkey — MCP &amp; API Setup"
+                   FontSize="17"
+                   FontWeight="SemiBold"
+                   Margin="0,0,0,4" />
+        <TextBlock x:Name="SubtitleText"
+                   Text="Connect local AI coding clients (Claude Code, Codex, Antigravity, Gemini CLI) in one click — no bearer tokens or environment variables required."
+                   TextWrapping="Wrap"
+                   Margin="0,0,0,12" />
+
+        <!-- Status Card -->
+        <Border x:Name="StatusCard"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="12"
+                Margin="0,0,0,12">
+          <StackPanel>
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+              <Border x:Name="StatusBadgeBorder"
+                      CornerRadius="10"
+                      Padding="10,3"
+                      VerticalAlignment="Center">
+                <TextBlock x:Name="StatusBadgeText"
+                           FontWeight="SemiBold"
+                           FontSize="12"
+                           Text="Checking status..." />
+              </Border>
+            </StackPanel>
+
+            <Grid Margin="0,0,0,10">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="110" />
+                <ColumnDefinition Width="*" />
+              </Grid.ColumnDefinitions>
+              <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+              </Grid.RowDefinitions>
+
+              <TextBlock x:Name="ThemeLabel" Grid.Row="0" Grid.Column="0" Text="Altium Theme:" Margin="0,0,8,4" />
+              <TextBlock x:Name="ThemeValueText" Grid.Row="0" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4" />
+
+              <TextBlock x:Name="BridgeLabel" Grid.Row="1" Grid.Column="0" Text="Local Bridge:" Margin="0,0,8,4" />
+              <TextBlock x:Name="BridgePathText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,4" />
+
+              <TextBlock x:Name="BridgeStateLabel" Grid.Row="2" Grid.Column="0" Text="Bridge Status:" Margin="0,0,8,0" />
+              <TextBlock x:Name="BridgeStateText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" />
+            </Grid>
+
+            <WrapPanel Orientation="Horizontal">
+              <Button x:Name="SetupClientsButton"
+                      Content="Setup Local AI Clients"
+                      Padding="14,6"
+                      FontWeight="SemiBold"
+                      Margin="0,0,8,4"
+                      Click="OnSetupClientsClick" />
+              <Button x:Name="CopyStdioConfigButton"
+                      Content="Copy Stdio MCP Config"
+                      Padding="12,6"
+                      Margin="0,0,8,4"
+                      ToolTip="Copy local stdio MCP JSON config (for Cursor, Windsurf, or custom MCP clients)"
+                      Click="OnCopyStdioConfigClick" />
+              <Button x:Name="RefreshButton"
+                      Content="Refresh"
+                      Padding="12,6"
+                      Margin="0,0,0,4"
+                      Click="OnRefreshClick" />
+            </WrapPanel>
+
+            <TextBox x:Name="SetupOutputBox"
+                     Visibility="Collapsed"
+                     IsReadOnly="True"
+                     TextWrapping="Wrap"
+                     AcceptsReturn="True"
+                     VerticalScrollBarVisibility="Auto"
+                     MaxHeight="130"
+                     FontFamily="Consolas"
+                     FontSize="11.5"
+                     Padding="8"
+                     Margin="0,8,0,0" />
+          </StackPanel>
+        </Border>
+
+        <!-- Collapsible Direct HTTP / Mac VM / Remote API Access -->
+        <Border x:Name="AdvancedCard"
+                BorderThickness="1"
+                CornerRadius="6"
+                Padding="10">
+          <Expander x:Name="DirectHttpExpander"
+                    Header="Direct HTTP / Mac VM / Remote API Access"
+                    IsExpanded="False">
+            <StackPanel Margin="2,10,2,2">
+              <TextBlock x:Name="AdvancedHintText"
+                         Text="Local Windows AI clients use the stdio bridge and read the token file automatically. Use this section only for direct HTTP scripts or connecting from a Mac / remote VM over an SSH tunnel."
+                         TextWrapping="Wrap"
+                         FontSize="11.5"
+                         Margin="0,0,0,10" />
+
+              <TextBlock x:Name="TokenHeaderText"
+                         Text="Bearer Token"
+                         FontWeight="SemiBold"
+                         Margin="0,0,0,4" />
+
+              <Grid Margin="0,0,0,6">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                  <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <TextBox x:Name="TokenBox"
+                         Grid.Column="0"
+                         IsReadOnly="True"
+                         FontFamily="Consolas"
+                         FontSize="12"
+                         Padding="6,4"
+                         VerticalContentAlignment="Center"
+                         Margin="0,0,6,0" />
+                <Button x:Name="RevealTokenButton"
+                        Grid.Column="1"
+                        Content="Reveal"
+                        Padding="10,4"
+                        Margin="0,0,6,0"
+                        Click="OnRevealTokenClick" />
+                <Button x:Name="CopyTokenButton"
+                        Grid.Column="2"
+                        Content="Copy Token"
+                        Padding="10,4"
+                        Margin="0,0,6,0"
+                        Click="OnCopyTokenClick" />
+                <Button x:Name="RotateTokenButton"
+                        Grid.Column="3"
+                        Content="Rotate Token"
+                        Padding="10,4"
+                        Click="OnRotateTokenClick" />
+              </Grid>
+
+              <TextBlock x:Name="TokenFeedbackText"
+                         FontSize="11.5"
+                         TextWrapping="Wrap"
+                         Margin="0,0,0,10" />
+
+              <TextBlock x:Name="SnippetHeaderText"
+                         Text="Mac VM / SSH Tunnel &amp; Direct HTTP MCP Snippet"
+                         FontWeight="SemiBold"
+                         Margin="0,0,0,4" />
+
+              <TextBox x:Name="SnippetBox"
+                       IsReadOnly="True"
+                       FontFamily="Consolas"
+                       FontSize="11.5"
+                       AcceptsReturn="True"
+                       TextWrapping="NoWrap"
+                       HorizontalScrollBarVisibility="Auto"
+                       VerticalScrollBarVisibility="Auto"
+                       MinHeight="155"
+                       MaxHeight="210"
+                       Padding="8"
+                       Margin="0,0,0,8" />
+
+              <WrapPanel Orientation="Horizontal">
+                <Button x:Name="CopySshButton"
+                        Content="Copy SSH Tunnel"
+                        Padding="10,4"
+                        Margin="0,0,8,4"
+                        Click="OnCopySshClick" />
+                <Button x:Name="CopyMcpConfigButton"
+                        Content="Copy HTTP MCP Config"
+                        Padding="10,4"
+                        Margin="0,0,0,4"
+                        Click="OnCopyMcpConfigClick" />
+              </WrapPanel>
+            </StackPanel>
+          </Expander>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+
+    <DockPanel Grid.Row="1" Margin="0,12,0,0">
+      <Button x:Name="CloseButton"
+              DockPanel.Dock="Right"
+              Content="Close"
+              Padding="16,5"
+              Click="OnCloseClick" />
+      <TextBlock x:Name="FooterTokenPathText"
+                 VerticalAlignment="Center"
+                 FontSize="11"
+                 TextTrimming="CharacterEllipsis"
+                 Margin="0,0,12,0" />
+    </DockPanel>
+  </Grid>
+</Window>

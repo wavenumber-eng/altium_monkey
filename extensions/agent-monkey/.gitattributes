@@ -1,0 +1,19 @@
+# Text files are stored and checked out with LF so hashes match on every machine.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.ins text eol=crlf
+
+# Packages are committed as built: never convert their bytes.
+dist/** binary
+*.dll binary
+*.SchDoc binary
+*.SchLib binary
+*.PcbDoc binary
+*.PcbLib binary
+*.PrjPcb binary
+*.PrjPCB binary
+*.PrjPcbStructure binary
+*.Harness binary
+*.IntLib binary
+*.OutJob binary

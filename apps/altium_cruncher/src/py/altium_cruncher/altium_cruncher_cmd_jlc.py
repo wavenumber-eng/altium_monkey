@@ -128,6 +128,112 @@ def _report_missing_jlcpcb_parts(
     return len(missing), missing_parts
 
 
+def _process_jlc_variant(
+    *,
+    design: object,
+    config: BomPnpConfig,
+    input_file: Path,
+    output_root: Path,
+    variant: str | None,
+    units: str,
+    position_mode: str,
+    exclude_no_bom: bool,
+    project_parameters: dict[str, str],
+    multi_variant: bool,
+    ui: CruncherUI,
+) -> tuple[int, int, int]:
+    variant_label = variant or "base"
+    ui.section("Variant", variant_label)
+    t_var = time.perf_counter()
+    with ui.spinner(f"Generating BOM and CPL ({variant_label})..."):
+        bom = _bom_from_configured_source(design, config, variant=variant)  # type: ignore[arg-type]
+        pnp = design.to_pnp(  # type: ignore[attr-defined]
+            variant=variant,
+            units=units,
+            position_mode=position_mode,
+            exclude_no_bom=exclude_no_bom,
+        )
+        bom_files = _configured_bom_artifacts(
+            output_root,
+            bom,
+            config=config,
+            source=input_file,
+            variant=variant,
+            project_parameters=project_parameters,
+            output_kinds=("jlc-xlsx",),
+            command="jlc",
+        )
+        pnp_files = _configured_pnp_artifacts(
+            output_root,
+            pnp,
+            config=config,
+            source=input_file,
+            variant=variant,
+            units=units,
+            position_mode=position_mode,
+            project_parameters=project_parameters,
+            output_kinds=("jlc-cpl-xlsx",),
+            command="jlc",
+        )
+    var_s = time.perf_counter() - t_var
+    for path in bom_files:
+        ui.step_ok("JLC BOM", target=path.name, elapsed_s=var_s)
+    for path in pnp_files:
+        ui.step_ok("JLC CPL", target=path.name)
+    fitted_lines = _fitted_grouped_bom_lines(bom, config)
+    miss_lines, miss_parts = _report_missing_jlcpcb_parts(
+        ui,
+        fitted_lines,
+        variant_label=variant_label,
+        show_variant_prefix=multi_variant,
+    )
+    return len(bom_files) + len(pnp_files), miss_lines, miss_parts
+
+
+def _render_jlc_header(
+    ui: CruncherUI,
+    input_file: Path,
+    output_root: Path,
+    config_path: Path | None,
+    auto_detected: str | None,
+) -> None:
+    header_rows: list[tuple[str, str]] = []
+    if not auto_detected:
+        header_rows.append(("Input", str(input_file)))
+    header_rows.append(("Output", str(output_root)))
+    if config_path is not None:
+        header_rows.append(("Config", str(config_path)))
+    ui.header("JLCPCB Bundle", input_file.name, rows=header_rows, auto_detected=auto_detected)
+
+
+def _render_jlc_summary(
+    ui: CruncherUI,
+    output_root: Path,
+    files_written: int,
+    total_missing_lines: int,
+    total_missing_parts: int,
+    elapsed_s: float,
+) -> None:
+    summary_rows: list[tuple[str, str]] = [
+        ("Output", str(output_root)),
+        ("Files", f"{files_written} JLC file(s) written"),
+    ]
+    if total_missing_lines:
+        summary_rows.append(
+            (
+                "Missing LCSC",
+                f"{total_missing_lines} BOM line(s) ({total_missing_parts} fitted part(s))",
+            )
+        )
+    ui.summary_banner(
+        "JLCPCB Bundle",
+        "complete" if total_missing_lines == 0 else "complete (missing LCSC)",
+        elapsed_s=elapsed_s,
+        ok=(total_missing_lines == 0),
+        kv_rows=summary_rows,
+    )
+
+
 def cmd_jlc(args: argparse.Namespace) -> int:
     """Generate JLCPCB BOM and CPL files from one project input."""
     from altium_monkey.altium_design import AltiumDesign
@@ -155,18 +261,7 @@ def cmd_jlc(args: argparse.Namespace) -> int:
         return 1
 
     output_root = configured_output_root(args.output)
-    header_rows: list[tuple[str, str]] = []
-    if not auto_detected:
-        header_rows.append(("Input", str(input_file)))
-    header_rows.append(("Output", str(output_root)))
-    if config_path is not None:
-        header_rows.append(("Config", str(config_path)))
-    ui.header(
-        "JLCPCB Bundle",
-        input_file.name,
-        rows=header_rows,
-        auto_detected=auto_detected,
-    )
+    _render_jlc_header(ui, input_file, output_root, config_path, auto_detected)
 
     t_load = time.perf_counter()
     with ui.spinner(f"Loading project {input_file.name}..."):
@@ -177,11 +272,7 @@ def cmd_jlc(args: argparse.Namespace) -> int:
         if available_variants
         else "no variants defined"
     )
-    ui.step_ok(
-        "Loaded project",
-        variant_detail,
-        elapsed_s=time.perf_counter() - t_load,
-    )
+    ui.step_ok("Loaded project", variant_detail, elapsed_s=time.perf_counter() - t_load)
 
     variants_to_process = select_variant_names(
         available_variants,
@@ -192,83 +283,36 @@ def cmd_jlc(args: argparse.Namespace) -> int:
     warn_for_unknown_variants(log, variants_to_process, available_variants)
 
     project_parameters = project_parameters_from_design(design)
-    exclude_no_bom = (
-        getattr(args, "exclude_no_bom", False) or config.pnp_exclude_no_bom
-    )
-
+    exclude_no_bom = getattr(args, "exclude_no_bom", False) or config.pnp_exclude_no_bom
     files_written = 0
     total_missing_lines = 0
     total_missing_parts = 0
     multi_variant = len(variants_to_process) > 1
     for variant in variants_to_process:
-        variant_label = variant or "base"
-        ui.section("Variant", variant_label)
-        t_var = time.perf_counter()
-        with ui.spinner(f"Generating BOM and CPL ({variant_label})..."):
-            bom = _bom_from_configured_source(design, config, variant=variant)
-            pnp = design.to_pnp(
-                variant=variant,
-                units=units,
-                position_mode=position_mode,
-                exclude_no_bom=exclude_no_bom,
-            )
-            bom_files = _configured_bom_artifacts(
-                output_root,
-                bom,
-                config=config,
-                source=input_file,
-                variant=variant,
-                project_parameters=project_parameters,
-                output_kinds=("jlc-xlsx",),
-                command="jlc",
-            )
-            pnp_files = _configured_pnp_artifacts(
-                output_root,
-                pnp,
-                config=config,
-                source=input_file,
-                variant=variant,
-                units=units,
-                position_mode=position_mode,
-                project_parameters=project_parameters,
-                output_kinds=("jlc-cpl-xlsx",),
-                command="jlc",
-            )
-        var_s = time.perf_counter() - t_var
-        for path in bom_files:
-            ui.step_ok("JLC BOM", target=path.name, elapsed_s=var_s)
-        for path in pnp_files:
-            ui.step_ok("JLC CPL", target=path.name)
-        written = [*bom_files, *pnp_files]
-        files_written += len(written)
-
-        fitted_lines = _fitted_grouped_bom_lines(bom, config)
-        miss_lines, miss_parts = _report_missing_jlcpcb_parts(
-            ui,
-            fitted_lines,
-            variant_label=variant_label,
-            show_variant_prefix=multi_variant,
+        written_i, miss_l, miss_p = _process_jlc_variant(
+            design=design,
+            config=config,
+            input_file=input_file,
+            output_root=output_root,
+            variant=variant,
+            units=units,
+            position_mode=position_mode,
+            exclude_no_bom=exclude_no_bom,
+            project_parameters=project_parameters,
+            multi_variant=multi_variant,
+            ui=ui,
         )
-        total_missing_lines += miss_lines
-        total_missing_parts += miss_parts
+        files_written += written_i
+        total_missing_lines += miss_l
+        total_missing_parts += miss_p
 
-    summary_rows: list[tuple[str, str]] = [
-        ("Output", str(output_root)),
-        ("Files", f"{files_written} JLC file(s) written"),
-    ]
-    if total_missing_lines:
-        summary_rows.append(
-            (
-                "Missing LCSC",
-                f"{total_missing_lines} BOM line(s) ({total_missing_parts} fitted part(s))",
-            )
-        )
-    ui.summary_banner(
-        "JLCPCB Bundle",
-        "complete" if total_missing_lines == 0 else "complete (missing LCSC)",
-        elapsed_s=time.perf_counter() - started,
-        ok=(total_missing_lines == 0),
-        kv_rows=summary_rows,
+    _render_jlc_summary(
+        ui,
+        output_root,
+        files_written,
+        total_missing_lines,
+        total_missing_parts,
+        time.perf_counter() - started,
     )
     return 0
 

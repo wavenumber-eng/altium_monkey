@@ -1,0 +1,417 @@
+<UserControl x:Class="AgentMonkeyWpf.PanelControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:awpf="clr-namespace:Altium.Controls.Wpf;assembly=Altium.Controls.Wpf"
+             MinWidth="280"
+             MinHeight="200">
+  <Grid x:Name="RootGrid" Margin="0,2,0,0" UseLayoutRounding="True">
+    <Grid x:Name="TabsHostGrid">
+      <awpf:TabControl x:Name="Tabs"
+                       Margin="0"
+                       Padding="0"
+                       HorizontalContentAlignment="Stretch"
+                       VerticalContentAlignment="Stretch"
+                       SelectionChanged="OnTabSelectionChanged">
+        <TabItem x:Name="TerminalTab" Header="Terminal" Margin="0">
+          <Border x:Name="TerminalTabSlot" Background="Transparent" Margin="0" Padding="0" />
+        </TabItem>
+        <TabItem x:Name="ReportsTab" Header="Reports">
+          <Grid Margin="8,8,8,8">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+              <awpf:Button x:Name="RefreshReportsButton"
+                           Content="Refresh"
+                           Padding="9,3"
+                           Margin="0,0,6,4"
+                           ToolTip="Rescan open projects' .agent_monkey/reports folders"
+                           Click="OnRefreshReportsClick" />
+              <awpf:Button x:Name="OpenReportsFolderButton"
+                           Content="Reports Folder"
+                           Padding="9,3"
+                           Margin="0,0,0,4"
+                           ToolTip="Open the focused project's .agent_monkey/reports folder in Explorer"
+                           Click="OnOpenReportsFolderClick" />
+            </WrapPanel>
+            <awpf:TextBlock Grid.Row="1"
+                            x:Name="ReportsSummaryText"
+                            Margin="0,0,0,8"
+                            TextWrapping="Wrap"
+                            Text="Saved reports" />
+            <awpf:ScrollViewer Grid.Row="2"
+                               VerticalScrollBarVisibility="Auto"
+                               HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="ReportsList" />
+            </awpf:ScrollViewer>
+          </Grid>
+        </TabItem>
+        <TabItem x:Name="MessagesTab" Header="Messages">
+          <Grid Margin="8,8,8,8">
+            <Grid.RowDefinitions>
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="Auto" />
+              <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <DockPanel Grid.Row="0" Margin="0,0,0,6" LastChildFill="True">
+              <awpf:Button DockPanel.Dock="Right"
+                           x:Name="ClearMessagesButton"
+                           Content="Clear"
+                           Padding="8,3"
+                           Margin="6,0,0,4"
+                           VerticalAlignment="Top"
+                           ToolTip="Clear the Messages log"
+                           Click="OnClearMessagesClick" />
+              <WrapPanel Orientation="Horizontal">
+                <awpf:Button x:Name="FilterAllButton"
+                             Content="All"
+                             Padding="8,3"
+                             Margin="0,0,4,4"
+                             Click="OnFilterAllClick" />
+                <awpf:Button x:Name="FilterAgentButton"
+                             Content="Agent"
+                             Padding="8,3"
+                             Margin="0,0,4,4"
+                             Click="OnFilterAgentClick" />
+                <awpf:Button x:Name="FilterActivityButton"
+                             Content="Activity"
+                             Padding="8,3"
+                             Margin="0,0,4,4"
+                             Click="OnFilterActivityClick" />
+                <awpf:Button x:Name="FilterWarnButton"
+                             Content="Warnings"
+                             Padding="8,3"
+                             Margin="0,0,0,4"
+                             Click="OnFilterWarnClick" />
+              </WrapPanel>
+            </DockPanel>
+            <awpf:TextBlock Grid.Row="1"
+                            x:Name="MessagesSummaryText"
+                            Margin="0,0,0,6"
+                            TextWrapping="Wrap"
+                            Text="No activity yet." />
+            <awpf:ScrollViewer Grid.Row="2"
+                               VerticalScrollBarVisibility="Auto"
+                               HorizontalScrollBarVisibility="Disabled">
+              <StackPanel x:Name="MessagesList" />
+            </awpf:ScrollViewer>
+          </Grid>
+        </TabItem>
+        <TabItem x:Name="StatusTab" Header="Status">
+          <awpf:ScrollViewer VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="10,8,10,8">
+              <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                <awpf:Button x:Name="RetryServerStatusButton"
+                             Content="Retry Server"
+                             Padding="10,4"
+                             Margin="0,0,6,4"
+                             Visibility="Collapsed"
+                             ToolTip="Retry starting Agent Monkey's loopback server without restarting Altium"
+                             Click="OnRetryServerClick" />
+                <awpf:Button x:Name="OpenLogButton"
+                             Content="Open Log"
+                             Padding="10,4"
+                             Margin="0,0,6,4"
+                             ToolTip="Open Agent Monkey's live API/MCP call log (agent-monkey.log)"
+                             Click="OnOpenLogClick" />
+                <awpf:Button x:Name="ReloadTerminalStatusButton"
+                             Content="Reload Terminal"
+                             Padding="10,4"
+                             Margin="0,0,6,4"
+                             ToolTip="Recreate the embedded Agent Terminal browser host if it ever stalls"
+                             Click="OnReloadTerminalClick" />
+                <awpf:Button x:Name="StatusDocsButton"
+                             Content="Docs"
+                             Padding="10,4"
+                             Margin="0,0,6,4"
+                             ToolTip="Open Agent Monkey documentation and tool reference in an Altium tab"
+                             Click="OnOpenDocsClick" />
+                <awpf:Button x:Name="StatusDocsBrowserButton"
+                             Content="Docs in Browser &#x2197;"
+                             Padding="10,4"
+                             Margin="0,0,6,4"
+                             ToolTip="Open Agent Monkey documentation in your default web browser"
+                             Click="OnOpenDocsBrowserClick" />
+                <awpf:Button x:Name="RefreshStatusButton"
+                             Content="Refresh"
+                             Padding="10,4"
+                             Margin="0,0,0,4"
+                             Click="OnRefreshClick" />
+              </WrapPanel>
+
+              <awpf:TextBlock x:Name="ServerStatusHeading"
+                              Text="Server Status"
+                              FontWeight="SemiBold"
+                              Margin="0,2,0,6" />
+              <Grid x:Name="StatusFields" Margin="0,0,0,12" />
+
+              <awpf:TextBlock x:Name="ConfigHeading"
+                              Text="Configuration"
+                              FontWeight="SemiBold"
+                              Margin="0,2,0,6" />
+              <Grid x:Name="ConfigFields" />
+            </StackPanel>
+          </awpf:ScrollViewer>
+        </TabItem>
+        <TabItem x:Name="SetupTab" Header="Setup">
+          <awpf:ScrollViewer VerticalScrollBarVisibility="Auto"
+                             HorizontalScrollBarVisibility="Disabled"
+                             FontWeight="Normal">
+            <StackPanel Margin="10,8,10,12">
+              <TextBlock x:Name="SetupSubtitleText"
+                         Text="Connect local AI coding clients (Claude Code, Codex, Antigravity, Gemini CLI) in one click — no bearer tokens or environment variables required."
+                         TextWrapping="Wrap"
+                         Margin="0,0,0,10" />
+
+              <!-- Status & Local Stdio Bridge Card -->
+              <Border x:Name="SetupStatusCard"
+                      BorderThickness="1"
+                      CornerRadius="6"
+                      Padding="10"
+                      Margin="0,0,0,10">
+                <StackPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                    <Border x:Name="SetupStatusBadgeBorder"
+                            CornerRadius="10"
+                            Padding="10,3"
+                            VerticalAlignment="Center">
+                      <TextBlock x:Name="SetupStatusBadgeText"
+                                 FontWeight="SemiBold"
+                                 FontSize="12"
+                                 Text="Checking status..." />
+                    </Border>
+                  </StackPanel>
+
+                  <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="96" />
+                      <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                      <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <TextBlock x:Name="SetupThemeLabel" Grid.Row="0" Grid.Column="0" Text="Altium Theme:" Margin="0,0,8,4" />
+                    <TextBlock x:Name="SetupThemeValueText" Grid.Row="0" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4" />
+
+                    <TextBlock x:Name="SetupBridgeLabel" Grid.Row="1" Grid.Column="0" Text="Local Bridge:" Margin="0,0,8,4" />
+                    <TextBlock x:Name="SetupBridgePathText" Grid.Row="1" Grid.Column="1" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11.5" Margin="0,0,0,4" />
+
+                    <TextBlock x:Name="SetupBridgeStateLabel" Grid.Row="2" Grid.Column="0" Text="Bridge Status:" Margin="0,0,8,4" />
+                    <TextBlock x:Name="SetupBridgeStateText" Grid.Row="2" Grid.Column="1" TextWrapping="Wrap" Margin="0,0,0,4" />
+
+                    <TextBlock x:Name="SetupTokenPathLabel" Grid.Row="3" Grid.Column="0" Text="Token File:" Margin="0,0,8,0" />
+                    <TextBlock x:Name="SetupTokenPathText" Grid.Row="3" Grid.Column="1" TextWrapping="Wrap" FontFamily="Consolas" FontSize="11" />
+                  </Grid>
+
+                  <WrapPanel Orientation="Horizontal">
+                    <Button x:Name="SetupClientsButton"
+                            Content="Setup Local AI Clients"
+                            Padding="12,5"
+                            FontWeight="SemiBold"
+                            Margin="0,0,6,4"
+                            Click="OnSetupClientsClick" />
+                    <Button x:Name="CopyStdioConfigButton"
+                            Content="Copy Stdio MCP Config"
+                            Padding="10,5"
+                            Margin="0,0,6,4"
+                            ToolTip="Copy local stdio MCP JSON config (for Cursor, Windsurf, or custom MCP clients)"
+                            Click="OnCopyStdioConfigClick" />
+                    <Button x:Name="RefreshSetupButton"
+                            Content="Refresh"
+                            Padding="10,5"
+                            Margin="0,0,0,4"
+                            Click="OnRefreshSetupClick" />
+                  </WrapPanel>
+
+                  <TextBox x:Name="SetupOutputBox"
+                           Visibility="Collapsed"
+                           IsReadOnly="True"
+                           TextWrapping="Wrap"
+                           AcceptsReturn="True"
+                           VerticalScrollBarVisibility="Auto"
+                           MaxHeight="130"
+                           FontFamily="Consolas"
+                           FontSize="11.5"
+                           Padding="8"
+                           Margin="0,8,0,0" />
+                </StackPanel>
+              </Border>
+
+              <!-- Collapsible Direct HTTP / Mac VM / Remote API Access -->
+              <Border x:Name="SetupAdvancedCard"
+                      BorderThickness="1"
+                      CornerRadius="6"
+                      Padding="10">
+                <Expander x:Name="DirectHttpExpander"
+                          Header="Direct HTTP / Mac VM / Remote API Access"
+                          IsExpanded="False">
+                  <StackPanel Margin="2,8,2,2">
+                    <TextBlock x:Name="SetupAdvancedHintText"
+                               Text="Local Windows AI clients use the stdio bridge and read the token file automatically. Use this section only for direct HTTP scripts or connecting from a Mac / remote VM over an SSH tunnel."
+                               TextWrapping="Wrap"
+                               FontSize="11.5"
+                               Margin="0,0,0,8" />
+
+                    <TextBlock x:Name="SetupTokenHeaderText"
+                               Text="Bearer Token"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,4" />
+
+                    <TextBox x:Name="SetupTokenBox"
+                             IsReadOnly="True"
+                             FontFamily="Consolas"
+                             FontSize="12"
+                             Padding="6,4"
+                             VerticalContentAlignment="Center"
+                             Margin="0,0,0,6" />
+
+                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,6">
+                      <Button x:Name="SetupRevealTokenButton"
+                              Content="Reveal"
+                              Padding="10,4"
+                              Margin="0,0,6,4"
+                              Click="OnRevealTokenClick" />
+                      <Button x:Name="SetupCopyTokenButton"
+                              Content="Copy Token"
+                              Padding="10,4"
+                              Margin="0,0,6,4"
+                              Click="OnCopyTokenClick" />
+                      <Button x:Name="SetupRotateTokenButton"
+                              Content="Rotate Token"
+                              Padding="10,4"
+                              Margin="0,0,0,4"
+                              Click="OnRotateTokenClick" />
+                    </WrapPanel>
+
+                    <TextBlock x:Name="SetupTokenFeedbackText"
+                               FontSize="11.5"
+                               TextWrapping="Wrap"
+                               Margin="0,0,0,8" />
+
+                    <TextBlock x:Name="SetupSnippetHeaderText"
+                               Text="Mac VM / SSH Tunnel &amp; Direct HTTP MCP Snippet"
+                               FontWeight="SemiBold"
+                               Margin="0,0,0,4" />
+
+                    <TextBox x:Name="SetupSnippetBox"
+                             IsReadOnly="True"
+                             FontFamily="Consolas"
+                             FontSize="11.5"
+                             AcceptsReturn="True"
+                             TextWrapping="NoWrap"
+                             HorizontalScrollBarVisibility="Auto"
+                             VerticalScrollBarVisibility="Auto"
+                             MinHeight="140"
+                             MaxHeight="210"
+                             Padding="8"
+                             Margin="0,0,0,8" />
+
+                    <WrapPanel Orientation="Horizontal">
+                      <Button x:Name="SetupCopySshButton"
+                              Content="Copy SSH Tunnel"
+                              Padding="10,4"
+                              Margin="0,0,6,4"
+                              Click="OnCopySshClick" />
+                      <Button x:Name="SetupCopyMcpConfigButton"
+                              Content="Copy HTTP MCP Config"
+                              Padding="10,4"
+                              Margin="0,0,0,4"
+                              Click="OnCopyMcpConfigClick" />
+                    </WrapPanel>
+                  </StackPanel>
+                </Expander>
+              </Border>
+            </StackPanel>
+          </awpf:ScrollViewer>
+        </TabItem>
+      </awpf:TabControl>
+
+      <!-- Zero-vertical-space right-aligned status + docs strip aligned with the tab headers -->
+      <StackPanel x:Name="TabStripRightOverlay"
+                  Orientation="Horizontal"
+                  HorizontalAlignment="Right"
+                  VerticalAlignment="Top"
+                  Height="24"
+                  Margin="0,1,4,0">
+        <Border x:Name="CompactStatusChip"
+                Background="Transparent"
+                Cursor="Hand"
+                Padding="4,1"
+                VerticalAlignment="Center"
+                MouseLeftButtonUp="OnCompactStatusClick">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <Ellipse x:Name="PanelHeaderDot"
+                     Width="7"
+                     Height="7"
+                     Margin="0,1,5,0"
+                     VerticalAlignment="Center"
+                     Fill="#45B867" />
+            <awpf:TextBlock x:Name="PanelHeaderStatus"
+                            VerticalAlignment="Center"
+                            FontSize="11.5"
+                            FontWeight="SemiBold"
+                            Text=":8770" />
+          </StackPanel>
+        </Border>
+        <awpf:Button x:Name="CompactDocsButton"
+                     Content="?"
+                     Width="22"
+                     Height="20"
+                     Padding="0"
+                     Margin="4,0,0,0"
+                     VerticalAlignment="Center"
+                     FontWeight="SemiBold"
+                     ToolTip="Open Agent Monkey Docs in Altium"
+                     Click="OnOpenDocsClick" />
+      </StackPanel>
+
+      <Grid x:Name="TerminalOverlay"
+            Visibility="Hidden"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Margin="0">
+        <Border x:Name="TerminalBrowserContainer" />
+        <StackPanel x:Name="TerminalFallbackPanel"
+                    Visibility="Collapsed"
+                    VerticalAlignment="Center"
+                    HorizontalAlignment="Center"
+                    MaxWidth="420"
+                    Margin="16">
+          <awpf:TextBlock x:Name="TerminalFallbackTitle"
+                          Text="Agent Terminal"
+                          FontSize="15"
+                          FontWeight="SemiBold"
+                          Margin="0,0,0,8" />
+          <awpf:TextBlock x:Name="TerminalFallbackDetail"
+                          TextWrapping="Wrap"
+                          Margin="0,0,0,12" />
+          <WrapPanel Orientation="Horizontal">
+            <awpf:Button x:Name="FallbackRetryServerButton"
+                         Content="Retry Server"
+                         Padding="10,5"
+                         Margin="0,0,8,4"
+                         Visibility="Collapsed"
+                         Click="OnRetryServerClick" />
+            <awpf:Button x:Name="FallbackReloadTerminalButton"
+                         Content="Reload Terminal"
+                         Padding="10,5"
+                         Margin="0,0,8,4"
+                         Click="OnReloadTerminalClick" />
+            <awpf:Button x:Name="FallbackOpenBrowserButton"
+                         Content="Open Agent Terminal in Browser"
+                         Padding="10,5"
+                         Margin="0,0,0,4"
+                         Click="OnOpenTerminalInBrowserClick" />
+          </WrapPanel>
+        </StackPanel>
+      </Grid>
+    </Grid>
+  </Grid>
+</UserControl>

@@ -1,0 +1,104 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:unrouted_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.unrouted_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "total_unrouted": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "unrouted_nets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "connections": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/UnroutedConnection"
+            }
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "units",
+        "total_unrouted",
+        "unrouted_nets",
+        "connections",
+        "truncated",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_unrouted.",
+    "$defs": {
+        "UnroutedConnection": {
+            "type": "object",
+            "properties": {
+                "net": {
+                    "type": "string"
+                },
+                "start": {
+                    "$ref": "urn:agent-monkey:schema:point:a0"
+                },
+                "end": {
+                    "$ref": "urn:agent-monkey:schema:point:a0"
+                },
+                "from_layer": {
+                    "type": "string"
+                },
+                "to_layer": {
+                    "type": "string"
+                },
+                "length": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "net",
+                "start",
+                "end",
+                "from_layer",
+                "to_layer",
+                "length"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One unrouted ratsnest airwire on a board."
+        }
+    }
+}

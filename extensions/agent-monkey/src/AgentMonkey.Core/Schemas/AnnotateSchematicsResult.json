@@ -1,0 +1,97 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:annotate_schematics_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.annotate_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "assigned": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/DesignatorAssignment"
+            }
+        },
+        "duplicates": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "modified_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "dry_run",
+        "assigned",
+        "duplicates",
+        "modified_documents",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of annotate_schematics.",
+    "$defs": {
+        "DesignatorAssignment": {
+            "type": "object",
+            "properties": {
+                "document_path": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "old_designator": {
+                    "type": "string"
+                },
+                "new_designator": {
+                    "type": "string"
+                },
+                "lib_reference": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "document_path",
+                "id",
+                "old_designator",
+                "new_designator",
+                "lib_reference"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One designator assignment produced by annotate_schematics."
+        }
+    }
+}

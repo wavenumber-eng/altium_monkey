@@ -118,31 +118,28 @@ _VIRTUAL_OVERLAY_META: dict[
 VIRTUAL_OVERLAY_TOKENS = frozenset(_VIRTUAL_OVERLAY_META)
 
 
+_TOKEN_PREFIX_TO_FAMILY: tuple[tuple[str, str], ...] = (
+    ("CAPACITORS_", "capacitors"),
+    ("INDUCTORS_", "inductors"),
+    ("RESISTORS_", "resistors"),
+    ("ASSEMBLY_OUTLINES_", "assembly_outlines"),
+    ("PAD_LABELS_", "pad_labels"),
+)
+
+
+def _virtual_family_for_token(token: str) -> str | None:
+    if token == "CUTOUTS":
+        return "cutouts"
+    for prefix, family in _TOKEN_PREFIX_TO_FAMILY:
+        if token.startswith(prefix):
+            return family
+    return None
+
+
 def _layer_enabled(request: OverlayRequest, style_keys: tuple[str, ...]) -> bool:
-    session = request.session
-    token = request.token
-    if token == "CUTOUTS" and not pcb_svg_virtual_family_enabled(
-        session.config, "cutouts"
-    ):
-        return False
-    if token.startswith("CAPACITORS_") and not pcb_svg_virtual_family_enabled(
-        session.config, "capacitors"
-    ):
-        return False
-    if token.startswith("INDUCTORS_") and not pcb_svg_virtual_family_enabled(
-        session.config, "inductors"
-    ):
-        return False
-    if token.startswith("RESISTORS_") and not pcb_svg_virtual_family_enabled(
-        session.config, "resistors"
-    ):
-        return False
-    if token.startswith("ASSEMBLY_OUTLINES_") and not pcb_svg_virtual_family_enabled(
-        session.config, "assembly_outlines"
-    ):
-        return False
-    if token.startswith("PAD_LABELS_") and not pcb_svg_virtual_family_enabled(
-        session.config, "pad_labels"
+    family = _virtual_family_for_token(request.token)
+    if family is not None and not pcb_svg_virtual_family_enabled(
+        request.session.config, family
     ):
         return False
     for key in style_keys:

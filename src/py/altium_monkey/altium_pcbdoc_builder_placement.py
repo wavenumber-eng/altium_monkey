@@ -951,6 +951,7 @@ def _copy_custom_anchor_stack(
             corner_radius[0], corner_radius[31] = corner_radius[31], corner_radius[0]
     anchor.alt_shape = alt_shape
     anchor.corner_radius = corner_radius
+    anchor._subrecord6_override_raw = source._subrecord6_override_raw
     anchor.full_stack_layer_entries = list(source.full_stack_layer_entries)
 
 

@@ -164,7 +164,9 @@ def _build_authored_shape_region(
     shape_region.is_board_cutout = effective_board_cutout
     shape_region.is_shapebased = bool(is_shapebased)
     shape_region.subpoly_index = int(subpoly_index)
-    shape_region.keepout_restrictions = 31
+    shape_region.keepout_restrictions = (
+        region.keepout_restrictions if is_keepout else 31
+    )
     shape_region.union_index = int(union_index)
     shape_region._flags1_raw = 0x0C
     shape_region._header_skip5 = b"\xff\xff\xff\xff\x00"

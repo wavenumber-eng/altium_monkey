@@ -18,6 +18,7 @@ from altium_monkey.altium_text_semantics import altium_name_key
 from altium_monkey.fab.view.schematic_params import (
     SchComponentParams,
     SchematicParamLookup,
+    _sch_component_diagnostic as _param_diagnostic,
 )
 from altium_monkey.fab_view_contracts.generated import (
     FabComponent,
@@ -38,26 +39,6 @@ if TYPE_CHECKING:
 SCH_PARAM_FALLBACK_USED = "sch_param_fallback_used"
 SCH_PARAM_PCB_SCH_MISMATCH = "sch_param_pcb_sch_mismatch"
 SCH_PARAM_MULTIPART_CONFLICT = "sch_param_multipart_conflict"
-
-
-def _param_diagnostic(
-    code: str,
-    severity: FabSeverity,
-    message: str,
-    *,
-    source: str | None = None,
-    step: str = "s0",
-    copy: str | None = None,
-) -> FabDiagnostic:
-    return FabDiagnostic(
-        role="components",
-        severity=severity,
-        code=code,
-        source=source if source is not None else UNSET,
-        step=step,
-        copy=copy if copy is not None else UNSET,
-        message=message,
-    )
 
 
 class VirtualDiagnosticCollector:

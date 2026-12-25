@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Tiny local stdio -> HTTP MCP bridge for Agent Monkey.
+    Zero external NuGet dependencies: pure .NET BCL so it packages cleanly
+    alongside every Altium target framework and passes copy-out checks.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks Condition="'$(PublishAot)' != 'true'">net6.0;net8.0;net10.0</TargetFrameworks>
+    <TargetFramework Condition="'$(PublishAot)' == 'true'">net10.0</TargetFramework>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <CheckEolTargetFramework>false</CheckEolTargetFramework>
+    <RollForward Condition="'$(PublishAot)' != 'true'">Major</RollForward>
+    <AssemblyName>agent-monkey-bridge</AssemblyName>
+    <RootNamespace>AgentMonkey.Bridge</RootNamespace>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <Version Condition="'$(Version)' == ''">0.0.0.0</Version>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <!-- Keep AOT analyzers and ILLink pack scoped to PublishAot=true so normal multi-TFM restores stay zero-package across SDK patches. -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <!-- Redirect lockfile path out of source tree so RID-specific NativeAOT restore never touches committed packages.lock.json (and avoids NU1005). -->
+    <NuGetLockFilePath>$(BaseIntermediateOutputPath)packages.aot.lock.json</NuGetLockFilePath>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <!-- Strip native PDB/RSDS paths so shipped executables never embed checkout paths. -->
+    <NativeDebugSymbols>false</NativeDebugSymbols>
+    <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
+    <StripSymbols>true</StripSymbols>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Size</OptimizationPreference>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentMonkey.Core.Tests" />
+  </ItemGroup>
+</Project>

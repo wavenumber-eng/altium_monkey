@@ -1,0 +1,219 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:bom_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.bom"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "bom_engine": {
+            "type": "string"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "variant": {
+            "type": "string"
+        },
+        "grouped": {
+            "type": "boolean"
+        },
+        "line_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_fitted_parts": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "not_fitted_parts": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "missing_mpn_lines": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/BomLineItem"
+            }
+        },
+        "report_url": {
+            "type": "string"
+        },
+        "report_file_path": {
+            "type": "string"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "bom_engine",
+        "project_path",
+        "variant",
+        "grouped",
+        "line_count",
+        "total_fitted_parts",
+        "not_fitted_parts",
+        "missing_mpn_lines",
+        "items",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_bom.",
+    "$defs": {
+        "BomLineItem": {
+            "type": "object",
+            "properties": {
+                "line_number": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "quantity": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "designators": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "footprint": {
+                    "type": "string"
+                },
+                "lib_reference": {
+                    "type": "string"
+                },
+                "manufacturer": {
+                    "type": "string"
+                },
+                "mpn": {
+                    "type": "string"
+                },
+                "supplier": {
+                    "type": "string"
+                },
+                "supplier_part_no": {
+                    "type": "string"
+                },
+                "fitted": {
+                    "type": "boolean"
+                },
+                "variant_state": {
+                    "type": "string"
+                },
+                "parameters": {
+                    "$ref": "#/$defs/RecordString"
+                },
+                "part_choices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/BomPartChoice"
+                    }
+                }
+            },
+            "required": [
+                "line_number",
+                "quantity",
+                "designators",
+                "comment",
+                "description",
+                "footprint",
+                "lib_reference",
+                "fitted",
+                "variant_state"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One grouped or ungrouped BOM line item."
+        },
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        },
+        "BomPartChoice": {
+            "type": "object",
+            "properties": {
+                "rank": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "manufacturer": {
+                    "type": "string"
+                },
+                "mpn": {
+                    "type": "string"
+                },
+                "supplier": {
+                    "type": "string"
+                },
+                "supplier_part_no": {
+                    "type": "string"
+                },
+                "unit_price": {
+                    "type": "number"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "available_quantity": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "lifecycle_status": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "rank",
+                "manufacturer",
+                "mpn",
+                "supplier",
+                "supplier_part_no"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One supplier / manufacturer part choice attached to a BOM line item."
+        }
+    }
+}

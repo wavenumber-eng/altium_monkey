@@ -1,0 +1,47 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_multiboard_assembly_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open Multi-Board Assembly (.MbaDoc)."
+        },
+        "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Action: \"update_all_parts\", \"update_part\", \"export_step\", or \"measure_clearance\"."
+        },
+        "part_name": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Part name or id (for update_part and measure_clearance)."
+        },
+        "part_name_b": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Second part name or id (for measure_clearance)."
+        },
+        "output_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Absolute .step/.stp output file path (for export_step)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without mutating the .MbaDoc or writing STEP files."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_multiboard_assembly."
+}

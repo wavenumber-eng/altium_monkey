@@ -48,6 +48,10 @@ from altium_monkey.fab.view.source_provenance import (
 from altium_monkey.fab.view.rule_resolution import (
     ManufacturingRuleBoardUnit,
     ManufacturingRuleCopperLayer,
+    ManufacturingRuleHoleShape,
+    ManufacturingRuleLayerPosition,
+    ManufacturingRulePadGeometry,
+    ManufacturingRulePadLayerGeometry,
     ManufacturingRuleQuery,
     PcbRuleResolutionError,
     select_manufacturing_rule,
@@ -312,9 +316,57 @@ _BOARD_OUTLINE_EDGE_OBJECT_KINDS = frozenset(
         "CavityEdge",
         "CutoutEdge",
         "SplitBarrier",
+        "SplitBarrior",
         "SplitContinuation",
     }
 )
+_ALL_CLEARANCE_OBJECT_KINDS: tuple[str, ...] = (
+    "Arc",
+    "Track",
+    "SMDPad",
+    "THPad",
+    "Via",
+    "Fill",
+    "Poly",
+    "Region",
+    "Text",
+    "Hole",
+    "OutlineEdge",
+    "CavityEdge",
+    "CutoutEdge",
+    "SplitBarrior",
+    "SplitContinuation",
+)
+_DEFAULT_CLEARANCE_SOURCE_UNITS = 100_000
+_DEFAULT_PLANE_CLEARANCE_SOURCE_UNITS = 200_000
+_DEFAULT_CONNECT_EXPANSION_SOURCE_UNITS = 200_000
+_DEFAULT_CONNECT_WIDTH_SOURCE_UNITS = 100_000
+_DEFAULT_CONNECT_AIR_GAP_SOURCE_UNITS = 100_000
+_DEFAULT_CONNECT_ENTRIES = 4
+_DEFAULT_POLYGON_RELIEF_ANGLE: PolygonReliefAngleDegrees = 90
+
+
+def _clearance_generic_source_units(
+    rule: AltiumClearanceRule,
+    rule_ref: str,
+) -> int:
+    generic = _optional_clearance_rule_length_source_units(
+        rule.generic_clearance, rule_ref, "GENERICCLEARANCE"
+    )
+    if generic is not None:
+        return generic
+    gap = _optional_clearance_rule_length_source_units(rule.gap, rule_ref, "GAP")
+    if gap is not None:
+        return gap
+    return _DEFAULT_CLEARANCE_SOURCE_UNITS
+
+
+def _plane_clearance_source_units(
+    clearance_text: str,
+    rule_ref: str,
+) -> int:
+    parsed = _optional_rule_length_source_units(clearance_text, rule_ref, "CLEARANCE")
+    return _DEFAULT_PLANE_CLEARANCE_SOURCE_UNITS if parsed is None else parsed
 
 
 def _clearance_object_pairs(
@@ -322,38 +374,69 @@ def _clearance_object_pairs(
     rule_ref: str,
     rule_kind: ClearanceRuleKind,
 ) -> tuple[ResolvedClearancePairAuthority, ...]:
+    zero_object = (
+        "SplitContinuation" if rule_kind == "board_outline_clearance" else "Hole"
+    )
+    pairs_map: dict[tuple[str, str], ResolvedClearancePairAuthority] = {}
+
+    def _zero_pairs_of(target: str) -> None:
+        for other in _ALL_CLEARANCE_OBJECT_KINDS:
+            a, b = (target, other) if target <= other else (other, target)
+            pairs_map[(a, b)] = ResolvedClearancePairAuthority(
+                raw_object_a_kind=f"ClearanceObj_{a}",
+                raw_object_b_kind=f"ClearanceObj_{b}",
+                object_a_kind=a,
+                object_b_kind=b,
+                clearance_source_units=0,
+            )
+
+    has_generic = bool(str(rule.generic_clearance or "").strip()) or bool(
+        str(rule.gap or "").strip()
+    )
+    if not has_generic:
+        _zero_pairs_of(zero_object)
+
+    if rule.raw_record_payload:
+        saved_keys = {
+            part.split(b"=", 1)[0].strip().upper().decode("latin1")
+            for part in rule.raw_record_payload.split(b"|")
+            if b"=" in part
+        }
+    else:
+        saved_keys = set(rule.raw_record or {})
     raw_table = str(rule.object_clearances_raw or "")
-    if not raw_table:
-        return ()
-    pairs: list[ResolvedClearancePairAuthority] = []
-    seen: set[tuple[str, str]] = set()
-    for token in raw_table.split(";"):
-        if token.count(":") != 1:
-            raise PcbResolvedInputError(
-                "unsupported_rule_value",
-                f"{rule_ref} OBJECTCLEARANCES has malformed entry {token!r}",
+    has_object_clearances_key = "OBJECTCLEARANCES" in saved_keys
+    if has_object_clearances_key or raw_table:
+        pairs_map.clear()
+        seen: set[tuple[str, str]] = set()
+        for token in raw_table.split(";"):
+            if not token:
+                continue
+            if token.count(":") != 1:
+                raise PcbResolvedInputError(
+                    "unsupported_rule_value",
+                    f"{rule_ref} OBJECTCLEARANCES has malformed entry {token!r}",
+                )
+            raw_key, raw_value = token.split(":", 1)
+            if raw_key.count("-") != 1:
+                raise PcbResolvedInputError(
+                    "unsupported_rule_value",
+                    f"{rule_ref} OBJECTCLEARANCES has malformed pair {raw_key!r}",
+                )
+            raw_a, raw_b = raw_key.split("-", 1)
+            object_a = _clearance_object_kind(raw_a, rule_ref)
+            object_b = _clearance_object_kind(raw_b, rule_ref)
+            _validate_clearance_pair_kinds(object_a, object_b, rule_ref, rule_kind)
+            canonical_pair = (
+                (object_a, object_b) if object_a <= object_b else (object_b, object_a)
             )
-        raw_key, raw_value = token.split(":", 1)
-        if raw_key.count("-") != 1:
-            raise PcbResolvedInputError(
-                "unsupported_rule_value",
-                f"{rule_ref} OBJECTCLEARANCES has malformed pair {raw_key!r}",
-            )
-        raw_a, raw_b = raw_key.split("-", 1)
-        object_a = _clearance_object_kind(raw_a, rule_ref)
-        object_b = _clearance_object_kind(raw_b, rule_ref)
-        _validate_clearance_pair_kinds(object_a, object_b, rule_ref, rule_kind)
-        canonical_pair = (
-            (object_a, object_b) if object_a <= object_b else (object_b, object_a)
-        )
-        if canonical_pair in seen:
-            raise PcbResolvedInputError(
-                "corrupt_identity",
-                f"{rule_ref} OBJECTCLEARANCES repeats pair {canonical_pair!r}",
-            )
-        seen.add(canonical_pair)
-        pairs.append(
-            ResolvedClearancePairAuthority(
+            if canonical_pair in seen:
+                raise PcbResolvedInputError(
+                    "corrupt_identity",
+                    f"{rule_ref} OBJECTCLEARANCES repeats pair {canonical_pair!r}",
+                )
+            seen.add(canonical_pair)
+            pairs_map[canonical_pair] = ResolvedClearancePairAuthority(
                 raw_object_a_kind=raw_a,
                 raw_object_b_kind=raw_b,
                 object_a_kind=object_a,
@@ -364,8 +447,12 @@ def _clearance_object_pairs(
                     f"OBJECTCLEARANCES[{raw_key}]",
                 ),
             )
-        )
-    return tuple(pairs)
+
+    saved_pad_to_pad = "IGNOREPADTOPADCLEARANCEINFOOTPRINT" in saved_keys
+    if not saved_pad_to_pad and rule_kind == "clearance":
+        _zero_pairs_of(zero_object)
+
+    return tuple(pairs_map.values())
 
 
 def _clearance_object_kind(value: str, rule_ref: str) -> str:
@@ -408,29 +495,86 @@ def _plane_connect_settings(
     rule: AltiumPlaneConnectRule,
     rule_ref: str,
 ) -> tuple[ResolvedPlaneConnectSettingsAuthority, ...]:
-    resolved: list[ResolvedPlaneConnectSettingsAuthority] = []
-    blocks: tuple[tuple[str, PlaneConnectPrimitiveKind], ...] = (
-        ("DEFAULT", "default"),
-        ("PAD", "pad"),
-        ("VIA", "via"),
-    )
-    for raw_kind, kind in blocks:
-        settings = rule.connect_settings.get(raw_kind)
-        if settings is None:
-            continue
-        resolved.append(_plane_connect_settings_block(settings, kind, rule_ref))
     unknown_kinds = sorted(set(rule.connect_settings) - {"DEFAULT", "PAD", "VIA"})
     if unknown_kinds:
         raise PcbResolvedInputError(
             "unsupported_rule_value",
             f"{rule_ref} has unsupported plane-connect settings blocks {unknown_kinds!r}",
         )
-    if not resolved:
-        raise PcbResolvedInputError(
-            "unsupported_rule_value",
-            f"{rule_ref} has no plane-connect settings block",
-        )
+    base = ResolvedPlaneConnectSettingsAuthority(
+        primitive_kind="default",
+        connect_style="relief",
+        relief_air_gap_source_units=_DEFAULT_CONNECT_AIR_GAP_SOURCE_UNITS,
+        relief_conductor_width_source_units=_DEFAULT_CONNECT_WIDTH_SOURCE_UNITS,
+        relief_entries=_DEFAULT_CONNECT_ENTRIES,
+        relief_expansion_source_units=_DEFAULT_CONNECT_EXPANSION_SOURCE_UNITS,
+    )
+    default_raw = rule.connect_settings.get("DEFAULT")
+    shared = (
+        _overlay_plane_connect_block(base, default_raw, "default", rule_ref)
+        if default_raw is not None
+        else base
+    )
+    resolved: list[ResolvedPlaneConnectSettingsAuthority] = [shared]
+    plane_kinds: tuple[tuple[str, PlaneConnectPrimitiveKind], ...] = (
+        ("PAD", "pad"),
+        ("VIA", "via"),
+    )
+    for raw_kind, kind in plane_kinds:
+        specific = rule.connect_settings.get(raw_kind)
+        if specific is not None:
+            resolved.append(
+                _overlay_plane_connect_block(shared, specific, kind, rule_ref)
+            )
+        else:
+            resolved.append(
+                ResolvedPlaneConnectSettingsAuthority(
+                    primitive_kind=kind,
+                    connect_style=shared.connect_style,
+                    relief_air_gap_source_units=shared.relief_air_gap_source_units,
+                    relief_conductor_width_source_units=shared.relief_conductor_width_source_units,
+                    relief_entries=shared.relief_entries,
+                    relief_expansion_source_units=shared.relief_expansion_source_units,
+                )
+            )
     return tuple(resolved)
+
+
+def _overlay_plane_connect_block(
+    base: ResolvedPlaneConnectSettingsAuthority,
+    settings: AltiumConnectStyleSettings,
+    kind: PlaneConnectPrimitiveKind,
+    rule_ref: str,
+) -> ResolvedPlaneConnectSettingsAuthority:
+    parsed = _plane_connect_settings_block(settings, kind, rule_ref)
+    return ResolvedPlaneConnectSettingsAuthority(
+        primitive_kind=kind,
+        connect_style=(
+            parsed.connect_style
+            if parsed.connect_style is not None
+            else base.connect_style
+        ),
+        relief_air_gap_source_units=(
+            parsed.relief_air_gap_source_units
+            if parsed.relief_air_gap_source_units is not None
+            else base.relief_air_gap_source_units
+        ),
+        relief_conductor_width_source_units=(
+            parsed.relief_conductor_width_source_units
+            if parsed.relief_conductor_width_source_units is not None
+            else base.relief_conductor_width_source_units
+        ),
+        relief_entries=(
+            parsed.relief_entries
+            if parsed.relief_entries is not None
+            else base.relief_entries
+        ),
+        relief_expansion_source_units=(
+            parsed.relief_expansion_source_units
+            if parsed.relief_expansion_source_units is not None
+            else base.relief_expansion_source_units
+        ),
+    )
 
 
 def _plane_connect_settings_block(
@@ -473,18 +617,6 @@ def _polygon_connect_settings(
     rule: AltiumPolygonConnectRule,
     rule_ref: str,
 ) -> tuple[ResolvedPolygonConnectSettingsAuthority, ...]:
-    resolved: list[ResolvedPolygonConnectSettingsAuthority] = []
-    blocks: tuple[tuple[str, PolygonConnectPrimitiveKind], ...] = (
-        ("DEFAULT", "default"),
-        ("THPAD", "th_pad"),
-        ("SMDPAD", "smd_pad"),
-        ("VIA", "via"),
-    )
-    for raw_kind, kind in blocks:
-        settings = rule.connect_settings.get(raw_kind)
-        if settings is None:
-            continue
-        resolved.append(_polygon_connect_settings_block(settings, kind, rule_ref))
     unknown_kinds = sorted(
         set(rule.connect_settings) - {"DEFAULT", "THPAD", "SMDPAD", "VIA"}
     )
@@ -493,12 +625,81 @@ def _polygon_connect_settings(
             "unsupported_rule_value",
             f"{rule_ref} has unsupported polygon-connect settings blocks {unknown_kinds!r}",
         )
-    if not resolved:
-        raise PcbResolvedInputError(
-            "unsupported_rule_value",
-            f"{rule_ref} has no polygon-connect settings block",
-        )
+    base = ResolvedPolygonConnectSettingsAuthority(
+        primitive_kind="default",
+        connect_style="relief",
+        air_gap_source_units=_DEFAULT_CONNECT_AIR_GAP_SOURCE_UNITS,
+        relief_angle_degrees=_DEFAULT_POLYGON_RELIEF_ANGLE,
+        relief_conductor_width_source_units=_DEFAULT_CONNECT_WIDTH_SOURCE_UNITS,
+        relief_entries=_DEFAULT_CONNECT_ENTRIES,
+    )
+    default_raw = rule.connect_settings.get("DEFAULT")
+    shared = (
+        _overlay_polygon_connect_block(base, default_raw, "default", rule_ref)
+        if default_raw is not None
+        else base
+    )
+    resolved: list[ResolvedPolygonConnectSettingsAuthority] = [shared]
+    polygon_kinds: tuple[tuple[str, PolygonConnectPrimitiveKind], ...] = (
+        ("THPAD", "th_pad"),
+        ("SMDPAD", "smd_pad"),
+        ("VIA", "via"),
+    )
+    for raw_kind, kind in polygon_kinds:
+        specific = rule.connect_settings.get(raw_kind)
+        if specific is not None:
+            resolved.append(
+                _overlay_polygon_connect_block(shared, specific, kind, rule_ref)
+            )
+        else:
+            resolved.append(
+                ResolvedPolygonConnectSettingsAuthority(
+                    primitive_kind=kind,
+                    connect_style=shared.connect_style,
+                    air_gap_source_units=shared.air_gap_source_units,
+                    relief_angle_degrees=shared.relief_angle_degrees,
+                    relief_conductor_width_source_units=shared.relief_conductor_width_source_units,
+                    relief_entries=shared.relief_entries,
+                )
+            )
     return tuple(resolved)
+
+
+def _overlay_polygon_connect_block(
+    base: ResolvedPolygonConnectSettingsAuthority,
+    settings: AltiumConnectStyleSettings,
+    kind: PolygonConnectPrimitiveKind,
+    rule_ref: str,
+) -> ResolvedPolygonConnectSettingsAuthority:
+    parsed = _polygon_connect_settings_block(settings, kind, rule_ref)
+    return ResolvedPolygonConnectSettingsAuthority(
+        primitive_kind=kind,
+        connect_style=(
+            parsed.connect_style
+            if parsed.connect_style is not None
+            else base.connect_style
+        ),
+        air_gap_source_units=(
+            parsed.air_gap_source_units
+            if parsed.air_gap_source_units is not None
+            else base.air_gap_source_units
+        ),
+        relief_angle_degrees=(
+            parsed.relief_angle_degrees
+            if parsed.relief_angle_degrees is not None
+            else base.relief_angle_degrees
+        ),
+        relief_conductor_width_source_units=(
+            parsed.relief_conductor_width_source_units
+            if parsed.relief_conductor_width_source_units is not None
+            else base.relief_conductor_width_source_units
+        ),
+        relief_entries=(
+            parsed.relief_entries
+            if parsed.relief_entries is not None
+            else base.relief_entries
+        ),
+    )
 
 
 def _polygon_connect_settings_block(
@@ -1315,6 +1516,16 @@ class DifferentialPairFacts:
 
 
 @dataclass(frozen=True)
+class XSignalFacts:
+    """The xSignal, xSignal class, xNet, and xNet class memberships of a net."""
+
+    xsignal_names: tuple[str, ...] = ()
+    xsignal_class_names: tuple[str, ...] = ()
+    xnet_names: tuple[str, ...] = ()
+    xnet_class_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class RuleClassIndex:
     """The board's classes of one kind (``Classes6``): every name once,
     and each class with its members folded A to Z, None for a superclass
@@ -1352,6 +1563,8 @@ class RuleObjectOwnership:
     # None when unknown.
     pad_classes: RuleClassIndex | None = None
     board_unit: ManufacturingRuleBoardUnit | None = None
+    board_origin_mils: tuple[float, float] | None = None
+    xsignal: XSignalFacts | None = None
 
 
 def _manufacturing_rule_query(
@@ -1407,12 +1620,18 @@ def _manufacturing_rule_query(
         pad_class_names=pad_classes,
         pad_class_authority_names=pad_class_authority,
         copper_layer=_primitive_copper_layer(primitive, object_kind),
-        # InRegion reads a pad's or via's location, in mils.
+        # InRegion* reads a pad's or via's location, in mils.
         location_mils=(primitive.x / 10_000, primitive.y / 10_000),
+        board_origin_mils=None if ownership is None else ownership.board_origin_mils,
         pad_plated=_pad_plated(primitive) if object_kind == "pad" else None,
         differential_pair_known=_differential_pair_facts(ownership) is not None,
         differential_pair_name=_differential_pair_name(ownership),
         differential_pair_class_names=_differential_pair_classes(ownership),
+        xsignal_known=_xsignal_facts(ownership) is not None,
+        xsignal_names=_xsignal_names(ownership),
+        xsignal_class_names=_xsignal_classes(ownership),
+        xnet_names=_xnet_names(ownership),
+        xnet_class_names=_xnet_classes(ownership),
         pad_name=(
             _pad_name(primitive, ownership, designator)
             if object_kind == "pad"
@@ -1427,6 +1646,18 @@ def _manufacturing_rule_query(
         ),
         hole_source_units=int(primitive.hole_size),
         board_unit=_board_unit(ownership),
+        layer_position=_primitive_layer_position(primitive, object_kind),
+        hole_shape=_primitive_hole_shape(primitive, object_kind),
+        pad_designator=(
+            _nonblank_text(getattr(primitive, "designator", None))
+            if object_kind == "pad"
+            else None
+        ),
+        pad_geometry=(
+            _pad_rule_geometry(cast("AltiumPcbPad", primitive))
+            if object_kind == "pad"
+            else None
+        ),
     )
 
 
@@ -1497,6 +1728,30 @@ def _differential_pair_classes(
     return () if facts is None else facts.class_names
 
 
+def _xsignal_facts(ownership: RuleObjectOwnership | None) -> XSignalFacts | None:
+    return None if ownership is None else ownership.xsignal
+
+
+def _xsignal_names(ownership: RuleObjectOwnership | None) -> tuple[str, ...]:
+    facts = _xsignal_facts(ownership)
+    return () if facts is None else facts.xsignal_names
+
+
+def _xsignal_classes(ownership: RuleObjectOwnership | None) -> tuple[str, ...]:
+    facts = _xsignal_facts(ownership)
+    return () if facts is None else facts.xsignal_class_names
+
+
+def _xnet_names(ownership: RuleObjectOwnership | None) -> tuple[str, ...]:
+    facts = _xsignal_facts(ownership)
+    return () if facts is None else facts.xnet_names
+
+
+def _xnet_classes(ownership: RuleObjectOwnership | None) -> tuple[str, ...]:
+    facts = _xsignal_facts(ownership)
+    return () if facts is None else facts.xnet_class_names
+
+
 def _ownership_names(
     ownership: RuleObjectOwnership | None,
 ) -> tuple[str | None, str | None, str | None]:
@@ -1533,6 +1788,81 @@ def _primitive_copper_layer(
     if family == PcbLayerFamily.INTERNAL_PLANE:
         return "plane"
     return "non_copper"
+
+
+def _layer_id_position(layer_id: int | None) -> ManufacturingRuleLayerPosition | None:
+    if layer_id is None:
+        return None
+    if layer_id == int(PcbLayer.MULTI_LAYER):
+        return "multi_layer"
+    if layer_id == int(PcbLayer.TOP):
+        return "top"
+    if layer_id == int(PcbLayer.BOTTOM):
+        return "bottom"
+    if int(PcbLayer.MID1) <= layer_id <= int(PcbLayer.MID30):
+        return "mid"
+    if layer_id in {int(PcbLayer.TOP_OVERLAY), int(PcbLayer.BOTTOM_OVERLAY)}:
+        return "silkscreen"
+    return "other"
+
+
+def _primitive_layer_position(
+    primitive: object, object_kind: str
+) -> ManufacturingRuleLayerPosition | None:
+    if object_kind == "via":
+        return "multi_layer"
+    raw = getattr(primitive, "layer", None)
+    return _layer_id_position(int(raw) if raw is not None else None)
+
+
+def _primitive_hole_shape(
+    primitive: AltiumPcbPad | AltiumPcbVia, object_kind: Literal["pad", "via"]
+) -> ManufacturingRuleHoleShape | None:
+    if int(getattr(primitive, "hole_size", 0)) <= 0:
+        return None
+    if object_kind == "via":
+        return "round"
+    code = int(getattr(primitive, "hole_shape", 0))
+    if code == 1:
+        return "square"
+    if code == 2:
+        return "slot"
+    return "round"
+
+
+_PAD_SHAPE_LABELS: dict[int, str] = {
+    int(PadShape.CIRCLE): "Round",
+    int(PadShape.RECTANGLE): "Rectangular",
+    int(PadShape.OCTAGONAL): "Octagonal",
+    int(PadShape.ROUNDED_RECTANGLE): "Rounded Rectangle",
+    9: "Rounded Rectangle",
+}
+
+
+def _pad_rule_geometry(pad: AltiumPcbPad) -> ManufacturingRulePadGeometry:
+    def _layer_fact(
+        shape_code: int, w: int, h: int, lane: int
+    ) -> ManufacturingRulePadLayerGeometry:
+        name = _PAD_SHAPE_LABELS.get(int(shape_code), "Round")
+        corner = (
+            int(pad.corner_radius[lane])
+            if 0 <= lane < len(pad.corner_radius)
+            else 0
+        )
+        return ManufacturingRulePadLayerGeometry(
+            shape_name=name,
+            x_source_units=int(w),
+            y_source_units=int(h),
+            corner_percent=corner,
+        )
+
+    top = _layer_fact(pad.top_shape, pad.top_width, pad.top_height, 0)
+    bottom = _layer_fact(pad.bot_shape, pad.bot_width, pad.bot_height, 31)
+    return ManufacturingRulePadGeometry(
+        all_layers=top,
+        top_layer=top,
+        bottom_layer=bottom,
+    )
 
 
 def _solder_mask_rule(
@@ -2608,9 +2938,26 @@ def _primitive_rule_query(
         component_footprint=footprint,
         keepout=bool(getattr(primitive, "is_keepout", False)),
         copper_layer="signal",
+        board_origin_mils=None if ownership is None else ownership.board_origin_mils,
         differential_pair_known=_differential_pair_facts(ownership) is not None,
         differential_pair_name=_differential_pair_name(ownership),
         differential_pair_class_names=_differential_pair_classes(ownership),
+        xsignal_known=_xsignal_facts(ownership) is not None,
+        xsignal_names=_xsignal_names(ownership),
+        xsignal_class_names=_xsignal_classes(ownership),
+        xnet_names=_xnet_names(ownership),
+        xnet_class_names=_xnet_classes(ownership),
+        layer_position=_primitive_layer_position(primitive, object_kind),
+        width_source_units=(
+            int(getattr(primitive, "width", 0))
+            if object_kind in {"track", "arc"} and hasattr(primitive, "width")
+            else None
+        ),
+        is_board_cutout=(
+            bool(getattr(primitive, "is_board_cutout", False))
+            if object_kind == "region" and hasattr(primitive, "is_board_cutout")
+            else None
+        ),
     )
 
 

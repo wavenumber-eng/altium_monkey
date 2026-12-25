@@ -143,7 +143,8 @@ def _visible_changes(
             raise ValueError(
                 f"PCB SharedUnion member {index} has no unique emitted source primitive"
             )
-        changes[f"REF{index}INDEX".encode()] = str(target).encode()
+        if target != source_index:
+            changes[f"REF{index}INDEX".encode()] = str(target).encode()
     return changes
 
 
@@ -355,13 +356,27 @@ def _rebase_library_section(
         )
     payloads: list[bytes] = []
     for owner in owners:
+        fields = _fields(owner.payload)
+        raw_hidden = fields.get(b"HIDDENPRIMITIVESCOUNT")
+        if raw_hidden is not None:
+            hidden_declared = _integer(raw_hidden)
+            if hidden_declared is None or hidden_declared < 0:
+                raise ValueError(
+                    "PCB companion has an invalid HIDDENPRIMITIVESCOUNT value"
+                )
+            if section != "SharedUnion" and hidden_declared != 0:
+                raise ValueError(
+                    "PCB CustomMaskShapes cannot rebase hidden primitive rows"
+                )
         target = emitted.get(owner.address)
         if target is None:
             raise ValueError("PCB companion owner was removed or cannot be rebound")
-        changes = {b"PRIMITIVEINDEX": str(target).encode()}
+        changes: dict[bytes, bytes] = {}
+        if target != owner.address[1]:
+            changes[b"PRIMITIVEINDEX"] = str(target).encode()
         if section == "SharedUnion":
             changes.update(_visible_changes(owner.payload, emitted))
-        payloads.append(_replace(owner.payload, changes))
+        payloads.append(_replace(owner.payload, changes) if changes else owner.payload)
         payloads.extend(owner.hidden)
     return serialize_pcb_length_prefixed_property_records(payloads)
 

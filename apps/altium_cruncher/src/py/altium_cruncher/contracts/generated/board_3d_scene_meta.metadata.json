@@ -1,0 +1,9 @@
+{
+  "contract": {
+    "stem": "board_3d_scene_meta",
+    "title": "Board 3D GLB scene metadata",
+    "source": "../outputs/board-3d-scene-meta",
+    "kind": "output"
+  },
+  "schema": "altium_cruncher.board_3d.scene_meta.a0"
+}

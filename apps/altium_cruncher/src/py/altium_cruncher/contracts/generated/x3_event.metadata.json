@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_event",
-    "source": "../x3/host",
-    "title": "X3 general event",
-    "kind": "output",
-    "rust": true
-  }
-}

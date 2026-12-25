@@ -1,0 +1,23 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:host_test_ack:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.host_test_ack"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        }
+    },
+    "required": [
+        "type",
+        "version"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A host-test request was accepted; its effect follows this response."
+}

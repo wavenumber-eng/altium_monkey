@@ -1,0 +1,403 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_a365_tasks_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.a365_tasks"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/A365TaskAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "total_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "tasks": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365TaskInfo"
+            }
+        },
+        "task": {
+            "$ref": "#/$defs/A365TaskInfo"
+        },
+        "stream": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365TaskStreamEntry"
+            }
+        },
+        "attachments": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365TaskAttachmentInfo"
+            }
+        },
+        "possible_actions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365TaskUserActionInfo"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "dry_run",
+        "mutated",
+        "page_index",
+        "total_count",
+        "returned",
+        "truncated",
+        "tasks",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_a365_tasks.",
+    "$defs": {
+        "A365TaskAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_lifecycle_tasks"
+                },
+                {
+                    "type": "string",
+                    "const": "list_part_requests"
+                },
+                {
+                    "type": "string",
+                    "const": "get_stream"
+                },
+                {
+                    "type": "string",
+                    "const": "get_possible_actions"
+                },
+                {
+                    "type": "string",
+                    "const": "create"
+                },
+                {
+                    "type": "string",
+                    "const": "update"
+                },
+                {
+                    "type": "string",
+                    "const": "add_comment"
+                },
+                {
+                    "type": "string",
+                    "const": "approve"
+                },
+                {
+                    "type": "string",
+                    "const": "reject"
+                },
+                {
+                    "type": "string",
+                    "const": "cancel"
+                }
+            ],
+            "description": "Allowed actions for manage_a365_tasks."
+        },
+        "A365TaskInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "task_type": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "state_hrid": {
+                    "type": "string"
+                },
+                "state_id": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "description": {
+                    "type": "string"
+                },
+                "object_guid": {
+                    "type": "string"
+                },
+                "object_hrid": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "item_hrid": {
+                    "type": "string"
+                },
+                "folder_guid": {
+                    "type": "string"
+                },
+                "folder_hrid": {
+                    "type": "string"
+                },
+                "transition_guid": {
+                    "type": "string"
+                },
+                "transition_hrid": {
+                    "type": "string"
+                },
+                "assignee": {
+                    "type": "string"
+                },
+                "assignee_guid": {
+                    "type": "string"
+                },
+                "current_user_is_assignee": {
+                    "type": "boolean"
+                },
+                "completed_by": {
+                    "type": "string"
+                },
+                "completed_by_guid": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_by_guid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "modified_by": {
+                    "type": "string"
+                },
+                "modified_by_guid": {
+                    "type": "string"
+                },
+                "modified_at": {
+                    "type": "string"
+                },
+                "allowed_actions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                },
+                "stream": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/A365TaskStreamEntry"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "task_type",
+                "state",
+                "state_hrid",
+                "state_id",
+                "description",
+                "object_guid",
+                "object_hrid",
+                "assignee",
+                "assignee_guid",
+                "completed_by",
+                "completed_by_guid",
+                "created_by",
+                "created_by_guid",
+                "created_at",
+                "modified_by",
+                "modified_by_guid",
+                "modified_at",
+                "allowed_actions",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Summary and detail record for an A365 lifecycle or part-request task."
+        },
+        "A365TaskStreamEntry": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "task_guid": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_by_guid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/A365TaskStreamChangeInfo"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "task_guid",
+                "text",
+                "created_by",
+                "created_by_guid",
+                "created_at",
+                "changes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One comment or audit event in a task's activity stream."
+        },
+        "A365TaskAttachmentInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "name"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Metadata for one task attachment (never exposes signed download credentials)."
+        },
+        "A365TaskUserActionInfo": {
+            "type": "object",
+            "properties": {
+                "action_type": {
+                    "type": "string"
+                },
+                "object_guid": {
+                    "type": "string"
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                }
+            },
+            "required": [
+                "action_type",
+                "object_guid",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One permitted user action returned by GetPossibleActions."
+        },
+        "A365TaskStreamChangeInfo": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "before": {
+                    "type": "string"
+                },
+                "after": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "before",
+                "after"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One field-change entry inside a task stream item."
+        }
+    }
+}

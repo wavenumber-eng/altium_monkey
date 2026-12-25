@@ -1,0 +1,21 @@
+{
+  "schema": "altium_releases.a0",
+  "about": "What each Altium release runs on, so a package can be matched to it. Facts only: install reads the .NET runtime and DevExpress from the Altium it installs into, so a release missing here still installs. To add a release, read its setup's embedded Installation.Release manifest: the folder System\\DotNet\\Runtime\\shared\\Microsoft.NETCore.App\\<dotnet>\\ and the file System\\DotNet\\DevExpress.Wpf\\DevExpress.Data.v<family>.dll (its file version is the DevExpress version). Build numbers and dates are from Altium's public release notes; plain Altium Designer and Altium Designer Develop of one release run the same .NET and DevExpress but have different build numbers.",
+  "releases": [
+    { "version": "24.10.1", "released": "2024-10-10", "designer_build": 45, "develop_build": null, "dotnet": "6.0.30",  "devexpress": "22.1.3" },
+    { "version": "25.8.1",  "released": "",           "designer_build": 18, "develop_build": null, "dotnet": "6.0.30",  "devexpress": "24.1.5" },
+    { "version": "26.1.1",  "released": "2025-12-03", "designer_build": 7,  "develop_build": 6,    "dotnet": "8.0.15",  "devexpress": "24.1.5" },
+    { "version": "26.2.0",  "released": "2026-01-08", "designer_build": 7,  "develop_build": 10,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.3.0",  "released": "2026-02-05", "designer_build": 6,  "develop_build": 5,    "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.4.1",  "released": "2026-03-19", "designer_build": 12, "develop_build": 13,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.5.0",  "released": "2026-04-08", "designer_build": 11, "develop_build": 11,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.5.1",  "released": "2026-05-06", "designer_build": 12, "develop_build": 12,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.6.0",  "released": "2026-05-19", "designer_build": 10, "develop_build": 14,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.7.1",  "released": "2026-06-08", "designer_build": 11, "develop_build": 13,   "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.8.1",  "released": "2026-07-09", "designer_build": 31, "develop_build": 9,    "dotnet": "8.0.15",  "devexpress": "24.1.7" },
+    { "version": "26.9.1",  "released": "2026-08-05", "designer_build": 10, "develop_build": 9,    "dotnet": "8.0.15",  "devexpress": "25.2.7" },
+    { "version": "26.10.1", "released": "2026-09-09", "designer_build": 5,  "develop_build": 6,    "dotnet": "8.0.15",  "devexpress": "25.2.7" },
+    { "version": "26.11.1", "released": "2026-10-14", "designer_build": 5,  "develop_build": 5,    "dotnet": "8.0.15",  "devexpress": "25.2.7" },
+    { "version": "26.12.2", "released": "2026-11-19", "designer_build": 9,  "develop_build": 8,    "dotnet": "10.0.10", "devexpress": "25.2.7" }
+  ]
+}

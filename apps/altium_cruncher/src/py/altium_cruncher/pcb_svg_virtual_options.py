@@ -271,101 +271,54 @@ def _include_field(
     )
 
 
-def _legacy_authored_virtual_layers(config: PcbSvgConfig) -> dict[str, object]:
-    """Extract only authored (or programmatically mutated) legacy ``pcb.svg.config``
-    fields in canonical ``VirtualLayersConfig`` shape so defaults never shadow an
-    inherited sibling ``fab.jsonc``."""
+def _collect_authored_fields(
+    authored: Mapping[str, object],
+    obj: object,
+    default: object,
+    field_names: tuple[str, ...],
+    *,
+    skip_none: bool = False,
+) -> dict[str, object]:
     out: dict[str, object] = {}
+    for field_name in field_names:
+        val = getattr(obj, field_name)
+        if _include_field(authored, (field_name,), val, getattr(default, field_name)):
+            if skip_none and val is None:
+                continue
+            out[field_name] = list(val) if isinstance(val, list) else val
+    return out
 
-    # 1. assembly -> visibility + assembly_outlines
-    asm_auth = _authored_section(config, "assembly")
-    asm = config.assembly
-    asm_def = PcbSvgAssemblyConfig()
-    vis_sec: dict[str, object] = {}
-    if _include_field(
-        asm_auth, ("exclude_kinds",), asm.exclude_kinds, asm_def.exclude_kinds
-    ):
-        vis_sec["exclude_kinds"] = list(asm.exclude_kinds)
-    if _include_field(
-        asm_auth,
-        ("exclude_designator_prefixes",),
-        asm.exclude_designator_prefixes,
-        asm_def.exclude_designator_prefixes,
-    ):
-        vis_sec["exclude_designator_prefixes"] = list(asm.exclude_designator_prefixes)
-    if _include_field(
-        asm_auth,
-        ("outline_parameter",),
-        asm.outline_parameter,
-        asm_def.outline_parameter,
-    ):
-        vis_sec["outline_parameter"] = asm.outline_parameter
-    if _include_field(
-        asm_auth,
-        ("designator_parameter",),
-        asm.designator_parameter,
-        asm_def.designator_parameter,
-    ):
-        vis_sec["designator_parameter"] = asm.designator_parameter
-    if _include_field(
-        asm_auth, ("pin1_parameter",), asm.pin1_parameter, asm_def.pin1_parameter
-    ):
-        vis_sec["pin1_parameter"] = asm.pin1_parameter
 
-    ao_sec: dict[str, object] = {}
-    if _include_field(
-        asm_auth,
-        ("default_projection",),
-        asm.default_projection,
-        asm_def.default_projection,
-    ):
-        ao_sec["detail"] = _as_outline_detail(asm.default_projection)
+def _mapped_component_override(
+    comp_ov: object,
+    attr_map: tuple[tuple[str, str, bool], ...],
+) -> dict[str, object]:
+    entry: dict[str, object] = {}
+    for attr_name, target_key, as_bool in attr_map:
+        val = getattr(comp_ov, attr_name)
+        if val is not None:
+            entry[target_key] = bool(val) if as_bool else val
+    return entry
 
-    # 2. pin1
-    p_auth = _authored_section(config, "pin1")
-    p = config.pin1
-    p_def = PcbSvgPin1Config()
-    p_sec: dict[str, object] = {}
-    for field_name in (
-        "pad_parameter",
-        "positive_parameter",
-        "negative_parameter",
-        "exclude_designator_prefixes",
-        "exclude_two_pin_prefixes",
-        "diode_ak_labels",
-        "style",
-        "knockout",
-        "grid_pad_fill",
-        "dot_diameter_mm",
-        "min_dot_diameter_mm",
-        "max_dot_diameter_mm",
-        "cap_polarity_labels",
-        "inductor_polarity_markers",
-        "label_orientation",
-        "color_mode",
-    ):
-        val = getattr(p, field_name)
-        if _include_field(p_auth, (field_name,), val, getattr(p_def, field_name)):
-            if val is not None:
-                p_sec[field_name] = list(val) if isinstance(val, list) else val
 
-    # 3. diodes
+def _legacy_diodes_section(config: PcbSvgConfig) -> dict[str, object]:
     d_auth = _authored_section(config, "diodes")
     d = config.diodes
     d_def = PcbSvgDiodeConfig()
-    d_sec: dict[str, object] = {}
-    for field_name in (
-        "cathode_parameter",
-        "anode_parameter",
-        "type_parameter",
-        "color_parameter",
-        "cathode_pad_names",
-        "color_mode",
-        "designator_prefixes",
-    ):
-        val = getattr(d, field_name)
-        if _include_field(d_auth, (field_name,), val, getattr(d_def, field_name)):
-            d_sec[field_name] = list(val) if isinstance(val, list) else val
+    d_sec = _collect_authored_fields(
+        d_auth,
+        d,
+        d_def,
+        (
+            "cathode_parameter",
+            "anode_parameter",
+            "type_parameter",
+            "color_parameter",
+            "cathode_pad_names",
+            "color_mode",
+            "designator_prefixes",
+        ),
+    )
     if _include_field(
         d_auth,
         ("default_cathode_pad", "numeric_cathode_pad"),
@@ -380,213 +333,221 @@ def _legacy_authored_virtual_layers(config: PcbSvgConfig) -> dict[str, object]:
         d_def.parameter_terms,
     ):
         d_sec["keywords"] = _diode_keywords(d.parameter_terms)
+    return d_sec
 
-    # 4. capacitors
-    c_auth = _authored_section(config, "capacitors")
-    c = config.capacitors
-    c_def = PcbSvgCapacitorConfig()
-    c_sec: dict[str, object] = {}
-    for field_name in (
-        "positive_parameter",
-        "negative_parameter",
-        "type_parameter",
-        "color_parameter",
-        "default_positive_pad",
-        "include_non_polarized",
-        "show_plus_sign",
-        "color_mode",
-        "designator_prefixes",
-        "keywords",
-    ):
-        val = getattr(c, field_name)
-        if _include_field(c_auth, (field_name,), val, getattr(c_def, field_name)):
-            c_sec[field_name] = list(val) if isinstance(val, list) else val
 
-    # 5. inductors
-    i_auth = _authored_section(config, "inductors")
-    i = config.inductors
-    i_def = PcbSvgInductorConfig()
-    i_sec: dict[str, object] = {}
-    for field_name in (
-        "polarity_parameter",
-        "pin1_fallback_parameter",
-        "type_parameter",
-        "color_parameter",
-        "include_non_polarized",
-        "color_mode",
-        "designator_prefixes",
-        "keywords",
-    ):
-        val = getattr(i, field_name)
-        if _include_field(i_auth, (field_name,), val, getattr(i_def, field_name)):
-            i_sec[field_name] = list(val) if isinstance(val, list) else val
+_LEGACY_OVERRIDE_SPECS: tuple[tuple[str, tuple[tuple[str, str, bool], ...]], ...] = (
+    (
+        "pin1",
+        (
+            ("pin1_enabled", "enabled", True),
+            ("pin1_pad", "pad", False),
+            ("pin1_style", "style", False),
+            ("pin1_knockout", "knockout", False),
+            ("pin1_symbol", "symbol", False),
+            ("positive_pad", "positive_pad", False),
+            ("negative_pad", "negative_pad", False),
+        ),
+    ),
+    (
+        "diodes",
+        (
+            ("diode", "enabled", True),
+            ("cathode_pad", "cathode_pad", False),
+            ("anode_pad", "anode_pad", False),
+            ("diode_type", "diode_type", False),
+            ("diode_color", "color", False),
+        ),
+    ),
+    (
+        "capacitors",
+        (
+            ("capacitor", "enabled", True),
+            ("positive_pad", "positive_pad", False),
+            ("negative_pad", "negative_pad", False),
+            ("capacitor_polarized", "polarized", False),
+            ("capacitor_color", "color", False),
+        ),
+    ),
+    (
+        "inductors",
+        (
+            ("inductor", "enabled", True),
+            ("inductor_polarity_pad", "polarity_pad", False),
+            ("inductor_polarized", "polarized", False),
+            ("inductor_color", "color", False),
+        ),
+    ),
+    (
+        "resistors",
+        (
+            ("resistor", "enabled", True),
+            ("resistor_style", "style", False),
+            ("resistor_color", "color", False),
+        ),
+    ),
+)
 
-    # 6. resistors
-    r_auth = _authored_section(config, "resistors")
-    r = config.resistors
-    r_def = PcbSvgResistorConfig()
-    r_sec: dict[str, object] = {}
-    for field_name in (
-        "style",
-        "style_parameter",
-        "color_parameter",
-        "color_mode",
-        "designator_prefixes",
-        "keywords",
-    ):
-        val = getattr(r, field_name)
-        if _include_field(r_auth, (field_name,), val, getattr(r_def, field_name)):
-            r_sec[field_name] = list(val) if isinstance(val, list) else val
 
-    # 7. pad_labels
-    pl_auth = _authored_section(config, "pad_labels")
-    pl = config.pad_labels
-    pl_def = PcbSvgPadLabelConfig()
-    pl_sec: dict[str, object] = {}
-    for field_name in (
-        "font_mode",
-        "stroke_font",
-        "font_family",
-        "font_bold",
-        "knockout",
-        "fill_ratio",
-        "min_height_mm",
-        "max_height_mm",
-        "skip_empty_designators",
-        "skip_mechanical_pads",
-        "include_through_hole",
-        "color_mode",
-    ):
-        val = getattr(pl, field_name)
-        if _include_field(pl_auth, (field_name,), val, getattr(pl_def, field_name)):
-            pl_sec[field_name] = val
+def _legacy_projection_override(projection: str) -> dict[str, object]:
+    if projection == "none":
+        return {"enabled": False}
+    return {"enabled": True, "detail": _as_outline_detail(projection)}
 
-    # 8. components.<REF> -> per-family overrides (preserving tri-state enabled=None)
-    p_ov: dict[str, dict[str, object]] = {}
-    d_ov: dict[str, dict[str, object]] = {}
-    c_ov: dict[str, dict[str, object]] = {}
-    i_ov: dict[str, dict[str, object]] = {}
-    r_ov: dict[str, dict[str, object]] = {}
-    ao_ov: dict[str, dict[str, object]] = {}
+
+def _legacy_component_overrides(
+    config: PcbSvgConfig,
+    sections: dict[str, dict[str, object]],
+) -> None:
+    per_family: dict[str, dict[str, object]] = {
+        fam: {} for fam, _ in _LEGACY_OVERRIDE_SPECS
+    }
+    ao_ov: dict[str, object] = {}
     ad_ov: dict[str, bool] = {}
 
     for ref, comp_ov in config.components.items():
-        pin1_entry: dict[str, object] = {}
-        if comp_ov.pin1_enabled is not None:
-            pin1_entry["enabled"] = bool(comp_ov.pin1_enabled)
-        if comp_ov.pin1_pad is not None:
-            pin1_entry["pad"] = comp_ov.pin1_pad
-        if comp_ov.pin1_style is not None:
-            pin1_entry["style"] = comp_ov.pin1_style
-        if comp_ov.pin1_knockout is not None:
-            pin1_entry["knockout"] = comp_ov.pin1_knockout
-        if comp_ov.pin1_symbol is not None:
-            pin1_entry["symbol"] = comp_ov.pin1_symbol
-        if comp_ov.positive_pad is not None:
-            pin1_entry["positive_pad"] = comp_ov.positive_pad
-        if comp_ov.negative_pad is not None:
-            pin1_entry["negative_pad"] = comp_ov.negative_pad
-        if pin1_entry:
-            p_ov[ref] = pin1_entry
-
-        diode_entry: dict[str, object] = {}
-        if comp_ov.diode is not None:
-            diode_entry["enabled"] = bool(comp_ov.diode)
-        if comp_ov.cathode_pad is not None:
-            diode_entry["cathode_pad"] = comp_ov.cathode_pad
-        if comp_ov.anode_pad is not None:
-            diode_entry["anode_pad"] = comp_ov.anode_pad
-        if comp_ov.diode_type is not None:
-            diode_entry["diode_type"] = comp_ov.diode_type
-        if comp_ov.diode_color is not None:
-            diode_entry["color"] = comp_ov.diode_color
-        if diode_entry:
-            d_ov[ref] = diode_entry
-
-        cap_entry: dict[str, object] = {}
-        if comp_ov.capacitor is not None:
-            cap_entry["enabled"] = bool(comp_ov.capacitor)
-        if comp_ov.positive_pad is not None:
-            cap_entry["positive_pad"] = comp_ov.positive_pad
-        if comp_ov.negative_pad is not None:
-            cap_entry["negative_pad"] = comp_ov.negative_pad
-        if comp_ov.capacitor_polarized is not None:
-            cap_entry["polarized"] = comp_ov.capacitor_polarized
-        if comp_ov.capacitor_color is not None:
-            cap_entry["color"] = comp_ov.capacitor_color
-        if cap_entry:
-            c_ov[ref] = cap_entry
-
-        ind_entry: dict[str, object] = {}
-        if comp_ov.inductor is not None:
-            ind_entry["enabled"] = bool(comp_ov.inductor)
-        if comp_ov.inductor_polarity_pad is not None:
-            ind_entry["polarity_pad"] = comp_ov.inductor_polarity_pad
-        if comp_ov.inductor_polarized is not None:
-            ind_entry["polarized"] = comp_ov.inductor_polarized
-        if comp_ov.inductor_color is not None:
-            ind_entry["color"] = comp_ov.inductor_color
-        if ind_entry:
-            i_ov[ref] = ind_entry
-
-        res_entry: dict[str, object] = {}
-        if comp_ov.resistor is not None:
-            res_entry["enabled"] = bool(comp_ov.resistor)
-        if comp_ov.resistor_style is not None:
-            res_entry["style"] = comp_ov.resistor_style
-        if comp_ov.resistor_color is not None:
-            res_entry["color"] = comp_ov.resistor_color
-        if res_entry:
-            r_ov[ref] = res_entry
-
+        for fam, attr_map in _LEGACY_OVERRIDE_SPECS:
+            entry = _mapped_component_override(comp_ov, attr_map)
+            if entry:
+                per_family[fam][ref] = entry
         if comp_ov.projection is not None:
-            if comp_ov.projection == "none":
-                ao_ov[ref] = {"enabled": False}
-            else:
-                ao_ov[ref] = {
-                    "enabled": True,
-                    "detail": _as_outline_detail(comp_ov.projection),
-                }
+            ao_ov[ref] = _legacy_projection_override(comp_ov.projection)
         if comp_ov.show_designator is not None:
             ad_ov[ref] = bool(comp_ov.show_designator)
 
-    if p_ov:
-        p_sec["overrides"] = p_ov
-    if d_ov:
-        d_sec["overrides"] = d_ov
-    if c_ov:
-        c_sec["overrides"] = c_ov
-    if i_ov:
-        i_sec["overrides"] = i_ov
-    if r_ov:
-        r_sec["overrides"] = r_ov
-    if ao_ov:
-        ao_sec["overrides"] = ao_ov
+    for fam, ov in (
+        *per_family.items(),
+        ("assembly_outlines", ao_ov),
+        ("assembly_designators", ad_ov),
+    ):
+        if ov:
+            sections[fam]["overrides"] = ov
 
-    ad_sec: dict[str, object] = {}
-    if ad_ov:
-        ad_sec["overrides"] = ad_ov
 
-    if vis_sec:
-        out["visibility"] = vis_sec
-    if p_sec:
-        out["pin1"] = p_sec
-    if d_sec:
-        out["diodes"] = d_sec
-    if c_sec:
-        out["capacitors"] = c_sec
-    if i_sec:
-        out["inductors"] = i_sec
-    if r_sec:
-        out["resistors"] = r_sec
-    if ao_sec:
-        out["assembly_outlines"] = ao_sec
-    if ad_sec:
-        out["assembly_designators"] = ad_sec
-    if pl_sec:
-        out["pad_labels"] = pl_sec
+def _legacy_authored_virtual_layers(config: PcbSvgConfig) -> dict[str, object]:
+    """Extract only authored (or programmatically mutated) legacy ``pcb.svg.config``
+    fields in canonical ``VirtualLayersConfig`` shape so defaults never shadow an
+    inherited sibling ``fab.jsonc``."""
+    asm_auth = _authored_section(config, "assembly")
+    asm = config.assembly
+    asm_def = PcbSvgAssemblyConfig()
+    vis_sec = _collect_authored_fields(
+        asm_auth,
+        asm,
+        asm_def,
+        (
+            "exclude_kinds",
+            "exclude_designator_prefixes",
+            "outline_parameter",
+            "designator_parameter",
+            "pin1_parameter",
+        ),
+    )
+    ao_sec: dict[str, object] = {}
+    if _include_field(
+        asm_auth,
+        ("default_projection",),
+        asm.default_projection,
+        asm_def.default_projection,
+    ):
+        ao_sec["detail"] = _as_outline_detail(asm.default_projection)
 
-    return out
+    sections: dict[str, dict[str, object]] = {
+        "visibility": vis_sec,
+        "pin1": _collect_authored_fields(
+            _authored_section(config, "pin1"),
+            config.pin1,
+            PcbSvgPin1Config(),
+            (
+                "pad_parameter",
+                "positive_parameter",
+                "negative_parameter",
+                "exclude_designator_prefixes",
+                "exclude_two_pin_prefixes",
+                "diode_ak_labels",
+                "style",
+                "knockout",
+                "grid_pad_fill",
+                "dot_diameter_mm",
+                "min_dot_diameter_mm",
+                "max_dot_diameter_mm",
+                "cap_polarity_labels",
+                "inductor_polarity_markers",
+                "label_orientation",
+                "color_mode",
+            ),
+            skip_none=True,
+        ),
+        "diodes": _legacy_diodes_section(config),
+        "capacitors": _collect_authored_fields(
+            _authored_section(config, "capacitors"),
+            config.capacitors,
+            PcbSvgCapacitorConfig(),
+            (
+                "positive_parameter",
+                "negative_parameter",
+                "type_parameter",
+                "color_parameter",
+                "default_positive_pad",
+                "include_non_polarized",
+                "show_plus_sign",
+                "color_mode",
+                "designator_prefixes",
+                "keywords",
+            ),
+        ),
+        "inductors": _collect_authored_fields(
+            _authored_section(config, "inductors"),
+            config.inductors,
+            PcbSvgInductorConfig(),
+            (
+                "polarity_parameter",
+                "pin1_fallback_parameter",
+                "type_parameter",
+                "color_parameter",
+                "include_non_polarized",
+                "color_mode",
+                "designator_prefixes",
+                "keywords",
+            ),
+        ),
+        "resistors": _collect_authored_fields(
+            _authored_section(config, "resistors"),
+            config.resistors,
+            PcbSvgResistorConfig(),
+            (
+                "style",
+                "style_parameter",
+                "color_parameter",
+                "color_mode",
+                "designator_prefixes",
+                "keywords",
+            ),
+        ),
+        "assembly_outlines": ao_sec,
+        "assembly_designators": {},
+        "pad_labels": _collect_authored_fields(
+            _authored_section(config, "pad_labels"),
+            config.pad_labels,
+            PcbSvgPadLabelConfig(),
+            (
+                "font_mode",
+                "stroke_font",
+                "font_family",
+                "font_bold",
+                "knockout",
+                "fill_ratio",
+                "min_height_mm",
+                "max_height_mm",
+                "skip_empty_designators",
+                "skip_mechanical_pads",
+                "include_through_hole",
+                "color_mode",
+            ),
+        ),
+    }
+    _legacy_component_overrides(config, sections)
+    return {name: sec for name, sec in sections.items() if sec}
 
 
 def _non_default_style_section(
@@ -627,6 +588,63 @@ def _explicit_styles(
     return out
 
 
+def _copy_float_styles(
+    style_sec: Mapping[str, object],
+    specs: tuple[tuple[str, str, float], ...],
+) -> dict[str, object]:
+    out: dict[str, object] = {}
+    for src_key, dst_key, default in specs:
+        if style_sec.get(src_key) is not None:
+            out[dst_key] = style_float({"s": style_sec}, "s", src_key, default)
+    return out
+
+
+def _cutout_style_overrides(cutout_style: Mapping[str, object]) -> dict[str, object]:
+    if not cutout_style:
+        return {}
+    c_sec = _copy_float_styles(
+        cutout_style,
+        (
+            ("hatch_angle_deg", "hatch_angle_deg", 45.0),
+            ("outline_width_mm", "outline_width_mm", 0.15),
+            ("hatch_line_width_mm", "hatch_line_width_mm", 0.08),
+            ("label_max_font_size_mm", "label_max_font_size_mm", 4.0),
+            ("label_fill_ratio", "label_fill_ratio", 0.72),
+            ("label_rotation_min_gain", "label_rotation_min_gain", 0.25),
+        ),
+    )
+    if cutout_style.get("scope") is not None:
+        raw_scope = str(cutout_style["scope"]).strip().lower()
+        c_sec["scope"] = "all" if raw_scope == "all" else "interior"
+    if cutout_style.get("hatch") is not None:
+        c_sec["hatch"] = style_bool({"c": cutout_style}, "c", "hatch", True)
+    pitch = cutout_style.get("hatch_pitch_mm", cutout_style.get("hatch_spacing_mm"))
+    if pitch is not None:
+        c_sec["hatch_pitch_mm"] = style_float({"c": {"p": pitch}}, "c", "p", 2.0)
+    if cutout_style.get("label") is not None:
+        c_sec["label"] = str(cutout_style["label"])
+    if cutout_style.get("color_mode") is not None:
+        c_sec["color_mode"] = _as_color_mode(cutout_style.get("color_mode"), "shaded")
+    return c_sec
+
+
+def _pin1_style_overrides(pin1_style_sec: Mapping[str, object]) -> dict[str, object]:
+    if not pin1_style_sec:
+        return {}
+    p_sec = _copy_float_styles(
+        pin1_style_sec,
+        (
+            ("min_dot_diameter_mm", "min_dot_diameter_mm", 0.25),
+            ("dot_diameter_mm", "max_dot_diameter_mm", 0.55),
+        ),
+    )
+    if pin1_style_sec.get("color_mode") is not None:
+        p_sec["color_mode"] = _as_color_mode(
+            pin1_style_sec.get("color_mode"), "monochrome"
+        )
+    return p_sec
+
+
 def _view_style_virtual_overrides(
     styles: Mapping[str, Mapping[str, object]],
     view: PcbSvgViewConfig | None,
@@ -642,110 +660,39 @@ def _view_style_virtual_overrides(
             return _style_section(styles, *names)
         return _non_default_style_section(styles, baseline, explicit or {}, *names)
 
-    cutout_style = _sec("cutouts", "board_cutouts")
-    if cutout_style:
-        c_sec: dict[str, object] = {}
-        if cutout_style.get("scope") is not None:
-            raw_scope = str(cutout_style["scope"]).strip().lower()
-            c_sec["scope"] = "all" if raw_scope == "all" else "interior"
-        if cutout_style.get("hatch") is not None:
-            c_sec["hatch"] = style_bool({"c": cutout_style}, "c", "hatch", True)
-        if cutout_style.get("hatch_angle_deg") is not None:
-            c_sec["hatch_angle_deg"] = style_float(
-                {"c": cutout_style}, "c", "hatch_angle_deg", 45.0
-            )
-        if (
-            cutout_style.get("hatch_pitch_mm") is not None
-            or cutout_style.get("hatch_spacing_mm") is not None
-        ):
-            pitch = cutout_style.get(
-                "hatch_pitch_mm", cutout_style.get("hatch_spacing_mm", 2.0)
-            )
-            c_sec["hatch_pitch_mm"] = style_float({"c": {"p": pitch}}, "c", "p", 2.0)
-        if "label" in cutout_style and cutout_style.get("label") is not None:
-            c_sec["label"] = str(cutout_style["label"])
-        if cutout_style.get("outline_width_mm") is not None:
-            c_sec["outline_width_mm"] = style_float(
-                {"c": cutout_style}, "c", "outline_width_mm", 0.15
-            )
-        if cutout_style.get("hatch_line_width_mm") is not None:
-            c_sec["hatch_line_width_mm"] = style_float(
-                {"c": cutout_style}, "c", "hatch_line_width_mm", 0.08
-            )
-        if cutout_style.get("label_max_font_size_mm") is not None:
-            c_sec["label_max_font_size_mm"] = style_float(
-                {"c": cutout_style}, "c", "label_max_font_size_mm", 4.0
-            )
-        if cutout_style.get("label_fill_ratio") is not None:
-            c_sec["label_fill_ratio"] = style_float(
-                {"c": cutout_style}, "c", "label_fill_ratio", 0.72
-            )
-        if cutout_style.get("label_rotation_min_gain") is not None:
-            c_sec["label_rotation_min_gain"] = style_float(
-                {"c": cutout_style}, "c", "label_rotation_min_gain", 0.25
-            )
-        if cutout_style.get("color_mode") is not None:
-            c_sec["color_mode"] = _as_color_mode(
-                cutout_style.get("color_mode"), "shaded"
-            )
-        if c_sec:
-            out["cutouts"] = c_sec
+    c_sec = _cutout_style_overrides(_sec("cutouts", "board_cutouts"))
+    if c_sec:
+        out["cutouts"] = c_sec
 
-    pin1_style_sec = _sec("pin1", "pin1_marker")
-    if pin1_style_sec:
-        p_sec: dict[str, object] = {}
-        if pin1_style_sec.get("color_mode") is not None:
-            p_sec["color_mode"] = _as_color_mode(
-                pin1_style_sec.get("color_mode"), "monochrome"
-            )
-        if pin1_style_sec.get("min_dot_diameter_mm") is not None:
-            p_sec["min_dot_diameter_mm"] = style_float(
-                {"p": pin1_style_sec}, "p", "min_dot_diameter_mm", 0.25
-            )
-        if pin1_style_sec.get("dot_diameter_mm") is not None:
-            p_sec["max_dot_diameter_mm"] = style_float(
-                {"p": pin1_style_sec}, "p", "dot_diameter_mm", 0.55
-            )
-        if p_sec:
-            out["pin1"] = p_sec
+    p_sec = _pin1_style_overrides(_sec("pin1", "pin1_marker"))
+    if p_sec:
+        out["pin1"] = p_sec
 
     for fam in ("diodes", "capacitors", "inductors", "resistors", "pad_labels"):
         sec = _sec(fam)
         if sec.get("color_mode") is not None:
             out[fam] = {"color_mode": _as_color_mode(sec.get("color_mode"), "shaded")}
 
-    ao_sec: dict[str, object] = {}
+    ao_sec = _copy_float_styles(
+        _sec("assembly_outlines", "assembly_hlr"),
+        (("line_width_mm", "stroke_width_mm", 0.12),),
+    )
     if view is not None and view.assembly_hlr_mode:
         ao_sec["detail"] = _as_outline_detail(view.assembly_hlr_mode)
-    asm_style_sec = _sec("assembly_outlines", "assembly_hlr")
-    if asm_style_sec.get("line_width_mm") is not None:
-        ao_sec["stroke_width_mm"] = style_float(
-            {"a": asm_style_sec}, "a", "line_width_mm", 0.12
-        )
     if ao_sec:
         out["assembly_outlines"] = ao_sec
 
-    des_style_sec = _sec("assembly_designators")
-    if des_style_sec:
-        ad_sec: dict[str, object] = {}
-        if des_style_sec.get("min_font_size_mm") is not None:
-            ad_sec["min_font_size_mm"] = style_float(
-                {"d": des_style_sec}, "d", "min_font_size_mm", 0.08
-            )
-        if des_style_sec.get("max_font_size_mm") is not None:
-            ad_sec["max_font_size_mm"] = style_float(
-                {"d": des_style_sec}, "d", "max_font_size_mm", 2.40
-            )
-        if des_style_sec.get("fill_ratio") is not None:
-            ad_sec["fill_ratio"] = style_float(
-                {"d": des_style_sec}, "d", "fill_ratio", 0.78
-            )
-        if des_style_sec.get("oblique_min_aspect_ratio") is not None:
-            ad_sec["oblique_min_aspect_ratio"] = style_float(
-                {"d": des_style_sec}, "d", "oblique_min_aspect_ratio", 1.2
-            )
-        if ad_sec:
-            out["assembly_designators"] = ad_sec
+    ad_sec = _copy_float_styles(
+        _sec("assembly_designators"),
+        (
+            ("min_font_size_mm", "min_font_size_mm", 0.08),
+            ("max_font_size_mm", "max_font_size_mm", 2.40),
+            ("fill_ratio", "fill_ratio", 0.78),
+            ("oblique_min_aspect_ratio", "oblique_min_aspect_ratio", 1.2),
+        ),
+    )
+    if ad_sec:
+        out["assembly_designators"] = ad_sec
 
     return out
 
@@ -829,6 +776,65 @@ def build_pcb_svg_virtual_options(
     return virtual_options, style_overrides
 
 
+def _cutout_item_styles(
+    styles: Mapping[str, Mapping[str, object]],
+) -> dict[str, VirtualItemStyle]:
+    sec = _style_section(styles, "cutouts", "board_cutouts")
+    outline_color = style_color({"c": sec}, "c", "#D71920")
+    hatch_color = str(sec.get("hatch_color") or "") or outline_color
+    label_color = str(sec.get("label_color") or "") or outline_color
+    dash_nm: tuple[float, ...] = ()
+    if str(sec.get("outline_style") or "").strip().lower() == "dashed":
+        dash = max(0.05, style_float({"c": sec}, "c", "outline_dash_mm", 1.5))
+        dash_nm = (dash * _MM_TO_NM, dash * _MM_TO_NM)
+    return {
+        "cutout_outline": VirtualItemStyle(
+            stroke=outline_color,
+            opacity=style_float({"c": sec}, "c", "outline_opacity", 1.0),
+            dash_array_nm=dash_nm,
+        ),
+        "cutout_hatch": VirtualItemStyle(
+            stroke=hatch_color,
+            opacity=style_float({"c": sec}, "c", "hatch_opacity", 0.55),
+        ),
+        "cutout_label": VirtualItemStyle(
+            fill=label_color,
+            stroke=label_color,
+            opacity=style_float({"c": sec}, "c", "label_opacity", 1.0),
+        ),
+    }
+
+
+def _pin1_item_styles(
+    styles: Mapping[str, Mapping[str, object]],
+    pin1_color_mode: VirtualColorMode,
+) -> dict[str, VirtualItemStyle]:
+    sec = _style_section(styles, "pin1", "pin1_marker")
+    diode_opacity = style_float({"p": sec}, "p", "diode_label_opacity", 0.5)
+    if pin1_color_mode != "monochrome":
+        return {"pin1_diode_label": VirtualItemStyle(opacity=diode_opacity)}
+    color = style_color({"p": sec}, "p", "#FF0000bb")
+    return {
+        "*": VirtualItemStyle(fill=color, stroke=color, halo_width_nm=0.0),
+        "pin1_marker": VirtualItemStyle(fill=color, stroke=None, halo_width_nm=0.0),
+        "pin1_diode_label": VirtualItemStyle(
+            fill=color, stroke=color, halo_width_nm=0.0, opacity=diode_opacity
+        ),
+        "pin1_polarity_label": VirtualItemStyle(
+            fill=color, stroke=color, halo_width_nm=0.0, opacity=diode_opacity
+        ),
+    }
+
+
+def _single_color_item_styles(
+    sec: Mapping[str, object], default_color: str
+) -> dict[str, VirtualItemStyle]:
+    color = style_color({"s": sec}, "s", default_color)
+    raw_op = sec.get("opacity")
+    opacity = float(raw_op) if isinstance(raw_op, (int, float)) else None
+    return {"*": VirtualItemStyle(stroke=color, fill=color, opacity=opacity)}
+
+
 def _build_style_overrides(
     styles: Mapping[str, Mapping[str, object]],
     *,
@@ -836,89 +842,18 @@ def _build_style_overrides(
     pin1_color_mode: VirtualColorMode,
 ) -> dict[str, VirtualItemStyle]:
     canonical = canonical_virtual_layer_key(layer_key) if layer_key else None
-    overrides: dict[str, VirtualItemStyle] = {}
-
     if canonical == "CUTOUTS":
-        sec = _style_section(styles, "cutouts", "board_cutouts")
-        outline_color = style_color({"c": sec}, "c", "#D71920")
-        hatch_color = str(sec.get("hatch_color") or "") or outline_color
-        label_color = str(sec.get("label_color") or "") or outline_color
-        outline_opacity = style_float({"c": sec}, "c", "outline_opacity", 1.0)
-        hatch_opacity = style_float({"c": sec}, "c", "hatch_opacity", 0.55)
-        label_opacity = style_float({"c": sec}, "c", "label_opacity", 1.0)
-        dash_nm: tuple[float, ...] = ()
-        if str(sec.get("outline_style") or "").strip().lower() == "dashed":
-            dash = max(0.05, style_float({"c": sec}, "c", "outline_dash_mm", 1.5))
-            dash_nm = (dash * _MM_TO_NM, dash * _MM_TO_NM)
-        overrides["cutout_outline"] = VirtualItemStyle(
-            stroke=outline_color,
-            opacity=outline_opacity,
-            dash_array_nm=dash_nm,
-        )
-        overrides["cutout_hatch"] = VirtualItemStyle(
-            stroke=hatch_color,
-            opacity=hatch_opacity,
-        )
-        overrides["cutout_label"] = VirtualItemStyle(
-            fill=label_color,
-            stroke=label_color,
-            opacity=label_opacity,
-        )
-        return overrides
-
+        return _cutout_item_styles(styles)
     if canonical in {"PIN1_TOP", "PIN1_BOTTOM"}:
-        sec = _style_section(styles, "pin1", "pin1_marker")
-        diode_opacity = style_float({"p": sec}, "p", "diode_label_opacity", 0.5)
-        if pin1_color_mode == "monochrome":
-            color = style_color({"p": sec}, "p", "#FF0000bb")
-            overrides["*"] = VirtualItemStyle(
-                fill=color,
-                stroke=color,
-                halo_width_nm=0.0,
-            )
-            overrides["pin1_marker"] = VirtualItemStyle(
-                fill=color,
-                stroke=None,
-                halo_width_nm=0.0,
-            )
-            overrides["pin1_diode_label"] = VirtualItemStyle(
-                fill=color,
-                stroke=color,
-                halo_width_nm=0.0,
-                opacity=diode_opacity,
-            )
-            overrides["pin1_polarity_label"] = VirtualItemStyle(
-                fill=color,
-                stroke=color,
-                halo_width_nm=0.0,
-                opacity=diode_opacity,
-            )
-        else:
-            overrides["pin1_diode_label"] = VirtualItemStyle(opacity=diode_opacity)
-        return overrides
-
+        return _pin1_item_styles(styles, pin1_color_mode)
     if canonical in {"ASSEMBLY_OUTLINES_TOP", "ASSEMBLY_OUTLINES_BOTTOM"}:
-        sec = _style_section(styles, "assembly_outlines", "assembly_hlr")
-        color = style_color({"a": sec}, "a", "#1F2937")
-        raw_op = sec.get("opacity")
-        opacity = float(raw_op) if isinstance(raw_op, (int, float)) else None
-        overrides["*"] = VirtualItemStyle(stroke=color, fill=color, opacity=opacity)
-        return overrides
-
+        return _single_color_item_styles(
+            _style_section(styles, "assembly_outlines", "assembly_hlr"), "#1F2937"
+        )
     if canonical in {"PAD_LABELS_TOP", "PAD_LABELS_BOTTOM"}:
         sec = _style_section(styles, "pad_labels")
-        if sec:
-            color = style_color({"p": sec}, "p", "#0284C7")
-            raw_op = sec.get("opacity")
-            opacity = float(raw_op) if isinstance(raw_op, (int, float)) else None
-            overrides["*"] = VirtualItemStyle(
-                stroke=color,
-                fill=color,
-                opacity=opacity,
-            )
-        return overrides
-
-    return overrides
+        return _single_color_item_styles(sec, "#0284C7") if sec else {}
+    return {}
 
 
 __all__ = [

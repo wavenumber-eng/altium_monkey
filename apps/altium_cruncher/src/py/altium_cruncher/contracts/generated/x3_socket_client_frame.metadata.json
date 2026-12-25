@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_socket_client_frame",
-    "source": "../x3/events",
-    "title": "X3 socket client frame",
-    "kind": "output",
-    "rust": true
-  }
-}

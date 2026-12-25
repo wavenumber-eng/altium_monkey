@@ -60,6 +60,11 @@ from altium_cruncher.altium_cruncher_pcb_layer_step_highlights import (
     highlight_bodies_from_geometries,
 )
 from altium_cruncher.altium_cruncher_pcb_layer_step_utils import (
+    _DrillFeature as _DrillFeature,
+    _Region as _Region,
+    _Ring as _Ring,
+    _Segment as _Segment,
+    _SourceFeature as _SourceFeature,
     _board_name_from_pcbdoc,
     _dedupe_closed_points,
     _iu_to_mils,
@@ -1118,93 +1123,6 @@ class PcbLayerStepConfig:
             component_pad_thickness_bias_mm=self.component_pad_thickness_bias_mm,
             free_pad_thickness_bias_mm=self.free_pad_thickness_bias_mm,
         )
-
-
-@dataclass(slots=True)
-class _Segment:
-    kind: str = "line"
-    center: tuple[float, float] | None = None
-    sweep: str | None = None
-
-    def to_json(self) -> dict[str, object]:
-        data: dict[str, object] = {"kind": self.kind}
-        if self.center is not None:
-            data["center"] = [self.center[0], self.center[1]]
-        if self.sweep is not None:
-            data["sweep"] = self.sweep
-        return data
-
-
-@dataclass(slots=True)
-class _Ring:
-    points: list[tuple[float, float]]
-    segments: list[_Segment] = field(default_factory=list)
-
-    def __post_init__(self) -> None:
-        raw_points = [(float(x), float(y)) for x, y in self.points]
-        if not self.segments:
-            self.points = _dedupe_closed_points(raw_points)
-            self.segments = [_Segment() for _ in self.points]
-            return
-        if len(self.segments) != len(raw_points):
-            raise ValueError("ring segments must match ring points")
-        dedup_pts: list[tuple[float, float]] = []
-        dedup_segs: list[_Segment] = []
-        for pt, seg in zip(raw_points, self.segments, strict=True):
-            if dedup_pts and _points_close(dedup_pts[-1], pt):
-                # Keep an outgoing arc segment if the previous duplicate was only a line.
-                if dedup_segs[-1].kind != "arc" and seg.kind == "arc":
-                    dedup_segs[-1] = seg
-                continue
-            dedup_pts.append(pt)
-            dedup_segs.append(seg)
-        if len(dedup_pts) > 1 and _points_close(dedup_pts[0], dedup_pts[-1]):
-            last_seg = dedup_segs.pop()
-            dedup_pts.pop()
-            if dedup_segs[0].kind != "arc" and last_seg.kind == "arc":
-                dedup_segs[0] = last_seg
-        self.points = dedup_pts
-        self.segments = dedup_segs
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "points": [[x, y] for x, y in self.points],
-            "segments": [segment.to_json() for segment in self.segments],
-        }
-
-
-@dataclass(slots=True)
-class _Region:
-    outer: _Ring
-    holes: list[_Ring] = field(default_factory=list)
-
-    def to_json(self) -> dict[str, object]:
-        data: dict[str, object] = {"outer": self.outer.to_json()}
-        if self.holes:
-            data["holes"] = [hole.to_json() for hole in self.holes]
-        return data
-
-
-@dataclass(frozen=True, slots=True)
-class _SourceFeature:
-    kind: str
-    region: _Region
-    component_designator: str | None = None
-    pad_designator: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _DrillFeature:
-    region: _Region
-    center: tuple[float, float]
-    diameter_mm: float
-    slot_length_mm: float | None = None
-    rotation_degrees: float = 0.0
-    plated: bool = True
-    pad_region: _Region | None = None
-    source_kind: str = "pad"
-    component_designator: str | None = None
-    pad_designator: str | None = None
 
 
 def write_default_pcb_layer_step_config(config_path: Path) -> None:

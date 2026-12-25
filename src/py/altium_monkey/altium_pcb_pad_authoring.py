@@ -111,6 +111,8 @@ def build_authored_pad(
     is_assy_testpoint_bottom: bool = False,
     solder_mask_expansion_bottom_mils: float | None = None,
     jumper_id: int = 0,
+    pin_package_length_mils: float | None = None,
+    propagation_delay_ps: float | None = None,
 ) -> AltiumPcbPad:
     """Create the shared modern source-free Pad record.
 
@@ -229,6 +231,12 @@ def build_authored_pad(
         pad.soldermask_expansion_bottom_saved = mil_to_internal_units(
             solder_mask_expansion_bottom_mils
         )
+    if pin_package_length_mils is not None:
+        validate_finite(pin_package_length_mils, "pin_package_length_mils")
+        pad.pin_package_length = mil_to_internal_units(pin_package_length_mils)
+    if propagation_delay_ps is not None:
+        validate_non_negative(propagation_delay_ps, "propagation_delay_ps")
+        pad.propagation_delay_ps = float(propagation_delay_ps)
     return pad
 
 
@@ -598,12 +606,39 @@ def apply_authored_pad_local_stack(
     pad.inner_size_y = [mid_body.height_iu] * 29
     pad.inner_shape = [pad.mid_shape] * 29
 
-    pad.alt_shape = [0] * 32
+    _apply_local_stack_alt_shapes(pad, top_body, mid_body, bottom_body, corner_pct)
+    _apply_local_stack_table(pad, top_body, mid_body, bottom_body, corner_pct)
+
+
+def _override_lane_shape(shape: PadShape) -> int:
+    if shape == PadShape.ROUNDED_RECTANGLE:
+        return ROUNDED_RECTANGLE_ALT_SHAPE
+    return _native_layer_shape(shape)
+
+
+def _apply_local_stack_alt_shapes(
+    pad: AltiumPcbPad,
+    top_body: _PadLayerBody,
+    mid_body: _PadLayerBody,
+    bottom_body: _PadLayerBody,
+    corner_pct: int,
+) -> None:
+    if not any(
+        body.shape == PadShape.ROUNDED_RECTANGLE
+        for body in (top_body, mid_body, bottom_body)
+    ):
+        pad.alt_shape = [0] * 32
+        pad.corner_radius = [0] * 32
+        return
+    pad.alt_shape = (
+        [_override_lane_shape(top_body.shape)]
+        + [_override_lane_shape(mid_body.shape)] * 30
+        + [_override_lane_shape(bottom_body.shape)]
+    )
     pad.corner_radius = [0] * 32
     _apply_rounded_layer_markers(pad, top_body.shape, (0,), corner_pct)
-    _apply_rounded_layer_markers(pad, mid_body.shape, range(1, 30), corner_pct)
+    _apply_rounded_layer_markers(pad, mid_body.shape, range(1, 31), corner_pct)
     _apply_rounded_layer_markers(pad, bottom_body.shape, (31,), corner_pct)
-    _apply_local_stack_table(pad, top_body, mid_body, bottom_body, corner_pct)
 
 
 def _apply_local_stack_table(

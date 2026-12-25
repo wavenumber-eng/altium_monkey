@@ -175,50 +175,63 @@ def _discover_inputs(explicit_file: str | None, cwd: Path) -> tuple[list[Path], 
     raise ValueError(f"no .PrjPcb or .PcbDoc found in {cwd}")
 
 
-def _boards_from_inputs(inputs: list[Path], doc_filter: str | None) -> list[tuple[Path, Path | None, Path]]:
+def _collect_project_boards(
+    path: Path, seen: set[str]
+) -> list[tuple[Path, Path | None, Path]]:
+    prj = AltiumPrjPcb(path)
+    prj_dir = path.parent
+    entries: list[tuple[Path, Path | None, Path]] = []
+    for doc in prj.documents:
+        doc_path_str = str(doc.get("path", "")) if isinstance(doc, dict) else ""
+        if not doc_path_str.lower().endswith(".pcbdoc"):
+            continue
+        candidate = (prj_dir / doc_path_str.replace("\\", "/")).resolve()
+        key = os.path.normcase(str(candidate))
+        if candidate.is_file() and key not in seen:
+            seen.add(key)
+            entries.append((candidate, path, path))
+    return entries
+
+
+def _filter_boards_by_doc(
+    found: list[tuple[Path, Path | None, Path]], doc_filter: str
+) -> list[tuple[Path, Path | None, Path]]:
+    norm = doc_filter.replace("\\", "/").lower()
+    selected: list[tuple[Path, Path | None, Path]] = []
+    for pcb, proj, anchor in found:
+        rel = (
+            os.path.relpath(pcb, proj.parent).replace("\\", "/").lower()
+            if proj is not None
+            else pcb.name.lower()
+        )
+        if norm in (rel, pcb.name.lower(), pcb.stem.lower()):
+            selected.append((pcb, proj, anchor))
+    if not selected:
+        raise ValueError(f"--doc {doc_filter!r} matched no listed PcbDoc")
+    return selected
+
+
+def _boards_from_inputs(
+    inputs: list[Path], doc_filter: str | None
+) -> list[tuple[Path, Path | None, Path]]:
     """Return list of (pcbdoc_path, project_path_or_None, config_anchor_path)."""
     found: list[tuple[Path, Path | None, Path]] = []
     seen: set[str] = set()
     for path in inputs:
         ext = path.suffix.lower()
         if ext == ".pcbdoc":
-            resolved = path.resolve()
-            key = os.path.normcase(str(resolved))
-            if key in seen:
-                continue
-            seen.add(key)
-            lookup = find_board_project(path)
-            proj = lookup.projects[0] if lookup.projects else None
-            found.append((path, proj, path))
+            key = os.path.normcase(str(path.resolve()))
+            if key not in seen:
+                seen.add(key)
+                lookup = find_board_project(path)
+                found.append((path, lookup.projects[0] if lookup.projects else None, path))
         elif ext == ".prjpcb":
-            prj = AltiumPrjPcb(path)
-            prj_dir = path.parent
-            for doc in prj.documents:
-                doc_path_str = str(doc.get("path", "")) if isinstance(doc, dict) else ""
-                if not doc_path_str.lower().endswith(".pcbdoc"):
-                    continue
-                candidate = (prj_dir / doc_path_str.replace("\\", "/")).resolve()
-                key = os.path.normcase(str(candidate))
-                if candidate.is_file() and key not in seen:
-                    seen.add(key)
-                    found.append((candidate, path, path))
+            found.extend(_collect_project_boards(path, seen))
         else:
             raise ValueError(f"unsupported input file: {path}")
 
     if doc_filter is not None:
-        norm = doc_filter.replace("\\", "/").lower()
-        selected = []
-        for pcb, proj, anchor in found:
-            rel = (
-                os.path.relpath(pcb, proj.parent).replace("\\", "/").lower()
-                if proj is not None
-                else pcb.name.lower()
-            )
-            if norm in (rel, pcb.name.lower(), pcb.stem.lower()):
-                selected.append((pcb, proj, anchor))
-        if not selected:
-            raise ValueError(f"--doc {doc_filter!r} matched no listed PcbDoc")
-        return selected
+        return _filter_boards_by_doc(found, doc_filter)
     if not found:
         raise ValueError("no PcbDoc files found")
     return found
@@ -270,90 +283,63 @@ def _opt_str(cfg: dict[str, object], key: str, default: str) -> str:
     return default if val is None else str(val)
 
 
-def _resolve_options(
-    args: argparse.Namespace,
-    config: dict[str, object],
-    target: Literal["step", "glb"],
-) -> Board3DExportOptions:
+def _resolve_mask_color(
+    args: argparse.Namespace, config: dict[str, object]
+) -> tuple[float, float, float] | None:
     mask_color_raw: str | None = getattr(args, "mask_color", None)
     if mask_color_raw is None and config.get("mask_color") is not None:
         mask_color_raw = str(config["mask_color"])
-    mask_color = None
-    if mask_color_raw is not None:
-        if not (len(mask_color_raw) == 7 and mask_color_raw.startswith("#")):
-            raise ValueError(f"invalid --mask-color {mask_color_raw!r}: expected #RRGGBB")
-        try:
-            int(mask_color_raw[1:], 16)
-        except ValueError as exc:
-            raise ValueError(f"invalid --mask-color {mask_color_raw!r}: expected #RRGGBB") from exc
-        mask_color = parse_hex_color(mask_color_raw, (0.04, 0.34, 0.13))
+    if mask_color_raw is None:
+        return None
+    if not (len(mask_color_raw) == 7 and mask_color_raw.startswith("#")):
+        raise ValueError(f"invalid --mask-color {mask_color_raw!r}: expected #RRGGBB")
+    try:
+        int(mask_color_raw[1:], 16)
+    except ValueError as exc:
+        raise ValueError(f"invalid --mask-color {mask_color_raw!r}: expected #RRGGBB") from exc
+    return parse_hex_color(mask_color_raw, (0.04, 0.34, 0.13))
 
+
+def _resolve_mask_opacity(
+    args: argparse.Namespace, config: dict[str, object]
+) -> float | None:
     mask_opacity: float | None = getattr(args, "mask_opacity", None)
     if mask_opacity is None and config.get("mask_opacity") is not None:
         mask_opacity = float(config["mask_opacity"])  # type: ignore[arg-type]
     if mask_opacity is not None and not (0.0 <= mask_opacity <= 1.0):
         raise ValueError(f"invalid --mask-opacity {mask_opacity}: expected value in [0, 1]")
+    return mask_opacity
 
-    default_inner = False
-    inner_copper_cli = getattr(args, "inner_copper", None)
-    inner_copper = (
-        bool(inner_copper_cli)
-        if inner_copper_cli is not None
-        else _opt_bool(config, "inner_copper", default_inner)
-    )
-    default_designators = target == "glb"
-    designators_cli = getattr(args, "designators", None)
-    designators = (
-        bool(designators_cli)
-        if designators_cli is not None
-        else _opt_bool(config, "designators", default_designators)
-    )
-    via_barrels_cli = getattr(args, "via_barrels", None)
-    via_barrels = (
-        bool(via_barrels_cli)
-        if via_barrels_cli is not None
-        else _opt_bool(config, "via_barrels", False)
-    )
-    drills_raw = getattr(args, "drills", None) or _opt_str(config, "drills", "cut")
-    drills = cast(Literal["cut", "none"], drills_raw)
 
-    artwork = BoardArtwork(
-        outer_copper=not getattr(args, "no_outer_copper", False)
-        and _opt_bool(config, "outer_copper", True),
-        inner_copper=inner_copper,
-        component_copper=not getattr(args, "no_component_copper", False)
-        and _opt_bool(config, "component_copper", True),
-        board_copper=not getattr(args, "no_board_copper", False)
-        and _opt_bool(config, "board_copper", True),
-        copper_polygons=not getattr(args, "no_copper_polygons", False)
-        and _opt_bool(config, "copper_polygons", True),
-        via_barrels=via_barrels,
-        drills=drills,
-        silkscreen=not getattr(args, "no_silkscreen", False)
-        and _opt_bool(config, "silkscreen", True),
-        designators=designators,
-        footprint_graphics=not getattr(args, "no_footprint_graphics", False)
-        and _opt_bool(config, "footprint_graphics", True),
-        board_graphics=not getattr(args, "no_board_graphics", False)
-        and _opt_bool(config, "board_graphics", True),
-        mask_color=mask_color,
-        mask_opacity=mask_opacity,
-    )
+def _cli_or_cfg_bool(
+    args: argparse.Namespace, attr: str, config: dict[str, object], key: str, default: bool
+) -> bool:
+    cli_val = getattr(args, attr, None)
+    return bool(cli_val) if cli_val is not None else _opt_bool(config, key, default)
 
-    step_schema = cast(
-        StepSchema,
-        getattr(args, "step_schema", None) or _opt_str(config, "step_schema", "ap242"),
-    )
-    compression = cast(
-        Literal["plain", "draco"],
-        getattr(args, "compression", None) or _opt_str(config, "compression", "plain"),
-    )
-    surface_mode = cast(
-        Literal["texture", "geometry"],
-        getattr(args, "surface_mode", None) or _opt_str(config, "surface_mode", "texture"),
-    )
-    cfg_ppm = config.get("texture_pixels_per_mm")
-    cfg_ppi = config.get("texture_ppi")
+
+def _enabled_unless_flag(
+    args: argparse.Namespace, no_flag: str, config: dict[str, object], key: str
+) -> bool:
+    return not getattr(args, no_flag, False) and _opt_bool(config, key, True)
+
+
+def _validate_texture_ppm(val: float, label: str) -> float:
+    if not (1.0 <= val <= 500.0):
+        raise ValueError(f"invalid {label} {val}: expected value in [1, 500]")
+    return float(val)
+
+
+def _validate_texture_ppi(val: float, label: str) -> float:
+    if not (25.0 <= val <= 12700.0):
+        raise ValueError(f"invalid {label} {val}: expected value in [25, 12700]")
+    return float(val) / 25.4
+
+
+def _resolve_texture_density(
+    args: argparse.Namespace, config: dict[str, object]
+) -> float:
+    cfg_ppm, cfg_ppi = config.get("texture_pixels_per_mm"), config.get("texture_ppi")
     if cfg_ppm is not None and cfg_ppi is not None:
         raise ValueError("board-3d config cannot set both texture_pixels_per_mm and texture_ppi")
     cli_ppm: float | None = getattr(args, "texture_ppm", None)
@@ -361,78 +347,69 @@ def _resolve_options(
     if cli_ppm is not None and cli_ppi is not None:
         raise ValueError("specify only one of --texture-ppm or --texture-ppi")
     if cli_ppm is not None:
-        if not (1.0 <= cli_ppm <= 500.0):
-            raise ValueError(f"invalid --texture-ppm {cli_ppm}: expected value in [1, 500]")
-        texture_pixels_per_mm = float(cli_ppm)
-    elif cli_ppi is not None:
-        if not (25.0 <= cli_ppi <= 12700.0):
-            raise ValueError(f"invalid --texture-ppi {cli_ppi}: expected value in [25, 12700]")
-        texture_pixels_per_mm = float(cli_ppi) / 25.4
-    elif cfg_ppm is not None:
-        texture_pixels_per_mm = float(cfg_ppm)  # type: ignore[arg-type]
-        if not (1.0 <= texture_pixels_per_mm <= 500.0):
-            raise ValueError(
-                f"invalid texture_pixels_per_mm {texture_pixels_per_mm}: expected value in [1, 500]"
-            )
-    elif cfg_ppi is not None:
-        ppi_val = float(cfg_ppi)  # type: ignore[arg-type]
-        if not (25.0 <= ppi_val <= 12700.0):
-            raise ValueError(f"invalid texture_ppi {ppi_val}: expected value in [25, 12700]")
-        texture_pixels_per_mm = ppi_val / 25.4
-    else:
-        texture_pixels_per_mm = 40.0
+        return _validate_texture_ppm(cli_ppm, "--texture-ppm")
+    if cli_ppi is not None:
+        return _validate_texture_ppi(cli_ppi, "--texture-ppi")
+    if cfg_ppm is not None:
+        return _validate_texture_ppm(float(cfg_ppm), "texture_pixels_per_mm")  # type: ignore[arg-type]
+    if cfg_ppi is not None:
+        return _validate_texture_ppi(float(cfg_ppi), "texture_ppi")  # type: ignore[arg-type]
+    return 40.0
 
-    cli_max_size: int | None = getattr(args, "texture_max_size", None)
-    cfg_max_size = config.get("texture_max_size")
-    if cli_max_size is not None:
-        texture_max_size = int(cli_max_size)
-    elif cfg_max_size is not None:
-        texture_max_size = int(cfg_max_size)  # type: ignore[arg-type]
-    else:
-        texture_max_size = 4096
-    if not (16 <= texture_max_size <= 8192):
-        raise ValueError(f"invalid texture_max_size {texture_max_size}: expected integer in [16, 8192]")
 
-    metadata = cast(
-        Literal["minimal", "component"],
-        getattr(args, "metadata", None) or _opt_str(config, "metadata", "component"),
-    )
+def _resolve_texture_max_size(
+    args: argparse.Namespace, config: dict[str, object]
+) -> int:
+    cli_max: int | None = getattr(args, "texture_max_size", None)
+    cfg_max = config.get("texture_max_size")
+    size = int(cli_max) if cli_max is not None else (int(cfg_max) if cfg_max is not None else 4096)  # type: ignore[arg-type]
+    if not (16 <= size <= 8192):
+        raise ValueError(f"invalid texture_max_size {size}: expected integer in [16, 8192]")
+    return size
 
-    cfg_excludes_raw = config.get("exclude_component_models")
-    cfg_excludes: list[str] = (
-        [str(item) for item in cfg_excludes_raw]
-        if isinstance(cfg_excludes_raw, list)
-        else []
-    )
+
+def _resolve_excluded_component_models(
+    args: argparse.Namespace, config: dict[str, object]
+) -> tuple[str, ...]:
+    cfg_raw = config.get("exclude_component_models")
+    cfg_excludes = [str(item) for item in cfg_raw] if isinstance(cfg_raw, list) else []
     cli_excludes = [str(item) for item in (getattr(args, "exclude_component_model", None) or ())]
-    exclude_component_models = tuple(
-        item.strip() for item in (*cfg_excludes, *cli_excludes) if item.strip()
-    )
+    return tuple(item.strip() for item in (*cfg_excludes, *cli_excludes) if item.strip())
 
-    html_viewer_cli = getattr(args, "html", None)
-    html_viewer = (
-        target == "glb"
-        and (
-            bool(html_viewer_cli)
-            if html_viewer_cli is not None
-            else _opt_bool(config, "html_viewer", False)
-        )
-    )
 
+def _resolve_options(
+    args: argparse.Namespace,
+    config: dict[str, object],
+    target: Literal["step", "glb"],
+) -> Board3DExportOptions:
+    drills = cast(Literal["cut", "none"], getattr(args, "drills", None) or _opt_str(config, "drills", "cut"))
+    artwork = BoardArtwork(
+        outer_copper=_enabled_unless_flag(args, "no_outer_copper", config, "outer_copper"),
+        inner_copper=_cli_or_cfg_bool(args, "inner_copper", config, "inner_copper", False),
+        component_copper=_enabled_unless_flag(args, "no_component_copper", config, "component_copper"),
+        board_copper=_enabled_unless_flag(args, "no_board_copper", config, "board_copper"),
+        copper_polygons=_enabled_unless_flag(args, "no_copper_polygons", config, "copper_polygons"),
+        via_barrels=_cli_or_cfg_bool(args, "via_barrels", config, "via_barrels", False),
+        drills=drills,
+        silkscreen=_enabled_unless_flag(args, "no_silkscreen", config, "silkscreen"),
+        designators=_cli_or_cfg_bool(args, "designators", config, "designators", target == "glb"),
+        footprint_graphics=_enabled_unless_flag(args, "no_footprint_graphics", config, "footprint_graphics"),
+        board_graphics=_enabled_unless_flag(args, "no_board_graphics", config, "board_graphics"),
+        mask_color=_resolve_mask_color(args, config),
+        mask_opacity=_resolve_mask_opacity(args, config),
+    )
     return Board3DExportOptions(
         artwork=artwork,
-        component_models=not getattr(args, "no_component_models", False)
-        and _opt_bool(config, "component_models", True),
-        exclude_component_models=exclude_component_models,
-        board_models=not getattr(args, "no_board_models", False)
-        and _opt_bool(config, "board_models", True),
-        step_schema=step_schema,
-        compression=compression,
-        surface_mode=surface_mode,
-        texture_pixels_per_mm=texture_pixels_per_mm,
-        texture_max_size=texture_max_size,
-        metadata=metadata,
-        html_viewer=html_viewer,
+        component_models=_enabled_unless_flag(args, "no_component_models", config, "component_models"),
+        exclude_component_models=_resolve_excluded_component_models(args, config),
+        board_models=_enabled_unless_flag(args, "no_board_models", config, "board_models"),
+        step_schema=cast(StepSchema, getattr(args, "step_schema", None) or _opt_str(config, "step_schema", "ap242")),
+        compression=cast(Literal["plain", "draco"], getattr(args, "compression", None) or _opt_str(config, "compression", "plain")),
+        surface_mode=cast(Literal["texture", "geometry"], getattr(args, "surface_mode", None) or _opt_str(config, "surface_mode", "texture")),
+        texture_pixels_per_mm=_resolve_texture_density(args, config),
+        texture_max_size=_resolve_texture_max_size(args, config),
+        metadata=cast(Literal["minimal", "component"], getattr(args, "metadata", None) or _opt_str(config, "metadata", "component")),
+        html_viewer=(target == "glb") and _cli_or_cfg_bool(args, "html", config, "html_viewer", False),
     )
 
 
@@ -459,131 +436,170 @@ def _mode_summary(target: Literal["step", "glb"], opts: Board3DExportOptions) ->
     return " | ".join(parts)
 
 
+def _write_starter_config(write_cfg: str, cwd: Path, ui: CruncherUI, *, quiet: bool) -> int:
+    cfg_out = Path(write_cfg)
+    if not cfg_out.is_absolute():
+        cfg_out = cwd / cfg_out
+    cfg_out.parent.mkdir(parents=True, exist_ok=True)
+    cfg_out.write_text(BOARD_3D_CONFIG_TEMPLATE, encoding="utf-8", newline="\n")
+    if not quiet:
+        ui.step_ok("Wrote board-3d config", target=str(cfg_out))
+    return 0
+
+
+def _export_single_board(
+    item: _PlannedBoard,
+    target: Literal["step", "glb"],
+    opts: Board3DExportOptions,
+    ui: CruncherUI,
+    *,
+    quiet: bool,
+) -> BoardExportOutcome:
+    def _run_export(update_msg: object = None) -> BoardExportOutcome:
+        doc = AltiumPcbDoc.from_file(item.pcbdoc)
+        view = (
+            doc.fab(project=str(item.project)).view()
+            if item.project is not None
+            else doc.fab().view()
+        )
+        if callable(update_msg):
+            update_msg(f"Writing {item.destination.name}...")
+        return (
+            export_board_step(view, item.stem, item.destination, opts)
+            if target == "step"
+            else export_board_glb(view, item.stem, item.destination, opts)
+        )
+
+    if quiet:
+        return _run_export()
+    with ui.spinner(f"Exporting {item.pcbdoc.name}...", log_when_plain=False) as spin:
+        return _run_export(spin.update)
+
+
+def _report_board_outcome(
+    ui: CruncherUI, item: _PlannedBoard, outcome: BoardExportOutcome, elapsed: float
+) -> None:
+    detail_parts = [_format_size(outcome.byte_size)]
+    if outcome.occurrence_count > 0:
+        detail_parts.append(
+            f"{outcome.occurrence_count} parts ({outcome.unique_model_count} unique)"
+        )
+    else:
+        detail_parts.append("bare board")
+    if outcome.html_path is not None:
+        detail_parts.append(f"+ {outcome.html_path.name}")
+    badge = f"{len(outcome.warnings)} warnings" if outcome.warnings else ""
+    ui.step_ok(
+        item.pcbdoc.name,
+        ", ".join(detail_parts),
+        elapsed_s=elapsed,
+        badge=badge,
+        target=str(outcome.output_path),
+    )
+    for warn in outcome.warnings[:8]:
+        ui.step_warn("warning", warn)
+    if len(outcome.warnings) > 8:
+        ui.step_warn("warning", f"... and {len(outcome.warnings) - 8} more")
+
+
+def _emit_board_3d_header(
+    ui: CruncherUI,
+    title: str,
+    out_dir: Path,
+    target: Literal["step", "glb"],
+    opts: Board3DExportOptions,
+    board_count: int,
+    cfg_path: Path | None,
+    auto_source: Path | None,
+) -> None:
+    rows: list[tuple[str, str]] = [
+        ("Output", str(out_dir)),
+        ("Mode", _mode_summary(target, opts)),
+        ("Boards", str(board_count)),
+    ]
+    if cfg_path is not None:
+        rows.append(("Config", str(cfg_path)))
+    ui.header(
+        f"Altium Cruncher v{__version__}",
+        title,
+        rows=rows,
+        auto_detected=str(auto_source) if auto_source is not None else None,
+    )
+
+
+def _emit_board_3d_summary(
+    ui: CruncherUI,
+    title: str,
+    out_dir: Path,
+    outcomes: list[BoardExportOutcome],
+    started: float,
+) -> None:
+    total_warnings = sum(len(o.warnings) for o in outcomes)
+    kv_rows = [
+        ("Files", f"{len(outcomes)} ({_format_size(sum(o.byte_size for o in outcomes))})"),
+        ("Output", str(out_dir)),
+    ]
+    if total_warnings:
+        kv_rows.append(("Warnings", str(total_warnings)))
+    ui.summary_banner(
+        title,
+        "complete" if total_warnings == 0 else "complete with warnings",
+        elapsed_s=time.perf_counter() - started,
+        ok=(total_warnings == 0),
+        kv_rows=kv_rows,
+    )
+
+
+def _prepare_board_3d_run(
+    args: argparse.Namespace, target: Literal["step", "glb"], cwd: Path
+) -> tuple[list[Path], bool, Path | None, Board3DExportOptions, Path, list[_PlannedBoard]]:
+    inputs, auto_detected = _discover_inputs(getattr(args, "file", None), cwd)
+    raw_boards = _boards_from_inputs(inputs, getattr(args, "doc", None))
+    config, cfg_path = _load_config(raw_boards[0][2], getattr(args, "config", None))
+    opts = _resolve_options(args, config, target)
+    out_dir = Path(args.output) if getattr(args, "output", None) else cwd / "output" / target
+    out_dir = out_dir if out_dir.is_absolute() else cwd / out_dir
+    return inputs, auto_detected, cfg_path, opts, out_dir, _plan_destinations(raw_boards, out_dir, target)
+
+
 def run_board_3d(args: argparse.Namespace) -> int:
     """Pure-Python entry point for `acr step` and `acr glb`."""
     target = cast(Literal["step", "glb"], args.command)
     quiet = bool(getattr(args, "quiet", False))
-    no_color = bool(getattr(args, "no_color", False))
-    ui = CruncherUI(no_color=no_color)
+    ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
     cwd = Path.cwd()
 
     write_cfg = getattr(args, "write_config", None)
     if write_cfg is not None:
-        cfg_out = Path(write_cfg)
-        if not cfg_out.is_absolute():
-            cfg_out = cwd / cfg_out
-        cfg_out.parent.mkdir(parents=True, exist_ok=True)
-        cfg_out.write_text(BOARD_3D_CONFIG_TEMPLATE, encoding="utf-8", newline="\n")
-        if not quiet:
-            ui.step_ok("Wrote board-3d config", target=str(cfg_out))
-        return 0
+        return _write_starter_config(str(write_cfg), cwd, ui, quiet=quiet)
 
     started = time.perf_counter()
     try:
-        inputs, auto_detected = _discover_inputs(getattr(args, "file", None), cwd)
-        raw_boards = _boards_from_inputs(inputs, getattr(args, "doc", None))
-        config, cfg_path = _load_config(raw_boards[0][2], getattr(args, "config", None))
-        opts = _resolve_options(args, config, target)
-        default_dir = cwd / "output" / target
-        out_dir = Path(args.output) if getattr(args, "output", None) else default_dir
-        if not out_dir.is_absolute():
-            out_dir = cwd / out_dir
-        planned = _plan_destinations(raw_boards, out_dir, target)
+        inputs, auto_detected, cfg_path, opts, out_dir, planned = _prepare_board_3d_run(
+            args, target, cwd
+        )
     except Exception as exc:  # noqa: BLE001
         ui.step_err(f"acr {target}:", str(exc))
         return 1
 
     title = "Board STEP" if target == "step" else "Board GLB"
     if not quiet:
-        rows: list[tuple[str, str]] = [
-            ("Output", str(out_dir)),
-            ("Mode", _mode_summary(target, opts)),
-            ("Boards", str(len(planned))),
-        ]
-        if cfg_path is not None:
-            rows.append(("Config", str(cfg_path)))
-        ui.header(
-            f"Altium Cruncher v{__version__}",
-            title,
-            rows=rows,
-            auto_detected=str(inputs[0]) if auto_detected else None,
+        _emit_board_3d_header(
+            ui, title, out_dir, target, opts, len(planned), cfg_path, inputs[0] if auto_detected else None
         )
 
     outcomes: list[BoardExportOutcome] = []
-    total_warnings = 0
     for item in planned:
         t0 = time.perf_counter()
         try:
-            if not quiet:
-                with ui.spinner(f"Exporting {item.pcbdoc.name}...", log_when_plain=False) as spin:
-                    doc = AltiumPcbDoc.from_file(item.pcbdoc)
-                    view = (
-                        doc.fab(project=str(item.project)).view()
-                        if item.project is not None
-                        else doc.fab().view()
-                    )
-                    spin.update(f"Writing {item.destination.name}...")
-                    outcome = (
-                        export_board_step(view, item.stem, item.destination, opts)
-                        if target == "step"
-                        else export_board_glb(view, item.stem, item.destination, opts)
-                    )
-            else:
-                doc = AltiumPcbDoc.from_file(item.pcbdoc)
-                view = (
-                    doc.fab(project=str(item.project)).view()
-                    if item.project is not None
-                    else doc.fab().view()
-                )
-                outcome = (
-                    export_board_step(view, item.stem, item.destination, opts)
-                    if target == "step"
-                    else export_board_glb(view, item.stem, item.destination, opts)
-                )
+            outcome = _export_single_board(item, target, opts, ui, quiet=quiet)
         except Exception as exc:  # noqa: BLE001
             ui.step_err(item.pcbdoc.name, str(exc))
             return 1
-
-        elapsed = time.perf_counter() - t0
         outcomes.append(outcome)
-        total_warnings += len(outcome.warnings)
         if not quiet:
-            detail_parts = [_format_size(outcome.byte_size)]
-            if outcome.occurrence_count > 0:
-                detail_parts.append(
-                    f"{outcome.occurrence_count} parts ({outcome.unique_model_count} unique)"
-                )
-            else:
-                detail_parts.append("bare board")
-            if outcome.html_path is not None:
-                detail_parts.append(f"+ {outcome.html_path.name}")
-            badge = f"{len(outcome.warnings)} warnings" if outcome.warnings else ""
-            ui.step_ok(
-                item.pcbdoc.name,
-                ", ".join(detail_parts),
-                elapsed_s=elapsed,
-                badge=badge,
-                target=str(outcome.output_path),
-            )
-            for warn in outcome.warnings[:8]:
-                ui.step_warn("warning", warn)
-            if len(outcome.warnings) > 8:
-                ui.step_warn("warning", f"... and {len(outcome.warnings) - 8} more")
+            _report_board_outcome(ui, item, outcome, time.perf_counter() - t0)
 
-    total_elapsed = time.perf_counter() - started
     if not quiet:
-        total_bytes = sum(o.byte_size for o in outcomes)
-        kv_rows = [
-            ("Files", f"{len(outcomes)} ({_format_size(total_bytes)})"),
-            ("Output", str(out_dir)),
-        ]
-        if total_warnings:
-            kv_rows.append(("Warnings", str(total_warnings)))
-        ui.summary_banner(
-            title,
-            "complete" if total_warnings == 0 else "complete with warnings",
-            elapsed_s=total_elapsed,
-            ok=(total_warnings == 0),
-            kv_rows=kv_rows,
-        )
+        _emit_board_3d_summary(ui, title, out_dir, outcomes, started)
     return 0

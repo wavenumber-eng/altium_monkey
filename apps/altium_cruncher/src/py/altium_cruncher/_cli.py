@@ -4,13 +4,18 @@ Command modules own their arguments and output policies. Registration order is
 explicit in cli_commands.py; handlers translate Namespace values into workflows.
 """
 
+from __future__ import annotations
+
 import argparse
 import logging
 import os
 import re
 import sys
 from pathlib import Path
-from typing import NoReturn, cast
+from typing import TYPE_CHECKING, NoReturn, cast
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsWrite
 
 # Support direct script execution: `python -m altium_cruncher`.
 if __package__ in {None, ""}:
@@ -41,28 +46,51 @@ def _help_color_enabled(stream: object | None = None) -> bool:
         return False
     output_stream = sys.stdout if stream is None else stream
     isatty = getattr(output_stream, "isatty", None)
-    enabled = bool(callable(isatty) and isatty())
-    if enabled:
+    tty = bool(callable(isatty) and isatty())
+    if os.environ.get("FORCE_COLOR"):
+        if tty:
+            just_fix_windows_console()
+        return True
+    if tty:
         just_fix_windows_console()
-    return enabled
+    return tty
+
+
+def _color_help_sections(help_text: str) -> str:
+    """Color top-level argparse section headings cyan bold."""
+    heading_pattern = re.compile(
+        r"^(usage:|positional arguments:|options:)", re.MULTILINE
+    )
+    return heading_pattern.sub(
+        lambda m: f"{Style.BRIGHT}{Fore.CYAN}{m.group(1)}{Style.RESET_ALL}",
+        help_text,
+    )
 
 
 def _color_command_names_in_help(help_text: str, command_names: tuple[str, ...]) -> str:
-    """Color command names in the root argparse command list."""
+    """Color command names (including aliased entries) and section headers in help."""
+    styled = _color_help_sections(help_text)
     if not command_names:
-        return help_text
-    command_pattern = "|".join(re.escape(command) for command in command_names)
+        return styled
+    ordered = sorted(command_names, key=len, reverse=True)
+    command_pattern = "|".join(re.escape(command) for command in ordered)
     line_pattern = re.compile(
-        rf"^(?P<indent>\s{{4}})(?P<command>{command_pattern})(?P<rest>(?:\s{{2,}}.*)?)$",
+        rf"^(?P<indent>\s{{4}})(?P<command>{command_pattern})"
+        r"(?P<aliases> \([^)]+\))?(?P<rest>(?:\s{2,}.*)?)$",
         re.MULTILINE,
     )
 
     def replace(match: re.Match[str]) -> str:
         command = match.group("command")
-        color = f"{Style.BRIGHT}{Fore.YELLOW}"
-        return f"{match.group('indent')}{color}{command}{Style.RESET_ALL}{match.group('rest')}"
+        aliases = match.group("aliases") or ""
+        cmd_color = f"{Style.BRIGHT}{Fore.YELLOW}"
+        alias_part = f"{Style.DIM}{aliases}{Style.RESET_ALL}" if aliases else ""
+        return (
+            f"{match.group('indent')}{cmd_color}{command}{Style.RESET_ALL}"
+            f"{alias_part}{match.group('rest')}"
+        )
 
-    return line_pattern.sub(replace, help_text)
+    return line_pattern.sub(replace, styled)
 
 
 def _format_parser_error_line(prog: str, message: str, *, color: bool) -> str:
@@ -80,6 +108,8 @@ class CruncherArgumentParser(argparse.ArgumentParser):
 
     def format_help(self, *, color_stream: object | None = None) -> str:
         """Return help text with a visible version line at the top."""
+        if hasattr(self, "color"):
+            setattr(self, "color", False)
         help_text = super().format_help().rstrip()
         if _help_color_enabled(color_stream):
             help_text = _color_command_names_in_help(
@@ -88,7 +118,7 @@ class CruncherArgumentParser(argparse.ArgumentParser):
             )
         return f"{cli_version_text()}\n\n{help_text}\n"
 
-    def print_help(self, file=None) -> None:
+    def print_help(self, file: SupportsWrite[str] | None = None) -> None:
         if file is None:
             file = sys.stdout
         self._print_message(self.format_help(color_stream=file), file)
@@ -245,11 +275,13 @@ def main() -> None:
             "design",
             "design-review",
             "dr",
+            "drc",
             "sch-svg",
             "pcb-svg",
             "pcb-layer-step",
             "step",
             "glb",
+            "timing",
             "toon",
             "jlc",
             "odbpp",

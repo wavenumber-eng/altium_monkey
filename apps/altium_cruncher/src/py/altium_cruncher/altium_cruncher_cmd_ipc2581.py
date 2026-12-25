@@ -12,9 +12,28 @@ from altium_cruncher.altium_cruncher_cmd_fab import (
 from altium_cruncher.altium_cruncher_fab_config import Ipc2581Settings
 
 
-def cmd_ipc2581(args: argparse.Namespace) -> int:
-    """Handle the ipc2581 subcommand (IPC-2581B .cvg only)."""
-    override: Ipc2581Settings | None = None
+def _resolve_ipc2581_document_layers(
+    raw_docs: list[object] | None,
+) -> tuple[str, ...] | None:
+    if raw_docs is None:
+        return ()
+    if len(raw_docs) == 1 and str(raw_docs[0]).strip().lower() == "all":
+        return None
+    return tuple(str(item) for item in raw_docs)
+
+
+def _resolve_ipc2581_virtual_layers(
+    no_virtual_layers: bool,
+    raw_virtual: list[object] | None,
+) -> tuple[bool, tuple[str, ...]]:
+    if no_virtual_layers:
+        return False, ()
+    if raw_virtual is not None:
+        return False, tuple(str(item) for item in raw_virtual)
+    return True, ()
+
+
+def _build_ipc2581_override(args: argparse.Namespace) -> Ipc2581Settings | None:
     no_bom = bool(getattr(args, "no_bom", False))
     no_populate = bool(getattr(args, "no_populate", False))
     raw_docs = getattr(args, "document_layers", None)
@@ -22,46 +41,42 @@ def cmd_ipc2581(args: argparse.Namespace) -> int:
     edge_cutouts = getattr(args, "edge_cutouts", None)
     no_virtual_layers = bool(getattr(args, "no_virtual_layers", False))
     raw_virtual = getattr(args, "virtual_layers", None)
-    if (
-        no_bom
-        or no_populate
-        or raw_docs is not None
-        or merge_net_ties
-        or edge_cutouts
-        or no_virtual_layers
-        or raw_virtual is not None
-    ):
-        if raw_docs is None:
-            docs: tuple[str, ...] | None = ()
-        elif len(raw_docs) == 1 and str(raw_docs[0]).strip().lower() == "all":
-            docs = None
-        else:
-            docs = tuple(str(item) for item in raw_docs)
-        if no_virtual_layers:
-            include_virtual = False
-            explicit_virtual: tuple[str, ...] = ()
-        elif raw_virtual is not None:
-            include_virtual = False
-            explicit_virtual = tuple(str(item) for item in raw_virtual)
-        else:
-            include_virtual = True
-            explicit_virtual = ()
-        override = Ipc2581Settings(
-            bom=not no_bom,
-            populate=not no_populate,
-            document_layers=docs,
-            merge_net_ties=merge_net_ties,
-            edge_cutouts=cast(Literal["fold", "drop"], edge_cutouts or "fold"),
-            include_virtual_layers=include_virtual,
-            virtual_layers=explicit_virtual,
+    has_override = any(
+        (
+            no_bom,
+            no_populate,
+            raw_docs is not None,
+            merge_net_ties,
+            bool(edge_cutouts),
+            no_virtual_layers,
+            raw_virtual is not None,
         )
+    )
+    if not has_override:
+        return None
+    include_virtual, explicit_virtual = _resolve_ipc2581_virtual_layers(
+        no_virtual_layers, raw_virtual
+    )
+    return Ipc2581Settings(
+        bom=not no_bom,
+        populate=not no_populate,
+        document_layers=_resolve_ipc2581_document_layers(raw_docs),
+        merge_net_ties=merge_net_ties,
+        edge_cutouts=cast(Literal["fold", "drop"], edge_cutouts or "fold"),
+        include_virtual_layers=include_virtual,
+        virtual_layers=explicit_virtual,
+    )
+
+
+def cmd_ipc2581(args: argparse.Namespace) -> int:
+    """Handle the ipc2581 subcommand (IPC-2581B .cvg only)."""
     return run_fab_command(
         args,
         force_gerbers=False,
         force_drill=False,
         force_ipc2581=True,
         force_odbpp=False,
-        ipc2581_override=override,
+        ipc2581_override=_build_ipc2581_override(args),
         command_title="IPC-2581B",
     )
 

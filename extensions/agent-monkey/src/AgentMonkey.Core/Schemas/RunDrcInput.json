@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:run_drc_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "rule_kinds": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Optional filter: return only violations whose rule kind matches."
+        },
+        "include_waived": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to include waived DRC violations; default false."
+        },
+        "validate_nets": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to call ConnectivelyValidateNets() before checking connectivity rules (BROKEN_NETS / UNROUTED_NET, SHORT_CIRCUIT, CLEARANCE)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "default": 200
+        },
+        "defer_if_hidden_desktop": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to refuse with drc_deferred_hidden_desktop (HTTP 409) when Altium is on an inactive virtual desktop so callers can skip heavy DRC passes while Altium is hidden; default false (run with the automatic Heads-Up overlay desktop guard)."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for run_drc."
+}

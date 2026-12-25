@@ -1,0 +1,190 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:session:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.session"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "extension_version": {
+            "type": "string"
+        },
+        "host_version": {
+            "type": "string"
+        },
+        "process_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+        },
+        "focused_project_path": {
+            "type": "string",
+            "description": "Full path of the focused project, or empty when none."
+        },
+        "current_document_path": {
+            "type": "string",
+            "description": "Full path of the document in the active editor tab, or empty when none."
+        },
+        "current_document_kind": {
+            "type": "string",
+            "description": "Kind of the current document, for example SCH or PCB, or empty."
+        },
+        "open_project_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "is_licensed": {
+            "type": "boolean",
+            "description": "True when Altium reports an active editor license (non-modal check)."
+        },
+        "is_viewer_mode": {
+            "type": "boolean",
+            "description": "True when Altium is running in read-only Viewer mode or lacks an editor license."
+        },
+        "license_names": {
+            "type": "string",
+            "description": "Active license name(s) reported by Altium's license manager, or empty if unlicensed."
+        },
+        "a365_signed_in": {
+            "type": "boolean",
+            "description": "True when signed in to Altium 365 / Altium Live cloud account (non-modal check)."
+        },
+        "workspace_connected": {
+            "type": "boolean",
+            "description": "True when connected to an Altium 365 / Enterprise Workspace server (non-modal check)."
+        },
+        "workspace_name": {
+            "type": "string",
+            "description": "Connected Altium 365 / Enterprise Workspace display name or host, or empty if disconnected."
+        },
+        "a365_user": {
+            "type": "string",
+            "description": "Signed-in Altium 365 user full name or username, or empty if signed out."
+        },
+        "workspace_guid": {
+            "type": "string",
+            "description": "Connected Altium 365 workspace/vault GUID, or empty if disconnected."
+        },
+        "workspace_url": {
+            "type": "string",
+            "description": "Connected Altium 365 workspace service URL, or empty if disconnected."
+        },
+        "a365_user_guid": {
+            "type": "string",
+            "description": "Signed-in Altium 365 user GUID, or empty if signed out."
+        },
+        "available_workspaces_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of accessible Altium 365 workspaces cached by Altium's AFS manager, if loaded."
+        },
+        "instance_id": {
+            "type": "string",
+            "description": "Unique identifier for this running Altium Designer instance (useful when multiple AD copies run on different ports)."
+        },
+        "port": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Local loopback HTTP/MCP port served by this Altium Designer instance."
+        },
+        "ui_theme": {
+            "$ref": "#/$defs/UiTheme",
+            "description": "Currently rendered Altium Designer UI theme (\"dark\" or \"light\")."
+        },
+        "ui_theme_name": {
+            "type": "string",
+            "description": "Exact HRID of the currently rendered Altium UI theme, for example \"Altium Dark Gray\" or \"Altium Light Gray\"."
+        },
+        "ui_theme_pending_name": {
+            "type": "string",
+            "description": "Selected UI theme HRID when a theme change is pending an Altium restart; omitted otherwise."
+        },
+        "on_current_virtual_desktop": {
+            "type": "boolean",
+            "description": "True when Altium's main window is on the active Windows virtual desktop, false when on an inactive virtual desktop; omitted when unavailable."
+        },
+        "companion_tools": {
+            "$ref": "#/$defs/CompanionTools",
+            "description": "Cached off-UI discovery snapshot of optional companion CLI tools (such as `x3`)."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "extension_version",
+        "host_version",
+        "process_id",
+        "focused_project_path",
+        "current_document_path",
+        "current_document_kind",
+        "open_project_count"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The Altium session Agent Monkey runs in.",
+    "$defs": {
+        "UiTheme": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "dark"
+                },
+                {
+                    "type": "string",
+                    "const": "light"
+                }
+            ],
+            "description": "Currently rendered Altium Designer UI theme polarity."
+        },
+        "CompanionTools": {
+            "type": "object",
+            "properties": {
+                "x3": {
+                    "$ref": "#/$defs/CompanionToolStatus",
+                    "description": "Optional `x3` offline PCB DRC and timing CLI."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Optional external companion CLI tools detected off Altium's UI thread."
+        },
+        "CompanionToolStatus": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "type": "boolean"
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Resolved executable path on disk when available."
+                },
+                "version": {
+                    "type": "string",
+                    "description": "First line of `--version` output when available."
+                }
+            },
+            "required": [
+                "available"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Availability and version metadata for one optional external companion CLI."
+        }
+    }
+}

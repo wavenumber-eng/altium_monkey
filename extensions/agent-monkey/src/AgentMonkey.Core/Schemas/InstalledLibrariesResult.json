@@ -1,0 +1,91 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:installed_libraries_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.installed_libraries"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "installed": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/InstalledLibraryRecord"
+            }
+        },
+        "available": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/InstalledLibraryRecord"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "installed",
+        "available",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of list_installed_libraries.",
+    "$defs": {
+        "InstalledLibraryRecord": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string",
+                    "description": "Canonical library kind: schlib, pcblib, intlib, dblib, svndblib, or unknown."
+                },
+                "guid": {
+                    "type": "string"
+                },
+                "activated": {
+                    "type": "boolean"
+                },
+                "is_intlib": {
+                    "type": "boolean"
+                },
+                "source_scope": {
+                    "type": "string",
+                    "description": "Scope where Altium discovered this library: installed, project, or available."
+                }
+            },
+            "required": [
+                "path",
+                "name",
+                "kind",
+                "activated",
+                "is_intlib",
+                "source_scope"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Metadata for one file-based Altium library (installed, project, or search path)."
+        }
+    }
+}

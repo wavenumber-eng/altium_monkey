@@ -1,0 +1,62 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Altium module. It references Altium assemblies from the local install
+    ($(AltiumRoot)); they are never copied into the output or committed.
+  -->
+  <PropertyGroup>
+    <!--
+      One framework per Altium .NET runtime (identity.json "packages"). Build one
+      with -f, against an Altium on that runtime: .NET 10 Altium assemblies do not
+      compile into the .NET 8 module.
+    -->
+    <TargetFrameworks>net6.0-windows;net8.0-windows;net10.0-windows</TargetFrameworks>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <PlatformTarget>x64</PlatformTarget>
+    <!-- Altium assemblies and the UI-thread dispatcher need the WPF framework reference. -->
+    <UseWPF>true</UseWPF>
+    <!-- Altium's panel base class is a Windows Forms form that hosts the WPF panel. -->
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>ad-agent-monkey</AssemblyName>
+    <RootNamespace>AgentMonkey.Altium</RootNamespace>
+    <Nullable>disable</Nullable>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <!-- Altium's COM-style interfaces trip platform and naming analyzers that do not apply here. -->
+    <NoWarn>$(NoWarn);CA1416;CA1707;CA1031;CA1062</NoWarn>
+    <AltiumRoot Condition="'$(AltiumRoot)' == ''">C:\Program Files\Altium\ADDevelop</AltiumRoot>
+    <Version Condition="'$(Version)' == ''">0.0.0.0</Version>
+    <InformationalVersion Condition="'$(InformationalVersion)' == ''">$(Version)</InformationalVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\AgentMonkey.Core\AgentMonkey.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Altium.Dxp.Classes">
+      <HintPath>$(AltiumRoot)\System\Altium.Dxp.Classes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Altium.Dxp.Interfaces">
+      <HintPath>$(AltiumRoot)\System\Altium.Dxp.Interfaces.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Altium.Edp.Classes">
+      <HintPath>$(AltiumRoot)\System\Altium.Edp.Classes.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Altium.Edp.Interfaces">
+      <HintPath>$(AltiumRoot)\System\Altium.Edp.Interfaces.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <!-- Altium's themed WPF controls, so the panel looks like Altium's own. -->
+    <Reference Include="Altium.Controls.Wpf">
+      <HintPath>$(AltiumRoot)\System\Altium.Controls.Wpf.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="RequireAltiumRoot" BeforeTargets="ResolveReferences" Condition="!Exists('$(AltiumRoot)\System\Altium.Dxp.Classes.dll')">
+    <Error Text="Altium assemblies not found under '$(AltiumRoot)\System'. Pass -p:AltiumRoot=&lt;Altium install folder&gt;." />
+  </Target>
+</Project>

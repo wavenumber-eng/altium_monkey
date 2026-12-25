@@ -1,0 +1,118 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:drc_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.drc_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "total_violations": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "violations": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/DrcViolation"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "units",
+        "total_violations",
+        "returned",
+        "truncated",
+        "violations",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of run_drc.",
+    "$defs": {
+        "DrcViolation": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "rule_name": {
+                    "type": "string"
+                },
+                "rule_kind": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "detail": {
+                    "type": "string"
+                },
+                "layer": {
+                    "type": "string"
+                },
+                "bounds": {
+                    "$ref": "urn:agent-monkey:schema:rect:a0"
+                },
+                "waived": {
+                    "type": "boolean"
+                },
+                "involved_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "rule_name",
+                "rule_kind",
+                "description",
+                "detail",
+                "layer",
+                "bounds",
+                "waived",
+                "involved_ids"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One DRC violation on a board."
+        }
+    }
+}

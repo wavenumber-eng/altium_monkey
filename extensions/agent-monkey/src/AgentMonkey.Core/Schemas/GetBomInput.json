@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_bom_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+        },
+        "variant": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional assembly variant name (defaults to base design / active variant)."
+        },
+        "grouped": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to group identical parts into consolidated BOM lines (default true); false for one line per designator."
+        },
+        "include_not_fitted": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to include Not Fitted / DNP components in the output (default false)."
+        },
+        "include_supplier_data": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to query Altium's ActiveBOM / BOM manager supplier part choices when available (default true)."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 32,
+            "description": "Optional extra schematic component parameter names to include per row."
+        },
+        "open_report": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to render and open an interactive HTML BOM report inside Altium's WebView tab (default false)."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_bom."
+}

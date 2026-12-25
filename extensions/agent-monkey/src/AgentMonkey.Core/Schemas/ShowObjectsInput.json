@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:show_objects_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open sheet (.SchDoc), board (.PcbDoc), symbol library (.SchLib), or footprint library (.PcbLib)."
+        },
+        "ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 500,
+            "description": "Ids from query_objects or get_selection."
+        }
+    },
+    "required": [
+        "document_path",
+        "ids"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Objects to show in one sheet, board, or library document."
+}

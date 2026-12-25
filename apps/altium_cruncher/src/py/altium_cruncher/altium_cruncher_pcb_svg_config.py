@@ -652,6 +652,52 @@ class PcbSvgDnpConfig:
         }
 
 
+def _coerce_choice(
+    value: object,
+    default: str,
+    allowed: tuple[str, ...],
+    *,
+    field_name: str,
+) -> str:
+    resolved = str(value or default).strip().lower()
+    if resolved not in allowed:
+        opts = ", ".join(repr(item) for item in allowed)
+        raise ValueError(f"pcb-svg config field '{field_name}' must be one of {opts}")
+    return resolved
+
+
+def _coerce_optional_choice(
+    value: object,
+    allowed: tuple[str, ...],
+    *,
+    field_name: str,
+) -> str | None:
+    resolved = _coerce_optional_str(value)
+    if resolved is None:
+        return None
+    lowered = resolved.lower()
+    if lowered not in allowed:
+        opts = ", ".join(repr(item) for item in allowed)
+        raise ValueError(f"pcb-svg config field '{field_name}' must be one of {opts}")
+    return lowered
+
+
+def _coerce_optional_bool(value: object, default: bool) -> bool | None:
+    return None if value is None else _coerce_bool(value, default)
+
+
+def _coerce_optional_nonnegative_float(
+    value: object, default: float, *, field_name: str
+) -> float | None:
+    if value is None:
+        return None
+    return _coerce_nonnegative_float(value, default, field_name=field_name)
+
+
+def _coerce_str_or_default(value: object, default: str) -> str:
+    return str(value or default)
+
+
 @dataclass(slots=True)
 class PcbSvgDiodeConfig:
     """Diode detection and cathode-marker defaults for PCB SVG overlays."""
@@ -690,23 +736,21 @@ class PcbSvgDiodeConfig:
         if not isinstance(data, dict):
             raise ValueError("pcb-svg config field 'diodes' must be an object")
         default = cls()
-        raw_mode = str(data.get("color_mode") or default.color_mode).strip().lower()
-        if raw_mode not in {"monochrome", "shaded"}:
-            raise ValueError(
-                "pcb-svg config field 'diodes.color_mode' must be 'monochrome' or 'shaded'"
-            )
+        raw_mode = _coerce_choice(
+            data.get("color_mode"),
+            default.color_mode,
+            ("monochrome", "shaded"),
+            field_name="diodes.color_mode",
+        )
         return cls(
             enabled=_coerce_bool(data.get("enabled"), default.enabled),
             line_art=_coerce_bool(data.get("line_art"), default.line_art),
-            marker_color=str(
-                data.get("marker_color", default.marker_color) or default.marker_color
+            marker_color=_coerce_str_or_default(
+                data.get("marker_color"), default.marker_color
             ),
-            numeric_cathode_pad=str(
-                data.get(
-                    "default_cathode_pad",
-                    data.get("numeric_cathode_pad", default.numeric_cathode_pad),
-                )
-                or default.numeric_cathode_pad
+            numeric_cathode_pad=_coerce_str_or_default(
+                data.get("default_cathode_pad", data.get("numeric_cathode_pad")),
+                default.numeric_cathode_pad,
             ),
             cathode_pad_names=_coerce_raw_str_list(
                 data.get("cathode_pad_names"),
@@ -724,21 +768,17 @@ class PcbSvgDiodeConfig:
                 field_name="diodes.parameter_terms",
             ),
             color_mode=raw_mode,
-            cathode_parameter=str(
-                data.get("cathode_parameter", default.cathode_parameter)
-                or default.cathode_parameter
+            cathode_parameter=_coerce_str_or_default(
+                data.get("cathode_parameter"), default.cathode_parameter
             ),
-            anode_parameter=str(
-                data.get("anode_parameter", default.anode_parameter)
-                or default.anode_parameter
+            anode_parameter=_coerce_str_or_default(
+                data.get("anode_parameter"), default.anode_parameter
             ),
-            type_parameter=str(
-                data.get("type_parameter", default.type_parameter)
-                or default.type_parameter
+            type_parameter=_coerce_str_or_default(
+                data.get("type_parameter"), default.type_parameter
             ),
-            color_parameter=str(
-                data.get("color_parameter", default.color_parameter)
-                or default.color_parameter
+            color_parameter=_coerce_str_or_default(
+                data.get("color_parameter"), default.color_parameter
             ),
         )
 
@@ -802,33 +842,27 @@ class PcbSvgPin1Config:
             field_name="pin1.exclude_two_pin_prefixes",
         )
         raw_ak = data.get("diode_ak_labels")
-        if raw_ak is None:
-            diode_ak_labels = default.diode_ak_labels
-        elif isinstance(raw_ak, bool):
-            diode_ak_labels = raw_ak
-        else:
+        if raw_ak is not None and not isinstance(raw_ak, bool):
             raise ValueError(
                 "pcb-svg config field 'pin1.diode_ak_labels' must be a boolean"
             )
-        raw_style = str(data.get("style") or default.style).strip().lower()
-        if raw_style not in {"dot", "square", "pad", "pin_label"}:
-            raise ValueError(
-                "pcb-svg config field 'pin1.style' must be 'dot', 'square', 'pad', or 'pin_label'"
-            )
-        raw_label_orientation = _coerce_optional_str(data.get("label_orientation"))
-        if raw_label_orientation is not None:
-            raw_label_orientation = raw_label_orientation.lower()
-            if raw_label_orientation not in {"pad", "orthogonal", "upright"}:
-                raise ValueError(
-                    "pcb-svg config field 'pin1.label_orientation' must be 'pad', 'orthogonal', or 'upright'"
-                )
-        raw_color_mode = _coerce_optional_str(data.get("color_mode"))
-        if raw_color_mode is not None:
-            raw_color_mode = raw_color_mode.lower()
-            if raw_color_mode not in {"monochrome", "shaded"}:
-                raise ValueError(
-                    "pcb-svg config field 'pin1.color_mode' must be 'monochrome' or 'shaded'"
-                )
+        diode_ak_labels = default.diode_ak_labels if raw_ak is None else raw_ak
+        raw_style = _coerce_choice(
+            data.get("style"),
+            default.style,
+            ("dot", "square", "pad", "pin_label"),
+            field_name="pin1.style",
+        )
+        raw_label_orientation = _coerce_optional_choice(
+            data.get("label_orientation"),
+            ("pad", "orthogonal", "upright"),
+            field_name="pin1.label_orientation",
+        )
+        raw_color_mode = _coerce_optional_choice(
+            data.get("color_mode"),
+            ("monochrome", "shaded"),
+            field_name="pin1.color_mode",
+        )
         return cls(
             exclude_designator_prefixes=[
                 prefix.upper() for prefix in prefixes if prefix.strip()
@@ -842,44 +876,27 @@ class PcbSvgPin1Config:
             grid_pad_fill=_coerce_bool(
                 data.get("grid_pad_fill"), default.grid_pad_fill
             ),
-            pad_parameter=str(
-                data.get("pad_parameter", default.pad_parameter)
-                or default.pad_parameter
+            pad_parameter=_coerce_str_or_default(
+                data.get("pad_parameter"), default.pad_parameter
             ),
-            positive_parameter=str(
-                data.get("positive_parameter", default.positive_parameter)
-                or default.positive_parameter
+            positive_parameter=_coerce_str_or_default(
+                data.get("positive_parameter"), default.positive_parameter
             ),
-            negative_parameter=str(
-                data.get("negative_parameter", default.negative_parameter)
-                or default.negative_parameter
+            negative_parameter=_coerce_str_or_default(
+                data.get("negative_parameter"), default.negative_parameter
             ),
-            dot_diameter_mm=(
-                None
-                if data.get("dot_diameter_mm") is None
-                else _coerce_nonnegative_float(
-                    data.get("dot_diameter_mm"),
-                    0.55,
-                    field_name="pin1.dot_diameter_mm",
-                )
+            dot_diameter_mm=_coerce_optional_nonnegative_float(
+                data.get("dot_diameter_mm"), 0.55, field_name="pin1.dot_diameter_mm"
             ),
-            min_dot_diameter_mm=(
-                None
-                if data.get("min_dot_diameter_mm") is None
-                else _coerce_nonnegative_float(
-                    data.get("min_dot_diameter_mm"),
-                    0.25,
-                    field_name="pin1.min_dot_diameter_mm",
-                )
+            min_dot_diameter_mm=_coerce_optional_nonnegative_float(
+                data.get("min_dot_diameter_mm"),
+                0.25,
+                field_name="pin1.min_dot_diameter_mm",
             ),
-            max_dot_diameter_mm=(
-                None
-                if data.get("max_dot_diameter_mm") is None
-                else _coerce_nonnegative_float(
-                    data.get("max_dot_diameter_mm"),
-                    0.90,
-                    field_name="pin1.max_dot_diameter_mm",
-                )
+            max_dot_diameter_mm=_coerce_optional_nonnegative_float(
+                data.get("max_dot_diameter_mm"),
+                0.90,
+                field_name="pin1.max_dot_diameter_mm",
             ),
             cap_polarity_labels=_coerce_bool(
                 data.get("cap_polarity_labels"), default.cap_polarity_labels
@@ -897,34 +914,30 @@ class PcbSvgPin1Config:
             "diode_ak_labels": self.diode_ak_labels,
         }
         default = type(self)()
-        if self.exclude_two_pin_prefixes != default.exclude_two_pin_prefixes:
-            result["exclude_two_pin_prefixes"] = list(self.exclude_two_pin_prefixes)
-        if self.style != default.style:
-            result["style"] = self.style
-        if self.knockout != default.knockout:
-            result["knockout"] = self.knockout
-        if self.grid_pad_fill != default.grid_pad_fill:
-            result["grid_pad_fill"] = self.grid_pad_fill
-        if self.pad_parameter != default.pad_parameter:
-            result["pad_parameter"] = self.pad_parameter
-        if self.positive_parameter != default.positive_parameter:
-            result["positive_parameter"] = self.positive_parameter
-        if self.negative_parameter != default.negative_parameter:
-            result["negative_parameter"] = self.negative_parameter
-        if self.dot_diameter_mm is not None:
-            result["dot_diameter_mm"] = self.dot_diameter_mm
-        if self.min_dot_diameter_mm is not None:
-            result["min_dot_diameter_mm"] = self.min_dot_diameter_mm
-        if self.max_dot_diameter_mm is not None:
-            result["max_dot_diameter_mm"] = self.max_dot_diameter_mm
-        if self.cap_polarity_labels != default.cap_polarity_labels:
-            result["cap_polarity_labels"] = self.cap_polarity_labels
-        if self.inductor_polarity_markers != default.inductor_polarity_markers:
-            result["inductor_polarity_markers"] = self.inductor_polarity_markers
-        if self.label_orientation is not None:
-            result["label_orientation"] = self.label_orientation
-        if self.color_mode is not None:
-            result["color_mode"] = self.color_mode
+        for name in (
+            "exclude_two_pin_prefixes",
+            "style",
+            "knockout",
+            "grid_pad_fill",
+            "pad_parameter",
+            "positive_parameter",
+            "negative_parameter",
+            "cap_polarity_labels",
+            "inductor_polarity_markers",
+        ):
+            val = getattr(self, name)
+            if val != getattr(default, name):
+                result[name] = list(val) if isinstance(val, list) else val
+        for name in (
+            "dot_diameter_mm",
+            "min_dot_diameter_mm",
+            "max_dot_diameter_mm",
+            "label_orientation",
+            "color_mode",
+        ):
+            val = getattr(self, name)
+            if val is not None:
+                result[name] = val
         return result
 
 
@@ -1199,41 +1212,30 @@ class PcbSvgPadLabelConfig:
         if not isinstance(data, dict):
             raise ValueError("pcb-svg config field 'pad_labels' must be an object")
         default = cls()
-        raw_font_mode = str(data.get("font_mode") or default.font_mode).strip().lower()
-        if raw_font_mode not in {"stroke", "truetype"}:
-            raise ValueError(
-                "pcb-svg config field 'pad_labels.font_mode' must be 'stroke' or 'truetype'"
-            )
-        raw_stroke_font = (
-            str(data.get("stroke_font") or default.stroke_font).strip().lower()
-        )
-        if raw_stroke_font not in {"sans_serif", "serif", "default"}:
-            raise ValueError(
-                "pcb-svg config field 'pad_labels.stroke_font' must be "
-                "'sans_serif', 'serif', or 'default'"
-            )
-        raw_mode = str(data.get("color_mode") or default.color_mode).strip().lower()
-        if raw_mode not in {"monochrome", "shaded"}:
-            raise ValueError(
-                "pcb-svg config field 'pad_labels.color_mode' must be 'monochrome' or 'shaded'"
-            )
-        raw_orientation = (
-            str(data.get("orientation") or default.orientation).strip().lower()
-        )
-        if raw_orientation not in {"pad", "orthogonal", "upright"}:
-            raise ValueError(
-                "pcb-svg config field 'pad_labels.orientation' must be "
-                "'pad', 'orthogonal', or 'upright'"
-            )
         return cls(
             enabled=_coerce_bool(data.get("enabled"), default.enabled),
-            font_mode=raw_font_mode,
-            stroke_font=raw_stroke_font,
-            font_family=str(
-                data.get("font_family", default.font_family) or default.font_family
+            font_mode=_coerce_choice(
+                data.get("font_mode"),
+                default.font_mode,
+                ("stroke", "truetype"),
+                field_name="pad_labels.font_mode",
+            ),
+            stroke_font=_coerce_choice(
+                data.get("stroke_font"),
+                default.stroke_font,
+                ("sans_serif", "serif", "default"),
+                field_name="pad_labels.stroke_font",
+            ),
+            font_family=_coerce_str_or_default(
+                data.get("font_family"), default.font_family
             ),
             font_bold=_coerce_bool(data.get("font_bold"), default.font_bold),
-            orientation=raw_orientation,
+            orientation=_coerce_choice(
+                data.get("orientation"),
+                default.orientation,
+                ("pad", "orthogonal", "upright"),
+                field_name="pad_labels.orientation",
+            ),
             knockout=_coerce_bool(data.get("knockout"), default.knockout),
             fill_ratio=_coerce_nonnegative_float(
                 data.get("fill_ratio"),
@@ -1259,7 +1261,12 @@ class PcbSvgPadLabelConfig:
             include_through_hole=_coerce_bool(
                 data.get("include_through_hole"), default.include_through_hole
             ),
-            color_mode=raw_mode,
+            color_mode=_coerce_choice(
+                data.get("color_mode"),
+                default.color_mode,
+                ("monochrome", "shaded"),
+                field_name="pad_labels.color_mode",
+            ),
         )
 
     def to_dict(self) -> dict[str, object]:
@@ -1338,38 +1345,22 @@ class PcbSvgComponentOverride:
             raise ValueError(
                 f"pcb-svg config field 'components.{designator}' must be an object"
             )
-        projection = None
-        if data.get("projection") is not None:
-            projection = _coerce_projection_mode(
+        projection = (
+            _coerce_projection_mode(
                 data.get("projection"),
                 "detail",
                 field_name=f"components.{designator}.projection",
             )
-        assembly_hlr_raw = data.get("assembly_hlr")
-        assembly_hlr: dict[str, object] = {}
-        if assembly_hlr_raw is not None:
-            if not isinstance(assembly_hlr_raw, Mapping):
-                raise ValueError(
-                    f"pcb-svg config field 'components.{designator}.assembly_hlr' "
-                    "must be an object"
-                )
-            assembly_hlr = dict(assembly_hlr_raw)
-        raw_pin1_style = _coerce_optional_str(data.get("pin1_style"))
-        if raw_pin1_style is not None:
-            raw_pin1_style = raw_pin1_style.lower()
-            if raw_pin1_style not in {"dot", "square", "pad", "pin_label"}:
-                raise ValueError(
-                    f"pcb-svg config field 'components.{designator}.pin1_style' "
-                    "must be 'dot', 'square', 'pad', or 'pin_label'"
-                )
-        raw_res_style = _coerce_optional_str(data.get("resistor_style"))
-        if raw_res_style is not None:
-            raw_res_style = raw_res_style.lower()
-            if raw_res_style not in {"zigzag", "box"}:
-                raise ValueError(
-                    f"pcb-svg config field 'components.{designator}.resistor_style' "
-                    "must be 'zigzag' or 'box'"
-                )
+            if data.get("projection") is not None
+            else None
+        )
+        assembly_hlr = (
+            _coerce_object_mapping(
+                data.get("assembly_hlr"),
+                field_name=f"components.{designator}.assembly_hlr",
+            )
+            or {}
+        )
         return cls(
             side=_coerce_component_side(
                 data.get("side"),
@@ -1377,18 +1368,14 @@ class PcbSvgComponentOverride:
             ),
             projection=projection,
             assembly_hlr=assembly_hlr,
-            pin1_enabled=(
-                None
-                if data.get("pin1_enabled") is None
-                else _coerce_bool(data.get("pin1_enabled"), True)
-            ),
+            pin1_enabled=_coerce_optional_bool(data.get("pin1_enabled"), True),
             pin1_pad=_coerce_optional_str(data.get("pin1_pad")),
-            pin1_style=raw_pin1_style,
-            pin1_knockout=(
-                None
-                if data.get("pin1_knockout") is None
-                else _coerce_bool(data.get("pin1_knockout"), False)
+            pin1_style=_coerce_optional_choice(
+                data.get("pin1_style"),
+                ("dot", "square", "pad", "pin_label"),
+                field_name=f"components.{designator}.pin1_style",
             ),
+            pin1_knockout=_coerce_optional_bool(data.get("pin1_knockout"), False),
             pin1_symbol=_coerce_optional_str(data.get("pin1_symbol")),
             positive_pad=_coerce_optional_str(data.get("positive_pad")),
             negative_pad=_coerce_optional_str(data.get("negative_pad")),
@@ -1396,111 +1383,66 @@ class PcbSvgComponentOverride:
             anode_pad=_coerce_optional_str(data.get("anode_pad")),
             diode_type=_coerce_optional_str(data.get("diode_type")),
             diode_color=_coerce_optional_str(data.get("diode_color")),
-            diode=(
-                None
-                if data.get("diode") is None
-                else _coerce_bool(data.get("diode"), False)
-            ),
-            diode_line_art=(
-                None
-                if data.get("diode_line_art") is None
-                else _coerce_bool(data.get("diode_line_art"), False)
-            ),
-            capacitor=(
-                None
-                if data.get("capacitor") is None
-                else _coerce_bool(data.get("capacitor"), True)
-            ),
-            capacitor_polarized=(
-                None
-                if data.get("capacitor_polarized") is None
-                else _coerce_bool(data.get("capacitor_polarized"), False)
+            diode=_coerce_optional_bool(data.get("diode"), False),
+            diode_line_art=_coerce_optional_bool(data.get("diode_line_art"), False),
+            capacitor=_coerce_optional_bool(data.get("capacitor"), True),
+            capacitor_polarized=_coerce_optional_bool(
+                data.get("capacitor_polarized"), False
             ),
             capacitor_color=_coerce_optional_str(data.get("capacitor_color")),
-            inductor=(
-                None
-                if data.get("inductor") is None
-                else _coerce_bool(data.get("inductor"), True)
-            ),
+            inductor=_coerce_optional_bool(data.get("inductor"), True),
             inductor_polarity_pad=_coerce_optional_str(
                 data.get("inductor_polarity_pad")
             ),
-            inductor_polarized=(
-                None
-                if data.get("inductor_polarized") is None
-                else _coerce_bool(data.get("inductor_polarized"), False)
+            inductor_polarized=_coerce_optional_bool(
+                data.get("inductor_polarized"), False
             ),
             inductor_color=_coerce_optional_str(data.get("inductor_color")),
-            resistor=(
-                None
-                if data.get("resistor") is None
-                else _coerce_bool(data.get("resistor"), True)
+            resistor=_coerce_optional_bool(data.get("resistor"), True),
+            resistor_style=_coerce_optional_choice(
+                data.get("resistor_style"),
+                ("zigzag", "box"),
+                field_name=f"components.{designator}.resistor_style",
             ),
-            resistor_style=raw_res_style,
             resistor_color=_coerce_optional_str(data.get("resistor_color")),
-            show_designator=(
-                None
-                if data.get("show_designator") is None
-                else _coerce_bool(data.get("show_designator"), False)
-            ),
+            show_designator=_coerce_optional_bool(data.get("show_designator"), False),
         )
 
     def to_dict(self) -> dict[str, object]:
         result: dict[str, object] = {}
-        if self.side is not None:
-            result["side"] = self.side
-        if self.projection is not None:
-            result["projection"] = self.projection
+        for name in (
+            "side",
+            "projection",
+            "pin1_enabled",
+            "pin1_pad",
+            "pin1_style",
+            "pin1_knockout",
+            "pin1_symbol",
+            "positive_pad",
+            "negative_pad",
+            "cathode_pad",
+            "anode_pad",
+            "diode_type",
+            "diode_color",
+            "diode",
+            "diode_line_art",
+            "capacitor",
+            "capacitor_polarized",
+            "capacitor_color",
+            "inductor",
+            "inductor_polarity_pad",
+            "inductor_polarized",
+            "inductor_color",
+            "resistor",
+            "resistor_style",
+            "resistor_color",
+            "show_designator",
+        ):
+            val = getattr(self, name)
+            if val is not None:
+                result[name] = val
         if self.assembly_hlr:
             result["assembly_hlr"] = dict(self.assembly_hlr)
-        if self.pin1_enabled is not None:
-            result["pin1_enabled"] = self.pin1_enabled
-        if self.pin1_pad is not None:
-            result["pin1_pad"] = self.pin1_pad
-        if self.pin1_style is not None:
-            result["pin1_style"] = self.pin1_style
-        if self.pin1_knockout is not None:
-            result["pin1_knockout"] = self.pin1_knockout
-        if self.pin1_symbol is not None:
-            result["pin1_symbol"] = self.pin1_symbol
-        if self.positive_pad is not None:
-            result["positive_pad"] = self.positive_pad
-        if self.negative_pad is not None:
-            result["negative_pad"] = self.negative_pad
-        if self.cathode_pad is not None:
-            result["cathode_pad"] = self.cathode_pad
-        if self.anode_pad is not None:
-            result["anode_pad"] = self.anode_pad
-        if self.diode_type is not None:
-            result["diode_type"] = self.diode_type
-        if self.diode_color is not None:
-            result["diode_color"] = self.diode_color
-        if self.diode is not None:
-            result["diode"] = self.diode
-        if self.diode_line_art is not None:
-            result["diode_line_art"] = self.diode_line_art
-        if self.capacitor is not None:
-            result["capacitor"] = self.capacitor
-        if self.capacitor_polarized is not None:
-            result["capacitor_polarized"] = self.capacitor_polarized
-        if self.capacitor_color is not None:
-            result["capacitor_color"] = self.capacitor_color
-        if self.inductor is not None:
-            result["inductor"] = self.inductor
-        if self.inductor_polarity_pad is not None:
-            result["inductor_polarity_pad"] = self.inductor_polarity_pad
-        if self.inductor_polarized is not None:
-            result["inductor_polarized"] = self.inductor_polarized
-        if self.inductor_color is not None:
-            result["inductor_color"] = self.inductor_color
-        if self.resistor is not None:
-            result["resistor"] = self.resistor
-        if self.resistor_style is not None:
-            result["resistor_style"] = self.resistor_style
-        if self.resistor_color is not None:
-            result["resistor_color"] = self.resistor_color
-        if self.show_designator is not None:
-            result["show_designator"] = self.show_designator
         return result
 
 

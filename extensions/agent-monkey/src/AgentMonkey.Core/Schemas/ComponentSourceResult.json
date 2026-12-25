@@ -1,0 +1,121 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:component_source_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.component_source"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "component_id": {
+            "type": "string"
+        },
+        "designator": {
+            "type": "string"
+        },
+        "lib_reference": {
+            "type": "string"
+        },
+        "source_library": {
+            "type": "string"
+        },
+        "symbol_library_path": {
+            "type": "string"
+        },
+        "symbol_reference": {
+            "type": "string"
+        },
+        "symbol_source_kind": {
+            "type": "string",
+            "description": "Source kind: schlib, intlib, dblib, cloud, or not_found."
+        },
+        "symbol_editable": {
+            "type": "boolean"
+        },
+        "footprint_name": {
+            "type": "string"
+        },
+        "footprint_library_path": {
+            "type": "string"
+        },
+        "footprint_source_kind": {
+            "type": "string",
+            "description": "Source kind: pcblib, intlib, dblib, cloud, or not_found."
+        },
+        "footprint_editable": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "revision_guid": {
+            "type": "string"
+        },
+        "revision_hrid": {
+            "type": "string"
+        },
+        "revision_state": {
+            "type": "string"
+        },
+        "revision_status": {
+            "type": "string"
+        },
+        "opened_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "extracted_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "component_id",
+        "designator",
+        "lib_reference",
+        "source_library",
+        "symbol_library_path",
+        "symbol_reference",
+        "symbol_source_kind",
+        "symbol_editable",
+        "footprint_name",
+        "footprint_library_path",
+        "footprint_source_kind",
+        "footprint_editable",
+        "opened_paths",
+        "extracted_paths",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Resolved (and optionally opened) source symbol/footprint library metadata for a placed component."
+}

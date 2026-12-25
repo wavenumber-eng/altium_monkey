@@ -1,0 +1,57 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:refactor_net_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjMbd (cross-board) or .PrjPcb (single-board)."
+        },
+        "old_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Existing net identifier name to rename (case-insensitive exact match)."
+        },
+        "new_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Replacement net identifier name."
+        },
+        "target_projects": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Optional subset of open child .PrjPcb paths when refactoring inside a .PrjMbd."
+        },
+        "allow_c0_fanout": {
+            "type": "boolean",
+            "default": false,
+            "description": "Explicitly acknowledge and allow renaming a net on a C0 shared child board used by multiple modules (default false)."
+        },
+        "allow_net_collision": {
+            "type": "boolean",
+            "default": false,
+            "description": "Explicitly acknowledge and allow renaming even if new_name already exists on a targeted board (default false)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to return the full per-sheet diff plan and hazard checks without mutating Altium memory."
+        }
+    },
+    "required": [
+        "project_path",
+        "old_name",
+        "new_name"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for refactor_net."
+}

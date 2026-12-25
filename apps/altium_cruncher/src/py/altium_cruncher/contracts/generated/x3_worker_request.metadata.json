@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_worker_request",
-    "source": "../x3/worker",
-    "title": "X3 worker request",
-    "kind": "output",
-    "rust": true
-  }
-}

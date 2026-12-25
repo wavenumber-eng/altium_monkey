@@ -1,0 +1,117 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:search_library_components_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.library_search_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "query": {
+            "type": "string"
+        },
+        "total_matched": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/LibraryComponentMatch"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "query",
+        "total_matched",
+        "returned",
+        "truncated",
+        "components",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of search_library_components.",
+    "$defs": {
+        "LibraryComponentMatch": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "library_name": {
+                    "type": "string"
+                },
+                "library_path": {
+                    "type": "string"
+                },
+                "library_guid": {
+                    "type": "string"
+                },
+                "symbol_name": {
+                    "type": "string"
+                },
+                "symbol_path": {
+                    "type": "string"
+                },
+                "is_intlib": {
+                    "type": "boolean"
+                },
+                "models": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                }
+            },
+            "required": [
+                "name",
+                "library_name",
+                "library_path",
+                "library_guid",
+                "symbol_name",
+                "symbol_path",
+                "is_intlib",
+                "models",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One component match returned by search_library_components."
+        }
+    }
+}

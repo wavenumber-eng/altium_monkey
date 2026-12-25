@@ -1,0 +1,99 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:cloud_libraries_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_libraries"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "user": {
+            "type": "string"
+        },
+        "vaults": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudVaultRecord"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "user",
+        "vaults",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of list_cloud_libraries.",
+    "$defs": {
+        "CloudVaultRecord": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "host_name": {
+                    "type": "string"
+                },
+                "service_url": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "connected": {
+                    "type": "boolean"
+                },
+                "vault_type_id": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "description",
+                "host_name",
+                "service_url",
+                "enabled",
+                "connected",
+                "vault_type_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One configured Altium 365 / Managed Vault entry."
+        }
+    }
+}

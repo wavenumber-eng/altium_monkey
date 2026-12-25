@@ -18,6 +18,7 @@ from typing import Any, TYPE_CHECKING
 
 from .altium_pcb_layer_ref import PcbLayerRef
 from .altium_pcb_property_helpers import parse_pcb_int_token
+from .altium_pcb_stream_helpers import format_bool_text
 from .altium_pcb_text_codec import (
     decode_pcb_code_unit_list,
     encode_pcb_code_unit_list,
@@ -143,6 +144,13 @@ class AltiumPcbPolygon:
     selection: bool = False
     restore_layer: str = "UNKNOWN"
     restore_net: str = ""
+    copper_invalidate: bool = False
+    arc_pour_mode: bool = False
+    neck_width_from_rule: bool = False
+    optimal_void_rotation: bool = False
+    avoid_obstacles: bool = True
+    auto_name: bool = False
+    dead_copper_indices: str = ""
 
     # Raw record
     _raw_record: dict[str, Any] = field(default_factory=dict)
@@ -216,12 +224,20 @@ class AltiumPcbPolygon:
         poly.obey_polygon_cutout = record.get("OBEYPOLYGONCUTOUT", "TRUE") == "TRUE"
         poly.user_routed = record.get("USERROUTED", "TRUE") == "TRUE"
         poly.pour_over = record.get("POUROVER", "FALSE") == "TRUE"
-        poly.pour_over_style = _record_int(record, "POUROVERSTYLE", 2)
+        legacy_pour_over_style = 1 if poly.pour_over else 0
+        poly.pour_over_style = _record_int(record, "POUROVERSTYLE", legacy_pour_over_style)
         poly.use_octagons = record.get("USEOCTAGONS", "FALSE") == "TRUE"
         poly.ignore_violations = record.get("IGNOREVIOLATIONS", "FALSE") == "TRUE"
         poly.selection = record.get("SELECTION", "FALSE") == "TRUE"
         poly.restore_layer = record.get("RESTORELAYER", "UNKNOWN")
         poly.restore_net = record.get("RESTORENET", "")
+        poly.copper_invalidate = record.get("COPPERINVALIDATE", "FALSE") == "TRUE"
+        poly.arc_pour_mode = record.get("ARCPOURMODE", "FALSE") == "TRUE"
+        poly.neck_width_from_rule = record.get("NECKWIDTHFROMRULE", "FALSE") == "TRUE"
+        poly.optimal_void_rotation = record.get("OPTIMALVOIDROTATION", "FALSE") == "TRUE"
+        poly.avoid_obstacles = record.get("AVOIDOBSTACLES", "TRUE") != "FALSE"
+        poly.auto_name = record.get("AUTONAME", "FALSE") == "TRUE"
+        poly.dead_copper_indices = str(record.get("DEADCOPPERINDICES", ""))
 
         # Parse outline vertices (VX0-VXn, VY0-VYn, KIND0-KINDn, etc.). CXn/CYn are the
         # same segment's arc centre, not a cutout contour, so a read polygon has no
@@ -325,6 +341,19 @@ class AltiumPcbPolygon:
             return None
         return PcbLayerRef.parse(token, allow_native_tokens=True)
 
+    def _write_optional_bool_flags(self, record: dict[str, Any]) -> None:
+        optional_flags: tuple[tuple[str, bool, bool], ...] = (
+            ("COPPERINVALIDATE", self.copper_invalidate, False),
+            ("ARCPOURMODE", self.arc_pour_mode, False),
+            ("NECKWIDTHFROMRULE", self.neck_width_from_rule, False),
+            ("OPTIMALVOIDROTATION", self.optimal_void_rotation, False),
+            ("AVOIDOBSTACLES", self.avoid_obstacles, True),
+            ("AUTONAME", self.auto_name, False),
+        )
+        for key, value, default in optional_flags:
+            if value != default or key in record:
+                record[key] = format_bool_text(value)
+
     def to_record(self) -> dict[str, Any]:
         """
         Serialize polygon to Polygons6/Data text record format.
@@ -355,30 +384,37 @@ class AltiumPcbPolygon:
         # Update thermal relief
         record["MINPRIMLENGTH"] = f"{self.min_prim_length_mils}mil"
         record["NECKWIDTHTHRESHOLD"] = f"{self.neck_width_threshold_mils}mil"
-        record["REMOVEDEAD"] = "TRUE" if self.remove_dead else "FALSE"
-        record["REMOVENECKS"] = "TRUE" if self.remove_necks else "FALSE"
-        record["REMOVEISLANDSBYAREA"] = (
-            "TRUE" if self.remove_islands_by_area else "FALSE"
-        )
         record["AREATHRESHOLD"] = f"{self.area_threshold:.14E}"
 
         # Update advanced settings
         record["POURINDEX"] = str(self.pour_index)
         record["UNIONINDEX"] = str(self.union_index)
-        record["KEEPOUT"] = "TRUE" if self.keepout else "FALSE"
-        record["LOCKED"] = "TRUE" if self.locked else "FALSE"
-        record["SHELVED"] = "TRUE" if self.shelved else "FALSE"
-        record["POLYGONOUTLINE"] = "TRUE" if self.polygon_outline else "FALSE"
-        record["PRIMITIVELOCK"] = "TRUE" if self.primitive_lock else "FALSE"
-        record["OBEYPOLYGONCUTOUT"] = "TRUE" if self.obey_polygon_cutout else "FALSE"
-        record["USERROUTED"] = "TRUE" if self.user_routed else "FALSE"
-        record["POUROVER"] = "TRUE" if self.pour_over else "FALSE"
         record["POUROVERSTYLE"] = str(self.pour_over_style)
-        record["USEOCTAGONS"] = "TRUE" if self.use_octagons else "FALSE"
-        record["IGNOREVIOLATIONS"] = "TRUE" if self.ignore_violations else "FALSE"
-        record["SELECTION"] = "TRUE" if self.selection else "FALSE"
         record["RESTORELAYER"] = self.restore_layer
         record["RESTORENET"] = self.restore_net
+
+        required_flags: tuple[tuple[str, bool], ...] = (
+            ("REMOVEDEAD", self.remove_dead),
+            ("REMOVENECKS", self.remove_necks),
+            ("REMOVEISLANDSBYAREA", self.remove_islands_by_area),
+            ("KEEPOUT", self.keepout),
+            ("LOCKED", self.locked),
+            ("SHELVED", self.shelved),
+            ("POLYGONOUTLINE", self.polygon_outline),
+            ("PRIMITIVELOCK", self.primitive_lock),
+            ("OBEYPOLYGONCUTOUT", self.obey_polygon_cutout),
+            ("USERROUTED", self.user_routed),
+            ("POUROVER", self.pour_over),
+            ("USEOCTAGONS", self.use_octagons),
+            ("IGNOREVIOLATIONS", self.ignore_violations),
+            ("SELECTION", self.selection),
+        )
+        for key, value in required_flags:
+            record[key] = format_bool_text(value)
+
+        self._write_optional_bool_flags(record)
+        if self.dead_copper_indices:
+            record["DEADCOPPERINDICES"] = self.dead_copper_indices
 
         # Serialize outline vertices
         self._serialize_vertices(record, self.outline, prefix="V")

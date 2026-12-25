@@ -1,0 +1,29 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:rect:a0",
+    "type": "object",
+    "properties": {
+        "left": {
+            "type": "number"
+        },
+        "bottom": {
+            "type": "number"
+        },
+        "right": {
+            "type": "number"
+        },
+        "top": {
+            "type": "number"
+        }
+    },
+    "required": [
+        "left",
+        "bottom",
+        "right",
+        "top"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A rectangle, in the call's units."
+}

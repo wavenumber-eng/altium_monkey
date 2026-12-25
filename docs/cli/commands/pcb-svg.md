@@ -8,14 +8,14 @@ Generate config-driven PCB SVG layer outputs and explicit composed views using p
 | --- | --- |
 | **Command** | `acr pcb-svg` *(or `altium-cruncher pcb-svg`)* |
 | **Category** | PCB & Schematic Visualization |
-| **Runtime** | `Python (acr)` |
+| **Runtime** | `Python (acr)` · `Native (Rust)` |
 | **Config File** | `pcb.svg.config` / `pcb.svg.jsonc` (`pcb.svg.config.a1`; inherits sibling `fab.jsonc` read-only) |
 | **Workflow Guide** | [Rendering & Design Review: acr pcb-svg](../rendering.md#acr-pcb-svg-and-acr-toon) |
 
 ## Usage
 
 ```text
-acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [--parameter-source {pcb_then_schematic,pcb_only}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--no-color] [file]
+acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS] [--layers PCB_LAYERS] [--scale PCB_SVG_SCALE] [--clean-output] [--export {board,layers,bundle,outline}] [--parameter-source {pcb_then_schematic,pcb_only}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--repour] [--no-color] [file]
 ```
 
 ## Arguments And Options
@@ -45,7 +45,24 @@ acr pcb-svg [-h] [-o OUTPUT] [--config CONFIG] [--doc PCBDOC] [--views PCB_VIEWS
 | `--cache-dir` `<CACHE_DIR>` | — | persistent model/SVG cache directory (default: OS user cache/altium-cruncher/svg-models) |
 | `--no-cache` | `False` | disable persistent model/SVG caching; retain reuse within this command |
 | `--workers` `<WORKERS>` | `4` | maximum concurrent native STEP tessellations or component illustrations (default: 4; 1 runs serially) |
+| `--repour` | `False` | recompute signal-layer polygon pours from semantic rules |
 | `--no-color` | `False` | disable ANSI colors and spinners in console output |
+
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--init-config` | `False` | Write a starter `pcb-svg.jsonc` template and exit. |
+| `--preset` `<NAME>` | `pcb-svg` | Rendering configuration preset *(choices: `pcb-svg`, `toon`)*. |
+| `--theme` `<NAME>` | — | Optional toon illustration theme name. |
+| `--side` `<SIDE>` | `both` | Illustration side for the `toon` preset *(choices: `top`, `bottom`, `both`)*. |
+| `--variant` `<NAME>` | — | Project assembly variant name. |
+| `--footprints` `<LIST>` | — | Comma-separated footprint names to render from a `.PcbLib`. |
+| `--mirror`, `--no-mirror` | — | Force or disable horizontal mirroring on bottom views. |
+| `--clip-to-outline`, `--no-clip-to-outline` | — | Enable or disable clipping layers to the board profile outline. |
+| `--clip-holes`, `--no-clip-holes` | — | Enable or disable clipping physical drill holes from copper layers. |
+| `--no-metadata` | `False` | Omit the `<metadata>` block from emitted SVGs. |
+| `--json` | `False` | Print the run summary as JSON to `stdout`. |
 
 ## Examples
 

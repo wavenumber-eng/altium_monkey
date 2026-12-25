@@ -1,0 +1,73 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_vcs_status_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open Altium project (.PrjPcb, .PrjMbd, etc.)."
+        },
+        "action": {
+            "$ref": "#/$defs/VcsReadAction",
+            "default": "status",
+            "description": "Action: \"status\" (default), \"history\", or \"diff\" (strictly read-only, non-modal)."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional specific project document path (required for diff; optional filter for status/history)."
+        },
+        "base_revision": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Base revision ID for action=\"diff\" (defaults to latest committed revision of document_path)."
+        },
+        "target_revision": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Target revision ID for action=\"diff\" (omit to compare base_revision against current working copy on disk)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum history entries returned for action=\"history\" (default 50, max 200)."
+        },
+        "max_diff_chars": {
+            "type": "integer",
+            "minimum": 512,
+            "maximum": 65536,
+            "default": 16000,
+            "description": "Maximum characters of text diff returned for action=\"diff\" (default 16000, max 65536)."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_vcs_status.",
+    "$defs": {
+        "VcsReadAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "status"
+                },
+                {
+                    "type": "string",
+                    "const": "history"
+                },
+                {
+                    "type": "string",
+                    "const": "diff"
+                }
+            ],
+            "description": "Allowed strictly read-only actions for get_vcs_status."
+        }
+    }
+}

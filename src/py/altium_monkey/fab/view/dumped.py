@@ -174,8 +174,7 @@ class DumpedFabView(FabView):
         return 0
 
     def _component_variant_param_overrides(self, component_id: str) -> None:
-        _ = component_id
-        return None
+        return self._schematic_param_lookup(component_id)
 
     def _component_variant_param_override(
         self, component_id: str, param_name: str

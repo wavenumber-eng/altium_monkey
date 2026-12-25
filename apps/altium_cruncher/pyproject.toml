@@ -14,7 +14,7 @@ authors = [
     { name = "Wavenumber LLC" },
 ]
 dependencies = [
-    "altium-monkey==2026.12.3",
+    "altium-monkey==2026.12.25",
     "colorama>=0.4.6",
     "easyeda-monkey>=2026.9.11",
     "json-with-comments>=1.2.10",

@@ -1,0 +1,176 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compare_sch_pcb_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.sch_pcb_diff"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "pcb_path": {
+            "type": "string"
+        },
+        "variant": {
+            "type": "string"
+        },
+        "is_in_sync": {
+            "type": "boolean"
+        },
+        "schematic_component_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "pcb_component_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "schematic_net_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "pcb_net_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "component_diffs": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/SchPcbComponentDiff"
+            }
+        },
+        "missing_nets_on_pcb": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "extra_nets_on_pcb": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "pin_net_diffs": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/SchPcbPinNetDiff"
+            }
+        },
+        "report_url": {
+            "type": "string"
+        },
+        "report_file_path": {
+            "type": "string"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "pcb_path",
+        "variant",
+        "is_in_sync",
+        "schematic_component_count",
+        "pcb_component_count",
+        "schematic_net_count",
+        "pcb_net_count",
+        "component_diffs",
+        "missing_nets_on_pcb",
+        "extra_nets_on_pcb",
+        "pin_net_diffs",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of compare_sch_pcb.",
+    "$defs": {
+        "SchPcbComponentDiff": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "schematic_value": {
+                    "type": "string"
+                },
+                "pcb_value": {
+                    "type": "string"
+                },
+                "schematic_document": {
+                    "type": "string"
+                },
+                "pcb_object_id": {
+                    "type": "string"
+                },
+                "details": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "kind",
+                "designator",
+                "details"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One component-level difference between compiled schematic and live PCB."
+        },
+        "SchPcbPinNetDiff": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "pin": {
+                    "type": "string"
+                },
+                "schematic_net": {
+                    "type": "string"
+                },
+                "pcb_net": {
+                    "type": "string"
+                },
+                "pcb_pad_id": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator",
+                "pin",
+                "schematic_net",
+                "pcb_net"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One pin-to-net mismatch between compiled schematic and live PCB pad."
+        }
+    }
+}

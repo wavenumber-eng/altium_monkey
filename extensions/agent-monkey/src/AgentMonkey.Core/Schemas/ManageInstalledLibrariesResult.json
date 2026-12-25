@@ -1,0 +1,63 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_installed_libraries_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.manage_libraries_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "changed": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "skipped": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "installed_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "dry_run",
+        "changed",
+        "skipped",
+        "installed_count",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_installed_libraries."
+}

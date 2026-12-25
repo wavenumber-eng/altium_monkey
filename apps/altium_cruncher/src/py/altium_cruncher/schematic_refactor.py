@@ -260,6 +260,19 @@ def preview_schematic_refactor(
     return _preview_project(project, mapping, rename_interfaces, field_map)
 
 
+def _validate_untouched_baseline_intent(
+    mapping: Sequence[_NetRename],
+    rows: tuple[_PreviewField, ...],
+    explicit_only: bool,
+) -> None:
+    if (
+        any(request.old_name != request.new_name for request in mapping)
+        or any(row.decision == "rename" for row in rows)
+        or not explicit_only
+    ):
+        raise ValueError("Untouched diagnostic baseline requires retain-only intent")
+
+
 def _preview_project(
     project: Path,
     mapping: Sequence[_NetRename],
@@ -290,12 +303,8 @@ def _preview_project(
         else typed_decisions
     )
     rows = _preview_rows(trace, targets, decisions, rename_interfaces, explicit_only)
-    if allow_untouched_baseline and (
-        any(request.old_name != request.new_name for request in mapping)
-        or any(row.decision == "rename" for row in rows)
-        or not explicit_only
-    ):
-        raise ValueError("Untouched diagnostic baseline requires retain-only intent")
+    if allow_untouched_baseline:
+        _validate_untouched_baseline_intent(mapping, rows, explicit_only)
     used = {(row.source.document_path, row.source.selector) for row in rows}
     if set(decisions) - used:
         raise ValueError(
@@ -450,6 +459,22 @@ def _net_inventory_rows(project: Path, csv_folder: Path) -> list[dict[str, objec
     ]
 
 
+def _declared_project_document_path(project: Path, raw_path: str) -> Path | None:
+    path = declared_dependency_path(project, raw_path)
+    suffix = path.suffix.casefold()
+    if suffix == ".harness":
+        return None
+    if suffix == ".schdoc" and not path.is_relative_to(project.parent):
+        raise ValueError(
+            "First-stage refactor requires project-local source documents"
+        )
+    if not path.is_file():
+        if suffix != ".schdoc":
+            return None
+        raise ValueError(f"Referenced project document missing: {path}")
+    return path
+
+
 def _project_files(
     project: Path,
     design: AltiumDesign,
@@ -468,21 +493,9 @@ def _project_files(
     files.update(schematics)
     harness_siblings = _generated_harness_paths(project, design, schematics)
     for document in design.project.documents:
-        path = declared_dependency_path(project, document["path"])
-        if path.suffix.casefold() == ".harness":
-            continue
-        if path.suffix.casefold() == ".schdoc" and not path.is_relative_to(
-            project.parent
-        ):
-            raise ValueError(
-                "First-stage refactor requires project-local source documents"
-            )
-        if not path.is_file():
-            if path.suffix.casefold() != ".schdoc":
-                # Unprocessed documents are copied if present, not required inputs.
-                continue
-            raise ValueError(f"Referenced project document missing: {path}")
-        files.add(path)
+        resolved = _declared_project_document_path(project, document["path"])
+        if resolved is not None:
+            files.add(resolved)
     if any(not path.resolve().is_relative_to(project.parent) for path in schematics):
         raise ValueError("First-stage refactor requires project-local sources")
     _require_supported_harness_files(harness_siblings)

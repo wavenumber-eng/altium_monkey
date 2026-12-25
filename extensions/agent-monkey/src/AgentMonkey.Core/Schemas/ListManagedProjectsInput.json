@@ -1,0 +1,55 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:list_managed_projects_input:a0",
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional case-insensitive substring filter on project name, HRID, or description."
+        },
+        "project_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional specific managed project GUID to fetch directly."
+        },
+        "force_refresh": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, forces Altium to refresh the managed projects cache from A365 (default false)."
+        },
+        "include_items": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include tracked project items/files per project (default false)."
+        },
+        "include_parameters": {
+            "type": "boolean",
+            "default": true,
+            "description": "Include managed project parameters (default true)."
+        },
+        "include_sharing": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include project sharing / collaborator entries (default false)."
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0,
+            "description": "Zero-based page index (default 0)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum projects returned (default 50, max 200)."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for list_managed_projects."
+}

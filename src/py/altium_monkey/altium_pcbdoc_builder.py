@@ -42,6 +42,7 @@ from .altium_pcb_stream_helpers import complete_length_prefixed_frames
 from .altium_pcb_stream_helpers import PcbBinaryRecord, read_binary_record_prefix
 from .altium_record_pcb__arc import AltiumPcbArc
 from .altium_record_pcb__track import AltiumPcbTrack
+from .altium_record_pcb__xsignal import AltiumPcbXSignal, parse_board_xsignals
 from .altium_pcb_stream_helpers import length_prefixed_body as _length_prefixed_body
 from .altium_pcb_property_helpers import parse_pcb_property_payload
 from .altium_ole import AltiumOleFile, AltiumOleWriter
@@ -966,6 +967,19 @@ class _BuilderRuleBoard:
         self.components = builder.components
         self.differential_pairs = builder.differential_pairs
         self.net_classes = list(builder.classes_data.records)
+        self.xsignals = parse_board_xsignals(builder.board_data.as_record_dict())
+        self.xsignal_classes = [
+            AltiumPcbNetClass.from_record(
+                {
+                    entry.key.upper(): entry.value
+                    for entry in seg.entries
+                    if entry.key is not None and entry.value is not None
+                }
+            )
+            for seg in builder.signal_classes_data.records
+        ]
+        self.xnet_classes: list[AltiumPcbNetClass] = []
+        self.pads = builder.pads
 
 
 def _check_pad_unique_id(unique_id: str | None) -> None:
@@ -2281,6 +2295,41 @@ class PcbDocBoardData:
     def build_header(self) -> bytes:
         return struct.pack("<I", 1)
 
+    def as_record_dict(self) -> dict[str, str]:
+        """Flatten all Board6/Data key=value entries into a dictionary."""
+        merged: dict[str, str] = {}
+        for segment in self.segments:
+            for entry in segment.entries:
+                key = entry.key
+                val = entry.value
+                if key is not None and val is not None:
+                    merged[key.upper()] = val
+        return merged
+
+    def with_xsignals(
+        self, xsignals: Sequence[AltiumPcbXSignal]
+    ) -> "PcbDocBoardData":
+        """Return a copy of Board6/Data with PINPAIR* keys replaced by xsignals."""
+        cleaned = tuple(
+            _strip_pinpair_entries_from_segment(seg) for seg in self.segments
+        )
+        if not cleaned:
+            return self
+        extra = _build_pinpair_entries(xsignals)
+        first = cleaned[0]
+        base_entries = list(first.entries)
+        if extra:
+            while base_entries and base_entries[-1].raw == "":
+                base_entries.pop()
+        updated_first = PcbDocBoardDataSegment(
+            entries=(*base_entries, *extra),
+            leading_pipe=first.leading_pipe,
+        )
+        return PcbDocBoardData(
+            segments=(updated_first, *cleaned[1:]),
+            trailing_nul=self.trailing_nul,
+        )
+
     @property
     def segment_count(self) -> int:
         return len(self.segments)
@@ -3154,9 +3203,12 @@ class PcbDocBoardData:
             for entry in entries
             if (match := key_re.match(entry.key or "")) is not None
         }
-        resolved_group_index = int(group_index)
-        if resolved_group_index in occupied_indices:
-            resolved_group_index = max(occupied_indices) + 1
+        # Always allocate the next contiguous index past existing rows
+        # (zero gaps): Altium iterates LAYER_V8_{i} / V9_CACHE_LAYER{i}
+        # from 0 and breaks at the first missing index.
+        resolved_group_index = (
+            max(occupied_indices) + 1 if occupied_indices else 0
+        )
         group_key = f"{key_prefix}{resolved_group_index}{separator}"
         row_entries = tuple(
             PcbDocBoardDataEntry(raw=f"{group_key}{field_name.upper()}={value}")
@@ -3853,51 +3905,237 @@ class PcbDocConstraintManagerData:
         return PcbDocConstraintManagerData(token=value)
 
 
+_PINPAIR_INDEXED_PREFIXES = (
+    "PINPAIROVERRIDECOLORFORDRAW",
+    "PINPAIRPINUNIQUEIDS",
+    "PINPAIRNAME",
+    "PINPAIRPINS",
+    "PINPAIRCOLOR",
+    "PINPAIRGUID",
+)
+
+
+def _is_pinpair_entry_key(key: str | None) -> bool:
+    if key is None:
+        return False
+    upper = key.strip().upper()
+    if upper == "PINPAIRCOUNT":
+        return True
+    for prefix in _PINPAIR_INDEXED_PREFIXES:
+        if upper.startswith(prefix):
+            suffix = upper[len(prefix) :]
+            if suffix.isdigit():
+                return True
+    return False
+
+
+def _strip_pinpair_entries_from_segment(
+    segment: PcbDocBoardDataSegment,
+) -> PcbDocBoardDataSegment:
+    kept = tuple(
+        entry for entry in segment.entries if not _is_pinpair_entry_key(entry.key)
+    )
+    return PcbDocBoardDataSegment(entries=kept, leading_pipe=segment.leading_pipe)
+
+
+def _validate_xsignal_token(value: str, label: str) -> str:
+    text = str(value).strip()
+    if not text:
+        raise ValueError(f"{label} cannot be empty")
+    if any(ch in text for ch in ("|", "\r", "\n", "\x00")):
+        raise ValueError(f"{label} cannot contain a PCB record separator")
+    return text
+
+
+def _validate_and_build_xsignal(
+    *,
+    name: str,
+    pins: Sequence[str],
+    pin_unique_ids: Sequence[str] = (),
+    color: int | None = None,
+    override_color_for_draw: bool = False,
+    guid: str | None = None,
+) -> AltiumPcbXSignal:
+    clean_name = _validate_xsignal_token(name, "xSignal name")
+    clean_pins: list[str] = []
+    for pin in pins:
+        token = _validate_xsignal_token(pin, "xSignal pin")
+        if "," in token:
+            raise ValueError("xSignal pin cannot contain ','")
+        clean_pins.append(token)
+    if len(clean_pins) < 2:
+        raise ValueError("xSignal requires at least two pins")
+    clean_uids: list[str] = []
+    for uid in pin_unique_ids:
+        token = _validate_xsignal_token(uid, "xSignal pin unique ID")
+        if "," in token:
+            raise ValueError("xSignal pin unique ID cannot contain ','")
+        clean_uids.append(token)
+    clean_guid = (
+        None if guid is None else _validate_xsignal_token(guid, "xSignal GUID")
+    )
+    clean_color: int | None = None
+    if color is not None:
+        raw_color = int(color)
+        if raw_color < 0 or raw_color > 0xFFFFFFFF:
+            raise ValueError("xSignal color must fit unsigned 32-bit storage")
+        clean_color = raw_color
+    return AltiumPcbXSignal(
+        name=clean_name,
+        pins=clean_pins,
+        pin_unique_ids=clean_uids,
+        color=clean_color,
+        override_color_for_draw=bool(override_color_for_draw),
+        guid=clean_guid,
+    )
+
+
+def _build_pinpair_entries(
+    xsignals: Sequence[AltiumPcbXSignal],
+) -> tuple[PcbDocBoardDataEntry, ...]:
+    if not xsignals:
+        return ()
+    out: list[PcbDocBoardDataEntry] = [
+        PcbDocBoardDataEntry(raw=f"PINPAIRCOUNT={len(xsignals)}")
+    ]
+    for idx, xs in enumerate(xsignals):
+        out.append(PcbDocBoardDataEntry(raw=f"PINPAIRNAME{idx}={xs.name}"))
+        out.append(PcbDocBoardDataEntry(raw=f"PINPAIRPINS{idx}={','.join(xs.pins)}"))
+        if xs.pin_unique_ids:
+            out.append(
+                PcbDocBoardDataEntry(
+                    raw=f"PINPAIRPINUNIQUEIDS{idx}={','.join(xs.pin_unique_ids)}"
+                )
+            )
+        if xs.color is not None:
+            out.append(PcbDocBoardDataEntry(raw=f"PINPAIRCOLOR{idx}={int(xs.color)}"))
+        ovr = "TRUE" if xs.override_color_for_draw else "FALSE"
+        out.append(PcbDocBoardDataEntry(raw=f"PINPAIROVERRIDECOLORFORDRAW{idx}={ovr}"))
+        if xs.guid:
+            out.append(PcbDocBoardDataEntry(raw=f"PINPAIRGUID{idx}={xs.guid}"))
+    return tuple(out)
+
+
+def _deterministic_signal_class_uid(name: str) -> str:
+    h = 0xCBF29CE484222325
+    for byte in name.upper().encode("ascii", errors="ignore"):
+        h ^= byte
+        h = (h * 0x0100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return "".join(chr(ord("A") + ((h >> (shift * 5)) % 26)) for shift in range(8))
+
+
+def _build_signal_class_segment(
+    name: str,
+    members: Sequence[str],
+    *,
+    unique_id: str | None = None,
+) -> PcbDocBoardDataSegment:
+    clean_name = _validate_xsignal_token(name, "xSignal class name")
+    clean_members = [
+        _validate_xsignal_token(member, "xSignal class member") for member in members
+    ]
+    uid = (
+        _deterministic_signal_class_uid(clean_name)
+        if unique_id is None
+        else _validate_xsignal_token(unique_id, "xSignal class unique ID")
+    )
+    entries: list[PcbDocBoardDataEntry] = [
+        PcbDocBoardDataEntry(raw="SELECTION=FALSE"),
+        PcbDocBoardDataEntry(raw="LAYER=MULTILAYER"),
+        PcbDocBoardDataEntry(raw="LOCKED=FALSE"),
+        PcbDocBoardDataEntry(raw="POLYGONOUTLINE=FALSE"),
+        PcbDocBoardDataEntry(raw="USERROUTED=TRUE"),
+        PcbDocBoardDataEntry(raw="KEEPOUT=FALSE"),
+        PcbDocBoardDataEntry(raw="UNIONINDEX=0"),
+        PcbDocBoardDataEntry(raw=f"NAME={clean_name}"),
+        PcbDocBoardDataEntry(raw="KIND=10"),
+        PcbDocBoardDataEntry(raw="SUPERCLASS=FALSE"),
+        PcbDocBoardDataEntry(raw="SELECTED=FALSE"),
+    ]
+    for idx, member in enumerate(clean_members):
+        entries.append(PcbDocBoardDataEntry(raw=f"M{idx}={member}"))
+    entries.append(PcbDocBoardDataEntry(raw="SCHAUTOGENERATEDCLUSTER=FALSE"))
+    entries.append(PcbDocBoardDataEntry(raw=f"UNIQUEID={uid}"))
+    return PcbDocBoardDataSegment(entries=tuple(entries), leading_pipe=True)
+
+
 @dataclass(frozen=True)
-class PcbDocSignalClassesData(_PcbDocAsciiBoardDataStreamMixin):
+class PcbDocSignalClassesData:
     """
-    Typed owner for the single-record `SignalClasses/Data` stream.
+    Typed owner for the multi-record `SignalClasses/Data` stream (`KIND=10`).
     """
 
-    record: PcbDocBoardDataSegment
+    records: tuple[PcbDocBoardDataSegment, ...]
     trailing_nul: bool = True
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "PcbDocSignalClassesData":
-        body_bytes = _length_prefixed_body(data)
-        trailing_nul = body_bytes.endswith(b"\x00")
-        if trailing_nul:
-            body_bytes = body_bytes[:-1]
+        if not data:
+            return cls.default()
+        records: list[PcbDocBoardDataSegment] = []
+        trailing_nul = True
+        offset = 0
+        while offset < len(data):
+            if offset + 4 > len(data):
+                raise ValueError("Truncated SignalClasses/Data record header")
+            rec_len = struct.unpack_from("<I", data, offset)[0]
+            end = offset + 4 + rec_len
+            if end > len(data):
+                raise ValueError("Truncated SignalClasses/Data record payload")
+            body = data[offset + 4 : end]
+            trailing_nul = body.endswith(b"\x00")
+            if trailing_nul:
+                body = body[:-1]
+            records.append(PcbDocBoardDataSegment.from_text(decode_pcb_ansi(body)))
+            offset = end
         return cls(
-            record=PcbDocBoardDataSegment.from_text(decode_pcb_ansi(body_bytes)),
+            records=tuple(records) if records else cls.default().records,
             trailing_nul=trailing_nul,
         )
 
     @classmethod
     def default(cls) -> "PcbDocSignalClassesData":
         return cls(
-            record=PcbDocBoardDataSegment(
-                entries=(
-                    PcbDocBoardDataEntry(raw="SELECTION=FALSE"),
-                    PcbDocBoardDataEntry(raw="LAYER=MULTILAYER"),
-                    PcbDocBoardDataEntry(raw="LOCKED=FALSE"),
-                    PcbDocBoardDataEntry(raw="POLYGONOUTLINE=FALSE"),
-                    PcbDocBoardDataEntry(raw="USERROUTED=TRUE"),
-                    PcbDocBoardDataEntry(raw="KEEPOUT=FALSE"),
-                    PcbDocBoardDataEntry(raw="UNIONINDEX=0"),
-                    PcbDocBoardDataEntry(raw=f"NAME={_DEFAULT_SIGNAL_CLASS_NAME}"),
-                    PcbDocBoardDataEntry(raw=f"KIND={_DEFAULT_SIGNAL_CLASS_KIND}"),
-                    PcbDocBoardDataEntry(raw="SUPERCLASS=TRUE"),
-                    PcbDocBoardDataEntry(raw="SELECTED=FALSE"),
-                    PcbDocBoardDataEntry(raw="SCHAUTOGENERATEDCLUSTER=FALSE"),
-                    PcbDocBoardDataEntry(
-                        raw=f"UNIQUEID={_DEFAULT_SIGNAL_CLASS_UNIQUE_ID}"
+            records=(
+                PcbDocBoardDataSegment(
+                    entries=(
+                        PcbDocBoardDataEntry(raw="SELECTION=FALSE"),
+                        PcbDocBoardDataEntry(raw="LAYER=MULTILAYER"),
+                        PcbDocBoardDataEntry(raw="LOCKED=FALSE"),
+                        PcbDocBoardDataEntry(raw="POLYGONOUTLINE=FALSE"),
+                        PcbDocBoardDataEntry(raw="USERROUTED=TRUE"),
+                        PcbDocBoardDataEntry(raw="KEEPOUT=FALSE"),
+                        PcbDocBoardDataEntry(raw="UNIONINDEX=0"),
+                        PcbDocBoardDataEntry(raw=f"NAME={_DEFAULT_SIGNAL_CLASS_NAME}"),
+                        PcbDocBoardDataEntry(raw=f"KIND={_DEFAULT_SIGNAL_CLASS_KIND}"),
+                        PcbDocBoardDataEntry(raw="SUPERCLASS=TRUE"),
+                        PcbDocBoardDataEntry(raw="SELECTED=FALSE"),
+                        PcbDocBoardDataEntry(raw="SCHAUTOGENERATEDCLUSTER=FALSE"),
+                        PcbDocBoardDataEntry(
+                            raw=f"UNIQUEID={_DEFAULT_SIGNAL_CLASS_UNIQUE_ID}"
+                        ),
                     ),
+                    leading_pipe=True,
                 ),
-                leading_pipe=True,
             ),
             trailing_nul=True,
         )
+
+    @property
+    def record(self) -> PcbDocBoardDataSegment:
+        return self.records[0]
+
+    def build_header(self) -> bytes:
+        return struct.pack("<I", len(self.records))
+
+    def build_stream(self) -> bytes:
+        chunks: list[bytes] = []
+        for seg in self.records:
+            body = seg.serialize()
+            if self.trailing_nul:
+                body += "\x00"
+            chunks.append(_build_length_prefixed_ascii(body))
+        return b"".join(chunks)
 
     @property
     def unique_id(self) -> str | None:
@@ -3914,20 +4152,43 @@ class PcbDocSignalClassesData(_PcbDocAsciiBoardDataStreamMixin):
 
     def with_unique_id(self, value: str) -> "PcbDocSignalClassesData":
         return PcbDocSignalClassesData(
-            record=self.record.with_updated_value("UNIQUEID", value),
+            records=(self.record.with_updated_value("UNIQUEID", value), *self.records[1:]),
             trailing_nul=self.trailing_nul,
         )
 
     def with_name(self, value: str) -> "PcbDocSignalClassesData":
         return PcbDocSignalClassesData(
-            record=self.record.with_updated_value("NAME", value),
+            records=(self.record.with_updated_value("NAME", value), *self.records[1:]),
             trailing_nul=self.trailing_nul,
         )
 
     def with_kind(self, value: int) -> "PcbDocSignalClassesData":
         return PcbDocSignalClassesData(
-            record=self.record.with_updated_value("KIND", str(value)),
+            records=(self.record.with_updated_value("KIND", str(value)), *self.records[1:]),
             trailing_nul=self.trailing_nul,
+        )
+
+    def with_added_class(
+        self,
+        name: str,
+        members: Sequence[str],
+        *,
+        unique_id: str | None = None,
+    ) -> "PcbDocSignalClassesData":
+        segment = _build_signal_class_segment(name, members, unique_id=unique_id)
+        target = name.strip().upper()
+        updated = list(self.records)
+        for idx, existing in enumerate(updated):
+            is_super = (existing.get_value("SUPERCLASS") or "").strip().upper() == "TRUE"
+            ex_name = (existing.get_value("NAME") or "").strip().upper()
+            if not is_super and ex_name == target:
+                updated[idx] = segment
+                return PcbDocSignalClassesData(
+                    records=tuple(updated), trailing_nul=self.trailing_nul
+                )
+        updated.append(segment)
+        return PcbDocSignalClassesData(
+            records=tuple(updated), trailing_nul=self.trailing_nul
         )
 
 
@@ -5726,6 +5987,61 @@ class PcbDocBuilder:
         self.signal_classes_data = self.signal_classes_data.with_unique_id(value)
         return self
 
+    def add_xsignal(
+        self,
+        name: str,
+        pins: Sequence[str],
+        *,
+        pin_unique_ids: Sequence[str] = (),
+        color: int | None = None,
+        override_color_for_draw: bool = False,
+        guid: str | None = None,
+    ) -> "PcbDocBuilder":
+        """Add or replace an xSignal (`Board6/Data` `PINPAIR*` entry)."""
+        xs = _validate_and_build_xsignal(
+            name=name,
+            pins=pins,
+            pin_unique_ids=pin_unique_ids,
+            color=color,
+            override_color_for_draw=override_color_for_draw,
+            guid=guid,
+        )
+        current = parse_board_xsignals(self.board_data.as_record_dict())
+        target = xs.name.strip().upper()
+        replaced = False
+        for idx, existing in enumerate(current):
+            if existing.name.strip().upper() == target:
+                current[idx] = xs
+                replaced = True
+                break
+        if not replaced:
+            current.append(xs)
+        self.board_data = self.board_data.with_xsignals(current)
+        return self
+
+    def remove_xsignal(self, name: str) -> bool:
+        """Remove an xSignal by case-insensitive name from `Board6/Data`."""
+        current = parse_board_xsignals(self.board_data.as_record_dict())
+        target = name.strip().upper()
+        kept = [xs for xs in current if xs.name.strip().upper() != target]
+        if len(kept) == len(current):
+            return False
+        self.board_data = self.board_data.with_xsignals(kept)
+        return True
+
+    def add_xsignal_class(
+        self,
+        name: str,
+        members: Sequence[str],
+        *,
+        unique_id: str | None = None,
+    ) -> "PcbDocBuilder":
+        """Add or replace an xSignal class (`SignalClasses/Data`, `KIND=10`)."""
+        self.signal_classes_data = self.signal_classes_data.with_added_class(
+            name, members, unique_id=unique_id
+        )
+        return self
+
     def set_design_rule_checker_max_violation_count(
         self, value: int
     ) -> "PcbDocBuilder":
@@ -6756,6 +7072,8 @@ class PcbDocBuilder:
         component_index: int | None = None,
         solder_mask_expansion_bottom_mils: float | None = None,
         jumper_id: int = 0,
+        pin_package_length_mils: float | None = None,
+        propagation_delay_ps: float | None = None,
         guid: uuid.UUID | None = None,
         unique_id: str | None = None,
     ) -> "PcbDocBuilder":
@@ -6800,6 +7118,8 @@ class PcbDocBuilder:
             is_assy_testpoint_bottom=is_assy_testpoint_bottom,
             solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
             jumper_id=jumper_id,
+            pin_package_length_mils=pin_package_length_mils,
+            propagation_delay_ps=propagation_delay_ps,
         )
         solder_follows = _mask_follows_rules(
             pad.soldermask_expansion_mode,
@@ -8369,7 +8689,7 @@ class PcbDocBuilder:
         )
         streams["ConstraintManager/Header"] = b"\x01\x00\x00\x00"
         streams["ConstraintManager/Data"] = self.constraint_manager_data.build_stream()
-        streams["SignalClasses/Header"] = b"\x01\x00\x00\x00"
+        streams["SignalClasses/Header"] = self.signal_classes_data.build_header()
         streams["SignalClasses/Data"] = self.signal_classes_data.build_stream()
         streams.setdefault("UnionNames/Header", b"\x01\x00\x00\x00")
         streams.setdefault("UnionNames/Data", b"\x00\x00\x00\x00")

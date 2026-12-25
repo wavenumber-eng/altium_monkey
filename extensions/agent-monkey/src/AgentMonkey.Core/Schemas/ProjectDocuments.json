@@ -1,0 +1,89 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:project_documents:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.project_documents"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "documents": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ProjectDocument"
+            },
+            "description": "In project order."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "documents"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The source documents of one open project.",
+    "$defs": {
+        "ProjectDocument": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string",
+                    "description": "Altium document kind, for example SCH or PCB."
+                },
+                "is_open": {
+                    "type": "boolean",
+                    "description": "True when the document is open in Altium."
+                },
+                "state": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "saved"
+                        },
+                        {
+                            "type": "string",
+                            "const": "modified"
+                        },
+                        {
+                            "type": "string",
+                            "const": "unknown"
+                        }
+                    ],
+                    "description": "saved: memory matches the file, or the document is not open; modified: it\nhas unsaved edits; unknown: Altium did not report its state."
+                }
+            },
+            "required": [
+                "path",
+                "name",
+                "kind",
+                "is_open",
+                "state"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A source document of a project."
+        }
+    }
+}

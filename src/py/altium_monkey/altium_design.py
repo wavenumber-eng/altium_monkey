@@ -830,34 +830,9 @@ class AltiumDesign:
         schdoc_paths = project.get_reachable_schdoc_paths()
         schdocs = load_schdocs(schdoc_paths)
         sources = [_compiler_document_source(schdoc) for schdoc in schdocs]
-        source_by_document_id = {
-            id(schdoc): source for schdoc, source in zip(schdocs, sources, strict=True)
-        }
-        effective_scope = cls(
-            project=project,
-            schdocs=schdocs,
-            _options=options,
-        )._resolve_design_effective_scope(
-            options,
-            sources=sources,
-        )
-        if effective_scope in {"HIERARCHICAL", "STRICT_HIERARCHICAL"}:
-            saved_structure_paths = project.get_saved_structure_schdoc_paths()
-            if saved_structure_paths:
-                loaded_paths = {schdoc_path.resolve() for schdoc_path in schdoc_paths}
-                for schdoc_path in saved_structure_paths:
-                    resolved_path = schdoc_path.resolve()
-                    if resolved_path not in loaded_paths:
-                        loaded_paths.add(resolved_path)
-                        schdoc_paths.append(schdoc_path)
-                schdocs = load_schdocs(schdoc_paths)
 
         # Sheet parameters are merged so later sheets can override earlier ones.
         sheet_params = {}
-        sources = [
-            source_by_document_id.get(id(schdoc)) or _compiler_document_source(schdoc)
-            for schdoc in schdocs
-        ]
         for source in sources:
             sheet_params.update(source.get_parameter_dict())
         options.sheet_parameters = sheet_params

@@ -1,10 +1,11 @@
 # JSON Schemas & TypeSpec
 
-`altium-monkey` publishes versioned JSON wire contracts for compiled schematics,
-netlists, Paint IR display lists, multi-board system netlists, PCB SVG
-enrichment, and asset inventories. The `schema` string in each payload is the
-contract version; the Python package version is release metadata and is
-intentionally separate from these schema IDs.
+`altium-monkey` and `altium-cruncher` publish versioned JSON wire contracts for
+compiled schematics, netlists, Paint IR display lists, multi-board system
+netlists, PCB SVG enrichment, 3D GLB scene metadata, CLI configs, and asset
+inventories. The `schema` string in each payload is the contract version; the
+Python package version is release metadata and is intentionally separate from
+these schema IDs.
 
 Any payload-shape change requires a new schema ID unless the existing schema
 already permits it without changing field meaning.
@@ -44,7 +45,7 @@ Handwritten Python adapters
   (such as signed 64-bit bounds), and open vs. closed objects.
 - **What handwritten adapters own**: raw byte/UTF-8 framing, pre-materialization
   resource limits (`SchematicContractLimits`), duplicate-key rejection,
-  cross-field semantic invariants, and query methods.
+  cross-field consistency checks, and query methods.
 - **What TypeSpec does not model**: raw Altium binary/OLE record structures,
   mutable `SchDoc`/`SchLib`/`PcbDoc`/`PcbLib` object trees, compiler internals,
   or live rendering state. Those stay handwritten Python models built for
@@ -227,11 +228,11 @@ Important fields:
     source-neutral definition, occurrence, topology, binding, and drawing-link
     collections.
 13. `physical_page_metadata`: Altium channel, room, path, and document facts
-    keyed by canonical graph page occurrence ids; it does not repeat graph
+    keyed by graph page occurrence IDs; it does not repeat graph
     components or nets.
 14. `nets`: the established Design b0 embedded-net projection, using
     filename-only `source_sheets` plus aliases and optional name-source
-    provenance. These rows are not standalone Netlist b0 rows, which use
+    tracking. These rows are not standalone Netlist b0 rows, which use
     structured `source_pages` and additional component identity.
 15. `indexes`: optional compatibility lookup maps for components, nets, pins,
     and unambiguous SVG IDs.
@@ -291,7 +292,7 @@ The design contract does not contain a root `version` field. The `schema` field
 is the contract version.
 
 The design contract also does not contain `components_enriched`. The enriched
-component list is the canonical `components` field.
+component list is the `components` field.
 
 ## `altium_monkey.netlist.b0`
 
@@ -334,7 +335,7 @@ Net fields:
 6. `graphical`: related schematic SVG IDs grouped by record type.
 7. `aliases`: alternate names discovered while merging connectivity.
 8. `endpoints`: source-owned semantic trace endpoints for visualization.
-9. `hierarchy_paths`: optional hierarchy provenance for hierarchical or repeated-channel designs.
+9. `hierarchy_paths`: optional hierarchy paths for hierarchical or repeated-channel designs.
 
 Terminal fields:
 
@@ -380,7 +381,7 @@ list-returning `AltiumDesign.to_bom()` API remains available.
 and byte ceilings default to uncapped `2^63 - 1`, matching Altium, while
 `max_recursion_depth` stays `128` for stack safety);
 `SchematicContractError` reports a stable `code`, JSON Pointer `path`, and
-detail when an input violates schema, type, resource, or semantic invariants.
+detail when an input violates schema, type, resource, or semantic rules.
 
 ## `altium_monkey.compilation.c0`, `compiled_view.c0`, and `structural_graph.c0`
 
@@ -438,12 +439,12 @@ live in `CompilationC0.definitions[].schematic`, and drawing links live in
 | `altium_monkey.compiled_schematic_graph.a0` (`compiled-graph-a0.tsp`) | `AltiumDesign.to_json()` (embedded in `design.b0`) and `AltiumCompiledSchematicGraph.to_json()` | Legacy self-contained occurrence graph (`pages`, `components`, `local_nets`, `terminals`, `hierarchy_terminal_bindings`, `graphical_artifact_links`) kept schema-stable in `2026.11.26` for existing `design.b0` consumers. |
 | `altium_monkey.compiled_schematic_graph.b0` (`compiled-view-c0.tsp`) | `AltiumCompiledView` (`compiled_view.c0`) and `AltiumCompilation` (`compilation.c0`) for single-board and multi-board `AltiumSystem` designs | Checked C0 source-binding and authored-field sub-schema (`pages`, authored `fields` with `FieldContext`, `source_bindings`, `naming_gaps`, `issues`) pairing with `structural_graph.c0` and `paint_bindings.c0`. |
 
-> **Removal Warning (`2026.12.25` / "santy claws"):** `altium_monkey.design.b0`
+> **Deprecation Note (`2026.12.25` / "santy claws"):** `altium_monkey.design.b0`
 > (`AltiumDesign.to_json()`) and `altium_monkey.compiled_schematic_graph.a0`
-> (`AltiumCompiledSchematicGraph`) are kept as a compatibility surface in
-> `2026.11.26` and **will be removed in the next release (targeting `2026.12.25`,
-> codename "santy claws")**. New and migrating consumers should target
-> `AltiumCompilation` (`altium_monkey.compilation.c0`) and `AltiumCompiledView`
+> (`AltiumCompiledSchematicGraph`), previously slated for removal in
+> `2026.12.25`, remain **retained and deprecated** in `2026.12.25` for existing
+> consumers. New and migrating consumers should target `AltiumCompilation`
+> (`altium_monkey.compilation.c0`) and `AltiumCompiledView`
 > (`altium_monkey.compiled_view.c0`).
 
 ## `altium_monkey.pcb.svg.enrichment.a0`
@@ -625,3 +626,14 @@ support status, and reason.
 Hashes are only present when requested and when a payload is available. Corrupt
 or unsupported payloads report `payload_available=false` and
 `payload_sha256=null`.
+
+## Altium Cruncher Config & Output Schemas
+
+The table below is generated automatically from the compiled TypeSpec
+`.schema.json` contracts under `docs/schemas/altium_cruncher/` during site
+build, including the 3D GLB root scene metadata contract
+(`altium_cruncher.board_3d.scene_meta.a0`, emitted by `acr glb` and `x3 glb` in
+glTF `scenes[0].extras`) and the JSONC config/report schemas for `fab`, `vdoc`,
+`step`/`glb`, `pcb-layer-step`, `pcb-svg`, `bom`/`pnp`, `dr`, and `x3`.
+
+<!-- AUTO_SCHEMA_CATALOG:altium_cruncher -->

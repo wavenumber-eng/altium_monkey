@@ -1,0 +1,39 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_webview_responses_input:a0",
+    "type": "object",
+    "properties": {
+        "view_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "View token returned by open_webview or open_report (also the segment after /views/ in url)."
+        },
+        "since_sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "default": 0,
+            "description": "Return only responses with sequence greater than this value (default 0 returns all buffered responses)."
+        },
+        "wait_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 25000,
+            "default": 0,
+            "description": "Optional milliseconds to wait asynchronously (off the Altium UI thread) for a new response before returning (0..25000, default 0)."
+        },
+        "clear": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to clear returned responses from the view buffer after reading (default false)."
+        }
+    },
+    "required": [
+        "view_token"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_webview_responses."
+}

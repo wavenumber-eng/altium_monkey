@@ -1,0 +1,135 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_vcs_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.vcs_write"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/VcsWriteAction"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "vcs_active": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "provider": {
+            "type": "string"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "project_guid": {
+            "type": "string"
+        },
+        "destination_dir": {
+            "type": "string"
+        },
+        "current_revision": {
+            "type": "string"
+        },
+        "ahead_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "behind_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "needs_update": {
+            "type": "boolean"
+        },
+        "affected_files": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "dry_run",
+        "mutated",
+        "vcs_active",
+        "connected",
+        "provider",
+        "project_path",
+        "current_revision",
+        "affected_files",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_vcs.",
+    "$defs": {
+        "VcsWriteAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "fetch"
+                },
+                {
+                    "type": "string",
+                    "const": "checkout_project"
+                },
+                {
+                    "type": "string",
+                    "const": "commit"
+                },
+                {
+                    "type": "string",
+                    "const": "push"
+                },
+                {
+                    "type": "string",
+                    "const": "lock"
+                },
+                {
+                    "type": "string",
+                    "const": "unlock"
+                },
+                {
+                    "type": "string",
+                    "const": "revert"
+                }
+            ],
+            "description": "Allowed actions for manage_vcs."
+        }
+    }
+}

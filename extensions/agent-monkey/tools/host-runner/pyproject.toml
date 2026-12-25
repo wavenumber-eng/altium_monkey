@@ -1,0 +1,9 @@
+[project]
+name = "agent-monkey-host-runner"
+version = "0.1.0"
+description = "Run Agent Monkey host tests in Altium (X2.exe) on an isolated Windows desktop"
+requires-python = ">=3.12,<3.15"
+dependencies = []
+
+[tool.uv]
+package = false

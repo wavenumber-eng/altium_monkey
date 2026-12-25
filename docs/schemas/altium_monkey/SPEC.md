@@ -133,7 +133,7 @@ Optional root fields:
 
 The design contract does not contain a root `version` field. The `schema` field
 is the version. The contract also does not contain `components_enriched`; the
-enriched component list is the canonical `components` field.
+enriched component list is the `components` field.
 
 ### Project
 
@@ -284,7 +284,7 @@ When `include_indexes=True`, compatibility indexes may include
 ### Design Nets
 
 Design JSON net rows retain Design b0's established embedded-net shape with
-filename-only `source_sheets` and may add compiled name-source provenance. They
+filename-only `source_sheets` and may add compiled name-source metadata. They
 are not standalone Netlist b0 rows.
 
 - `aliases`: alternate scoped net names discovered while merging compiled
@@ -418,7 +418,7 @@ Netlist b0 rows.
 
 Emitter: `AltiumDesign.to_bom_payload()`
 
-The immutable `SchematicBomPayload` wrapper exposes canonical mappings, text,
+The immutable `SchematicBomPayload` wrapper exposes standard mappings, text,
 and UTF-8 bytes plus strict `from_json*()` validation. Each component row has
 stable component, logical/physical designator, and structured source-page
 identity; metadata and parameters; and inverse `fitted`/`dnp` flags. The
@@ -435,7 +435,7 @@ Emitters: `AltiumCompilation`, `AltiumCompiledView`, `AltiumStructuralGraph`,
 and `PreparedSchematicGraphics`.
 
 The C0 family separates recursive electrical membership, compiled source
-provenance, engineering metadata, and Paint IR drawing bindings into checked,
+tracking, engineering metadata, and Paint IR drawing bindings into checked,
 TypeSpec-owned contracts shared across single designs (`.PrjPcb` / `.SchDoc`)
 and multiboard systems (`.PrjMbd`):
 

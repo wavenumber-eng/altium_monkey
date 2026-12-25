@@ -405,7 +405,7 @@ def render_api_group_page(group: ApiGroup) -> tuple[str, tuple[TocEntry, ...]]:
     cards: list[str] = []
     filter_bar = (
         '<div class="mk-filter-bar" data-filter-scope="api">'
-        f'<input type="search" id="api-search" placeholder="Filter {len(group.symbols)} symbols..." aria-label="Filter API symbols">'
+        '<input type="search" id="api-search" placeholder="Filter symbols..." aria-label="Filter API symbols">'
         '<select id="api-kind" aria-label="Filter by symbol kind">'
         '<option value="">All kinds</option>'
         '<option value="class">Classes</option>'

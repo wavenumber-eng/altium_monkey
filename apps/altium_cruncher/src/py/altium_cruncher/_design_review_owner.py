@@ -281,6 +281,27 @@ def _format_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+def _report_compiled_schematics(
+    ui: DesignReviewUI, dto_data: dto.CompilationC0, t_compile: float
+) -> None:
+    total_pages = sum(
+        len(d.schematic.pages)
+        for d in dto_data.definitions
+        if isinstance(d.schematic, dto.CompilationSchematic)
+    )
+    total_comps = sum(
+        sum(1 for row in d.instances if isinstance(row.component, dto.CompilationComponent))
+        for d in dto_data.definitions
+        if d.kind == "design"
+    )
+    total_nets = sum(len(d.nets) for d in dto_data.definitions if d.kind == "design")
+    ui.step_ok(
+        "Compiled schematics",
+        f"{total_pages} page(s), {total_comps} component(s), {total_nets} net(s)",
+        elapsed_s=time.perf_counter() - t_compile,
+    )
+
+
 def prepare_review(
     input_file: Path,
     *,
@@ -313,24 +334,7 @@ def prepare_review(
         dto_data = compilation.to_dto()
 
     if ui is not None:
-        total_pages = sum(
-            len(d.schematic.pages)
-            for d in dto_data.definitions
-            if isinstance(d.schematic, dto.CompilationSchematic)
-        )
-        total_comps = sum(
-            sum(1 for row in d.instances if isinstance(row.component, dto.CompilationComponent))
-            for d in dto_data.definitions
-            if d.kind == "design"
-        )
-        total_nets = sum(
-            len(d.nets) for d in dto_data.definitions if d.kind == "design"
-        )
-        ui.step_ok(
-            "Compiled schematics",
-            f"{total_pages} page(s), {total_comps} component(s), {total_nets} net(s)",
-            elapsed_s=time.perf_counter() - t_compile,
-        )
+        _report_compiled_schematics(ui, dto_data, t_compile)
 
     def _on_board(
         idx: int,

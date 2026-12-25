@@ -1,0 +1,336 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:routing_context_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.routing_context"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "total_nets": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "returned_nets": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_diff_pairs": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_unrouted_connections": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "diff_pairs": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/RoutingDiffPair"
+            }
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/RoutingNetInfo"
+            }
+        },
+        "rules": {
+            "$ref": "#/$defs/RoutingRulesContext"
+        },
+        "connectivity_path": {
+            "$ref": "#/$defs/ConnectivityPathResult"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "units",
+        "total_nets",
+        "returned_nets",
+        "total_diff_pairs",
+        "total_unrouted_connections",
+        "truncated",
+        "diff_pairs",
+        "nets",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_routing_context.",
+    "$defs": {
+        "RoutingDiffPair": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "positive_net": {
+                    "type": "string"
+                },
+                "negative_net": {
+                    "type": "string"
+                },
+                "positive_net_found": {
+                    "type": "boolean"
+                },
+                "negative_net_found": {
+                    "type": "boolean"
+                },
+                "positive_length": {
+                    "type": "number"
+                },
+                "negative_length": {
+                    "type": "number"
+                },
+                "length_delta": {
+                    "type": "number",
+                    "description": "Signed length difference: positive_length - negative_length (positive means P is longer)."
+                },
+                "abs_length_delta": {
+                    "type": "number",
+                    "description": "Absolute length difference: |positive_length - negative_length|."
+                },
+                "pair_average_length": {
+                    "type": "number"
+                },
+                "matching_rule_name": {
+                    "type": "string"
+                },
+                "min_gap": {
+                    "type": "number"
+                },
+                "preferred_gap": {
+                    "type": "number"
+                },
+                "max_gap": {
+                    "type": "number"
+                },
+                "min_width": {
+                    "type": "number"
+                },
+                "preferred_width": {
+                    "type": "number"
+                },
+                "max_width": {
+                    "type": "number"
+                },
+                "max_uncoupled_length": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "positive_net",
+                "negative_net",
+                "positive_net_found",
+                "negative_net_found",
+                "positive_length",
+                "negative_length",
+                "length_delta",
+                "abs_length_delta",
+                "pair_average_length"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One PCB differential pair with live P/N lengths, signed skew, and matching rule bounds (widths/gaps read from the TOP layer)."
+        },
+        "RoutingNetInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "in_diff_pair": {
+                    "type": "boolean"
+                },
+                "diff_pair_name": {
+                    "type": "string"
+                },
+                "net_classes": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "routed_length": {
+                    "type": "number"
+                },
+                "signal_length": {
+                    "type": "number"
+                },
+                "manhattan_length": {
+                    "type": "number"
+                },
+                "estimated_length": {
+                    "type": "number"
+                },
+                "target_length": {
+                    "type": "number"
+                },
+                "unrouted_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "track_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "Count of free copper signal-layer tracks and arcs on this net (excludes keepouts and footprint graphics)."
+                },
+                "via_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "pad_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "in_diff_pair",
+                "net_classes",
+                "routed_length",
+                "signal_length",
+                "manhattan_length",
+                "estimated_length",
+                "unrouted_count",
+                "track_count",
+                "via_count",
+                "pad_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-net routing lengths, net classes, and primitive counts."
+        },
+        "RoutingRulesContext": {
+            "type": "object",
+            "properties": {
+                "clearance": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                },
+                "width": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                },
+                "routing_via_style": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                },
+                "differential_pairs_routing": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                },
+                "matched_lengths": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                },
+                "max_min_length": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:routing_rule_summary:a0"
+                    }
+                }
+            },
+            "required": [
+                "clearance",
+                "width",
+                "routing_via_style",
+                "differential_pairs_routing",
+                "matched_lengths",
+                "max_min_length"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Enabled routing-relevant PCB design rules grouped by rule family."
+        },
+        "ConnectivityPathResult": {
+            "type": "object",
+            "properties": {
+                "supported": {
+                    "type": "boolean"
+                },
+                "found": {
+                    "type": "boolean"
+                },
+                "primitive_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "length": {
+                    "type": "number"
+                },
+                "note": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "supported",
+                "found",
+                "primitive_ids"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Shortest routed path result from IPCB_ConnectivityGraph."
+        }
+    }
+}

@@ -48,6 +48,26 @@ def _subpath_step_command(
     return _segment_svg_command(seg, px, py, nx, ny, num)
 
 
+def _append_c0_path_commands(
+    points: Sequence[Sequence[float]],
+    segs: Sequence[object],
+    closed: bool,
+    num: Callable[[float], str],
+    parts: list[str],
+) -> None:
+    px, py = float(points[0][0]), -float(points[0][1])
+    last_index = len(segs) - 1
+    for index, seg in enumerate(segs):
+        if closed and index == last_index and _seg_kind(seg) == "line":
+            parts.append("Z")
+            return
+        nx, ny = float(points[index + 1][0]), -float(points[index + 1][1])
+        cmd = _subpath_step_command(seg, px, py, nx, ny, num)
+        if cmd is not None:
+            parts.append(cmd)
+            px, py = nx, ny
+
+
 def svg_subpath_from_c0_path(
     points: Sequence[Sequence[float]],
     segs: Sequence[object],
@@ -59,18 +79,8 @@ def svg_subpath_from_c0_path(
         return ""
     num = _number if fmt is None else fmt
     closed = _is_closed_path(points)
-    px, py = float(points[0][0]), -float(points[0][1])
-    parts: list[str] = [f"M{num(px)} {num(py)}"]
-    last_index = len(segs) - 1
-    for index, seg in enumerate(segs):
-        if closed and index == last_index and _seg_kind(seg) == "line":
-            parts.append("Z")
-            break
-        nx, ny = float(points[index + 1][0]), -float(points[index + 1][1])
-        cmd = _subpath_step_command(seg, px, py, nx, ny, num)
-        if cmd is not None:
-            parts.append(cmd)
-            px, py = nx, ny
+    parts: list[str] = [f"M{num(float(points[0][0]))} {num(-float(points[0][1]))}"]
+    _append_c0_path_commands(points, segs, closed, num, parts)
     if len(parts) == 1:
         return ""
     if closed and parts[-1] != "Z":

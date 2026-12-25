@@ -1,0 +1,310 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:multiboard_system_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.multiboard_system"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "mbs_document_path": {
+            "type": "string"
+        },
+        "modules": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardSystemModule"
+            }
+        },
+        "connections": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardSystemConnection"
+            }
+        },
+        "system_nets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardSystemNet"
+            }
+        },
+        "c0_shared_groups": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardC0Group"
+            }
+        },
+        "conflicts": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardConflictRecord"
+            }
+        },
+        "system_erc": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/MultiBoardErcViolation"
+            }
+        },
+        "hazards": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "report_url": {
+            "type": "string"
+        },
+        "report_saved_path": {
+            "type": "string"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "mbs_document_path",
+        "modules",
+        "connections",
+        "system_nets",
+        "c0_shared_groups",
+        "conflicts",
+        "system_erc",
+        "hazards",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_multiboard_system.",
+    "$defs": {
+        "MultiBoardSystemModule": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "source_project_path": {
+                    "type": "string"
+                },
+                "board_file_name": {
+                    "type": "string"
+                },
+                "shared_source_group": {
+                    "type": "string"
+                },
+                "entry_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "designator",
+                "title",
+                "source_project_path",
+                "board_file_name",
+                "entry_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One board module in a compiled Multi-Board system (.MbsDoc / .PrjMbd)."
+        },
+        "MultiBoardSystemConnection": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "connection_kind": {
+                    "type": "string"
+                },
+                "from_module": {
+                    "type": "string"
+                },
+                "from_entry": {
+                    "type": "string"
+                },
+                "to_module": {
+                    "type": "string"
+                },
+                "to_entry": {
+                    "type": "string"
+                },
+                "pin_pair_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "connection_kind",
+                "from_module",
+                "from_entry",
+                "to_module",
+                "to_entry",
+                "pin_pair_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One inter-board physical connection in a Multi-Board system."
+        },
+        "MultiBoardSystemNet": {
+            "type": "object",
+            "properties": {
+                "system_net": {
+                    "type": "string"
+                },
+                "board_aliases": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "module_endpoints": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "has_alias_mismatch": {
+                    "type": "boolean"
+                },
+                "repeated_board_fanout": {
+                    "type": "boolean"
+                },
+                "notes": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "system_net",
+                "board_aliases",
+                "module_endpoints",
+                "has_alias_mismatch",
+                "repeated_board_fanout",
+                "notes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One system-level connected net computed via Union-Find across child boards."
+        },
+        "MultiBoardC0Group": {
+            "type": "object",
+            "properties": {
+                "group_id": {
+                    "type": "string"
+                },
+                "source_project_path": {
+                    "type": "string"
+                },
+                "modules": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "group_id",
+                "source_project_path",
+                "modules"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One C0 shared-source group where multiple module instances reference one child .PrjPcb."
+        },
+        "MultiBoardConflictRecord": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "path": {
+                    "type": "string"
+                },
+                "old_value": {
+                    "type": "string"
+                },
+                "current_value": {
+                    "type": "string"
+                },
+                "is_resolved": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "id",
+                "kind",
+                "path",
+                "old_value",
+                "current_value",
+                "is_resolved"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One .MbsDoc conflict (for example ISdPinNetNameConflict)."
+        },
+        "MultiBoardErcViolation": {
+            "type": "object",
+            "properties": {
+                "severity": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "document_path": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "severity",
+                "kind",
+                "description",
+                "document_path"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One System ERC violation (eError_Sd*) from IErcPerformer."
+        }
+    }
+}

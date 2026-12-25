@@ -263,6 +263,75 @@ class ComponentLayerSession:
         self.layer_hits = 0
         self.last_cache_status = "none"
 
+    def _ensure_illustration_job(
+        self,
+        client: g.GeometerClient,
+        line_width: float,
+        line_mode: g.IllustrationLineModeC0,
+        arc_tolerance_mm: float,
+        region_index: BoardRegionEnvelopeIndex | None,
+        open_space_index: _BoardOpenSpaceIndex | None,
+    ) -> IllustrationJob:
+        if self.job is None:
+            self.job = IllustrationJob(
+                client,
+                line_width_mm=line_width,
+                line_mode=line_mode,
+                arc_tolerance_mm=arc_tolerance_mm,
+                cache=self.cache,
+                emit_warnings=self.diagnostic_sink is None,
+                region_index=region_index,
+                open_space_index=open_space_index,
+            )
+        self.job.client = client
+        self.job.line_width_mm = line_width
+        self.job.line_mode = line_mode
+        self.job.arc_tolerance_mm = arc_tolerance_mm
+        self.job.region_index = region_index
+        self.job.open_space_index = open_space_index
+        return self.job
+
+    def _collect_materialized_parts(
+        self,
+        job: IllustrationJob,
+        query: FabView,
+        side: Side,
+        illustrate: bool,
+        excluded: frozenset[str],
+        model_bytes: Callable[[str], bytes],
+        child: BoardCopy | None,
+        parts_key: tuple[object, ...],
+    ) -> tuple[list[ComponentPlacement], ComponentArtworkCache | None]:
+        if self.cache is not None:
+            bodies = view_body_inputs(query, model_bytes, child)
+            artwork = ComponentArtworkCache(job, bodies, side, illustrate, excluded)
+            job._suppress_collection_warnings = parts_key in self._collected_sides
+            try:
+                parts = job.collect_bodies(
+                    bodies,
+                    side=side,
+                    excluded_designators=excluded,
+                    workers=self.workers,
+                    cached_bodies=artwork.load(),
+                    capture_warnings=True,
+                )
+            finally:
+                job._suppress_collection_warnings = False
+            if parts_key not in self._collected_sides:
+                self._records.append(query)
+                self._collected_sides.add(parts_key)
+            return parts, artwork
+        if parts_key not in self._parts:
+            self._records.append(query)
+            log.info("Preparing %s component geometry", side)
+            self._parts[parts_key] = job.collect_bodies(
+                view_body_inputs(query, model_bytes, child),
+                side=side,
+                excluded_designators=excluded,
+                workers=self.workers,
+            )
+        return self._parts[parts_key], None
+
     def _materialize(
         self,
         query: FabView,
@@ -284,88 +353,27 @@ class ComponentLayerSession:
         With ``child``, a board copy, they are the copy's child board's, in
         the child's frame, with ``excluded`` designators left out in place
         of the session's."""
-        identity: tuple[object, ...] = (id(query),)
-        if child is not None:
-            identity = (*identity, child.step)
-        if excluded is None:
-            excluded = self.excluded_designators
+        identity: tuple[object, ...] = (id(query),) if child is None else (id(query), child.step)
+        resolved_excluded = self.excluded_designators if excluded is None else excluded
         key = (*identity, side, line_width, line_mode.value, arc_tolerance_mm, illustrate)
-        # A painted result also contains the outline used by designators.
-        painted_key = (
-            *identity,
-            side,
-            line_width,
-            line_mode.value,
-            arc_tolerance_mm,
-            True,
-        )
-        if painted_key in self._placed:
-            return self._placed[painted_key]
-        if key in self._placed:
-            return self._placed[key]
-        parts: list[ComponentPlacement]
+        painted_key = (*identity, side, line_width, line_mode.value, arc_tolerance_mm, True)
+        cached = self._placed.get(painted_key) or self._placed.get(key)
+        if cached is not None:
+            return cached
         with _LazyGeometerClient() as client:
-            if self.job is None:
-                self.job = IllustrationJob(
-                    cast("g.GeometerClient", client),
-                    line_width_mm=line_width,
-                    line_mode=line_mode,
-                    arc_tolerance_mm=arc_tolerance_mm,
-                    cache=self.cache,
-                    emit_warnings=self.diagnostic_sink is None,
-                    region_index=region_index,
-                    open_space_index=open_space_index,
-                )
-            self.job.client = cast("g.GeometerClient", client)
-            self.job.line_width_mm = line_width
-            self.job.line_mode = line_mode
-            self.job.arc_tolerance_mm = arc_tolerance_mm
-            self.job.region_index = region_index
-            self.job.open_space_index = open_space_index
-            parts_key = (*identity, side)
-            artwork = None
-            retained = query
-            if self.cache is not None:
-                bodies = view_body_inputs(query, model_bytes, child)
-                # Meshless placements belong only to this exact width/mode.
-                # Keep them out of the general, reusable geometry cache below.
-                artwork = ComponentArtworkCache(
-                    self.job, bodies, side, illustrate, excluded
-                )
-                # Other styles may need actual meshes again, but geometry
-                # diagnostics retain the original once-per-side behavior.
-                self.job._suppress_collection_warnings = (
-                    parts_key in self._collected_sides
-                )
-                try:
-                    parts = self.job.collect_bodies(
-                        bodies,
-                        side=side,
-                        excluded_designators=excluded,
-                        workers=self.workers,
-                        cached_bodies=artwork.load(),
-                        capture_warnings=True,
-                    )
-                finally:
-                    self.job._suppress_collection_warnings = False
-                if parts_key not in self._collected_sides:
-                    self._records.append(retained)
-                    self._collected_sides.add(parts_key)
-            else:
-                if parts_key not in self._parts:
-                    self._records.append(retained)
-                    log.info("Preparing %s component geometry", side)
-                    self._parts[parts_key] = self.job.collect_bodies(
-                        view_body_inputs(query, model_bytes, child),
-                        side=side,
-                        excluded_designators=excluded,
-                        workers=self.workers,
-                    )
-                parts = self._parts[parts_key]
-            log.info(
-                "Rendering %s component illustrations: %d components", side, len(parts)
+            job = self._ensure_illustration_job(
+                cast("g.GeometerClient", client),
+                line_width,
+                line_mode,
+                arc_tolerance_mm,
+                region_index,
+                open_space_index,
             )
-            placed = self.job.render_many(
+            parts, artwork = self._collect_materialized_parts(
+                job, query, side, illustrate, resolved_excluded, model_bytes, child, (*identity, side)
+            )
+            log.info("Rendering %s component illustrations: %d components", side, len(parts))
+            placed = job.render_many(
                 parts,
                 side=side,
                 illustrate=illustrate,
@@ -374,26 +382,17 @@ class ComponentLayerSession:
             )
             if artwork is not None:
                 artwork.store(placed)
-            log.info(
-                "Completed %s component illustrations: %d/%d",
-                side,
-                len(placed),
-                len(parts),
-            )
+            log.info("Completed %s component illustrations: %d/%d", side, len(placed), len(parts))
             log.debug(
                 "Completed %s components: %d/%d (%d new, %d disk-cached illustrations in job)",
                 side,
                 len(placed),
                 len(parts),
-                self.job.counts["illustrations"],
-                self.job.counts["illustration_disk_hits"],
+                job.counts["illustrations"],
+                job.counts["illustration_disk_hits"],
             )
             self._flush_diagnostics()
-        placed.sort(
-            key=lambda item: (
-                -item[0].bounds[2] if side == "bottom" else item[0].bounds[5]
-            )
-        )
+        placed.sort(key=lambda item: -item[0].bounds[2] if side == "bottom" else item[0].bounds[5])
         self._placed[key] = placed
         return placed
 
@@ -443,6 +442,71 @@ class ComponentLayerSession:
                 source_scoped=True,
             )
 
+    def _build_component_layer(
+        self,
+        renderer: ComponentLayerHost,
+        ctx: SvgFrame,
+        pcbdoc: AltiumPcbDoc,
+        token: str,
+        side: Side,
+        illustrated: bool,
+        tokens: Sequence[str],
+        style: Mapping[str, object],
+        illustration_style: Mapping[str, object],
+        width: float,
+        line_mode: g.IllustrationLineModeC0,
+        arc_tolerance_mm: float,
+        obstacles: tuple[tuple[float, float, float, float], ...],
+    ) -> ComponentLayer:
+        source = renderer.render_job.geometry_source(pcbdoc)
+        query = renderer.query_view
+        painted = bool(
+            f"ILLUSTRATION_{side.upper()}" in tokens
+            and illustration_style.get("enabled", True)
+        )
+        region_index = renderer.render_job.board_region_envelopes(query, source)
+        prewarm = _configured_illustration_sides(renderer) == {"top", "bottom"}
+        placed = self._materialize(
+            query,
+            side,
+            width,
+            illustrated or painted,
+            region_index,
+            view_open_space_index(query, side, region_index),
+            prewarm,
+            model_bytes=_host_model_bytes(renderer),
+            line_mode=line_mode,
+            arc_tolerance_mm=arc_tolerance_mm,
+        )
+        copies = self._copy_artwork(
+            renderer,
+            query,
+            side,
+            width,
+            illustrated or painted,
+            prewarm,
+            line_mode=line_mode,
+            arc_tolerance_mm=arc_tolerance_mm,
+        )
+        if illustrated:
+            return self._illustrations(
+                ctx,
+                placed,
+                token,
+                side,
+                style,
+                _occlusion_domain(
+                    renderer,
+                    ctx,
+                    side,
+                    [*placed, *(each for copy in copies for each in copy.placed)],
+                ),
+                copies,
+            )
+        return self._designators(
+            renderer, ctx, placed, token, side, style, obstacles, copies=copies
+        )
+
     def render(
         self,
         renderer: ComponentLayerHost,
@@ -452,24 +516,15 @@ class ComponentLayerSession:
         tokens: Sequence[str],
         styles: dict[str, dict[str, object]],
     ) -> ComponentLayer:
-        source = renderer.render_job.geometry_source(pcbdoc)
         query = renderer.query_view
-        side = "bottom" if token.endswith("BOTTOM") else "top"
+        side: Side = "bottom" if token.endswith("BOTTOM") else "top"
         illustrated = token.startswith("ILLUSTRATION_")
         illustration_style = styles.get("illustration", {})
-        style = (
-            illustration_style
-            if illustrated
-            else styles.get("assembly_designators", {})
-        )
+        style = illustration_style if illustrated else styles.get("assembly_designators", {})
         width = _number(illustration_style, "line_width_mm", 0.025, positive=True)
         line_mode = _illustration_line_mode(illustration_style)
         arc_tolerance_mm = _number(
-            illustration_style,
-            "arc_tolerance_mm",
-            0.005,
-            minimum=1e-6,
-            maximum=1.0,
+            illustration_style, "arc_tolerance_mm", 0.005, minimum=1e-6, maximum=1.0
         )
         if not style.get("enabled", True):
             self.last_cache_status = "disabled"
@@ -505,61 +560,21 @@ class ComponentLayerSession:
             self.layer_hits += 1
             self.last_cache_status = "hit"
         else:
-            painted = bool(
-                f"ILLUSTRATION_{side.upper()}" in tokens
-                and illustration_style.get("enabled", True)
-            )
-            region_index = renderer.render_job.board_region_envelopes(query, source)
-            illustration_sides = _configured_illustration_sides(renderer)
-            placed = self._materialize(
-                query,
-                side,
-                width,
-                illustrated or painted,
-                region_index,
-                view_open_space_index(query, side, region_index),
-                illustration_sides == {"top", "bottom"},
-                model_bytes=_host_model_bytes(renderer),
-                line_mode=line_mode,
-                arc_tolerance_mm=arc_tolerance_mm,
-            )
-            copies = self._copy_artwork(
+            self._layers[key] = self._build_component_layer(
                 renderer,
-                query,
+                ctx,
+                pcbdoc,
+                token,
                 side,
+                illustrated,
+                tokens,
+                style,
+                illustration_style,
                 width,
-                illustrated or painted,
-                illustration_sides == {"top", "bottom"},
-                line_mode=line_mode,
-                arc_tolerance_mm=arc_tolerance_mm,
+                line_mode,
+                arc_tolerance_mm,
+                obstacles,
             )
-            if illustrated:
-                result = self._illustrations(
-                    ctx,
-                    placed,
-                    token,
-                    side,
-                    style,
-                    _occlusion_domain(
-                        renderer,
-                        ctx,
-                        side,
-                        [*placed, *(each for copy in copies for each in copy.placed)],
-                    ),
-                    copies,
-                )
-            else:
-                result = self._designators(
-                    renderer,
-                    ctx,
-                    placed,
-                    token,
-                    side,
-                    style,
-                    obstacles,
-                    copies=copies,
-                )
-            self._layers[key] = result
             self.last_cache_status = "built"
         return self._population_layer(key, renderer.excluded_designators, ctx)
 
@@ -733,6 +748,64 @@ class ComponentLayerSession:
             combined,
         )
 
+    def _designator_paint(
+        self, renderer: ComponentLayerHost, style: Mapping[str, object]
+    ) -> _DesignatorPaint:
+        return _DesignatorPaint(
+            str(style.get("color") or renderer.config.assembly.designator_color),
+            _number(style, "opacity", 1, maximum=1),
+            str(style.get("stroke_color") or "#FFFFFF"),
+            _number(style, "stroke_width_mm", 0),
+            str(style.get("font_family") or "sans-serif"),
+            str(style.get("font_weight") or "700"),
+        )
+
+    def _fit_part_designator(
+        self,
+        renderer: ComponentLayerHost,
+        ctx: SvgFrame,
+        part: _DesignatorPart,
+        side: Side,
+        models: dict[int, tuple[ComponentPlacement, IllustrationSymbol]],
+        obstacles: Sequence[tuple[float, float, float, float]],
+        *,
+        fill: float,
+        minimum: float,
+        maximum: float,
+        oblique_min_aspect: float,
+        vis_diagnostics: object,
+        vis_ctx: _DesignatorVisibilityContext,
+    ) -> _DesignatorAnnotation | None:
+        designator = self._visible_designator(
+            renderer, part, side, diagnostics=vis_diagnostics, vis_ctx=vis_ctx
+        )
+        if designator is None:
+            return None
+        selected = self._designator_geometry(part, designator, side, models)
+        if selected is None:
+            return None
+        geometry, source = selected
+        fit = fit_designator_to_geometry(
+            designator,
+            geometry,
+            fill_ratio=fill,
+            maximum_font_size_mm=maximum,
+            auto_base_rotation_degrees=-part.rotation_degrees,
+            oblique_min_aspect_ratio=oblique_min_aspect,
+            session=self.fit_session,
+        )
+        if fit is None or fit.font_size_mm < minimum:
+            return None
+        center, rotation = _designator_view_position(
+            ctx, designator, geometry, fit, obstacles
+        )
+        return _DesignatorAnnotation(
+            component_index=part.index,
+            designator=designator,
+            geometry_source=source,
+            view_fit=replace(fit, center_mm=center, rotation_degrees=rotation),
+        )
+
     def _designators(
         self,
         renderer: ComponentLayerHost,
@@ -754,65 +827,38 @@ class ComponentLayerSession:
         oblique_min_aspect = max(
             1.0, _number(style, "oblique_min_aspect_ratio", 1.2, positive=True)
         )
-        opacity = _number(style, "opacity", 1, maximum=1)
-        color = str(style.get("color") or renderer.config.assembly.designator_color)
-        stroke_width = _number(style, "stroke_width_mm", 0)
-        stroke_color = str(style.get("stroke_color") or "#FFFFFF")
-        font_family = str(style.get("font_family") or "sans-serif")
-        font_weight = str(style.get("font_weight") or "700")
-        paint = _DesignatorPaint(
-            color, opacity, stroke_color, stroke_width, font_family, font_weight
-        )
+        paint = self._designator_paint(renderer, style)
         layer = _layer(token, "annotation")
-        entries = []
+        entries: list[dict[str, object]] = []
         models = {
             part.component_index: (part, symbol)
             for part, symbol in placed
             if part.component_index is not None
         }
         from altium_monkey.fab.virtual import VirtualDiagnosticCollector
-
         from .pcb_svg_helpers import fab_diagnostics_to_wire
 
         vis_diagnostics = VirtualDiagnosticCollector()
         vis_ctx = self._designator_visibility_context(renderer)
         for part in _designator_parts(renderer, side):
-            # Every fitted part keeps its designator in an illustrated view
-            # too: one with no model, or whose model gave no illustration,
-            # is fitted to its pads.
-            designator = self._visible_designator(
-                renderer, part, side, diagnostics=vis_diagnostics, vis_ctx=vis_ctx
+            annotation = self._fit_part_designator(
+                renderer,
+                ctx,
+                part,
+                side,
+                models,
+                obstacles,
+                fill=fill,
+                minimum=minimum,
+                maximum=maximum,
+                oblique_min_aspect=oblique_min_aspect,
+                vis_diagnostics=vis_diagnostics,
+                vis_ctx=vis_ctx,
             )
-            if designator is None:
-                continue
-            selected = self._designator_geometry(part, designator, side, models)
-            if selected is None:
-                continue
-            geometry, source = selected
-            index = part.index
-            fit = fit_designator_to_geometry(
-                designator,
-                geometry,
-                fill_ratio=fill,
-                maximum_font_size_mm=maximum,
-                auto_base_rotation_degrees=-part.rotation_degrees,
-                oblique_min_aspect_ratio=oblique_min_aspect,
-                session=self.fit_session,
-            )
-            if fit is None or fit.font_size_mm < minimum:
-                continue
-            center, rotation = _designator_view_position(
-                ctx, designator, geometry, fit, obstacles
-            )
-            annotation = _DesignatorAnnotation(
-                component_index=index,
-                designator=designator,
-                geometry_source=source,
-                view_fit=replace(fit, center_mm=center, rotation_degrees=rotation),
-            )
-            entries.append(
-                _append_designator(layer, ctx, token, side, annotation, paint)
-            )
+            if annotation is not None:
+                entries.append(
+                    _append_designator(layer, ctx, token, side, annotation, paint)
+                )
         for artwork in copies:
             entries.extend(
                 self._copy_designators(
@@ -829,8 +875,6 @@ class ComponentLayerSession:
                     oblique_min_aspect=oblique_min_aspect,
                 )
             )
-        # An empty side keeps an explicit end tag, so the composing engine can
-        # label the group.
         return ComponentLayer(
             _svg_text(layer, short_empty_elements=False),
             dict(token=token, group_id=layer.get("id"), side=side, instances=entries),
@@ -919,6 +963,38 @@ class ComponentLayerSession:
             renderer.render_job.ensure_schematic_params(renderer.query_view)
         return _DesignatorVisibilityContext(family_enabled=True, virtual_options=v_opts)
 
+    def _fab_designator_visible(
+        self,
+        renderer: ComponentLayerHost,
+        fab_comp: FabComponent,
+        diagnostics: object | None,
+        vis_ctx: _DesignatorVisibilityContext | None,
+    ) -> bool:
+        from altium_monkey.fab.virtual import (
+            VirtualDiagnosticCollector,
+            lookup_designator_override,
+            resolve_component_visibility,
+        )
+
+        ctx = vis_ctx or self._designator_visibility_context(renderer)
+        if not ctx.family_enabled or ctx.virtual_options is None:
+            return False
+        v_opts = ctx.virtual_options
+        ad_opts = v_opts.assembly_designators  # type: ignore[attr-defined]
+        collector = (
+            diagnostics if isinstance(diagnostics, VirtualDiagnosticCollector) else None
+        )
+        return resolve_component_visibility(
+            fab_comp,
+            "assembly_designator",
+            v_opts.visibility,  # type: ignore[attr-defined]
+            override=lookup_designator_override(ad_opts.overrides, fab_comp),
+            visibility_mode=ad_opts.visibility_mode,
+            view=renderer.query_view,
+            parameter_source=v_opts.parameter_source,  # type: ignore[attr-defined]
+            collector=collector,
+        )
+
     def _visible_designator(
         self,
         renderer: ComponentLayerHost,
@@ -928,50 +1004,22 @@ class ComponentLayerSession:
         diagnostics: object | None = None,
         vis_ctx: _DesignatorVisibilityContext | None = None,
     ) -> str | None:
-        # A projected designator belongs to the component placement side, not
-        # to every view in which prepared/crossing model geometry exists.
-        # Region-aware preparation intentionally materializes both sides, so
-        # a model is no visibility override: it would leak labels into the
-        # opposite view for ordinary SMT and through-hole components.
         if component.side != side:
             return None
         designator = component.designator
         if not designator or designator in self.excluded_designators:
             return None
         if component.fab_component is not None:
-            from altium_monkey.fab.virtual import (
-                VirtualDiagnosticCollector,
-                lookup_designator_override,
-                resolve_component_visibility,
-            )
-
-            ctx = vis_ctx or self._designator_visibility_context(renderer)
-            if not ctx.family_enabled or ctx.virtual_options is None:
-                return None
-            v_opts = ctx.virtual_options
-            ad_opts = v_opts.assembly_designators  # type: ignore[attr-defined]
-            fab_comp = cast("FabComponent", component.fab_component)
-            collector = (
-                diagnostics
-                if isinstance(diagnostics, VirtualDiagnosticCollector)
-                else None
-            )
-            if not resolve_component_visibility(
-                fab_comp,
-                "assembly_designator",
-                v_opts.visibility,  # type: ignore[attr-defined]
-                override=lookup_designator_override(ad_opts.overrides, fab_comp),
-                visibility_mode=ad_opts.visibility_mode,
-                view=renderer.query_view,
-                parameter_source=v_opts.parameter_source,  # type: ignore[attr-defined]
-                collector=collector,
+            if not self._fab_designator_visible(
+                renderer,
+                cast("FabComponent", component.fab_component),
+                diagnostics,
+                vis_ctx,
             ):
                 return None
-        else:
-            override = renderer.config.components.get(designator)
-            if override and override.show_designator is False:
-                return None
-        return designator
+            return designator
+        override = renderer.config.components.get(designator)
+        return None if (override and override.show_designator is False) else designator
 
     def _designator_geometry(
         self,
@@ -1401,6 +1449,84 @@ def _projection_definition_key(
     )
 
 
+def _illustration_placement_transform(
+    ctx: SvgFrame, part: ComponentPlacement, copy: BoardCopy | None
+) -> tuple[float, float, str]:
+    if copy is None:
+        x = ctx.x_to_svg(part.anchor_mm[0] / 0.0254)
+        y = ctx.y_to_svg(part.anchor_mm[1] / 0.0254)
+        return x, y, f"translate({x:.12g} {y:.12g})"
+    x, y = _copy_anchor_svg(ctx, copy, part)
+    transform = f"translate({x:.12g} {y:.12g})"
+    rotation = copy.svg_rotation(0.0)
+    if rotation:
+        transform += f" rotate({rotation:.12g})"
+    if copy.svg_reflects:
+        transform += " scale(1 -1)"
+    return x, y, transform
+
+
+def _append_illustration_uses(
+    group: ET.Element,
+    transform: str,
+    symbol_id: str | None,
+    aperture_symbol_id: str | None,
+    board_mask_id: str,
+    aperture_mask_id: str,
+) -> None:
+    if aperture_symbol_id is not None:
+        aperture_branch = ET.SubElement(
+            group,
+            f"{{{SVG}}}g",
+            {
+                "mask": f"url(#{aperture_mask_id})",
+                "data-visibility-domain": "aperture",
+            },
+        )
+        ET.SubElement(
+            aperture_branch,
+            f"{{{SVG}}}use",
+            {"href": "#" + aperture_symbol_id, "transform": transform},
+        )
+    if symbol_id is None:
+        return
+    surface_attrs = {"href": "#" + symbol_id, "transform": transform}
+    if aperture_symbol_id is not None:
+        surface_branch = ET.SubElement(
+            group,
+            f"{{{SVG}}}g",
+            {
+                "mask": f"url(#{board_mask_id})",
+                "data-visibility-domain": "board-surface",
+            },
+        )
+    else:
+        surface_branch = group
+        surface_attrs["data-visibility-domain"] = "board-surface"
+    ET.SubElement(surface_branch, f"{{{SVG}}}use", surface_attrs)
+
+
+def _illustration_instance_bounds(
+    ctx: SvgFrame,
+    part: ComponentPlacement,
+    x: float,
+    y: float,
+    copy: BoardCopy | None,
+) -> tuple[float, float, float, float]:
+    low_x, low_y, _, high_x, high_y, _ = part.bounds
+    if copy is None:
+        left, right = x + low_x - 0.1, x + high_x + 0.1
+        top, bottom = y - high_y - 0.1, y - low_y + 0.1
+    else:
+        left, top, right, bottom = _copy_box(
+            ctx, copy, part, (low_x, low_y, high_x, high_y)
+        )
+        left, top, right, bottom = left - 0.1, top - 0.1, right + 0.1, bottom + 0.1
+    if ctx.options.mirror:
+        left, right = ctx.width_mm - right, ctx.width_mm - left
+    return left, top, right, bottom
+
+
 def _append_illustration_instance(
     ctx: SvgFrame,
     layer: ET.Element,
@@ -1418,18 +1544,7 @@ def _append_illustration_instance(
     """One placed illustration. A board copy's is its child's placement,
     in the child's frame, placed by the copy: its symbol turned and
     reflected as the copy turns and mirrors the child's SVG frame."""
-    if copy is None:
-        x = ctx.x_to_svg(part.anchor_mm[0] / 0.0254)
-        y = ctx.y_to_svg(part.anchor_mm[1] / 0.0254)
-        transform = f"translate({x:.12g} {y:.12g})"
-    else:
-        x, y = _copy_anchor_svg(ctx, copy, part)
-        transform = f"translate({x:.12g} {y:.12g})"
-        rotation = copy.svg_rotation(0.0)
-        if rotation:
-            transform += f" rotate({rotation:.12g})"
-        if copy.svg_reflects:
-            transform += " scale(1 -1)"
+    x, y, transform = _illustration_placement_transform(ctx, part, copy)
     identity = (
         part.component_index
         if part.component_index is not None
@@ -1451,71 +1566,15 @@ def _append_illustration_instance(
     if copy is not None:
         attrs["data-copy"] = copy.id
     if ctx.options.metadata:
-        attrs["data-body-indices"] = ",".join(
-            str(body["index"]) for body in part.bodies
-        )
-        attrs["data-geometry-source"] = ",".join(
-            sorted({body["kind"] for body in part.bodies})
-        )
+        attrs["data-body-indices"] = ",".join(str(body["index"]) for body in part.bodies)
+        attrs["data-geometry-source"] = ",".join(sorted({body["kind"] for body in part.bodies}))
     if instance_opacity < 1:
         attrs["opacity"] = f"{instance_opacity:g}"
     group = ET.SubElement(layer, f"{{{SVG}}}g", attrs)
-    if aperture_symbol_id is not None:
-        # Keep the visibility mask in the board coordinate system.  Applying a
-        # userSpaceOnUse mask directly to the translated <use> makes browsers
-        # evaluate the board-shaped mask in the component's local frame.  The
-        # resulting offset can expose arbitrary slices of the uncut model on
-        # the opposite board side.
-        aperture_branch = ET.SubElement(
-            group,
-            f"{{{SVG}}}g",
-            {
-                "mask": f"url(#{aperture_mask_id})",
-                "data-visibility-domain": "aperture",
-            },
-        )
-        ET.SubElement(
-            aperture_branch,
-            f"{{{SVG}}}use",
-            {
-                "href": "#" + aperture_symbol_id,
-                "transform": transform,
-            },
-        )
-    if symbol_id is not None:
-        surface_branch = group
-        surface_attrs = {
-            "href": "#" + symbol_id,
-            "transform": transform,
-        }
-        if aperture_symbol_id is not None:
-            surface_branch = ET.SubElement(
-                group,
-                f"{{{SVG}}}g",
-                {
-                    "mask": f"url(#{board_mask_id})",
-                    "data-visibility-domain": "board-surface",
-                },
-            )
-        else:
-            surface_attrs["data-visibility-domain"] = "board-surface"
-        ET.SubElement(
-            surface_branch,
-            f"{{{SVG}}}use",
-            surface_attrs,
-        )
-    low_x, low_y, _, high_x, high_y, _ = part.bounds
-    if copy is None:
-        left, right = x + low_x - 0.1, x + high_x + 0.1
-        top, bottom = y - high_y - 0.1, y - low_y + 0.1
-    else:
-        left, top, right, bottom = _copy_box(
-            ctx, copy, part, (low_x, low_y, high_x, high_y)
-        )
-        left, top, right, bottom = left - 0.1, top - 0.1, right + 0.1, bottom + 0.1
-    if ctx.options.mirror:
-        left, right = ctx.width_mm - right, ctx.width_mm - left
-    bounds = left, top, right, bottom
+    _append_illustration_uses(
+        group, transform, symbol_id, aperture_symbol_id, board_mask_id, aperture_mask_id
+    )
+    bounds = _illustration_instance_bounds(ctx, part, x, y, copy)
     entry: dict[str, object] = dict(
         group_id=group_id,
         component_index=part.component_index if copy is None else None,
@@ -1533,9 +1592,7 @@ def _append_illustration_instance(
         opacity=instance_opacity,
     )
     if copy is not None:
-        entry.update(
-            copy=copy.id, copy_index=part.component_index, view_bounds_mm=bounds
-        )
+        entry.update(copy=copy.id, copy_index=part.component_index, view_bounds_mm=bounds)
     return entry, bounds
 
 

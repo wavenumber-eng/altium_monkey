@@ -1,0 +1,39 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:project_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.project_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "project": {
+            "$ref": "urn:agent-monkey:schema:project_summary:a0"
+        },
+        "was_open": {
+            "type": "boolean",
+            "description": "open_project: true when the project was already open. focus_project: always true."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Optional advisory warnings (for example Multi-Board .MbaDoc 3D pre-flight stall-risk notices)."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "project",
+        "was_open"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A project after open_project or focus_project."
+}

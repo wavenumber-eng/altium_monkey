@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" width="980" height="420" font-family="Inter,Segoe UI,Arial,sans-serif">
+<rect width="980" height="420" rx="12" fill="#FAF9F5"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#1C1917">Multi-Hop xSignal Flight-Time Budget Breakdown (ps)</text>
+<text x="28" y="54" font-size="12" fill="#57534E">Die/Package (Pads6) + Microstrip + Stripline + Active Via Z-Delay (omitted by Altium when Via.PropagationDelay == 0)</text>
+<rect x="28.0" y="68" width="14" height="12" rx="3" fill="#6366F1" fill-opacity="0.95"/>
+<text x="48.0" y="78" font-size="11.5" fill="#1C1917">Die/Package</text>
+<rect x="173.0" y="68" width="14" height="12" rx="3" fill="#0284C7" fill-opacity="0.95"/>
+<text x="193.0" y="78" font-size="11.5" fill="#1C1917">Microstrip (Top)</text>
+<rect x="318.0" y="68" width="14" height="12" rx="3" fill="#0F766E" fill-opacity="0.95"/>
+<text x="338.0" y="78" font-size="11.5" fill="#1C1917">Stripline (Inner)</text>
+<rect x="463.0" y="68" width="14" height="12" rx="3" fill="#059669" fill-opacity="0.95"/>
+<text x="483.0" y="78" font-size="11.5" fill="#1C1917">Active Via Z</text>
+<text x="158.0" y="128.0" text-anchor="end" font-size="12.5" font-weight="700" fill="#1C1917">SERDES_TX0_P</text>
+<text x="158.0" y="144.0" text-anchor="end" font-size="10.5" fill="#57534E">viaZ=3.50 ps</text>
+<rect x="170.0" y="108.0" width="18.5" height="34" fill="#6366F1" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="188.5" y="108.0" width="205.6" height="34" fill="#0284C7" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="394.1" y="108.0" width="304.9" height="34" fill="#0F766E" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="699.0" y="108.0" width="8.7" height="34" fill="#059669" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<text x="715.7" y="123.0" font-size="11.5" font-weight="700" fill="#1C1917">True-Z 215.6 ps</text>
+<text x="715.7" y="139.0" font-size="10.5" fill="#57534E">Altium 212.1 ps (+3.5 ps)</text>
+<text x="158.0" y="196.0" text-anchor="end" font-size="12.5" font-weight="700" fill="#1C1917">SERDES_TX0_N</text>
+<text x="158.0" y="212.0" text-anchor="end" font-size="10.5" fill="#57534E">viaZ=18.03 ps</text>
+<rect x="170.0" y="176.0" width="18.5" height="34" fill="#6366F1" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="188.5" y="176.0" width="205.6" height="34" fill="#0284C7" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="394.1" y="176.0" width="304.9" height="34" fill="#0F766E" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="699.0" y="176.0" width="45.0" height="34" fill="#059669" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<text x="751.9" y="191.0" font-size="11.5" font-weight="700" fill="#1C1917">True-Z 230.1 ps</text>
+<text x="751.9" y="207.0" font-size="10.5" fill="#57534E">Altium 212.1 ps (+18.0 ps)</text>
+<text x="158.0" y="264.0" text-anchor="end" font-size="12.5" font-weight="700" fill="#1C1917">SERDES_RX0_P</text>
+<text x="158.0" y="280.0" text-anchor="end" font-size="10.5" fill="#57534E">viaZ=3.50 ps</text>
+<rect x="170.0" y="244.0" width="16.2" height="34" fill="#6366F1" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="186.2" y="244.0" width="205.6" height="34" fill="#0284C7" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="391.9" y="244.0" width="304.9" height="34" fill="#0F766E" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="696.7" y="244.0" width="8.7" height="34" fill="#059669" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<text x="713.4" y="259.0" font-size="11.5" font-weight="700" fill="#1C1917">True-Z 214.7 ps</text>
+<text x="713.4" y="275.0" font-size="10.5" fill="#57534E">Altium 211.2 ps (+3.5 ps)</text>
+<text x="158.0" y="332.0" text-anchor="end" font-size="12.5" font-weight="700" fill="#1C1917">SERDES_RX0_N</text>
+<text x="158.0" y="348.0" text-anchor="end" font-size="10.5" fill="#57534E">viaZ=9.68 ps</text>
+<rect x="170.0" y="312.0" width="16.2" height="34" fill="#6366F1" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="186.2" y="312.0" width="205.6" height="34" fill="#0284C7" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="391.9" y="312.0" width="308.9" height="34" fill="#0F766E" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<rect x="700.8" y="312.0" width="24.1" height="34" fill="#059669" fill-opacity="0.95" stroke="#FAF9F5" stroke-width="1"/>
+<text x="732.9" y="327.0" font-size="11.5" font-weight="700" fill="#1C1917">True-Z 222.5 ps</text>
+<text x="732.9" y="343.0" font-size="10.5" fill="#57534E">Altium 212.8 ps (+9.7 ps)</text>
+</svg>

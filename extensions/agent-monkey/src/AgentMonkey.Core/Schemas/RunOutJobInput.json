@@ -1,0 +1,57 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:run_outjob_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open Altium project (.PrjPcb)."
+        },
+        "outjob_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of the .OutJob file to execute (never mutated; Agent Monkey stages a sanitized copy)."
+        },
+        "output_dir": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute destination directory where generated files will be written (created if missing)."
+        },
+        "outputs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 32,
+            "description": "Optional filter matching outputer names, generator names, or categories (case-insensitive substring)."
+        },
+        "variant_name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional assembly variant name override applied to executed outputers."
+        },
+        "compile_first": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to compile the project in memory before generating outputs."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to list which outputs would run without generating any files."
+        }
+    },
+    "required": [
+        "project_path",
+        "outjob_path",
+        "output_dir"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for run_outjob."
+}

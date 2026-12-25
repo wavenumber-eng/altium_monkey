@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_objects_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a schematic sheet (.SchDoc), schematic library (.SchLib), footprint library (.PcbLib), board (.PcbDoc), or multi-board assembly (.MbaDoc)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "objects": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:object_input:a0"
+            },
+            "minItems": 1,
+            "maxItems": 500
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to check everything and return the receipt without changing anything."
+        }
+    },
+    "required": [
+        "document_path",
+        "objects"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Objects to create in one document."
+}

@@ -1,0 +1,122 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:pcb_probe_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The .PcbDoc, which must belong to an open project."
+        },
+        "action": {
+            "$ref": "#/$defs/PcbProbeAction"
+        },
+        "layer": {
+            "type": "string",
+            "default": "",
+            "maxLength": 64,
+            "description": "draw, net_copper and enable_layer: the V7 layer, as MechanicalN (1 to 1024) or a name Altium's layer utilities accept, for example Top Layer."
+        },
+        "tag": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "default": 0,
+            "description": "The union index that tags what draw and net_copper add, and that find and remove look for."
+        },
+        "grouping": {
+            "$ref": "#/$defs/PcbProbeGrouping",
+            "default": "process"
+        },
+        "focus": {
+            "type": "boolean",
+            "default": true,
+            "description": "Show the board in its editor first. False leaves another document current, to show what grouping needs."
+        },
+        "net": {
+            "type": "string",
+            "default": "",
+            "maxLength": 255,
+            "description": "net_copper: the net for the track and the via."
+        },
+        "union_name": {
+            "type": "string",
+            "default": "",
+            "maxLength": 255,
+            "description": "A named user union as the tag instead of tag: draw and net_copper make it,\nat an index Altium allocates, and put what they add in it; find, remove\nand undo look for its members, and remove also removes the union."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One probe step on an open board.",
+    "$defs": {
+        "PcbProbeAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "layers"
+                },
+                {
+                    "type": "string",
+                    "const": "draw"
+                },
+                {
+                    "type": "string",
+                    "const": "find"
+                },
+                {
+                    "type": "string",
+                    "const": "remove"
+                },
+                {
+                    "type": "string",
+                    "const": "undo"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                },
+                {
+                    "type": "string",
+                    "const": "net_copper"
+                },
+                {
+                    "type": "string",
+                    "const": "enable_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "all"
+                },
+                {
+                    "type": "string",
+                    "const": "move"
+                }
+            ],
+            "description": "What host_test_pcb_probe does on an open board:\n- layers: lists the board's layers, mechanical ones included;\n- draw: adds one each of a track, an arc, a stroke text, a TrueType text, a\nfill and a region to a layer, all carrying the tag;\n- find: reports the objects that carry the tag;\n- remove: removes the objects that carry the tag;\n- undo: shows the board and runs Altium's PCB Undo (PCB:Undo), as Ctrl+Z does;\n- save: saves the board to its file;\n- net_copper: adds a track and a via on a copper layer and a net, as routing\nwould, all carrying the tag;\n- enable_layer: enables a mechanical layer;\n- all: reports every object on the board, each component followed by its\nown objects;\n- move: moves the objects that carry the tag 1 mil to the right, as an edit.\n\ndraw, undo and enable_layer given a mechanical layer also report that layer\nafterwards."
+        },
+        "PcbProbeGrouping": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "process"
+                },
+                {
+                    "type": "string",
+                    "const": "messages"
+                },
+                {
+                    "type": "string",
+                    "const": "none"
+                }
+            ],
+            "description": "How a probe groups its change for Altium's Undo:\n- process: the PCB server's PreProcess and PostProcess, which act on the\ndocument of the current view;\n- messages: the board's ProcessStart, ProcessEnd and YieldToRobots messages\nthrough DispatchMessage;\n- none: no grouping, to show what Undo records without it."
+        }
+    }
+}

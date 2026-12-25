@@ -49,6 +49,7 @@ class SchPaintView:
     editor_artwork: bool = True
     junction_colors: SchJunctionColors | None = None
     auto_junctions_on_top: bool = False
+    display_strings_as_rotated: bool = True
 
     def __post_init__(self) -> None:
         for name in (
@@ -57,6 +58,7 @@ class SchPaintView:
             "unconnected_ports_left_to_right",
             "editor_artwork",
             "auto_junctions_on_top",
+            "display_strings_as_rotated",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be a bool")
@@ -71,11 +73,13 @@ class SchPaintView:
         *,
         junction_colors: SchJunctionColors | None = None,
         auto_junctions_on_top: bool = False,
+        display_strings_as_rotated: bool = True,
     ) -> SchPaintView:
         """Return a static scene with optional automatic-junction preferences."""
         return cls(
             junction_colors=junction_colors,
             auto_junctions_on_top=auto_junctions_on_top,
+            display_strings_as_rotated=display_strings_as_rotated,
         )
 
     @classmethod
@@ -86,6 +90,7 @@ class SchPaintView:
         hotspots: bool = True,
         junction_colors: SchJunctionColors | None = None,
         auto_junctions_on_top: bool = False,
+        display_strings_as_rotated: bool = True,
     ) -> SchPaintView:
         """Return an editor view retaining supplied junction preferences."""
         return cls(
@@ -93,6 +98,7 @@ class SchPaintView:
             hotspots=hotspots,
             junction_colors=junction_colors,
             auto_junctions_on_top=auto_junctions_on_top,
+            display_strings_as_rotated=display_strings_as_rotated,
         )
 
 

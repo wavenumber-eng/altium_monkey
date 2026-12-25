@@ -1,0 +1,53 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:selection:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.selection"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document": {
+            "$ref": "urn:agent-monkey:schema:document_frame:a0"
+        },
+        "objects": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:design_object:a0"
+            },
+            "description": "At most 500 objects, in selection order, as query_objects describes them."
+        },
+        "truncated": {
+            "type": "boolean",
+            "description": "True when more than 500 objects are selected."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Selected objects of kinds query_objects does not list, and fields that could not be read."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document",
+        "objects",
+        "truncated",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The objects selected in one sheet, board, or library document."
+}

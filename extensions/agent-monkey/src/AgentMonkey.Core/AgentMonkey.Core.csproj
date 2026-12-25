@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Host-free core: generated contracts, the loopback server and the operation
+    list. It never references Altium, so CI can test it on any Windows runner.
+  -->
+  <PropertyGroup>
+    <TargetFrameworks>net6.0;net8.0</TargetFrameworks>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <AssemblyName>AgentMonkey.Core</AssemblyName>
+    <RootNamespace>AgentMonkey.Core</RootNamespace>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Schemas\*.json" LogicalName="AgentMonkey.Core.Schemas.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Generated\tools.json" LogicalName="AgentMonkey.Core.tools.json" />
+    <Content Include="Terminal\Assets\xterm.min.js" Link="terminal\xterm.min.js" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Terminal\Assets\xterm.css" Link="terminal\xterm.css" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Terminal\Assets\addon-fit.min.js" Link="terminal\addon-fit.min.js" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="AgentMonkey.Core.Tests" />
+  </ItemGroup>
+</Project>

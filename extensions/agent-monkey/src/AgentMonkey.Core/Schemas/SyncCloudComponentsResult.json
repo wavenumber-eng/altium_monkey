@@ -1,0 +1,194 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:sync_cloud_components_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_component_sync"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/CloudComponentSyncAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "document_modified": {
+            "type": "boolean"
+        },
+        "scanned_documents": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "total_cloud_components": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "out_of_date_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "updated_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "up_to_date_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "error_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudComponentSyncItem"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "dry_run",
+        "document_modified",
+        "scanned_documents",
+        "total_cloud_components",
+        "out_of_date_count",
+        "updated_count",
+        "up_to_date_count",
+        "error_count",
+        "components",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of sync_cloud_components.",
+    "$defs": {
+        "CloudComponentSyncAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "check_status"
+                },
+                {
+                    "type": "string",
+                    "const": "update_revisions"
+                }
+            ],
+            "description": "Allowed actions for sync_cloud_components."
+        },
+        "CloudComponentSyncItem": {
+            "type": "object",
+            "properties": {
+                "document_path": {
+                    "type": "string"
+                },
+                "object_id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "vault_guid": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "current_revision_guid": {
+                    "type": "string"
+                },
+                "current_revision_hrid": {
+                    "type": "string"
+                },
+                "current_state": {
+                    "type": "string"
+                },
+                "latest_revision_guid": {
+                    "type": "string"
+                },
+                "latest_revision_hrid": {
+                    "type": "string"
+                },
+                "latest_state": {
+                    "type": "string"
+                },
+                "revision_status": {
+                    "type": "string"
+                },
+                "needs_update": {
+                    "type": "boolean"
+                },
+                "updated": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "document_path",
+                "object_id",
+                "designator",
+                "comment",
+                "vault_guid",
+                "item_guid",
+                "current_revision_guid",
+                "current_revision_hrid",
+                "current_state",
+                "latest_revision_guid",
+                "latest_revision_hrid",
+                "latest_state",
+                "revision_status",
+                "needs_update"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Revision status for one cloud-linked schematic component."
+        }
+    }
+}

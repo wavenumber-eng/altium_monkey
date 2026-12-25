@@ -824,48 +824,66 @@ def _fab_diagnostic(
     }
 
 
+def _outline_clipping(
+    view: FabView, outline: bool
+) -> wire.ClippingOutcome:
+    profile = view.profile()
+    has_profile = profile is not None
+    profile_status = _status(view, "profile") if has_profile else None
+    contours = (1 + len(profile.cutouts)) if has_profile else 0
+    if not outline:
+        status: Literal["applied", "unavailable", "not_requested"] = "not_requested"
+        reason: str | None = None
+        cuts = 0
+    elif has_profile:
+        status = "applied"
+        reason = None
+        cuts = contours
+    else:
+        status = "unavailable"
+        reason = "The board has no profile."
+        cuts = 0
+    return {
+        "operation": "outline",
+        "selector": None,
+        "status": status,
+        "source_holes_status": None,
+        "source_profile_status": profile_status,
+        "selected_known_cuts": cuts,
+        "applied_cuts": cuts,
+        "omitted_cuts": 0,
+        "reason": reason,
+        "diagnostics": [],
+    }
+
+
+def _holes_clipping(
+    view: FabView, keys: Sequence[str], holes: bool
+) -> wire.ClippingOutcome:
+    cuts = _spanned_cuts(view, keys) if holes else 0
+    return {
+        "operation": "physical_holes",
+        "selector": None,
+        "status": "applied" if holes else "not_requested",
+        "source_holes_status": _status(view, "holes"),
+        "source_profile_status": None,
+        "selected_known_cuts": cuts,
+        "applied_cuts": cuts,
+        "omitted_cuts": 0,
+        "reason": None,
+        "diagnostics": [],
+    }
+
+
 def _clipping(
     view: FabView, keys: Sequence[str], options: object
 ) -> list[wire.ClippingOutcome]:
     """The clip to the board's outline and the holes knocked out of copper,
     from the view's profile, holes and drill pairs."""
 
-    profile = view.profile()
     outline = bool(getattr(options, "clip_to_outline", False))
     holes = bool(getattr(options, "clip_holes_from_copper", False))
-    profile_status = _status(view, "profile") if profile is not None else None
-    contours = 0 if profile is None else 1 + len(profile.cutouts)
-    cuts = _spanned_cuts(view, keys)
-    return [
-        {
-            "operation": "outline",
-            "selector": None,
-            "status": "applied"
-            if outline and profile is not None
-            else ("unavailable" if outline else "not_requested"),
-            "source_holes_status": None,
-            "source_profile_status": profile_status,
-            "selected_known_cuts": contours if outline else 0,
-            "applied_cuts": contours if outline else 0,
-            "omitted_cuts": 0,
-            "reason": "The board has no profile."
-            if outline and profile is None
-            else None,
-            "diagnostics": [],
-        },
-        {
-            "operation": "physical_holes",
-            "selector": None,
-            "status": "applied" if holes else "not_requested",
-            "source_holes_status": _status(view, "holes"),
-            "source_profile_status": None,
-            "selected_known_cuts": cuts if holes else 0,
-            "applied_cuts": cuts if holes else 0,
-            "omitted_cuts": 0,
-            "reason": None,
-            "diagnostics": [],
-        },
-    ]
+    return [_outline_clipping(view, outline), _holes_clipping(view, keys, holes)]
 
 
 def _status(view: FabView, scope: str) -> Literal["complete", "incomplete"]:

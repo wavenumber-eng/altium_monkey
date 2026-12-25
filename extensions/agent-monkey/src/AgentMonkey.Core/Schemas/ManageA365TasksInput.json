@@ -1,0 +1,200 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_a365_tasks_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/A365TaskAction",
+            "description": "Action to execute against A365 TaskService."
+        },
+        "task_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Task GUID (required for get_stream, update, add_comment, approve, reject, cancel)."
+        },
+        "object_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Target object or item revision GUID (for get_possible_actions, create, or list filter)."
+        },
+        "transition_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Lifecycle transition GUID when creating a lifecycle approval task via AddTask (required when task_type=\"lifecycle\"; incompatible with task_type=\"part_request\", assignee_guid, or parameters)."
+        },
+        "task_type": {
+            "$ref": "#/$defs/A365TaskType",
+            "description": "Task category for get_possible_actions or create (\"lifecycle\" uses transition_guid + object_guid; \"part_request\" uses description/parameters via AddTaskBaseExt)."
+        },
+        "task_states": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365TaskState"
+            },
+            "maxItems": 8,
+            "description": "Task state filter for list_lifecycle_tasks and list_part_requests."
+        },
+        "task_state": {
+            "$ref": "#/$defs/A365TaskState",
+            "description": "New task state for action=\"update\"."
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Optional task description / reason (for create, update, approve, reject, cancel)."
+        },
+        "message": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Comment message body for action=\"add_comment\"."
+        },
+        "assignee_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Assignee user GUID for create, update, or list filtering."
+        },
+        "creator_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Creator user GUID filter for list actions."
+        },
+        "for_current_user": {
+            "type": "boolean",
+            "default": false,
+            "description": "Restrict list actions to tasks assigned to the current user (default false)."
+        },
+        "query": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Substring search query for list actions."
+        },
+        "include_stream": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include task stream comments on list_lifecycle_tasks (default false)."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 100,
+            "description": "Optional task parameters for create or update."
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0,
+            "description": "Zero-based page index for list actions (default 0)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum tasks returned per page (default 50, max 200)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates and previews write actions without mutating A365 (default false)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_a365_tasks.",
+    "$defs": {
+        "A365TaskAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_lifecycle_tasks"
+                },
+                {
+                    "type": "string",
+                    "const": "list_part_requests"
+                },
+                {
+                    "type": "string",
+                    "const": "get_stream"
+                },
+                {
+                    "type": "string",
+                    "const": "get_possible_actions"
+                },
+                {
+                    "type": "string",
+                    "const": "create"
+                },
+                {
+                    "type": "string",
+                    "const": "update"
+                },
+                {
+                    "type": "string",
+                    "const": "add_comment"
+                },
+                {
+                    "type": "string",
+                    "const": "approve"
+                },
+                {
+                    "type": "string",
+                    "const": "reject"
+                },
+                {
+                    "type": "string",
+                    "const": "cancel"
+                }
+            ],
+            "description": "Allowed actions for manage_a365_tasks."
+        },
+        "A365TaskType": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "lifecycle"
+                },
+                {
+                    "type": "string",
+                    "const": "part_request"
+                }
+            ],
+            "description": "Canonical A365 task category."
+        },
+        "A365TaskState": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "awaiting"
+                },
+                {
+                    "type": "string",
+                    "const": "in_progress"
+                },
+                {
+                    "type": "string",
+                    "const": "approved"
+                },
+                {
+                    "type": "string",
+                    "const": "rejected"
+                },
+                {
+                    "type": "string",
+                    "const": "cancelled"
+                },
+                {
+                    "type": "string",
+                    "const": "completed"
+                }
+            ],
+            "description": "Canonical A365 task state filter token."
+        }
+    }
+}

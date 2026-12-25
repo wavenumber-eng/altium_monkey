@@ -240,17 +240,20 @@ def _active_paths(manifest: DesignReviewManifestC2) -> list[str]:
 
 
 def _artifact_paths(row: WrittenReviewArtifactC2) -> tuple[str, ...]:
-    if row["kind"] == "pcb_graphics":
-        if "diagnostics" not in row or "paint_ir" in row or "bindings" in row:
+    sidecar_keys = ("paint_ir", "bindings", "diagnostics")
+    present = {k for k in sidecar_keys if k in row}
+    kind = row["kind"]
+    if kind == "pcb_graphics":
+        if present != {"diagnostics"}:
             raise ValueError("written PCB graphics requires its index and report only")
         return row["file"], row["diagnostics"]
-    if row["kind"] == "schematic_graphics":
-        if "paint_ir" not in row or "bindings" not in row or "diagnostics" not in row:
+    if kind == "schematic_graphics":
+        if present != set(sidecar_keys):
             raise ValueError(
                 "written schematic graphics requires its sidecars and diagnostics"
             )
         return row["file"], row["paint_ir"], row["bindings"], row["diagnostics"]
-    if "paint_ir" in row or "bindings" in row or "diagnostics" in row:
+    if present:
         raise ValueError(
             "Paint IR, bindings and diagnostics paths belong only to schematic graphics"
         )

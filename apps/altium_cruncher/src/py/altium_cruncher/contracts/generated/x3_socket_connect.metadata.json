@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_socket_connect",
-    "source": "../x3/events",
-    "title": "X3 socket connection request",
-    "kind": "output",
-    "rust": true
-  }
-}

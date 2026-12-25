@@ -1,0 +1,55 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:netlist_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/NetlistName"
+            },
+            "maxItems": 30,
+            "description": "Parameter names to return for each component, for example \"Value\" or\n\"Manufacturer Part Number\", matched without regard to case. The summary\nlists the names the design uses."
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/NetlistName"
+            },
+            "maxItems": 200,
+            "description": "Only these nets, by name, matched without regard to case. Components are\nthen the ones with a pin on them."
+        },
+        "designators": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/NetlistName"
+            },
+            "maxItems": 200,
+            "description": "Only these components, by designator, matched without regard to case, and\nonly the nets with a pin on one of them."
+        },
+        "pin_names": {
+            "type": "boolean",
+            "description": "Write each pin as \"U1.3 VDD\", with its name, instead of \"U1.3\"."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Which project, and which part of its netlist to return.",
+    "$defs": {
+        "NetlistName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+        }
+    }
+}

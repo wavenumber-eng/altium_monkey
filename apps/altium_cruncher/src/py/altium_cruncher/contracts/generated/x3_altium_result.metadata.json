@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_altium_result",
-    "source": "../x3/altium",
-    "title": "X3 Altium result",
-    "kind": "output",
-    "rust": true
-  }
-}

@@ -198,6 +198,89 @@ def _maybe_attach_compiled_design(
         query_view.attach_compiled_design(compiled)  # type: ignore[attr-defined]
 
 
+def _format_output_badge(diagnostics: Sequence[wire.OutputDiagnostic]) -> tuple[str, str]:
+    warn_count = sum(1 for d in diagnostics if d["severity"] == "warning")
+    err_count = sum(1 for d in diagnostics if d["severity"] == "error")
+    parts: list[str] = []
+    if err_count:
+        parts.append(f"{err_count} error(s)")
+    if warn_count:
+        parts.append(f"{warn_count} warning(s)")
+    return ", ".join(parts), "red" if err_count else "yellow"
+
+
+def _write_single_board_request(
+    session: BoardSvgSession,
+    request: OutputRequest,
+    *,
+    board: str,
+    pcb_path: Path,
+    output_dir: Path,
+    name_width: int,
+    job: PcbSvgRenderJob,
+    console: CruncherUI,
+    layer_manifest: dict[str, object],
+    view_manifest: dict[str, object],
+) -> bool:
+    path = _output_path(output_dir, request, ui=console)
+    if path is None:
+        return False
+    label = f"{request.kind} {request.name}".ljust(name_width)
+    t_req = time.perf_counter()
+    try:
+        with console.spinner(
+            f"Rendering {request.kind} {request.name}...", log_when_plain=False
+        ):
+            with job.measure(
+                "view",
+                board=str(pcb_path),
+                view=request.view.name,
+                side=view_side(request.layers),
+            ):
+                output = session.render(request)
+    except (ValueError, LookupError) as error:
+        console.step_err(f"{board} {request.name}:", str(error))
+        return False
+    if output.result is None:
+        _log_diagnostics(board, request.name, output.diagnostics, ui=console)
+        console.step_err(
+            f"{board} {request.name}:", str(output.error or "not written")
+        )
+        return False
+    relative = _manifest_path(path, output_dir)
+    svg_text = output.svg or output.result.svg
+    with job.measure("write_svg", view=request.view.name):
+        if request.kind == "layer":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(svg_text, encoding="utf-8")
+        else:
+            write_or_update_view_svg(path, svg_text, group_id=request.group_id)
+    badge, badge_style = _format_output_badge(output.diagnostics)
+    console.step_ok(
+        label,
+        target=relative,
+        badge=badge,
+        badge_style=badge_style,
+        elapsed_s=time.perf_counter() - t_req,
+    )
+    _log_diagnostics(board, request.name, output.diagnostics, ui=console)
+    if request.kind == "layer":
+        layer_manifest[request.name] = {
+            "file": relative,
+            "layers": list(request.layers),
+            "group_id": request.group_id,
+        }
+    else:
+        view_manifest[request.name] = {
+            "file": relative,
+            "group_id": request.group_id,
+            "layers": list(request.layers),
+            "mirrored": request.mirrored,
+            "assembly_hlr_mode": request.view.assembly_hlr_mode,
+        }
+    return True
+
+
 def render_board_outputs(
     config: PcbSvgConfig,
     render_input: CruncherPcbRenderInput,
@@ -246,72 +329,19 @@ def render_board_outputs(
         34,
     )
     for request in requests:
-        path = _output_path(output_dir, request, ui=console)
-        if path is None:
-            continue
-        label = f"{request.kind} {request.name}".ljust(name_width)
-        t_req = time.perf_counter()
-        try:
-            with console.spinner(
-                f"Rendering {request.kind} {request.name}...",
-                log_when_plain=False,
-            ):
-                with job.measure(
-                    "view",
-                    board=str(render_input.pcb_path),
-                    view=request.view.name,
-                    side=view_side(request.layers),
-                ):
-                    output = session.render(request)
-        except (ValueError, LookupError) as error:
-            # Never stop the command on one output's data.
-            console.step_err(f"{board} {request.name}:", str(error))
-            continue
-        if output.result is None:
-            _log_diagnostics(board, request.name, output.diagnostics, ui=console)
-            console.step_err(
-                f"{board} {request.name}:", str(output.error or "not written")
-            )
-            continue
-        relative = _manifest_path(path, output_dir)
-        with job.measure("write_svg", view=request.view.name):
-            if request.kind == "layer":
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(output.svg or output.result.svg, encoding="utf-8")
-            else:
-                write_or_update_view_svg(
-                    path, output.svg or output.result.svg, group_id=request.group_id
-                )
-        warn_count = sum(1 for d in output.diagnostics if d["severity"] == "warning")
-        err_count = sum(1 for d in output.diagnostics if d["severity"] == "error")
-        badge_parts: list[str] = []
-        if err_count:
-            badge_parts.append(f"{err_count} error(s)")
-        if warn_count:
-            badge_parts.append(f"{warn_count} warning(s)")
-        console.step_ok(
-            label,
-            target=relative,
-            badge=", ".join(badge_parts),
-            badge_style="red" if err_count else "yellow",
-            elapsed_s=time.perf_counter() - t_req,
-        )
-        _log_diagnostics(board, request.name, output.diagnostics, ui=console)
-        if request.kind == "layer":
-            layer_manifest[request.name] = {
-                "file": relative,
-                "layers": list(request.layers),
-                "group_id": request.group_id,
-            }
-        else:
-            view_manifest[request.name] = {
-                "file": relative,
-                "group_id": request.group_id,
-                "layers": list(request.layers),
-                "mirrored": request.mirrored,
-                "assembly_hlr_mode": request.view.assembly_hlr_mode,
-            }
-        written += 1
+        if _write_single_board_request(
+            session,
+            request,
+            board=board,
+            pcb_path=render_input.pcb_path,
+            output_dir=output_dir,
+            name_width=name_width,
+            job=job,
+            console=console,
+            layer_manifest=layer_manifest,
+            view_manifest=view_manifest,
+        ):
+            written += 1
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = {
         "schema": "pcb.svg.manifest.a0",

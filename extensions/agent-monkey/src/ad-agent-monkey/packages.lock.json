@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows7.0": {
+      "agentmonkey.core": {
+        "type": "Project"
+      }
+    },
+    "net6.0-windows7.0": {
+      "agentmonkey.core": {
+        "type": "Project"
+      }
+    },
+    "net8.0-windows7.0": {
+      "agentmonkey.core": {
+        "type": "Project"
+      }
+    }
+  }
+}

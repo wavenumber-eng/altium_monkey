@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wavenumber-eng/altium_cruncher/docs/contracts/design_review_manifest.c2.schema.json",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.design_review_manifest.c2"
+    },
+    "status": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "incomplete"
+        },
+        {
+          "type": "string",
+          "const": "complete"
+        }
+      ]
+    },
+    "input": {
+      "type": "string",
+      "minLength": 1
+    },
+    "compilation": {
+      "type": "string"
+    },
+    "readme": {
+      "type": "string"
+    },
+    "report": {
+      "type": "string",
+      "description": "Unchanged schematic-only design_review_report.a0."
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReviewArtifactC2"
+      }
+    },
+    "issues": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "status",
+    "input",
+    "artifacts",
+    "issues"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Publication completeness is independent of graphical/physical completeness.\nPCB rows use definition/document scope, with no occurrence or schematic page.\nA completed PCB row always links its report. A written row also links the\nunchanged A0 index; the consumer checks every child against current receipts.",
+  "title": "Altium Cruncher Design Review Manifest c2",
+  "$defs": {
+    "ReviewArtifactC2": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/UnavailableReviewArtifactC2"
+        },
+        {
+          "$ref": "#/$defs/FailedReviewArtifactC2"
+        },
+        {
+          "$ref": "#/$defs/WrittenReviewArtifactC2"
+        }
+      ]
+    },
+    "UnavailableReviewArtifactC2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReviewArtifactKindC0"
+        },
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent is definition-level; [] denotes the actual root occurrence."
+        },
+        "realized_page_ref": {
+          "type": "string"
+        },
+        "document_path": {
+          "type": "string",
+          "description": "Native CAD source path, never a bundle output path."
+        },
+        "status": {
+          "type": "string",
+          "const": "unavailable"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "diagnostics": {
+          "type": "string",
+          "description": "Required for schematic and PCB graphics; the actual operation checks scope."
+        }
+      },
+      "required": [
+        "kind",
+        "definition_ref",
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "FailedReviewArtifactC2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReviewArtifactKindC0"
+        },
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent is definition-level; [] denotes the actual root occurrence."
+        },
+        "realized_page_ref": {
+          "type": "string"
+        },
+        "document_path": {
+          "type": "string",
+          "description": "Native CAD source path, never a bundle output path."
+        },
+        "status": {
+          "type": "string",
+          "const": "failed"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "kind",
+        "definition_ref",
+        "status",
+        "reason"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "WrittenReviewArtifactC2": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ReviewArtifactKindC0"
+        },
+        "definition_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "instance_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absent is definition-level; [] denotes the actual root occurrence."
+        },
+        "realized_page_ref": {
+          "type": "string"
+        },
+        "document_path": {
+          "type": "string",
+          "description": "Native CAD source path, never a bundle output path."
+        },
+        "status": {
+          "type": "string",
+          "const": "written"
+        },
+        "file": {
+          "type": "string",
+          "description": "PCB graphics: the unchanged pcb.svg.manifest.a0 board index.",
+          "minLength": 1
+        },
+        "paint_ir": {
+          "type": "string",
+          "description": "Schematic graphics only."
+        },
+        "bindings": {
+          "type": "string",
+          "description": "Schematic graphics only."
+        },
+        "diagnostics": {
+          "type": "string",
+          "description": "PCB graphics requires current pcb.svg.report.a1, bound to the index by this row."
+        }
+      },
+      "required": [
+        "kind",
+        "definition_ref",
+        "status",
+        "file"
+      ],
+      "unevaluatedProperties": {
+        "not": {}
+      }
+    },
+    "ReviewArtifactKindC0": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "source_document_json"
+        },
+        {
+          "type": "string",
+          "const": "notes"
+        },
+        {
+          "type": "string",
+          "const": "pcb_rules_and_classes"
+        },
+        {
+          "type": "string",
+          "const": "schematic_graphics"
+        },
+        {
+          "type": "string",
+          "const": "pcb_graphics"
+        },
+        {
+          "type": "string",
+          "const": "system_schematic"
+        },
+        {
+          "type": "string",
+          "const": "system_assembly"
+        }
+      ]
+    }
+  },
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/design-review-manifest.tsp. Do not edit."
+}

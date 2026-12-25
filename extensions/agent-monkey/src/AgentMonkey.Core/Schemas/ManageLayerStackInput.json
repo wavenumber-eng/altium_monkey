@@ -1,0 +1,585 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_layer_stack_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "export_stackup"
+                },
+                {
+                    "type": "string",
+                    "const": "render_diagram"
+                },
+                {
+                    "type": "string",
+                    "const": "list_materials"
+                },
+                {
+                    "type": "string",
+                    "const": "list_templates"
+                },
+                {
+                    "type": "string",
+                    "const": "update_stackup_settings"
+                },
+                {
+                    "type": "string",
+                    "const": "load_stackup"
+                },
+                {
+                    "type": "string",
+                    "const": "add_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "update_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "move_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_layer"
+                },
+                {
+                    "type": "string",
+                    "const": "add_substack"
+                },
+                {
+                    "type": "string",
+                    "const": "update_substack"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_substack"
+                },
+                {
+                    "type": "string",
+                    "const": "create_impedance_profile"
+                },
+                {
+                    "type": "string",
+                    "const": "update_impedance_profile"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_impedance_profile"
+                },
+                {
+                    "type": "string",
+                    "const": "update_trace_impedance"
+                },
+                {
+                    "type": "string",
+                    "const": "compute_impedance"
+                },
+                {
+                    "type": "string",
+                    "const": "create_via_span"
+                },
+                {
+                    "type": "string",
+                    "const": "update_via_span"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_via_span"
+                },
+                {
+                    "type": "string",
+                    "const": "create_pin_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_pin_pair"
+                }
+            ],
+            "description": "Action to execute against Altium's Layer Stack Manager and live PCB stackup."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PcbDoc (required for all board actions; optional for list_materials/list_templates)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil",
+            "description": "Length unit for thicknesses, widths, gaps, clearances, and pin-pair lengths (\"mil\", \"mm\", or \"nm\", default \"mil\")."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validate inputs and preview the planned mutation without modifying the PCB."
+        },
+        "sub_stack": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional substack name or GUID for multi-substack rigid-flex boards."
+        },
+        "export_format": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "stackup"
+                },
+                {
+                    "type": "string",
+                    "const": "xml"
+                },
+                {
+                    "type": "string",
+                    "const": "xml_ext"
+                },
+                {
+                    "type": "string",
+                    "const": "csv"
+                },
+                {
+                    "type": "string",
+                    "const": "xlsx"
+                },
+                {
+                    "type": "string",
+                    "const": "simbeor"
+                }
+            ],
+            "description": "Format for export_stackup (\"stackup\", \"xml\", \"xml_ext\", \"csv\", \"xlsx\", or \"simbeor\")."
+        },
+        "output_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Destination file path for export_stackup or render_diagram."
+        },
+        "file_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Source .stackup/.xml file path for load_stackup (mutually exclusive with A365 cloud template_hrid / item_revision_guid)."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional Altium 365 vault GUID for load_stackup from a workspace stackup template (defaults to active connected workspace)."
+        },
+        "item_revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Altium 365 stackup template item revision GUID for load_stackup."
+        },
+        "template_hrid": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Altium 365 stackup template item or revision HRID for load_stackup."
+        },
+        "include_content": {
+            "type": "boolean",
+            "description": "For export_stackup: true to return serialized text inline (defaults to true when output_path is omitted, false when output_path is given)."
+        },
+        "diagram_kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "transmission_line"
+                },
+                {
+                    "type": "string",
+                    "const": "board_stackup"
+                }
+            ],
+            "description": "For render_diagram: \"transmission_line\" (cross-section) or \"board_stackup\" (full board stack diagram)."
+        },
+        "width": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 2048,
+            "description": "Diagram width in pixels (64..2048, default 640 for transmission_line)."
+        },
+        "height": {
+            "type": "integer",
+            "minimum": 64,
+            "maximum": 2048,
+            "description": "Diagram height in pixels (64..2048, default 420 for transmission_line / 600 for board_stackup)."
+        },
+        "include_base64": {
+            "type": "boolean",
+            "default": true,
+            "description": "For render_diagram: include base64 PNG in HTTP response and native MCP image content block (default true)."
+        },
+        "material_filter": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Case-insensitive substring filter for list_materials."
+        },
+        "roughness": {
+            "$ref": "#/$defs/RoughnessSettings",
+            "description": "Copper roughness settings for update_stackup_settings."
+        },
+        "copper_resistance": {
+            "type": "number"
+        },
+        "via_plating_thickness": {
+            "type": "number"
+        },
+        "ambient_temperature_c": {
+            "type": "number"
+        },
+        "temperature_rise_c": {
+            "type": "number"
+        },
+        "make_symmetric": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "MIRROR_TOP_HALF_DOWN"
+                },
+                {
+                    "type": "string",
+                    "const": "MIRROR_BOTTOM_HALF_UP"
+                },
+                {
+                    "type": "string",
+                    "const": "MIRROR_ALL_DOWN"
+                },
+                {
+                    "type": "string",
+                    "const": "MIRROR_ALL_UP"
+                }
+            ]
+        },
+        "layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Target layer token, unique name, or LSM GUID."
+        },
+        "layer_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "1-based physical stack index (preferred when addressing dielectrics with duplicate names)."
+        },
+        "layer_type": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "SIGNAL"
+                },
+                {
+                    "type": "string",
+                    "const": "PLANE"
+                },
+                {
+                    "type": "string",
+                    "const": "CORE"
+                },
+                {
+                    "type": "string",
+                    "const": "PREPREG"
+                },
+                {
+                    "type": "string",
+                    "const": "DIELECTRIC"
+                },
+                {
+                    "type": "string",
+                    "const": "SOLDER_MASK"
+                },
+                {
+                    "type": "string",
+                    "const": "OVERLAY"
+                },
+                {
+                    "type": "string",
+                    "const": "COVERLAY"
+                },
+                {
+                    "type": "string",
+                    "const": "ADHESIVE"
+                },
+                {
+                    "type": "string",
+                    "const": "STIFFENER"
+                }
+            ],
+            "description": "Layer kind for add_layer."
+        },
+        "ref_layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Anchor layer token/name/GUID for add_layer or move_layer."
+        },
+        "ref_layer_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "1-based anchor physical stack index for add_layer or move_layer."
+        },
+        "insert_before": {
+            "type": "boolean",
+            "default": false,
+            "description": "Insert/move before ref_layer when true, after ref_layer when false (default false)."
+        },
+        "name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Layer, profile, substack, via-span, or pin-pair name."
+        },
+        "material": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Material display name for layer edits."
+        },
+        "material_id": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Altium Material Library entity GUID to bind to a layer via EditLayerMaterialProperty."
+        },
+        "thickness": {
+            "type": "number"
+        },
+        "dielectric_constant": {
+            "type": "number"
+        },
+        "loss_tangent": {
+            "type": "number"
+        },
+        "pullback": {
+            "type": "number"
+        },
+        "coverlay_expansion": {
+            "type": "number"
+        },
+        "copper_weight_oz": {
+            "type": "number"
+        },
+        "copper_orientation": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "ABOVE"
+                },
+                {
+                    "type": "string",
+                    "const": "BELOW"
+                }
+            ]
+        },
+        "enabled": {
+            "type": "boolean"
+        },
+        "note": {
+            "type": "string",
+            "maxLength": 512
+        },
+        "comment": {
+            "type": "string",
+            "maxLength": 512
+        },
+        "is_flex": {
+            "type": "boolean",
+            "description": "Substack settings for add_substack / update_substack."
+        },
+        "is_symmetric": {
+            "type": "boolean"
+        },
+        "ref_sub_stack": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "profile": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Target impedance profile ID or name."
+        },
+        "profile_type": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "SINGLE"
+                },
+                {
+                    "type": "string",
+                    "const": "DIFFERENTIAL"
+                },
+                {
+                    "type": "string",
+                    "const": "SINGLE_COPLANAR"
+                },
+                {
+                    "type": "string",
+                    "const": "DIFFERENTIAL_COPLANAR"
+                }
+            ]
+        },
+        "target_ohm": {
+            "type": "number"
+        },
+        "tolerance_percent": {
+            "type": "number"
+        },
+        "ref_top_layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Trace configuration fields for update_trace_impedance."
+        },
+        "ref_bottom_layer": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "calc_mode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "MANUAL"
+                },
+                {
+                    "type": "string",
+                    "const": "TRACE_WIDTH"
+                },
+                {
+                    "type": "string",
+                    "const": "TRACE_CLEARANCE"
+                },
+                {
+                    "type": "string",
+                    "const": "IMPEDANCE"
+                }
+            ]
+        },
+        "trace_width": {
+            "type": "number"
+        },
+        "diff_pair_gap": {
+            "type": "number"
+        },
+        "clearance_to_plane": {
+            "type": "number"
+        },
+        "etch_factor": {
+            "type": "number"
+        },
+        "use_solder_mask": {
+            "type": "boolean"
+        },
+        "solder_mask_thickness_between_traces": {
+            "type": "number"
+        },
+        "solder_mask_thickness_on_top_of_traces": {
+            "type": "number"
+        },
+        "has_plating": {
+            "type": "boolean"
+        },
+        "via_span": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Via span / backdrill fields."
+        },
+        "via_type": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "THRU"
+                },
+                {
+                    "type": "string",
+                    "const": "BLIND"
+                },
+                {
+                    "type": "string",
+                    "const": "BURIED"
+                },
+                {
+                    "type": "string",
+                    "const": "STACKED_MICROVIA"
+                },
+                {
+                    "type": "string",
+                    "const": "SKIP_MICROVIA"
+                },
+                {
+                    "type": "string",
+                    "const": "BACKDRILL"
+                }
+            ]
+        },
+        "start_layer": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "stop_layer": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "pin_pair": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Pin-pair / xSignal fields for create_pin_pair / delete_pin_pair."
+        },
+        "pins": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Pad/pin descriptors (e.g., [\"U1-1\", \"U2-4\"]) for create_pin_pair."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_layer_stack.",
+    "$defs": {
+        "RoughnessSettings": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "NONE"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_HAMMERSTAD"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_SNOWBALL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_GROISS"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HEMISPHERICAL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_BRACKEN"
+                        }
+                    ]
+                },
+                "surface_roughness_mm": {
+                    "type": "number"
+                },
+                "roughness_factor_percent": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stackup copper surface roughness settings."
+        }
+    }
+}

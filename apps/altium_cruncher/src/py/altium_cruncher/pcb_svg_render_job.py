@@ -120,9 +120,14 @@ class PcbSvgRenderJob:
     diagnostics and timings."""
 
     def __init__(
-        self, *, model_cache: PcbSvgModelCache | None = None, workers: int = 1
+        self,
+        *,
+        model_cache: PcbSvgModelCache | None = None,
+        workers: int = 1,
+        repour_polygons: bool = False,
     ) -> None:
         self.model_cache = model_cache
+        self.repour_polygons = repour_polygons
         self.native_workers = PcbSvgNativeWorkers(workers)
         self.diagnostics = ToonDiagnosticCollector()
         self.events: list[dict[str, object]] = []
@@ -154,6 +159,7 @@ class PcbSvgRenderJob:
             if getattr(args, "no_cache", False)
             else PcbSvgModelCache(getattr(args, "cache_dir", None)),
             workers=getattr(args, "workers", DEFAULT_WORKERS),
+            repour_polygons=bool(getattr(args, "repour", False)),
         )
 
     def finish(self) -> None:
@@ -227,7 +233,10 @@ class PcbSvgRenderJob:
         key = self.identity(source), tuple(sorted(parameters.items()))
         if key not in self._fabs:
             options: ContextOptions = {**(context or {}), "parameters": parameters}
-            self._fabs[key] = source.fab(**options)
+            fab_obj = source.fab(**options)
+            if self.repour_polygons:
+                fab_obj = fab_obj.with_repour_polygons(True)
+            self._fabs[key] = fab_obj
         fab = self._fabs[key]
         project = (context or {}).get("project")
         if isinstance(project, (str, Path)) and str(project):

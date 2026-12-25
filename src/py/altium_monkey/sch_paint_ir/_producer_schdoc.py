@@ -580,6 +580,7 @@ def produce_document(
         is_metafile=project_context.options.is_metafile
         if project_context is not None
         else False,
+        display_strings_as_rotated=settings.display_strings_as_rotated,
     )
     images = ImagePainter(
         ImageRequestContext.from_layout(
@@ -3477,6 +3478,83 @@ def _collect_harness_connector_mask_colors(
             result[id(entry)] = color
 
 
+def _mark_masked_with_children(
+    source: DocumentSource,
+    admission: _SourceAdmission | None,
+    color: int,
+    result: dict[int, int],
+    *,
+    include_children: bool,
+) -> None:
+    result[id(source)] = color
+    if include_children and admission is not None:
+        for child in admission.children(source, ()):
+            result[id(child)] = color
+
+
+def _collect_single_electrical_mask_color(
+    source: DocumentSource,
+    masks: Sequence[MaskBounds],
+    editor: QualifiedEditorContacts | None,
+    admission: _SourceAdmission | None,
+    color: int,
+    result: dict[int, int],
+) -> None:
+    source_type = type(source)
+    if source_type is AltiumSchComponent:
+        if editor is not None:
+            _collect_component_mask_colors(
+                source, masks, editor, admission, color, result
+            )
+    elif source_type is AltiumSchPort:
+        assert isinstance(source, AltiumSchPort)
+        if _port_masked(source, masks):
+            _mark_masked_with_children(
+                source, admission, color, result, include_children=True
+            )
+    elif source_type in (AltiumSchPowerPort, AltiumSchCrossSheetConnector):
+        assert isinstance(source, (AltiumSchPowerPort, AltiumSchCrossSheetConnector))
+        if any(
+            _mask_contains_point(mask, _mask_native_point(source.location))
+            for mask in masks
+        ):
+            result[id(source)] = color
+    elif source_type is AltiumSchBusEntry:
+        assert isinstance(source, AltiumSchBusEntry)
+        if _bus_entry_masked(source, masks):
+            result[id(source)] = color
+    elif source_type is AltiumSchCompileMask:
+        assert isinstance(source, AltiumSchCompileMask)
+        if not source.is_collapsed:
+            own = _compile_mask_bounds(source)
+            if any(_strict_mask_contains(mask, own) for mask in masks):
+                result[id(source)] = color
+    elif source_type is AltiumSchSheetSymbol:
+        assert isinstance(source, AltiumSchSheetSymbol)
+        _collect_sheet_symbol_mask_colors(source, masks, admission, color, result)
+    elif source_type is AltiumSchHarnessConnector:
+        assert isinstance(source, AltiumSchHarnessConnector)
+        _collect_harness_connector_mask_colors(
+            source, masks, admission, color, result
+        )
+    elif source_type in (
+        AltiumSchNoErc,
+        AltiumSchParameterSet,
+        AltiumSchBlanket,
+    ):
+        assert isinstance(
+            source, (AltiumSchNoErc, AltiumSchParameterSet, AltiumSchBlanket)
+        )
+        if _ordinary_directive_masked(source, masks):
+            _mark_masked_with_children(
+                source,
+                admission,
+                color,
+                result,
+                include_children=source_type is AltiumSchParameterSet,
+            )
+
+
 def _collect_electrical_mask_colors(
     sources: Sequence[DocumentSource],
     masks: Sequence[MaskBounds],
@@ -3486,58 +3564,9 @@ def _collect_electrical_mask_colors(
     result: dict[int, int],
 ) -> None:
     for source in sources:
-        if type(source) is AltiumSchComponent:
-            if editor is not None:
-                _collect_component_mask_colors(
-                    source, masks, editor, admission, color, result
-                )
-        elif type(source) is AltiumSchPort:
-            assert isinstance(source, AltiumSchPort)
-            if _port_masked(source, masks):
-                result[id(source)] = color
-                if admission is not None:
-                    for child in admission.children(source, ()):
-                        result[id(child)] = color
-        elif type(source) in (AltiumSchPowerPort, AltiumSchCrossSheetConnector):
-            assert isinstance(
-                source, (AltiumSchPowerPort, AltiumSchCrossSheetConnector)
-            )
-            if any(
-                _mask_contains_point(mask, _mask_native_point(source.location))
-                for mask in masks
-            ):
-                result[id(source)] = color
-        elif type(source) is AltiumSchBusEntry:
-            assert isinstance(source, AltiumSchBusEntry)
-            if _bus_entry_masked(source, masks):
-                result[id(source)] = color
-        elif type(source) is AltiumSchCompileMask:
-            assert isinstance(source, AltiumSchCompileMask)
-            if not source.is_collapsed:
-                own = _compile_mask_bounds(source)
-                if any(_strict_mask_contains(mask, own) for mask in masks):
-                    result[id(source)] = color
-        elif type(source) is AltiumSchSheetSymbol:
-            assert isinstance(source, AltiumSchSheetSymbol)
-            _collect_sheet_symbol_mask_colors(source, masks, admission, color, result)
-        elif type(source) is AltiumSchHarnessConnector:
-            assert isinstance(source, AltiumSchHarnessConnector)
-            _collect_harness_connector_mask_colors(
-                source, masks, admission, color, result
-            )
-        elif type(source) in (
-            AltiumSchNoErc,
-            AltiumSchParameterSet,
-            AltiumSchBlanket,
-        ):
-            assert isinstance(
-                source, (AltiumSchNoErc, AltiumSchParameterSet, AltiumSchBlanket)
-            )
-            if _ordinary_directive_masked(source, masks):
-                result[id(source)] = color
-                if type(source) is AltiumSchParameterSet and admission is not None:
-                    for child in admission.children(source, ()):
-                        result[id(child)] = color
+        _collect_single_electrical_mask_color(
+            source, masks, editor, admission, color, result
+        )
 
 
 def _propagate_component_masks(

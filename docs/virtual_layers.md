@@ -13,7 +13,7 @@ copper layers), the exact same geometry is shared consistently across:
 
 - **Gerber X2/X1** (`fab.to_gerbers(virtual_layers=..., virtual_options=...)`)
 - **IPC-2581B** (`fab.to_ipc2581(virtual_layers=..., virtual_options=...)`)
-- **ODB++ (v8.1u4)** (`fab.to_odbpp(virtual_layers=..., virtual_options=...)`)
+- **ODB++** (`fab.to_odbpp(virtual_layers=..., virtual_options=...)`)
 - **PCB & Footprint SVG** (`fab.to_svg(layers=(..., "DIODES_TOP", "PAD_LABELS_TOP"), virtual_options=...)` and
   `fab.to_layer_svgs(...)`)
 - **CLI workflows** (`acr fab`, `acr gerbz`, `acr ipc2581`, `acr odbpp`, `acr vdoc`, `acr pcb-svg`, and `acr dr`)
@@ -68,13 +68,13 @@ Key cross-format behaviors:
   physical stackup remains unchanged. `CUTOUTS` uses `layerFunction="DOCUMENT"`,
   `side="ALL"`; the sixteen sided layers use `layerFunction="ASSEMBLY"`,
   `side="TOP"` or `"BOTTOM"`. Empty virtual layers are omitted.
-- **ODB++ (v8.1u4)**: Non-empty virtual layers are written in `matrix/matrix`
+- **ODB++**: Non-empty virtual layers are written in `matrix/matrix`
   with `CONTEXT=MISC`, `TYPE=DOCUMENT`, `POLARITY=POSITIVE` using their
   standard lowercase names (`cutouts`, `pin1_top`, `diodes_top`,
   `assembly_outlines_top`, `assembly_designators_top`, `pad_labels_top`, …),
   outside the physical `CONTEXT=BOARD` buildup and excluded from `eda/data`
   electrical nets. Empty virtual layers are omitted automatically, matching
-  IPC-2581B. See [ODB++ (v8.1u4)](odbpp.md#virtual-fab-layers-virtual_layers-include_virtual_layers).
+  IPC-2581B. See [ODB++](odbpp.md#virtual-fab-layers-virtual_layers-include_virtual_layers).
 - **SVG**: Virtual layers support two paint modes:
   - **Monochrome**: All primitives paint with a single colour (from
     `layer_colours[key]` or the layer's default colour). Used by assembly
@@ -157,7 +157,7 @@ ipc = fab.to_ipc2581(
     virtual_options=virtual_opts,
 )
 
-# 3. ODB++Design v8.1u4 with virtual CONTEXT=MISC / TYPE=DOCUMENT layers (outside BOARD stackup)
+# 3. ODB++ with virtual CONTEXT=MISC / TYPE=DOCUMENT layers (outside BOARD stackup)
 odb = fab.to_odbpp(
     virtual_layers=("CUTOUTS", "PIN1_TOP", "DIODES_TOP", "CAPACITORS_TOP", "ASSEMBLY_OUTLINES_TOP"),
     virtual_options=virtual_opts,
@@ -233,7 +233,7 @@ from altium_monkey.fab import (
 | `stroke_font` | `"sans_serif" \| "serif" \| "default"` | `"sans_serif"` | Built-in Altium vector stroke font used when `font_mode="stroke"`. |
 | `font_family` | `str` | `"Arial"` | TrueType font family used when `font_mode="truetype"`. |
 | `font_bold` | `bool` | `True` | Bold weight flag when `font_mode="truetype"`. |
-| `dnp_mode` | `"omit" \| "crossout"` | `"omit"` | How assembly-variant Not Fitted (DNP) components render across component-scoped virtual layers. `"omit"` *(default)* hides DNP parts from all 8 component-scoped families. `"crossout"` keeps DNP parts on `ASSEMBLY_OUTLINES_*` as a dimmed dashed outline with a muted-red diagonal `X` (`kind="assembly_dnp_crossout"`) and a dimmed label on `ASSEMBLY_DESIGNATORS_*`, while still omitting them from `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, and `PAD_LABELS_*`. Bare-board copper, solder mask, paste, and silkscreen remain invariant on Altium's fabrication view. |
+| `dnp_mode` | `"omit" \| "crossout"` | `"omit"` | How assembly-variant Not Fitted (DNP) components render across component-scoped virtual layers. `"omit"` *(default)* hides DNP parts from all 8 component-scoped families. `"crossout"` keeps DNP parts on `ASSEMBLY_OUTLINES_*` as a dimmed dashed outline with a muted-red diagonal `X` (`kind="assembly_dnp_crossout"`) and a dimmed label on `ASSEMBLY_DESIGNATORS_*`, while still omitting them from `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, and `PAD_LABELS_*`. Bare-board copper, solder mask, paste, and silkscreen remain unchanged on Altium's fabrication view. |
 | `parameter_source` | `"pcb_then_schematic" \| "pcb_only"` | `"pcb_then_schematic"` | Component parameter source policy for all 8 component-scoped virtual layer families and `pcb-svg` visibility overlays. `"pcb_then_schematic"` *(default)* reads `.PcbDoc` parameters first and falls back to compiled `.SchDoc` parameters from the owning `.PrjPcb` when missing or blank. `"pcb_only"` reads `.PcbDoc` component parameters exclusively and never loads or compiles `.SchDoc` files. Overridable per run with `--parameter-source {pcb_then_schematic,pcb_only}`. |
 | `visibility` | `ComponentVisibilityPolicy` | *(defaults)* | Unified component inclusion/exclusion rules across all 8 component-scoped families (`assembly_outlines`, `assembly_designators`, `pin1`, `pad_labels`, `diodes`, `capacitors`, `inductors`, `resistors`). |
 | `cutouts` | `CutoutLayerOptions` | *(defaults)* | Scope, hatching, label text, and `.GM` profile overlay toggle for board cutouts (merging overlapping cutouts cleanly). |
@@ -335,7 +335,7 @@ uniform, strictly one-way pipeline:
   semantic config overrides. Hiding `DIODES_*`, `CAPACITORS_*`, or
   `INDUCTORS_*` never strips `A`/`K`, `+`/`-`, or inductor polarity dots from
   `PIN1_*`.
-- **Visibility (whether to draw on a family's layer)** is governed uniformly by
+- **Visibility (whether to draw on a family's layer)** is controlled uniformly by
   `ComponentVisibilityPolicy` + per-family `visibility_mode`. Setting a
   semantic-only config override (such as `style="box"` or `color="red"` with
   `enabled=None`) never forces visibility on. Visibility parameters never
@@ -349,7 +349,7 @@ uniform, strictly one-way pipeline:
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `exclude_kinds` | `tuple[str, ...]` | `("graphical", "net_tie")` | Component kinds excluded by default. Keeps `"standard_no_bom"` (bare test points, fiducials, wire pads) visible unless explicitly added. |
-| `exclude_designator_prefixes` | `tuple[str, ...]` | `()` | Alphabetic designator prefixes excluded across all 8 visibility-governed families (case-insensitive). |
+| `exclude_designator_prefixes` | `tuple[str, ...]` | `()` | Alphabetic designator prefixes excluded across all 8 component-scoped families (case-insensitive). |
 | `outline_parameter` | `str` | `"ASSEMBLY_OUTLINE"` | Altium component/footprint parameter controlling `ASSEMBLY_OUTLINES_*` (accepts boolean tokens or `"simple"` / `"detail"` / `"bounding_box"`). |
 | `designator_parameter` | `str` | `"ASSEMBLY_DESIGNATOR"` | Altium component/footprint parameter controlling `ASSEMBLY_DESIGNATORS_*`. |
 | `pin1_parameter` | `str` | `"PIN1_MARKER"` | Altium component/footprint parameter controlling `PIN1_*`. |
@@ -462,7 +462,7 @@ union, multi-arm label fitting, and hatch-window rules.
 
 ![Board Cutouts virtual layer example showing all 7 cutouts on virtual_fab_layers](../assets/images/virtual_layers/virtual_cutouts.svg)
 
-*All 7 source cutout primitives on `virtual_fab_layers` rendered with board outline (`PROFILE`), 45° clipped vector hatching, cleared `"CUTOUT"` label windows, and the two crossing slots automatically boolean-unioned into one seamless `+` cutout (6 unified interior cutout regions, with internal crossing segments removed).*
+*All 7 source cutout primitives on `virtual_fab_layers` rendered with board outline (`PROFILE`), 45° clipped vector hatching, cleared `"CUTOUT"` label windows, and the two crossing slots automatically boolean-unioned into one continuous `+` cutout (6 unified interior cutout regions, with internal crossing segments removed).*
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1115,7 +1115,7 @@ inside their footprint:
 
 `altium_monkey.fab` provides a built-in mechanical-layer baking engine for both
 `.PcbDoc` boards and `.PcbLib` footprint libraries, paired with an occupied-layer
-collision detector and the turnkey [`acr vdoc`](cli/fab.md#acr-vdoc-and-vdocjsonc)
+collision detector and the [`acr vdoc`](cli/fab.md#acr-vdoc-and-vdocjsonc)
 CLI command (backed by `vdoc.jsonc` and MCO):
 
 - **`detect_mechanical_layer_collisions(doc_or_lib, options, *, footprints=None)`**:
@@ -1216,7 +1216,7 @@ lib.save("out/footprints_with_vdoc.PcbLib")
 
 For CLI and automation workflows:
 
-- **Turnkey CLI**: run [`acr vdoc`](cli/fab.md#acr-vdoc-and-vdocjsonc) with
+- **CLI**: run [`acr vdoc`](cli/fab.md#acr-vdoc-and-vdocjsonc) with
   `vdoc.jsonc` (safe `MECHANICAL35..51` defaults, sibling `fab.jsonc`
   inheritance, `.bak` backup, collision guard, `--dry-run`, `--force`, and
   `--clear` / `--clear-only` to strip previously baked virtual primitives and

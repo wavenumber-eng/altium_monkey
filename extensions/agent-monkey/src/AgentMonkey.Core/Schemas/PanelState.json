@@ -1,0 +1,83 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:panel_state:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.panel_state"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "visible": {
+            "type": "boolean",
+            "description": "Whether the panel is open in Altium's current window."
+        },
+        "tabs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 10,
+            "description": "The tab captions, in order."
+        },
+        "status": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PanelField"
+            },
+            "maxItems": 50,
+            "description": "The lines of the Status tab, in order."
+        },
+        "config": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PanelField"
+            },
+            "maxItems": 50,
+            "description": "The lines of the Config tab, in order."
+        },
+        "image_written": {
+            "type": "boolean",
+            "description": "Whether the picture was written to image_path."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "visible",
+        "tabs",
+        "status",
+        "config",
+        "image_written"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "What the Agent Monkey panel shows.",
+    "$defs": {
+        "PanelField": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string",
+                    "maxLength": 200
+                },
+                "value": {
+                    "type": "string",
+                    "maxLength": 4096
+                }
+            },
+            "required": [
+                "label",
+                "value"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One line of a panel tab: a label and the value shown beside it."
+        }
+    }
+}

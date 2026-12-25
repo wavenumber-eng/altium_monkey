@@ -1,0 +1,103 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_drc_options_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "get"
+                },
+                {
+                    "type": "string",
+                    "const": "update"
+                }
+            ]
+        },
+        "batch_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Full replacement list of canonical rule kinds enabled for Batch DRC."
+        },
+        "enable_batch_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Canonical rule kinds to enable for Batch DRC (additive patch)."
+        },
+        "disable_batch_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Canonical rule kinds to disable for Batch DRC (subtractive patch)."
+        },
+        "online_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Full replacement list of canonical rule kinds enabled for Online DRC."
+        },
+        "enable_online_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Canonical rule kinds to enable for Online DRC (additive patch)."
+        },
+        "disable_online_rules": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 128,
+            "description": "Canonical rule kinds to disable for Online DRC (subtractive patch)."
+        },
+        "max_violation_count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+        },
+        "verify_shorting_copper": {
+            "type": "boolean"
+        },
+        "internal_plane_warnings": {
+            "type": "boolean"
+        },
+        "do_sub_net_details": {
+            "type": "boolean"
+        },
+        "include_pcb_health": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without modifying the board."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_drc_options."
+}

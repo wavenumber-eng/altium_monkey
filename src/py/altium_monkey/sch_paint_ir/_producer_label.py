@@ -47,6 +47,7 @@ class LabelPainter:
     system_font: int
     empty_value_text_color: int | None = field(default=None, kw_only=True)
     is_metafile: bool = field(default=False, kw_only=True)
+    display_strings_as_rotated: bool = field(default=True, kw_only=True)
     _derived_fonts: FontIDManager | None = field(default=None, init=False)
     _fonts: dict[int, _Font] = field(default_factory=dict, init=False)
     _sizes: dict[tuple[int, str], tuple[float, float]] = field(
@@ -248,14 +249,19 @@ class LabelPainter:
             if self.empty_value_text_color is None:
                 raise SchPaintRenderError("render", "missing_empty_value_text_color")
             color = self.empty_value_text_color
-        angle = int(source.orientation) * 90.0
+        orientation = int(source.orientation)
+        display_turn = _readable_orientation(
+            orientation, self.display_strings_as_rotated
+        )
+        angle = display_turn * 90.0
         self.check_output(builder, text, source.font_id, color, rotation=angle)
         width, height = self.measure(text, source.font_id)
         bounds = _label_bounds(source, round(width), round(height))
-        orientation = int(source.orientation)
-        # Altium's default preferences enable DisplayStringsAsRotated. The
-        # ordinary profile leaves it intact; Altium's label preserves all turns.
-        x, y = _justified_corner(bounds, orientation)
+        x, y = _justified_corner(
+            bounds,
+            orientation,
+            display_strings_as_rotated=self.display_strings_as_rotated,
+        )
         anchor = _rotate((x, y + height), (x, y), angle)
         self.draw(builder, text, source.font_id, anchor, color, rotation=angle)
 
@@ -322,12 +328,24 @@ def _quarter_turn(point: tuple[int, int], turn: int) -> tuple[int, int]:
     return ((x, y), (-y, x), (-x, -y), (y, -x))[turn]
 
 
+def _readable_orientation(
+    orientation: int, display_strings_as_rotated: bool
+) -> int:
+    if display_strings_as_rotated:
+        return orientation
+    return orientation % 2
+
+
 def _justified_corner(
-    bounds: tuple[int, int, int, int], orientation: int
+    bounds: tuple[int, int, int, int],
+    orientation: int,
+    *,
+    display_strings_as_rotated: bool = True,
 ) -> tuple[int, int]:
     left, bottom, right, top = bounds
     # Altium's rectangle conversion makes Top the smaller native Y.
-    return ((left, bottom), (right, bottom), (right, top), (left, top))[orientation]
+    display_turn = _readable_orientation(orientation, display_strings_as_rotated)
+    return ((left, bottom), (right, bottom), (right, top), (left, top))[display_turn]
 
 
 def _rotate(

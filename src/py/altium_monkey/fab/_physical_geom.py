@@ -258,6 +258,123 @@ def _rounded_rect_ring(
     return StepRing(points=tuple(out_pts), segs=tuple(out_segs))
 
 
+def _disk_to_step_shape(
+    shape: gm.GeomDisk2D,
+    placement: gm.GeomAffine2D | None,
+    origin: StepPoint2D,
+    scale: float | None,
+) -> StepShape2D | None:
+    r = nm_f(shape.radius)
+    if r <= 1e-7:
+        return None
+    cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
+    if scale is not None:
+        tx, ty = _apply_affine(cx, cy, placement, origin)
+        return StepDisk(cx=tx, cy=ty, radius=r * scale)
+    pts = [
+        _apply_affine(x, y, placement, origin)
+        for x, y in _sample_ellipse_points(cx, cy, r, r, 0.0)
+    ]
+    return StepExtrusionProfile(outer=StepRing.from_points(pts))
+
+
+def _annulus_to_step_shape(
+    shape: gm.GeomAnnulus2D,
+    placement: gm.GeomAffine2D | None,
+    origin: StepPoint2D,
+    scale: float | None,
+) -> StepShape2D | None:
+    ro, ri = nm_f(shape.outer_radius), nm_f(shape.inner_radius)
+    if ro <= 1e-7:
+        return None
+    cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
+    if scale is not None:
+        tx, ty = _apply_affine(cx, cy, placement, origin)
+        if ri <= 1e-7:
+            return StepDisk(cx=tx, cy=ty, radius=ro * scale)
+        return StepAnnulus(
+            cx=tx, cy=ty, outer_radius=ro * scale, inner_radius=ri * scale
+        )
+    outer = StepRing.from_points(
+        [
+            _apply_affine(x, y, placement, origin)
+            for x, y in _sample_ellipse_points(cx, cy, ro, ro, 0.0)
+        ]
+    )
+    holes_t: tuple[StepRing, ...] = ()
+    if ri > 1e-7:
+        holes_t = (
+            StepRing.from_points(
+                list(
+                    reversed(
+                        [
+                            _apply_affine(x, y, placement, origin)
+                            for x, y in _sample_ellipse_points(cx, cy, ri, ri, 0.0)
+                        ]
+                    )
+                )
+            ),
+        )
+    return StepExtrusionProfile(outer=outer, holes=holes_t)
+
+
+def _chamfered_rect_to_step_shape(
+    shape: gm.GeomChamferedRectangle2D,
+    placement: gm.GeomAffine2D | None,
+    origin: StepPoint2D,
+) -> StepShape2D | None:
+    w, h, ch = nm_f(shape.width), nm_f(shape.height), nm_f(shape.chamfer)
+    if w <= 1e-7 or h <= 1e-7:
+        return None
+    cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
+    hw, hh = 0.5 * w, 0.5 * h
+    c = max(0.0, min(ch, hw, hh))
+    corners = (
+        set(shape.corners) if _is_set(shape.corners) else {"tl", "tr", "br", "bl"}
+    )
+    raw: list[StepPoint2D] = []
+    if "bl" in corners and c > 1e-6:
+        raw.extend([(cx - hw + c, cy - hh)])
+    else:
+        raw.append((cx - hw, cy - hh))
+    if "br" in corners and c > 1e-6:
+        raw.extend([(cx + hw - c, cy - hh), (cx + hw, cy - hh + c)])
+    else:
+        raw.append((cx + hw, cy - hh))
+    if "tr" in corners and c > 1e-6:
+        raw.extend([(cx + hw, cy + hh - c), (cx + hw - c, cy + hh)])
+    else:
+        raw.append((cx + hw, cy + hh))
+    if "tl" in corners and c > 1e-6:
+        raw.extend([(cx - hw + c, cy + hh), (cx - hw, cy + hh - c)])
+    else:
+        raw.append((cx - hw, cy + hh))
+    if "bl" in corners and c > 1e-6:
+        raw.append((cx - hw, cy - hh + c))
+    return StepExtrusionProfile(
+        outer=StepRing.from_points(
+            [_apply_affine(x, y, placement, origin) for x, y in raw]
+        )
+    )
+
+
+def _planar_region_to_step_shape(
+    shape: gm.GeomPlanarRegion,
+    placement: gm.GeomAffine2D | None,
+    origin: StepPoint2D,
+) -> StepShape2D | None:
+    outer = _geom_ring_to_step_ring(shape.outer, placement, origin)
+    if outer is None:
+        return None
+    holes: list[StepRing] = []
+    if _is_set(shape.holes):
+        for h_ring in shape.holes:
+            converted = _geom_ring_to_step_ring(h_ring, placement, origin)
+            if converted is not None:
+                holes.append(converted)
+    return StepExtrusionProfile(outer=outer, holes=tuple(holes))
+
+
 def geom_area_to_step_shape(
     shape: Any,
     placement: gm.GeomAffine2D | None,
@@ -267,43 +384,9 @@ def geom_area_to_step_shape(
     p = placement if _is_set(placement) else None
     scale = _affine_uniform_scale(p)
     if isinstance(shape, gm.GeomDisk2D):
-        r = nm_f(shape.radius)
-        if r <= 1e-7:
-            return None
-        cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
-        if scale is not None:
-            tx, ty = _apply_affine(cx, cy, p, origin)
-            return StepDisk(cx=tx, cy=ty, radius=r * scale)
-        pts = [_apply_affine(x, y, p, origin) for x, y in _sample_ellipse_points(cx, cy, r, r, 0.0)]
-        return StepExtrusionProfile(outer=StepRing.from_points(pts))
+        return _disk_to_step_shape(shape, p, origin, scale)
     if isinstance(shape, gm.GeomAnnulus2D):
-        ro, ri = nm_f(shape.outer_radius), nm_f(shape.inner_radius)
-        if ro <= 1e-7:
-            return None
-        cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
-        if scale is not None:
-            tx, ty = _apply_affine(cx, cy, p, origin)
-            if ri <= 1e-7:
-                return StepDisk(cx=tx, cy=ty, radius=ro * scale)
-            return StepAnnulus(cx=tx, cy=ty, outer_radius=ro * scale, inner_radius=ri * scale)
-        outer = StepRing.from_points(
-            [_apply_affine(x, y, p, origin) for x, y in _sample_ellipse_points(cx, cy, ro, ro, 0.0)]
-        )
-        holes_t: tuple[StepRing, ...] = ()
-        if ri > 1e-7:
-            holes_t = (
-                StepRing.from_points(
-                    list(
-                        reversed(
-                            [
-                                _apply_affine(x, y, p, origin)
-                                for x, y in _sample_ellipse_points(cx, cy, ri, ri, 0.0)
-                            ]
-                        )
-                    )
-                ),
-            )
-        return StepExtrusionProfile(outer=outer, holes=holes_t)
+        return _annulus_to_step_shape(shape, p, origin, scale)
     if isinstance(shape, gm.GeomRectangle2D):
         w, h = nm_f(shape.width), nm_f(shape.height)
         if w <= 1e-7 or h <= 1e-7:
@@ -316,7 +399,9 @@ def geom_area_to_step_shape(
         w, h, r = nm_f(shape.width), nm_f(shape.height), nm_f(shape.radius)
         if w <= 1e-7 or h <= 1e-7:
             return None
-        ring = _rounded_rect_ring(nm_f(shape.center.x), nm_f(shape.center.y), w, h, r, p, origin)
+        ring = _rounded_rect_ring(
+            nm_f(shape.center.x), nm_f(shape.center.y), w, h, r, p, origin
+        )
         return StepExtrusionProfile(outer=ring) if ring is not None else None
     if isinstance(shape, gm.GeomCapsule2D):
         length, width = nm_f(shape.length), nm_f(shape.width)
@@ -328,35 +413,7 @@ def geom_area_to_step_shape(
         )
         return StepExtrusionProfile(outer=ring) if ring is not None else None
     if isinstance(shape, gm.GeomChamferedRectangle2D):
-        w, h, ch = nm_f(shape.width), nm_f(shape.height), nm_f(shape.chamfer)
-        if w <= 1e-7 or h <= 1e-7:
-            return None
-        cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
-        hw, hh = 0.5 * w, 0.5 * h
-        c = max(0.0, min(ch, hw, hh))
-        corners = set(shape.corners) if _is_set(shape.corners) else {"tl", "tr", "br", "bl"}
-        raw: list[StepPoint2D] = []
-        if "bl" in corners and c > 1e-6:
-            raw.extend([(cx - hw + c, cy - hh)])
-        else:
-            raw.append((cx - hw, cy - hh))
-        if "br" in corners and c > 1e-6:
-            raw.extend([(cx + hw - c, cy - hh), (cx + hw, cy - hh + c)])
-        else:
-            raw.append((cx + hw, cy - hh))
-        if "tr" in corners and c > 1e-6:
-            raw.extend([(cx + hw, cy + hh - c), (cx + hw - c, cy + hh)])
-        else:
-            raw.append((cx + hw, cy + hh))
-        if "tl" in corners and c > 1e-6:
-            raw.extend([(cx - hw + c, cy + hh), (cx - hw, cy + hh - c)])
-        else:
-            raw.append((cx - hw, cy + hh))
-        if "bl" in corners and c > 1e-6:
-            raw.append((cx - hw, cy - hh + c))
-        return StepExtrusionProfile(
-            outer=StepRing.from_points([_apply_affine(x, y, p, origin) for x, y in raw])
-        )
+        return _chamfered_rect_to_step_shape(shape, p, origin)
     if isinstance(shape, gm.GeomTrapezoid2D):
         cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
         hw, hh = 0.5 * nm_f(shape.width), 0.5 * nm_f(shape.height)
@@ -368,7 +425,9 @@ def geom_area_to_step_shape(
             (cx - hw + dx, cy + hh + dy),
         ]
         return StepExtrusionProfile(
-            outer=StepRing.from_points([_apply_affine(x, y, p, origin) for x, y in raw])
+            outer=StepRing.from_points(
+                [_apply_affine(x, y, p, origin) for x, y in raw]
+            )
         )
     if isinstance(shape, gm.GeomEllipse2D):
         rx, ry = nm_f(shape.rx), nm_f(shape.ry)
@@ -376,19 +435,13 @@ def geom_area_to_step_shape(
             return None
         cx, cy = nm_f(shape.center.x), nm_f(shape.center.y)
         rot = float(shape.x_rot) if _is_set(shape.x_rot) else 0.0
-        pts = [_apply_affine(x, y, p, origin) for x, y in _sample_ellipse_points(cx, cy, rx, ry, rot)]
+        pts = [
+            _apply_affine(x, y, p, origin)
+            for x, y in _sample_ellipse_points(cx, cy, rx, ry, rot)
+        ]
         return StepExtrusionProfile(outer=StepRing.from_points(pts))
     if isinstance(shape, gm.GeomPlanarRegion):
-        outer = _geom_ring_to_step_ring(shape.outer, p, origin)
-        if outer is None:
-            return None
-        holes: list[StepRing] = []
-        if _is_set(shape.holes):
-            for h_ring in shape.holes:
-                converted = _geom_ring_to_step_ring(h_ring, p, origin)
-                if converted is not None:
-                    holes.append(converted)
-        return StepExtrusionProfile(outer=outer, holes=tuple(holes))
+        return _planar_region_to_step_shape(shape, p, origin)
     if isinstance(shape, gm.GeomRing2D):
         outer = _geom_ring_to_step_ring(shape, p, origin)
         return StepExtrusionProfile(outer=outer) if outer is not None else None

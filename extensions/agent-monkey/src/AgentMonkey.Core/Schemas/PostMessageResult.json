@@ -1,0 +1,43 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:post_message_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.post_message_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "id": {
+            "type": "string"
+        },
+        "timestamp_utc": {
+            "type": "string"
+        },
+        "level": {
+            "type": "string"
+        },
+        "title": {
+            "type": "string"
+        },
+        "panel_focused": {
+            "type": "boolean"
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "id",
+        "timestamp_utc",
+        "level",
+        "title",
+        "panel_focused"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of posting a message to the Agent Monkey Messages panel."
+}

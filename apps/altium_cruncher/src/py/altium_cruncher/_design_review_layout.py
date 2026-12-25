@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 import json
 import math
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from altium_monkey.sch_compiled_design.generated import models as dto
 
@@ -176,6 +176,19 @@ def _collect_group_bounds(
     return occ_bounds
 
 
+def _binding_persisted_uids(entry: object) -> list[str]:
+    if not isinstance(entry, dict):
+        return []
+    uids: list[str] = []
+    for key in entry.get("source_keys", ()):
+        locator = key.get("locator") if isinstance(key, dict) else None
+        if isinstance(locator, dict) and locator.get("kind") == "persisted_uid":
+            uid = locator.get("unique_id") or locator.get("uid")
+            if isinstance(uid, str) and uid:
+                uids.append(uid)
+    return uids
+
+
 def _extract_uid_bboxes_from_ir(
     paint_ir_json: bytes,
     bindings_json: bytes,
@@ -183,39 +196,25 @@ def _extract_uid_bboxes_from_ir(
     """Return (svg_view_box, viewport_mil, {persisted_uid: svg_bbox}) from IR + bindings."""
     pir = json.loads(paint_ir_json)
     bnd = json.loads(bindings_json)
-    raw_vp = pir.get("viewport_mil") or [0.0, 0.0, 0.0, 0.0]
-    viewport = [float(v) for v in raw_vp]
+    viewport = [float(v) for v in (pir.get("viewport_mil") or [0.0, 0.0, 0.0, 0.0])]
     vx0, vy0, vx1, vy1 = viewport
     view_box = [0.0, 0.0, _round1(vx1 - vx0), _round1(vy1 - vy0)]
-
     occ_bounds = _collect_group_bounds(pir.get("commands", ()), viewport)
 
     uid_boxes_raw: dict[str, list[list[float]]] = defaultdict(list)
     for entry in bnd.get("bindings", ()):
-        if not isinstance(entry, dict):
-            continue
-        occ = entry.get("occurrence_id")
+        occ = entry.get("occurrence_id") if isinstance(entry, dict) else None
         if not isinstance(occ, str) or occ not in occ_bounds:
             continue
         box = occ_bounds[occ]
-        for key in entry.get("source_keys", ()):
-            if not isinstance(key, dict):
-                continue
-            locator = key.get("locator")
-            if not isinstance(locator, dict):
-                continue
-            if locator.get("kind") == "persisted_uid":
-                uid = locator.get("unique_id") or locator.get("uid")
-                if isinstance(uid, str) and uid:
-                    uid_boxes_raw[uid].append(box)
+        for uid in _binding_persisted_uids(entry):
+            uid_boxes_raw[uid].append(box)
 
-    uid_bboxes: dict[str, list[float]] = {}
-    for uid, boxes in uid_boxes_raw.items():
-        # Prefer the largest bounding box when multiple occurrences share one UID
-        # (e.g. a component group and its inner body).
-        union = _union_bboxes(boxes)
-        if union is not None:
-            uid_bboxes[uid] = union
+    uid_bboxes = {
+        uid: union
+        for uid, boxes in uid_boxes_raw.items()
+        if (union := _union_bboxes(boxes)) is not None
+    }
     return view_box, viewport, uid_bboxes
 
 
@@ -230,6 +229,15 @@ def _source_uid(source: object) -> str | None:
     return None
 
 
+def _designator_by_instance(definition: dto.CompilationDefinition) -> dict[str, str]:
+    return {
+        inst.id: des
+        for inst in definition.instances
+        if isinstance(inst.component, dto.CompilationComponent)
+        and (des := inst.component.base.designator.strip())
+    }
+
+
 def _page_component_uids(
     definition: dto.CompilationDefinition,
     page_ref: str,
@@ -238,32 +246,24 @@ def _page_component_uids(
     schematic = definition.schematic
     if not isinstance(schematic, dto.CompilationSchematic):
         return {}
-    designator_by_instance: dict[str, str] = {}
-    for inst in definition.instances:
-        comp = inst.component
-        if isinstance(comp, dto.CompilationComponent):
-            des = comp.base.designator.strip()
-            if des:
-                designator_by_instance[inst.id] = des
-
+    designator_by_instance = _designator_by_instance(definition)
     by_designator: dict[str, list[str]] = defaultdict(list)
     for body in schematic.bodies:
-        if body.page_ref != page_ref:
+        if body.page_ref != page_ref or not isinstance(body.instance_binding, dto.ExactInstance):
             continue
         uid = _source_uid(body.source)
-        if not uid:
-            continue
-        inst_ref = (
-            body.instance_binding.instance_ref
-            if isinstance(body.instance_binding, dto.ExactInstance)
-            else ""
-        )
-        designator = designator_by_instance.get(inst_ref)
-        if not designator:
-            continue
-        if uid not in by_designator[designator]:
+        designator = designator_by_instance.get(body.instance_binding.instance_ref)
+        if uid and designator and uid not in by_designator[designator]:
             by_designator[designator].append(uid)
     return dict(by_designator)
+
+
+def _page_contact_uids(schematic: dto.CompilationSchematic, page_ref: str) -> dict[str, str]:
+    return {
+        contact.id: uid
+        for contact in schematic.contacts
+        if contact.page_ref == page_ref and (uid := _source_uid(contact.source))
+    }
 
 
 def _page_net_uids(
@@ -274,14 +274,7 @@ def _page_net_uids(
     schematic = definition.schematic
     if not isinstance(schematic, dto.CompilationSchematic):
         return {}
-    contact_uid: dict[str, str] = {}
-    for contact in schematic.contacts:
-        if contact.page_ref != page_ref:
-            continue
-        uid = _source_uid(contact.source)
-        if uid:
-            contact_uid[contact.id] = uid
-
+    contact_uid = _page_contact_uids(schematic, page_ref)
     net_uids: dict[str, list[str]] = defaultdict(list)
     for island in schematic.local_islands:
         if island.page_ref != page_ref:
@@ -328,6 +321,54 @@ def _resolve_note_bbox(
     return bbox or corner_box
 
 
+def _build_layout_components(
+    comp_uids: Mapping[str, list[str]],
+    uid_bboxes: Mapping[str, list[float]],
+) -> dict[str, dict[str, object]]:
+    components: dict[str, dict[str, object]] = {}
+    for designator in sorted(comp_uids, key=designator_sort_key):
+        part_boxes = [(uid, uid_bboxes[uid]) for uid in comp_uids[designator] if uid in uid_bboxes]
+        if not part_boxes:
+            continue
+        union = _union_bboxes([box for _, box in part_boxes])
+        if union is None:
+            continue
+        entry: dict[str, object] = {"svg_id": part_boxes[0][0], "bbox": union}
+        if len(part_boxes) > 1:
+            entry["parts"] = [{"svg_id": uid, "bbox": box} for uid, box in part_boxes]
+        components[designator] = entry
+    return components
+
+
+def _build_layout_notes(
+    sheet_notes: Sequence[Mapping[str, object]],
+    comp_items: Sequence[tuple[str, list[float]]],
+    uid_bboxes: Mapping[str, list[float]],
+    viewport: Sequence[float],
+) -> tuple[list[dict[str, object]], dict[str, dict[str, object]]]:
+    notes_out: list[dict[str, object]] = []
+    note_enrichment: dict[str, dict[str, object]] = {}
+    for note in sheet_notes:
+        uid = str(note.get("uid") or "").strip()
+        bbox = _resolve_note_bbox(note, uid, uid_bboxes, viewport)
+        preview = " ".join(str(note.get("text") or "").strip().split())
+        if len(preview) > 120:
+            preview = preview[:117] + "..."
+        row: dict[str, object] = {"uid": uid, "kind": note.get("kind", "note"), "text_preview": preview}
+        if bbox is not None:
+            ranked = sorted(
+                comp_items,
+                key=lambda item: (_bbox_distance(bbox, item[1]), designator_sort_key(item[0])),
+            )
+            nearest = [des for des, _ in ranked[:3]]
+            row["svg_id"] = uid
+            row["bbox"] = bbox
+            row["nearest_components"] = nearest
+            note_enrichment[uid] = {"svg_bbox": bbox, "nearest_components": nearest}
+        notes_out.append(row)
+    return notes_out, note_enrichment
+
+
 def build_page_layout(
     *,
     definition: dto.CompilationDefinition,
@@ -335,89 +376,23 @@ def build_page_layout(
     svg_relpath: str,
     paint_ir_json: bytes,
     bindings_json: bytes,
-    sheet_notes: Sequence[Mapping[str, Any]] = (),
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    """Build a compact SVG-space layout index and note-bbox enrichment map.
-
-    Returns ``(layout_payload, note_enrichment_by_uid)`` where each note
-    enrichment row provides ``{"svg_bbox": [...], "nearest_components": [...]}``.
-    """
-    view_box, viewport, uid_bboxes = _extract_uid_bboxes_from_ir(
-        paint_ir_json, bindings_json
-    )
-
-    comp_uids = _page_component_uids(definition, page.id)
-    components: dict[str, dict[str, Any]] = {}
-    for designator in sorted(comp_uids, key=designator_sort_key):
-        uids = comp_uids[designator]
-        part_boxes = [(uid, uid_bboxes[uid]) for uid in uids if uid in uid_bboxes]
-        if not part_boxes:
-            continue
-        union = _union_bboxes([box for _, box in part_boxes])
-        if union is None:
-            continue
-        entry: dict[str, Any] = {
-            "svg_id": part_boxes[0][0],
-            "bbox": union,
-        }
-        if len(part_boxes) > 1:
-            entry["parts"] = [
-                {"svg_id": uid, "bbox": box} for uid, box in part_boxes
-            ]
-        components[designator] = entry
-
+    sheet_notes: Sequence[Mapping[str, object]] = (),
+) -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+    """Build a compact SVG-space layout index and note-bbox enrichment map."""
+    view_box, viewport, uid_bboxes = _extract_uid_bboxes_from_ir(paint_ir_json, bindings_json)
+    components = _build_layout_components(_page_component_uids(definition, page.id), uid_bboxes)
     net_uids = _page_net_uids(definition, page.id)
-    nets: dict[str, dict[str, Any]] = {}
+    nets: dict[str, dict[str, object]] = {}
     for net_name in sorted(net_uids):
-        items = [
-            (uid, uid_bboxes[uid])
-            for uid in net_uids[net_name]
-            if uid in uid_bboxes
-        ]
-        if not items:
-            continue
-        nets[net_name] = {
-            "svg_ids": [uid for uid, _ in items],
-            "bboxes": [box for _, box in items],
-        }
-
-    notes_out: list[dict[str, Any]] = []
-    note_enrichment: dict[str, dict[str, Any]] = {}
-    comp_items = [(des, row["bbox"]) for des, row in components.items()]
-    for note in sheet_notes:
-        uid = str(note.get("uid") or "").strip()
-        bbox = _resolve_note_bbox(note, uid, uid_bboxes, viewport)
-        nearest: list[str] = []
-        if bbox is not None and comp_items:
-            note_bbox = bbox
-            ranked = sorted(
-                comp_items,
-                key=lambda item: (
-                    _bbox_distance(note_bbox, item[1]),
-                    designator_sort_key(item[0]),
-                ),
-            )
-            nearest = [des for des, _ in ranked[:3]]
-        text = str(note.get("text") or "").strip()
-        preview = " ".join(text.split())
-        if len(preview) > 120:
-            preview = preview[:117] + "..."
-        row: dict[str, Any] = {
-            "uid": uid,
-            "kind": note.get("kind", "note"),
-            "text_preview": preview,
-        }
-        if bbox is not None:
-            row["svg_id"] = uid
-            row["bbox"] = bbox
-            row["nearest_components"] = nearest
-            note_enrichment[uid] = {
-                "svg_bbox": bbox,
-                "nearest_components": nearest,
+        items = [(uid, uid_bboxes[uid]) for uid in net_uids[net_name] if uid in uid_bboxes]
+        if items:
+            nets[net_name] = {
+                "svg_ids": [uid for uid, _ in items],
+                "bboxes": [box for _, box in items],
             }
-        notes_out.append(row)
-
-    payload: dict[str, Any] = {
+    comp_items = [(des, cast("list[float]", row["bbox"])) for des, row in components.items()]
+    notes_out, note_enrichment = _build_layout_notes(sheet_notes, comp_items, uid_bboxes, viewport)
+    payload: dict[str, object] = {
         "schema": SCHEMATIC_LAYOUT_SCHEMA,
         "sheet": Path(page.document_path).name,
         "page_ref": page.id,

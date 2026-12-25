@@ -279,6 +279,7 @@ def corner_radius_chamfer_records_for_pads(
             index is not None
             and 0 <= index < len(primitives)
             and isinstance(primitives[index], AltiumPcbPad)
+            and bool(record.stack_entries)
             and _record_semantic_entries(record) is not None
         ):
             matched.append(record)
@@ -291,7 +292,12 @@ def corner_radius_chamfer_records_for_pads(
     matched_semantic = [
         (record.primitive_index, _record_semantic_entries(record)) for record in matched
     ]
-    if matched_semantic == [(index, entries) for index, entries in expected]:
+    expected_semantic = [(index, entries) for index, entries in expected]
+    if matched_semantic == expected_semantic or (
+        len(matched_semantic) == len(expected_semantic)
+        and len({idx for idx, _ in matched_semantic}) == len(matched_semantic)
+        and dict(matched_semantic) == dict(expected_semantic)
+    ):
         return existing
     rebuilt = [
         build_corner_radius_chamfer_record(primitive_index=index, entries=list(entries))

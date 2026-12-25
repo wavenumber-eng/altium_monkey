@@ -8,17 +8,18 @@
   <style>
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100vh; height: 100dvh; display: grid; grid-template-rows: auto 1fr auto;
-           font: 1rem system-ui, sans-serif; color: #e7efec; background: #15202a; }
-    header, footer { display: flex; align-items: center; gap: .85rem; flex-wrap: wrap; padding: .85rem 1.25rem; background: #0d171d; }
-    h1 { margin: 0 auto 0 0; font-size: 1.15rem; }
-    input { max-width: 100%; font: inherit; }
-    button, input::file-selector-button { color: inherit; font: inherit; padding: .45rem .7rem; background: #21333b;
-           border: 1px solid #516870; border-radius: .3rem; cursor: pointer; }
+           font: 0.94rem "Berkeley Mono", "Cascadia Mono", Consolas, monospace; color: #f9d987; background: #050403; }
+    header, footer { display: flex; align-items: center; gap: .85rem; flex-wrap: wrap; padding: .75rem 1.15rem; background: #0c0904; border-bottom: 1px solid #654500; }
+    footer { border-bottom: 0; border-top: 1px solid #654500; min-height: 3rem; font-size: .86rem; }
+    h1 { margin: 0 auto 0 0; font-size: 1.1rem; color: #f0a400; letter-spacing: .06em; }
+    input { max-width: 100%; font: inherit; color: #f9d987; }
+    button, input::file-selector-button { color: #f9d987; font: inherit; padding: .4rem .7rem; background: #151005;
+           border: 1px solid #654500; border-radius: 0; cursor: pointer; transition: border-color 120ms, color 120ms; }
+    button:hover:not(:disabled), input::file-selector-button:hover { border-color: #f0a400; color: #f7ce75; }
     button:disabled { opacity: .45; cursor: default; }
     main { min-height: 0; position: relative; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    footer { min-height: 3.2rem; font-size: .9rem; }
-    output { color: #b5dfc8; }
+    output { color: #b9954e; }
   </style>
 </head>
 <body>
@@ -60,7 +61,7 @@
       const canvas = document.querySelector('#view');
       const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
       renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-      renderer.setClearColor(0x15202a);
+      renderer.setClearColor(0x050403);
       const scene = new THREE.Scene();
       const camera = new THREE.PerspectiveCamera(40, 1, 0.001, 100);
       const controls = new OrbitControls(camera, canvas);

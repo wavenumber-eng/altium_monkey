@@ -12,7 +12,7 @@ from pathlib import PurePosixPath
 from typing import cast
 from urllib.parse import unquote, urlsplit
 
-__version__ = "2026.12.3"
+__version__ = "2026.12.25"
 
 _DISTRIBUTION_NAME = "altium-cruncher"
 _CONTROLLED_DEPENDENCIES = (

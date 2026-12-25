@@ -2234,3 +2234,28 @@ outputs = [
 ]
 requires_extra = []
 tags = ["prjpcb", "variants", "dnp", "class-generation", "bom", "fab"]
+
+[[examples]]
+id = "pcbdoc_xsignals_zstack_timing"
+title = "3D Z-stack timing, xSignals, via stubs, and back-annotation"
+summary = "Author a 10-layer Megtron-6/FR-408HR SerDes board with xSignals, pad package delays, blind and backdrilled vias, compare Altium whole-via vs Allegro-style true-Z timing and DRC, and back-annotate true-Z via delays into the PcbDoc."
+areas = ["pcbdoc", "timing", "drc", "svg"]
+status = "ready"
+entrypoint = "pcbdoc_xsignals_zstack_timing/pcbdoc_xsignals_zstack_timing.py"
+doc = "pcbdoc_xsignals_zstack_timing/README.md"
+inputs = []
+assets = []
+outputs = [
+  "pcbdoc_xsignals_zstack_timing/output/serdes_ddr4_10layer.PcbDoc",
+  "pcbdoc_xsignals_zstack_timing/output/serdes_ddr4_10layer_back_annotated.PcbDoc",
+  "pcbdoc_xsignals_zstack_timing/output/timing_manifest.json",
+  "pcbdoc_xsignals_zstack_timing/output/serdes_ddr4_10layer_board.svg",
+  "pcbdoc_xsignals_zstack_timing/output/zstack_via_cross_section.svg",
+  "pcbdoc_xsignals_zstack_timing/output/zstack_via_cross_section_dark.svg",
+  "pcbdoc_xsignals_zstack_timing/output/altium_vs_true_z_skew.svg",
+  "pcbdoc_xsignals_zstack_timing/output/altium_vs_true_z_skew_dark.svg",
+  "pcbdoc_xsignals_zstack_timing/output/flight_time_budget_breakdown.svg",
+  "pcbdoc_xsignals_zstack_timing/output/flight_time_budget_breakdown_dark.svg",
+]
+requires_extra = []
+tags = ["pcbdoc", "xsignals", "timing", "z-stack", "via-stubs", "backdrill", "back-annotation", "drc", "svg"]

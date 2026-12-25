@@ -7,8 +7,8 @@ and Linux.
 
 `altium-cruncher` ships as a separate wheel from the same repository as
 `altium-monkey` so library consumers stay lean while CLI users get turnkey
-fabrication, rendering, BOM/PnP, design-review, and library workflows in one
-install.
+fabrication, experimental PCB DRC, rendering, BOM/PnP, design-review, and
+library workflows in one install.
 
 ## Install
 
@@ -42,10 +42,17 @@ uv tool upgrade altium-cruncher
 # Generate Gerber X2/X1, NC drill, optional IPC-2581B, and optional ODB++ from fab.jsonc
 acr fab project.PrjPcb -o out/fab
 
-# Emit Gerber + NC drill only, IPC-2581B only, or ODB++ (v8.1u4) only
+# Emit Gerber + NC drill only, IPC-2581B only, or ODB++ only
 acr gerbz board.PcbDoc -o out/gerbers
 acr ipc2581 board.PcbDoc -o out/ipc2581
 acr odbpp board.PcbDoc -o out/odbpp
+
+# Run experimental 15-rule PCB DRC (add --repour or --via-mode true-z)
+acr drc project.PrjPcb
+
+# Analyze 3D Z-stack xSignal timing, via stubs, and optional true-Z back-annotation
+acr timing project.PrjPcb --via-mode compare
+acr drc board.PcbDoc --repour --json
 
 # Bake virtual fab layers onto mechanical layers (MECHANICAL35..51)
 acr vdoc project.PrjPcb --dry-run

@@ -1,0 +1,123 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:download_cloud_item_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_download_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "revision_guid": {
+            "type": "string"
+        },
+        "hrid": {
+            "type": "string"
+        },
+        "destination_dir": {
+            "type": "string"
+        },
+        "files": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudDownloadedFileInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "vault_guid",
+        "item_guid",
+        "revision_guid",
+        "hrid",
+        "destination_dir",
+        "files",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of download_cloud_item.",
+    "$defs": {
+        "CloudDownloadedFileInfo": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "file_name": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "size_bytes": {
+                    "type": "integer"
+                },
+                "source_item_guid": {
+                    "type": "string"
+                },
+                "source_revision_guid": {
+                    "type": "string"
+                },
+                "source_hrid": {
+                    "type": "string"
+                },
+                "relation": {
+                    "type": "string"
+                },
+                "from_cache": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "path",
+                "file_name",
+                "kind",
+                "size_bytes",
+                "source_item_guid",
+                "source_revision_guid",
+                "source_hrid",
+                "relation",
+                "from_cache"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One locally downloaded/extracted file from an Altium 365 item revision."
+        }
+    }
+}

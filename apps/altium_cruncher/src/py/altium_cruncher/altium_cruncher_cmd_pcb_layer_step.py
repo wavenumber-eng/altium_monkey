@@ -45,7 +45,33 @@ def _format_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-def cmd_pcb_layer_step(args) -> int:
+def _render_layer_step_header(
+    ui: CruncherUI,
+    args: argparse.Namespace,
+    input_files: list[Path],
+    output_dir: Path,
+    auto_detected: str | None,
+) -> None:
+    raw_config = getattr(args, "config", None)
+    if raw_config:
+        config_display = str(Path(raw_config).resolve())
+    elif len(input_files) == 1:
+        config_display = str(_auto_config_path_for_input(input_files[0]))
+    else:
+        config_display = f"{PCB_LAYER_STEP_CONFIG_FILENAME} beside each input"
+
+    single = len(input_files) == 1
+    subject = input_files[0].name if single else f"{len(input_files)} input(s)"
+    header_rows: list[tuple[str, str]] = []
+    if not auto_detected:
+        header_rows.append(
+            ("Input" if single else "Inputs", str(input_files[0]) if single else f"{len(input_files)} file(s)")
+        )
+    header_rows.extend([("Output", str(output_dir)), ("Config", config_display)])
+    ui.header("PCB Layer STEP", subject, rows=header_rows, auto_detected=auto_detected)
+
+
+def cmd_pcb_layer_step(args: argparse.Namespace) -> int:
     """Generate a STEP alignment model for one selected PCB layer."""
     ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
     if bool(getattr(args, "init_config", False)):
@@ -57,31 +83,7 @@ def cmd_pcb_layer_step(args) -> int:
         return 1
 
     output_dir = _resolve_output_dir(args.output, "pcb-layer-step")
-    raw_config = getattr(args, "config", None)
-    if raw_config:
-        config_display = str(Path(raw_config).resolve())
-    elif len(input_files) == 1:
-        config_display = str(_auto_config_path_for_input(input_files[0]))
-    else:
-        config_display = f"{PCB_LAYER_STEP_CONFIG_FILENAME} beside each input"
-
-    subject = (
-        input_files[0].name
-        if len(input_files) == 1
-        else f"{len(input_files)} input(s)"
-    )
-    header_rows: list[tuple[str, str]] = []
-    if not auto_detected:
-        header_rows.append(
-            (
-                "Input" if len(input_files) == 1 else "Inputs",
-                str(input_files[0])
-                if len(input_files) == 1
-                else f"{len(input_files)} file(s)",
-            )
-        )
-    header_rows.extend([("Output", str(output_dir)), ("Config", config_display)])
-    ui.header("PCB Layer STEP", subject, rows=header_rows, auto_detected=auto_detected)
+    _render_layer_step_header(ui, args, input_files, output_dir, auto_detected)
 
     try:
         config_by_input, created_configs = resolve_pcb_layer_step_configs(
@@ -91,9 +93,8 @@ def cmd_pcb_layer_step(args) -> int:
         ui.step_err("Configuration error:", str(exc))
         return 1
 
-    if created_configs:
-        for config_path in created_configs:
-            ui.step_info("Created config template:", str(config_path))
+    for config_path in created_configs:
+        ui.step_info("Created config template:", str(config_path))
 
     step_count = 0
     total_bytes = 0
@@ -107,9 +108,8 @@ def cmd_pcb_layer_step(args) -> int:
         )
         if generated is None:
             return 1
-        count_i, bytes_i = generated
-        step_count += count_i
-        total_bytes += bytes_i
+        step_count += generated[0]
+        total_bytes += generated[1]
 
     ui.summary_banner(
         "PCB Layer STEP",

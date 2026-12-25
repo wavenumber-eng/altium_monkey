@@ -1,0 +1,134 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:search_cloud_components_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_search_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "query": {
+            "type": "string"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_hits": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudComponentMatch"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "query",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "total_hits",
+        "returned",
+        "truncated",
+        "items",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of search_cloud_components.",
+    "$defs": {
+        "CloudComponentMatch": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "vault_guid": {
+                    "type": "string"
+                },
+                "object_class": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "revision_id": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "folder_guid": {
+                    "type": "string"
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "vault_guid",
+                "object_class",
+                "description",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One component/item match from an Altium 365 / Managed Vault search."
+        }
+    }
+}

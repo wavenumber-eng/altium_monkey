@@ -1,0 +1,135 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:update_preferences_input:a0",
+    "type": "object",
+    "properties": {
+        "scope": {
+            "$ref": "#/$defs/UpdatePreferencesScope",
+            "description": "Target store: \"server\" (IOptionsWriter) or \"internal\" (IInternalOptions)."
+        },
+        "entries": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PreferenceUpdateEntry"
+            },
+            "minItems": 1,
+            "maxItems": 100,
+            "description": "Non-empty batch of preference updates. Validated atomically before mutating anything."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates guardrails, read-only status, and expect preconditions without writing (default false)."
+        },
+        "apply_live": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true (default) and dry_run is false, reloads affected server options and broadcasts preference-changed notifications."
+        },
+        "backup_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute file path for a pre-change backup snapshot. Paths ending\nin .dxpprf use Altium's native SavePreferencesToFile on Altium 26.1+ (falling\nback to an INI snapshot on AD25); other extensions write a pre-change INI\nsnapshot via IOptionsManager.GetOptionsWriter_ForIniFile."
+        }
+    },
+    "required": [
+        "scope",
+        "entries"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for update_preferences.",
+    "$defs": {
+        "UpdatePreferencesScope": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "server"
+                },
+                {
+                    "type": "string",
+                    "const": "internal"
+                }
+            ],
+            "description": "Scope for update_preferences."
+        },
+        "PreferenceUpdateEntry": {
+            "type": "object",
+            "properties": {
+                "server": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Preference server name (required when scope is \"server\")."
+                },
+                "section": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Preference section name (required when scope is \"server\")."
+                },
+                "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "description": "Key name (or internal option name when scope is \"internal\")."
+                },
+                "type": {
+                    "$ref": "#/$defs/PreferenceValueType",
+                    "description": "Value type written to Altium (\"bool\", \"int\", \"double\", or \"string\")."
+                },
+                "value": {
+                    "$ref": "#/$defs/PreferenceScalar",
+                    "description": "New value to write."
+                },
+                "expect": {
+                    "$ref": "#/$defs/PreferenceScalar",
+                    "description": "Optional optimistic precondition: every expect check in the batch must match live values before any entry is written."
+                }
+            },
+            "required": [
+                "key",
+                "type",
+                "value"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One preference entry to update in update_preferences."
+        },
+        "PreferenceValueType": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "bool"
+                },
+                {
+                    "type": "string",
+                    "const": "int"
+                },
+                {
+                    "type": "string",
+                    "const": "double"
+                },
+                {
+                    "type": "string",
+                    "const": "string"
+                }
+            ],
+            "description": "Scalar value type for Altium preference entries."
+        },
+        "PreferenceScalar": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "string"
+                }
+            ],
+            "description": "Scalar preference value accepted on writes, expect checks, and typed snapshots."
+        }
+    }
+}

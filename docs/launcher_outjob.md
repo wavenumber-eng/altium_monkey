@@ -15,7 +15,7 @@ Before automating desktop Altium Designer, check whether you actually need
 | Gerber X2 / X1 | Yes — cross-platform, headless, deterministic | Only when capturing Altium reference output |
 | NC Drill (Excellon) | Yes | Only for Altium reference output |
 | IPC-2581B | Yes | Only for Altium reference output |
-| ODB++ (v8.1u4) | Yes — cross-platform, headless, deterministic (`board.fab().to_odbpp()`) | Only when capturing Altium reference output |
+| ODB++ | Yes — cross-platform, headless, deterministic (`board.fab().to_odbpp()`) | Only when capturing Altium reference output |
 | PCB SVG / Schematic SVG & PNG | Yes (`board.to_svg`, `schdoc.to_svg`, `to_paint_png`) | Rarely needed |
 | Pick & Place / PCB & Schematic BOM | Yes (`fab.to_pnp`, `fab.to_bom`, `design.to_bom`) | Only when an Altium Excel/template BOM is required |
 | Altium STEP export | Not produced natively *(see `to_micro_step` for analytic alignment STEP)* | Yes (`GeneratedFiles` container; see limitations below) |
@@ -211,5 +211,5 @@ Plan around these verified behaviors:
 
 - [Fab & FabView](fab.md) — cross-platform, Altium-free Gerber, NC drill,
   IPC-2581B, ODB++, PCB SVG, PnP, and PCB BOM generation
-- [ODB++ (v8.1u4)](odbpp.md) — headless ODB++Design v8.1u4 export (`to_odbpp`, `acr odbpp`)
+- [ODB++](odbpp.md) — headless ODB++ export (`to_odbpp`, `acr odbpp`)
 - [PrjPcb Guide](prjpcb.md) — project containers, variants, and OutJob discovery

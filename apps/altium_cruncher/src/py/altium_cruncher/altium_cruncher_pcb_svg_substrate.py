@@ -140,6 +140,15 @@ def profile_material_geometry(
     )
 
 
+def _valid_strict_hole(shell: Polygon, hole: Polygon) -> bool:
+    return (
+        hole.is_valid
+        and not hole.is_empty
+        and shell.contains(hole)
+        and not hole.intersects(shell.exterior)
+    )
+
+
 def material_geometry(
     outer: Sequence[tuple[float, float]],
     cutouts: Sequence[Sequence[tuple[float, float]]],
@@ -160,19 +169,11 @@ def material_geometry(
     if not shell.is_valid or shell.is_empty:
         return None, chord_error, False
     holes = [Polygon(ring) for ring in cutouts if len(ring) >= 3]
-    if any(
-        not hole.is_valid
-        or hole.is_empty
-        or not shell.contains(hole)
-        or hole.intersects(shell.exterior)
-        for hole in holes
-    ):
+    if any(not _valid_strict_hole(shell, hole) for hole in holes):
         return None, chord_error, False
     geometry = shell.difference(unary_union(holes)) if holes else shell
     if not geometry.is_valid or geometry.is_empty:
         return None, chord_error, False
-    # Erode past the maximum arc chord error before declaring a strict
-    # interior. This makes tessellation uncertainty conservative.
     return geometry, chord_error + 1e-3, True
 
 

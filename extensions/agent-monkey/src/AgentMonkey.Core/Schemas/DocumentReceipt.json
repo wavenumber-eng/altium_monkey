@@ -1,0 +1,84 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:document_receipt:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.document_receipt"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "document_path": {
+            "type": "string",
+            "description": "The document's full path; give it to query_objects or create_objects."
+        },
+        "kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "sheet"
+                },
+                {
+                    "type": "string",
+                    "const": "schlib"
+                },
+                {
+                    "type": "string",
+                    "const": "pcblib"
+                },
+                {
+                    "type": "string",
+                    "const": "board"
+                },
+                {
+                    "type": "string",
+                    "const": "mbs"
+                },
+                {
+                    "type": "string",
+                    "const": "mba"
+                }
+            ]
+        },
+        "dry_run": {
+            "type": "boolean",
+            "description": "True when nothing changed because the call was a dry run."
+        },
+        "project_modified": {
+            "type": "boolean",
+            "description": "True when the project has unsaved edits after the call."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "What the new document changes elsewhere, such as the project's compile."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "document_path",
+        "kind",
+        "dry_run",
+        "project_modified",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The receipt of create_document and add_document."
+}

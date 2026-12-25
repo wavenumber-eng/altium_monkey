@@ -1,0 +1,665 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_layer_stack_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.layer_stack_manage_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "applied": {
+            "type": "boolean"
+        },
+        "document_modified": {
+            "type": "boolean"
+        },
+        "layer": {
+            "$ref": "#/$defs/PhysicalStackLayer"
+        },
+        "substack": {
+            "$ref": "#/$defs/SubStackInfo"
+        },
+        "profile": {
+            "$ref": "#/$defs/ImpedanceProfileInfo"
+        },
+        "profiles": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ImpedanceProfileInfo"
+            }
+        },
+        "via_span": {
+            "$ref": "#/$defs/DrillPairInfo"
+        },
+        "pin_pair": {
+            "$ref": "#/$defs/PinPairInfo"
+        },
+        "roughness": {
+            "$ref": "#/$defs/RoughnessSettings"
+        },
+        "electrical_settings": {
+            "$ref": "#/$defs/StackupElectricalSettings"
+        },
+        "materials": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/StackupMaterialInfo"
+            }
+        },
+        "templates": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/StackupTemplateInfo"
+            }
+        },
+        "output_path": {
+            "type": "string"
+        },
+        "content": {
+            "type": "string"
+        },
+        "mime_type": {
+            "type": "string",
+            "const": "image/png"
+        },
+        "image_base64": {
+            "type": "string"
+        },
+        "image_width": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "image_height": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "image_bytes": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "units",
+        "dry_run",
+        "applied",
+        "document_modified",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_layer_stack.",
+    "$defs": {
+        "PhysicalStackLayer": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "layer_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "layer_token": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "thickness": {
+                    "type": "number"
+                },
+                "z_top": {
+                    "type": "number"
+                },
+                "z_bottom": {
+                    "type": "number"
+                },
+                "material": {
+                    "type": "string"
+                },
+                "dielectric_type": {
+                    "type": "string"
+                },
+                "dielectric_constant": {
+                    "type": "number"
+                },
+                "loss_tangent": {
+                    "type": "number"
+                },
+                "pullback": {
+                    "type": "number"
+                },
+                "solder_mask_expansion": {
+                    "type": "number"
+                },
+                "copper_weight_oz": {
+                    "type": "number"
+                },
+                "copper_orientation": {
+                    "type": "string"
+                },
+                "is_stiffener": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "used_by_primitives": {
+                    "type": "boolean"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "index",
+                "name",
+                "layer_token",
+                "kind",
+                "thickness"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One physical layer in the PCB master layer stack."
+        },
+        "SubStackInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "is_flex": {
+                    "type": "boolean"
+                },
+                "is_symmetric": {
+                    "type": "boolean"
+                },
+                "is_main": {
+                    "type": "boolean"
+                },
+                "top_signal_layer": {
+                    "type": "string"
+                },
+                "bottom_signal_layer": {
+                    "type": "string"
+                },
+                "layer_tokens": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "total_thickness": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "is_flex"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One rigid or flex substack within the PCB master layer stack."
+        },
+        "ImpedanceProfileInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "display_name": {
+                    "type": "string"
+                },
+                "profile_type": {
+                    "type": "string"
+                },
+                "target_ohm": {
+                    "type": "number"
+                },
+                "tolerance_percent": {
+                    "type": "number"
+                },
+                "is_diff_pair": {
+                    "type": "boolean"
+                },
+                "is_coplanar": {
+                    "type": "boolean"
+                },
+                "traces": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/TraceImpedanceEntry"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "display_name",
+                "target_ohm",
+                "tolerance_percent",
+                "is_diff_pair",
+                "is_coplanar",
+                "traces"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One controlled impedance profile from the Layer Stack Manager."
+        },
+        "DrillPairInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "start_layer": {
+                    "type": "string"
+                },
+                "stop_layer": {
+                    "type": "string"
+                },
+                "pair_type": {
+                    "type": "string"
+                },
+                "via_type": {
+                    "type": "string"
+                },
+                "is_backdrill": {
+                    "type": "boolean"
+                },
+                "is_microvia": {
+                    "type": "boolean"
+                },
+                "is_counter_hole": {
+                    "type": "boolean"
+                },
+                "is_symmetric": {
+                    "type": "boolean"
+                },
+                "substacks": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "description",
+                "start_layer",
+                "stop_layer",
+                "pair_type",
+                "is_backdrill"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One PCB drill layer pair / via span (through-hole, blind, buried, microvia, or backdrill)."
+        },
+        "PinPairInfo": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "total_length": {
+                    "type": "number"
+                },
+                "routed_length": {
+                    "type": "number"
+                },
+                "unrouted_length": {
+                    "type": "number"
+                },
+                "pin_package_length": {
+                    "type": "number"
+                },
+                "delay_total_ps": {
+                    "type": "number"
+                },
+                "node_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "is_broken": {
+                    "type": "boolean"
+                },
+                "pins": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "name",
+                "total_length",
+                "routed_length",
+                "unrouted_length",
+                "node_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One PCB pin-pair / xSignal length and delay measurement."
+        },
+        "RoughnessSettings": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "NONE"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_HAMMERSTAD"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_SNOWBALL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_GROISS"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HEMISPHERICAL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_BRACKEN"
+                        }
+                    ]
+                },
+                "surface_roughness_mm": {
+                    "type": "number"
+                },
+                "roughness_factor_percent": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stackup copper surface roughness settings."
+        },
+        "StackupElectricalSettings": {
+            "type": "object",
+            "properties": {
+                "copper_resistance": {
+                    "type": "number"
+                },
+                "via_plating_thickness": {
+                    "type": "number"
+                },
+                "ambient_temperature_c": {
+                    "type": "number"
+                },
+                "temperature_rise_c": {
+                    "type": "number"
+                },
+                "is_symmetric": {
+                    "type": "boolean"
+                },
+                "stackup_type": {
+                    "type": "string"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Global stackup electrical and thermal settings from Layer Stack Manager."
+        },
+        "StackupMaterialInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "dielectric_constant": {
+                    "type": "number"
+                },
+                "loss_tangent": {
+                    "type": "number"
+                },
+                "thickness": {
+                    "type": "number"
+                },
+                "properties": {
+                    "$ref": "#/$defs/RecordString"
+                }
+            },
+            "required": [
+                "id",
+                "name"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One entry from Altium's Material Library."
+        },
+        "StackupTemplateInfo": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "uri": {
+                    "type": "string"
+                },
+                "is_default": {
+                    "type": "boolean"
+                },
+                "is_printed": {
+                    "type": "boolean"
+                },
+                "is_single_layer": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "name",
+                "uri"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One built-in or workspace Layer Stack Manager template."
+        },
+        "TraceImpedanceEntry": {
+            "type": "object",
+            "properties": {
+                "layer": {
+                    "type": "string"
+                },
+                "sub_stack": {
+                    "type": "string"
+                },
+                "ref_top_layer": {
+                    "type": "string"
+                },
+                "ref_bottom_layer": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "calculated_ohm": {
+                    "type": "number"
+                },
+                "error_percent": {
+                    "type": "number"
+                },
+                "trace_width": {
+                    "type": "number"
+                },
+                "diff_pair_gap": {
+                    "type": "number"
+                },
+                "clearance_to_plane": {
+                    "type": "number"
+                },
+                "etch_factor": {
+                    "type": "number"
+                },
+                "use_solder_mask": {
+                    "type": "boolean"
+                },
+                "solder_mask_thickness_between_traces": {
+                    "type": "number"
+                },
+                "solder_mask_thickness_on_top_of_traces": {
+                    "type": "number"
+                },
+                "trace_width_locked": {
+                    "type": "boolean"
+                },
+                "diff_pair_gap_locked": {
+                    "type": "boolean"
+                },
+                "trace_min_width": {
+                    "type": "number"
+                },
+                "trace_max_width": {
+                    "type": "number"
+                },
+                "diff_pair_min_gap": {
+                    "type": "number"
+                },
+                "diff_pair_max_gap": {
+                    "type": "number"
+                },
+                "propagation_speed": {
+                    "type": "number"
+                },
+                "tl_type_name": {
+                    "type": "string"
+                },
+                "calc_mode": {
+                    "type": "string"
+                },
+                "has_plating": {
+                    "type": "boolean"
+                },
+                "ze_ohm": {
+                    "type": "number"
+                },
+                "zo_ohm": {
+                    "type": "number"
+                },
+                "z_common_ohm": {
+                    "type": "number"
+                },
+                "propagation_delay_ns_per_m": {
+                    "type": "number"
+                },
+                "inductance_nh_per_m": {
+                    "type": "number"
+                },
+                "capacitance_pf_per_m": {
+                    "type": "number"
+                },
+                "calculation_error": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "layer",
+                "enabled",
+                "calculated_ohm",
+                "error_percent",
+                "trace_width"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-layer calculated trace geometry and Simbeor electrical parameters for one impedance profile."
+        },
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        }
+    }
+}

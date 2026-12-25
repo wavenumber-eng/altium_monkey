@@ -25,6 +25,13 @@
       "items": {
         "$ref": "#/$defs/NativeBuildFile"
       }
+    },
+    "companions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NativeBuildFile"
+      },
+      "description": "Optional staged companion executables bundled alongside the primary executable (e.g. geometer.exe on Windows)."
     }
   },
   "required": [

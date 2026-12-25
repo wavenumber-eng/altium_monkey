@@ -1,0 +1,407 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:object_input:a0",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "$ref": "urn:agent-monkey:schema:object_kind:a0"
+        },
+        "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "A name for this object within the call, so another object in it can refer to it as @name; for example a symbol or union and its children."
+        },
+        "parent": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Child objects: the id of the owner (symbol, component, pin) or @ref of an object created in the same call."
+        },
+        "layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Board objects: the layer, by id or name (see query_objects)."
+        },
+        "union": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Board objects: the union to put it in, by id or as @ref of a union created in the same call."
+        },
+        "location": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "start": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "end": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "center": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "radius": {
+            "type": "number"
+        },
+        "secondary_radius": {
+            "type": "number"
+        },
+        "start_angle": {
+            "type": "number"
+        },
+        "end_angle": {
+            "type": "number"
+        },
+        "corner1": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "corner2": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "corner_x_radius": {
+            "type": "number"
+        },
+        "corner_y_radius": {
+            "type": "number"
+        },
+        "points": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:point:a0"
+            },
+            "minItems": 2,
+            "maxItems": 10000
+        },
+        "line_width": {
+            "type": "number"
+        },
+        "line_width_size": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "SMALLEST"
+                },
+                {
+                    "type": "string",
+                    "const": "SMALL"
+                },
+                {
+                    "type": "string",
+                    "const": "MEDIUM"
+                },
+                {
+                    "type": "string",
+                    "const": "LARGE"
+                }
+            ]
+        },
+        "height": {
+            "type": "number"
+        },
+        "length": {
+            "type": "number"
+        },
+        "rotation": {
+            "type": "number"
+        },
+        "mirrored": {
+            "type": "boolean"
+        },
+        "font": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "stroke"
+                },
+                {
+                    "type": "string",
+                    "const": "truetype"
+                }
+            ]
+        },
+        "font_name": {
+            "type": "string"
+        },
+        "stroke_width": {
+            "type": "number"
+        },
+        "text": {
+            "type": "string"
+        },
+        "name": {
+            "type": "string"
+        },
+        "value": {
+            "type": "string"
+        },
+        "designator": {
+            "type": "string"
+        },
+        "comment": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "part": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Symbols and child objects: part index (0 = shared across all parts, 1..N = specific part)."
+        },
+        "part_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Symbols: number of sub-parts (default 1)."
+        },
+        "component_kind": {
+            "type": "string"
+        },
+        "electrical_type": {
+            "type": "string"
+        },
+        "hidden": {
+            "type": "boolean"
+        },
+        "hidden_net_name": {
+            "type": "string"
+        },
+        "show_name": {
+            "type": "boolean"
+        },
+        "show_designator": {
+            "type": "boolean"
+        },
+        "symbol_inner": {
+            "type": "string"
+        },
+        "symbol_outer": {
+            "type": "string"
+        },
+        "symbol_inner_edge": {
+            "type": "string"
+        },
+        "symbol_outer_edge": {
+            "type": "string"
+        },
+        "color": {
+            "type": "string",
+            "description": "#RRGGBB stroke/foreground colour."
+        },
+        "area_color": {
+            "type": "string",
+            "description": "#RRGGBB fill colour."
+        },
+        "filled": {
+            "type": "boolean"
+        },
+        "transparent": {
+            "type": "boolean"
+        },
+        "justification": {
+            "type": "string"
+        },
+        "model_name": {
+            "type": "string"
+        },
+        "library": {
+            "type": "string"
+        },
+        "is_current": {
+            "type": "boolean"
+        },
+        "arrow": {
+            "type": "boolean"
+        },
+        "width": {
+            "type": "number",
+            "description": "PCB pads: width, hole diameter, plated flag, shape, corner radius, mask expansions, tenting, keepout."
+        },
+        "hole": {
+            "type": "number"
+        },
+        "plated": {
+            "type": "boolean"
+        },
+        "shape": {
+            "type": "string"
+        },
+        "corner_radius": {
+            "type": "number"
+        },
+        "solder_mask_expansion": {
+            "type": "number"
+        },
+        "paste_mask_expansion": {
+            "type": "number"
+        },
+        "tenting_top": {
+            "type": "boolean"
+        },
+        "tenting_bottom": {
+            "type": "boolean"
+        },
+        "region_kind": {
+            "type": "string",
+            "description": "PCB regions and pads: canonical region_kind and keepout flag."
+        },
+        "is_keepout": {
+            "type": "boolean"
+        },
+        "standoff_height": {
+            "type": "number",
+            "description": "3D bodies (body_3d)."
+        },
+        "overall_height": {
+            "type": "number"
+        },
+        "step_file": {
+            "type": "string"
+        },
+        "identifier": {
+            "type": "string"
+        },
+        "rotation_x": {
+            "type": "number"
+        },
+        "rotation_y": {
+            "type": "number"
+        },
+        "rotation_z": {
+            "type": "number"
+        },
+        "lib_reference": {
+            "type": "string",
+            "description": "Schematic components (library placement, A365 cloud placement, or direct in-sheet synthesis), sheet symbols, ports, power ports, sheet entries."
+        },
+        "source_kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "local"
+                },
+                {
+                    "type": "string",
+                    "const": "cloud"
+                }
+            ]
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128
+        },
+        "hrid": {
+            "type": "string",
+            "maxLength": 256
+        },
+        "pins_moveable": {
+            "type": "boolean"
+        },
+        "sheet_name": {
+            "type": "string"
+        },
+        "file_name": {
+            "type": "string"
+        },
+        "io_type": {
+            "type": "string"
+        },
+        "power_style": {
+            "type": "string"
+        },
+        "entry_side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "LEFT"
+                },
+                {
+                    "type": "string",
+                    "const": "RIGHT"
+                },
+                {
+                    "type": "string",
+                    "const": "TOP"
+                },
+                {
+                    "type": "string",
+                    "const": "BOTTOM"
+                }
+            ]
+        },
+        "distance_from_top": {
+            "type": "number"
+        },
+        "net": {
+            "type": "string",
+            "description": "Board routing, vias, components, and polygons."
+        },
+        "diameter": {
+            "type": "number"
+        },
+        "from_layer": {
+            "type": "string"
+        },
+        "to_layer": {
+            "type": "string"
+        },
+        "side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "top"
+                },
+                {
+                    "type": "string",
+                    "const": "bottom"
+                }
+            ]
+        },
+        "footprint": {
+            "type": "string"
+        },
+        "source_unique_id": {
+            "type": "string"
+        },
+        "source_hierarchical_path": {
+            "type": "string"
+        },
+        "locked": {
+            "type": "boolean"
+        },
+        "primitives_locked": {
+            "type": "boolean"
+        },
+        "designator_visible": {
+            "type": "boolean"
+        },
+        "comment_visible": {
+            "type": "boolean"
+        },
+        "remove_dead": {
+            "type": "boolean"
+        },
+        "z": {
+            "type": "number",
+            "description": "Multi-board assembly parts (mm)."
+        },
+        "source_document": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "kind"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One object to create, shaped as query_objects returns it, without an id.\nGive the fields its kind takes (see create_objects)."
+}

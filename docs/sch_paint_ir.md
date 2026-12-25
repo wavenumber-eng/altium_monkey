@@ -87,6 +87,14 @@ Both presets accept:
   manual `Junction` records keep their authored color).
 - `auto_junctions_on_top=True` — draw automatic junction dots above document
   artwork instead of interleaved in source order.
+- `display_strings_as_rotated=True` (default) — preserve 180° and 270° rotated
+  schematic text verbatim, matching Altium Designer's default *Display Strings
+  As Rotated* preference. Set `display_strings_as_rotated=False` to auto-flip
+  180° → 0° and 270° → 90° upright inside the same text bounding box (labels,
+  net labels, component designators/parameters, sheet fields, and harness
+  types). Available identically in Python (`SchPaintView`), Rust
+  (`altium_monkey_schematic::SchPaintView`), and compiled page graphics
+  (`altium_monkey_design::SchematicGraphicsOptions::display_strings_as_rotated`).
 
 ## SVG Options (`SchPaintSvgOptions`)
 
@@ -130,7 +138,7 @@ context options have been removed with no compatibility aliases:
 | `AltiumSchLib.symbol_to_ir(...)` | `AltiumSchLib.symbol_to_paint_ir(...)` |
 | `AltiumDesign.to_physical_ir(page_ref)` | `AltiumDesign.to_physical_paint_ir(page_ref)` |
 | Record `to_geometry(...)` | Record `to_paint_ir(SchPaintContext)` |
-| Doc/Lib/record `to_paint_svg`, Lib `symbol_to_paint_svg` | Canonical `to_svg` / `symbol_to_svg` |
+| Doc/Lib/record `to_paint_svg`, Lib `symbol_to_paint_svg` | `to_svg` / `symbol_to_svg` |
 | Design `to_physical_paint_svg` | `to_physical_svg` |
 | `SchSvgRenderOptions` and legacy contexts/profiles | `SchPaintSvgOptions` and `SchPaintContext` |
 

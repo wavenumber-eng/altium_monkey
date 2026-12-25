@@ -1,0 +1,43 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_unrouted_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional filter: net names to include (case-insensitive)."
+        },
+        "refresh": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to call ConnectivelyValidateNets before reading ratsnest airwires."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "default": 200
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_unrouted."
+}

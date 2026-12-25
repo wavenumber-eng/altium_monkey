@@ -1,9 +1,0 @@
-{
-  "contract": {
-    "stem": "x3_socket_ticket",
-    "source": "../x3/events",
-    "title": "X3 one-use socket ticket",
-    "kind": "output",
-    "rust": true
-  }
-}

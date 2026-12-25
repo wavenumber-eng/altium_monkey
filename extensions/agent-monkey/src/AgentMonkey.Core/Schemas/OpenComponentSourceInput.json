@@ -1,0 +1,42 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:open_component_source_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open schematic sheet (.SchDoc) or board (.PcbDoc)."
+        },
+        "component_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Component UniqueId (from query_objects) or designator (for example \"U1\" or \"R12\")."
+        },
+        "target": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Which source library to open: \"symbol\" (default on .SchDoc), \"footprint\" (default on .PcbDoc), or \"both\"."
+        },
+        "footprint_name": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional specific footprint model name override."
+        },
+        "extract_intlib_to": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute folder path to extract an .IntLib's sources into when the component comes from a compiled .IntLib (never opens .IntLib directly)."
+        }
+    },
+    "required": [
+        "document_path",
+        "component_id"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for open_component_source."
+}

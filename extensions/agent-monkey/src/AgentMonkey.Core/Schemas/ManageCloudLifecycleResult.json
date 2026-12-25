@@ -1,0 +1,226 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_cloud_lifecycle_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_lifecycle"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/CloudLifecycleAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "revision_guid": {
+            "type": "string"
+        },
+        "hrid": {
+            "type": "string"
+        },
+        "lifecycle_definition_guid": {
+            "type": "string"
+        },
+        "current_state_guid": {
+            "type": "string",
+            "description": "Lifecycle state before any transition executed in this call."
+        },
+        "current_state": {
+            "type": "string",
+            "description": "Lifecycle state name before any transition executed in this call."
+        },
+        "new_state_guid": {
+            "type": "string",
+            "description": "Target lifecycle state GUID for transition_state."
+        },
+        "new_state": {
+            "type": "string",
+            "description": "Target lifecycle state name for transition_state."
+        },
+        "state_change_guid": {
+            "type": "string"
+        },
+        "transitions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudLifecycleTransitionOption"
+            }
+        },
+        "possible_task_actions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "tags": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudTagOption"
+            }
+        },
+        "available_tags": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudTagOption"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "dry_run",
+        "mutated",
+        "vault_guid",
+        "item_guid",
+        "revision_guid",
+        "hrid",
+        "lifecycle_definition_guid",
+        "current_state_guid",
+        "current_state",
+        "transitions",
+        "possible_task_actions",
+        "tags",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_cloud_lifecycle.",
+    "$defs": {
+        "CloudLifecycleAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_transitions"
+                },
+                {
+                    "type": "string",
+                    "const": "transition_state"
+                },
+                {
+                    "type": "string",
+                    "const": "assign_tags"
+                },
+                {
+                    "type": "string",
+                    "const": "update_item_metadata"
+                }
+            ],
+            "description": "Allowed actions for manage_cloud_lifecycle."
+        },
+        "CloudLifecycleTransitionOption": {
+            "type": "object",
+            "properties": {
+                "transition_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "from_state_guid": {
+                    "type": "string"
+                },
+                "from_state": {
+                    "type": "string"
+                },
+                "to_state_guid": {
+                    "type": "string"
+                },
+                "to_state": {
+                    "type": "string"
+                },
+                "permission_type": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "Altium lifecycle transition permission bitmask (0=everyone, 1=restricted by role/user)."
+                }
+            },
+            "required": [
+                "transition_guid",
+                "hrid",
+                "from_state_guid",
+                "from_state",
+                "to_state_guid",
+                "to_state",
+                "permission_type"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One valid outgoing lifecycle state transition for an item revision."
+        },
+        "CloudTagOption": {
+            "type": "object",
+            "properties": {
+                "tag_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "tag_family_guid": {
+                    "type": "string"
+                },
+                "parent_tag_guid": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "tag_guid",
+                "hrid",
+                "tag_family_guid",
+                "parent_tag_guid"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One tag assigned to an item or available in the workspace."
+        }
+    }
+}

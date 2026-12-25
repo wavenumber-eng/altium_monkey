@@ -120,6 +120,48 @@ def _move_multi_schdoc_combined_output(
         nested_combined.replace(root_combined)
 
 
+def _extract_single_schdoc(
+    schdoc_path: Path,
+    output_dir: Path,
+    *,
+    split: bool,
+    combined: bool,
+    debug: bool,
+    multi_schdoc: bool,
+) -> tuple[int, int, dict[str, bool]]:
+    from altium_monkey.altium_schdoc import AltiumSchDoc
+
+    log.info(f"Extracting symbols from: {schdoc_path.name}")
+    schdoc = AltiumSchDoc(schdoc_path)
+    schdoc_output_dir = _schdoc_extract_output_dir(
+        output_dir, schdoc_path, split=split, multi_schdoc=multi_schdoc
+    )
+    results = schdoc.extract_symbols(
+        output_dir=schdoc_output_dir,
+        combined_schlib=combined,
+        split_schlibs=split,
+        debug=debug,
+    )
+    if combined and not (schdoc_output_dir / f"{schdoc_path.stem}.SchLib").is_file():
+        raise OSError(f"Combined SchLib was not created: {schdoc_output_dir / f'{schdoc_path.stem}.SchLib'}")
+    _move_multi_schdoc_combined_output(
+        output_dir,
+        schdoc_output_dir,
+        schdoc_path,
+        split=split,
+        combined=combined,
+        multi_schdoc=multi_schdoc,
+    )
+    successful = sum(1 for value in results.values() if value)
+    failed = len(results) - successful
+    if combined:
+        log.info(f"  Created combined SchLib: {schdoc_path.stem}.SchLib")
+    if split:
+        log.info(f"  Created {successful} individual SchLib files")
+    mapped = {f"{schdoc_path.stem}/{name}": ok for name, ok in results.items()} if multi_schdoc else dict(results)
+    return successful, failed, mapped
+
+
 def _extract_schdocs_to_output(
     schdoc_files: list[Path],
     output_dir: Path,
@@ -128,59 +170,24 @@ def _extract_schdocs_to_output(
     combined: bool,
     debug: bool,
 ) -> tuple[int, int, dict[str, bool]]:
-    from altium_monkey.altium_schdoc import AltiumSchDoc
-
     total_successful = 0
     total_failed = 0
     all_results: dict[str, bool] = {}
     multi_schdoc = len(schdoc_files) > 1
 
     for schdoc_path in schdoc_files:
-        log.info(f"Extracting symbols from: {schdoc_path.name}")
-
         try:
-            schdoc = AltiumSchDoc(schdoc_path)
-            schdoc_output_dir = _schdoc_extract_output_dir(
-                output_dir,
+            successful, failed, mapped = _extract_single_schdoc(
                 schdoc_path,
-                split=split,
-                multi_schdoc=multi_schdoc,
-            )
-            results = schdoc.extract_symbols(
-                output_dir=schdoc_output_dir,
-                combined_schlib=combined,
-                split_schlibs=split,
-                debug=debug,
-            )
-            if combined:
-                combined_path = schdoc_output_dir / f"{schdoc_path.stem}.SchLib"
-                if not combined_path.is_file():
-                    raise OSError(f"Combined SchLib was not created: {combined_path}")
-            _move_multi_schdoc_combined_output(
                 output_dir,
-                schdoc_output_dir,
-                schdoc_path,
                 split=split,
                 combined=combined,
+                debug=debug,
                 multi_schdoc=multi_schdoc,
             )
-
-            successful = sum(1 for value in results.values() if value)
-            failed = sum(1 for value in results.values() if not value)
             total_successful += successful
             total_failed += failed
-
-            if len(schdoc_files) > 1:
-                for name, success in results.items():
-                    all_results[f"{schdoc_path.stem}/{name}"] = success
-            else:
-                all_results.update(results)
-
-            if combined:
-                log.info(f"  Created combined SchLib: {schdoc_path.stem}.SchLib")
-            if split:
-                log.info(f"  Created {successful} individual SchLib files")
-
+            all_results.update(mapped)
         except Exception as exc:
             log.error(f"Error processing {schdoc_path.name}: {exc}")
             total_failed += 1
@@ -190,8 +197,7 @@ def _extract_schdocs_to_output(
 
     log.info("Extracted symbols:")
     for name, success in sorted(all_results.items()):
-        status = "OK" if success else "FAILED"
-        log.info(f"  [{status}] {name}")
+        log.info(f"  [{'OK' if success else 'FAILED'}] {name}")
 
     return total_successful, total_failed, all_results
 

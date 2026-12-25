@@ -1,0 +1,151 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Six-layer Z-stack via cross-section comparing valid backdrill versus cut conflict">
+<defs>
+  <style>
+    .t-title { font: 700 16px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-sub { font: 400 11.2px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-panel { font: 700 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-panel-sub { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-axis { font: 600 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+    .t-tick { font: 500 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #475569; }
+    .t-lbl { font: 600 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-mono { font: 600 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #1e293b; }
+    .t-note { font: 500 9.6px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-leg { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+  </style>
+  <pattern id="conflict-hatch-light" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">    <line x1="0" y1="0" x2="0" y2="8" stroke="#ef4444" stroke-width="2.2" stroke-opacity="0.55"/>  </pattern>  <pattern id="bd-hatch-light" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">    <line x1="0" y1="0" x2="0" y2="7" stroke="#2563eb" stroke-width="1.4" stroke-opacity="0.45"/>  </pattern>
+</defs>
+<rect x="1" y="1" width="1118" height="618" rx="6" fill="#fbfaf7" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="24" y="31" class="t-title">3D Z-Stack Via Transit, Residual Stubs &amp; Backdrill Cut-Conflict Geometry</text>
+<text x="24" y="50" class="t-sub">Unified 6-layer 1.590 mm stackup (z &#x2264; 0 downward): mid-plane L_transit integration vs. outer-copper-face stub envelope</text>
+<rect x="18" y="64" width="1084" height="538" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="120.0" y1="108.0" x2="120.0" y2="516.0" stroke="#475569" stroke-width="1.5"/>
+<polygon points="116.0,512.0 124.0,512.0 120.0,520.0" fill="#475569"/>
+<text x="114.0" y="96.0" text-anchor="end" class="t-axis">z (mm)</text>
+<text x="114.0" y="532.0" text-anchor="end" class="t-note">z &#x2264; 0 downward</text>
+<rect x="156.0" y="108.0" width="928.0" height="5.0" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.8"/>
+<rect x="156.0" y="113.0" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="117.4" x2="1084.0" y2="117.4" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="117.4" x2="124.0" y2="117.4" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="120.9" text-anchor="end" class="t-tick">-0.0375</text>
+<rect x="160.0" y="109.9" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="120.6" class="t-lbl">L1 (Top)</text>
+<rect x="156.0" y="121.8" width="928.0" height="15.1" fill="#f3ecd4" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="136.9" width="928.0" height="15.1" fill="#f3ecd4" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="152.0" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="156.4" x2="1084.0" y2="156.4" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="156.4" x2="124.0" y2="156.4" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="159.9" text-anchor="end" class="t-tick">-0.1925</text>
+<rect x="160.0" y="148.9" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="159.6" class="t-lbl">L2 (GND)</text>
+<rect x="156.0" y="160.8" width="928.0" height="75.5" fill="#e6dbb9" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="236.3" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="240.7" x2="1084.0" y2="240.7" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="240.7" x2="124.0" y2="240.7" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="244.2" text-anchor="end" class="t-tick">-0.5275</text>
+<rect x="160.0" y="233.2" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="243.9" class="t-lbl">L3 (Sig)</text>
+<rect x="156.0" y="245.1" width="928.0" height="125.8" fill="#f3ecd4" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="370.9" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="375.3" x2="1084.0" y2="375.3" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="375.3" x2="124.0" y2="375.3" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="378.8" text-anchor="end" class="t-tick">-1.0625</text>
+<rect x="160.0" y="367.8" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="378.5" class="t-lbl">L4 (Sig)</text>
+<rect x="156.0" y="379.7" width="928.0" height="75.5" fill="#e6dbb9" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="455.2" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="459.6" x2="1084.0" y2="459.6" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="459.6" x2="124.0" y2="459.6" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="463.1" text-anchor="end" class="t-tick">-1.3975</text>
+<rect x="160.0" y="452.1" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="462.8" class="t-lbl">L5 (GND)</text>
+<rect x="156.0" y="464.0" width="928.0" height="15.1" fill="#f3ecd4" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="479.1" width="928.0" height="15.1" fill="#f3ecd4" stroke="#c8bc96" stroke-width="0.8"/>
+<rect x="156.0" y="494.2" width="928.0" height="8.8" fill="#c87533" stroke="#854d0e" stroke-width="0.8"/>
+<line x1="156.0" y1="498.6" x2="1084.0" y2="498.6" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.7" stroke-dasharray="3 3"/>
+<line x1="116.0" y1="498.6" x2="124.0" y2="498.6" stroke="#475569" stroke-width="1.2"/>
+<text x="112.0" y="502.1" text-anchor="end" class="t-tick">-1.5525</text>
+<rect x="160.0" y="491.1" width="72" height="15" rx="2.5" fill="#ffffff" fill-opacity="0.90" stroke="#854d0e" stroke-width="0.6"/>
+<text x="165.0" y="501.8" class="t-lbl">L6 (Bottom)</text>
+<rect x="156.0" y="503.0" width="928.0" height="5.0" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.8"/>
+<rect x="516.0" y="128.4" width="204" height="17" rx="3" fill="#ffffff" fill-opacity="0.86" stroke="#c8bc96" stroke-width="0.7"/>
+<text x="618.0" y="140.1" text-anchor="middle" class="t-note">PP1: 2-ply 0.12 mm (&#x03b5;_series=3.79)</text>
+<rect x="516.0" y="185.0" width="204" height="17" rx="3" fill="#ffffff" fill-opacity="0.86" stroke="#c8bc96" stroke-width="0.7"/>
+<text x="618.0" y="196.7" text-anchor="middle" class="t-note">Core 1: 0.30 mm (&#x03b5;_r=3.80)</text>
+<rect x="516.0" y="294.5" width="204" height="17" rx="3" fill="#ffffff" fill-opacity="0.86" stroke="#c8bc96" stroke-width="0.7"/>
+<text x="618.0" y="306.2" text-anchor="middle" class="t-note">PP2 Center: 0.50 mm (&#x03b5;_r=4.20)</text>
+<rect x="516.0" y="403.9" width="204" height="17" rx="3" fill="#ffffff" fill-opacity="0.86" stroke="#c8bc96" stroke-width="0.7"/>
+<text x="618.0" y="415.6" text-anchor="middle" class="t-note">Core 2: 0.30 mm (&#x03b5;_r=3.80)</text>
+<rect x="516.0" y="470.6" width="204" height="17" rx="3" fill="#ffffff" fill-opacity="0.86" stroke="#c8bc96" stroke-width="0.7"/>
+<text x="618.0" y="482.3" text-anchor="middle" class="t-note">PP3: 2-ply 0.12 mm (&#x03b5;_series=3.79)</text>
+<line x1="618.0" y1="74" x2="618.0" y2="104" stroke="#cbd5e1" stroke-width="1"/>
+<text x="392.0" y="86" text-anchor="middle" class="t-panel">Via A: L1 &#x2192; L3 With Valid Bottom Backdrill (Stop L5)</text>
+<text x="392.0" y="100" text-anchor="middle" class="t-panel-sub">Active transit L1_mid..L3_mid; backdrill stops safely below L3_bot</text>
+<text x="842.0" y="86" text-anchor="middle" class="t-panel">Via B: L1 &#x2192; L4 With Backdrill L6 &#x2192; L3 (Cut Conflict)</text>
+<text x="842.0" y="100" text-anchor="middle" class="t-panel-sub">Backdrill crosses active L4_bot by &gt;1 nm &#x2192; CONFLICT (backdrill rejected)</text>
+<rect x="375.0" y="113.0" width="34.0" height="389.9" fill="#e2e8f0" stroke="#854d0e" stroke-width="1.2"/>
+<rect x="274.0" y="113.0" width="85.0" height="8.8" fill="#15803d" stroke="#86efac" stroke-width="0.9"/>
+<rect x="425.0" y="236.3" width="82.0" height="8.8" fill="#15803d" stroke="#86efac" stroke-width="0.9"/>
+<rect x="359.0" y="113.0" width="66.0" height="8.8" fill="#c87533" stroke="#15803d" stroke-width="1.5"/>
+<rect x="359.0" y="236.3" width="66.0" height="8.8" fill="#c87533" stroke="#15803d" stroke-width="1.5"/>
+<rect x="375.0" y="117.4" width="6.5" height="123.3" fill="#15803d"/>
+<rect x="402.5" y="117.4" width="6.5" height="123.3" fill="#15803d"/>
+<rect x="375.0" y="245.1" width="6.5" height="218.9" fill="#b45309"/>
+<rect x="402.5" y="245.1" width="6.5" height="218.9" fill="#b45309"/>
+<rect x="366.0" y="464.0" width="52.0" height="49.0" fill="#dbeafe" fill-opacity="0.72" stroke="#2563eb" stroke-width="1.6" stroke-dasharray="4 3"/>
+<rect x="366.0" y="464.0" width="52.0" height="49.0" fill="url(#bd-hatch-light)"/>
+<rect x="825.0" y="113.0" width="34.0" height="389.9" fill="#e2e8f0" stroke="#854d0e" stroke-width="1.2"/>
+<rect x="724.0" y="113.0" width="85.0" height="8.8" fill="#15803d" stroke="#86efac" stroke-width="0.9"/>
+<rect x="875.0" y="370.9" width="82.0" height="8.8" fill="#15803d" stroke="#86efac" stroke-width="0.9"/>
+<rect x="809.0" y="113.0" width="66.0" height="8.8" fill="#c87533" stroke="#15803d" stroke-width="1.5"/>
+<rect x="809.0" y="370.9" width="66.0" height="8.8" fill="#c87533" stroke="#15803d" stroke-width="1.5"/>
+<rect x="825.0" y="117.4" width="6.5" height="257.9" fill="#15803d"/>
+<rect x="852.5" y="117.4" width="6.5" height="257.9" fill="#15803d"/>
+<rect x="825.0" y="379.7" width="6.5" height="123.3" fill="#dc2626"/>
+<rect x="852.5" y="379.7" width="6.5" height="123.3" fill="#dc2626"/>
+<rect x="815.0" y="245.1" width="54.0" height="267.9" fill="none" stroke="#dc2626" stroke-width="1.8" stroke-dasharray="5 3"/>
+<rect x="811.0" y="245.1" width="62.0" height="134.6" fill="#fee2e2" fill-opacity="0.70" stroke="#dc2626" stroke-width="1.6"/>
+<rect x="811.0" y="245.1" width="62.0" height="134.6" fill="url(#conflict-hatch-light)"/>
+<line x1="336.0" y1="117.4" x2="336.0" y2="240.7" stroke="#15803d" stroke-width="1.6"/>
+<line x1="331.0" y1="117.4" x2="341.0" y2="117.4" stroke="#15803d" stroke-width="1.6"/>
+<line x1="331.0" y1="240.7" x2="341.0" y2="240.7" stroke="#15803d" stroke-width="1.6"/>
+<rect x="191.0" y="170.1" width="138.0" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#15803d" stroke-width="1"/>
+<text x="197.0" y="183.1" class="t-mono" style="fill:#15803d">L_transit = 0.490 mm</text>
+<text x="197.0" y="196.1" class="t-mono" style="fill:#15803d">t_Z = 3.19 ps</text>
+<line x1="336.0" y1="245.1" x2="336.0" y2="464.0" stroke="#b45309" stroke-width="1.6"/>
+<line x1="331.0" y1="245.1" x2="341.0" y2="245.1" stroke="#b45309" stroke-width="1.6"/>
+<line x1="331.0" y1="464.0" x2="341.0" y2="464.0" stroke="#b45309" stroke-width="1.6"/>
+<rect x="184.7" y="303.5" width="144.3" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#b45309" stroke-width="1"/>
+<text x="190.7" y="316.5" class="t-mono" style="fill:#b45309">L_stub,res = 0.870 mm</text>
+<text x="190.7" y="329.5" class="t-mono" style="fill:#b45309">f_qtr = 42.8 GHz</text>
+<line x1="448.0" y1="245.1" x2="448.0" y2="503.0" stroke="#64748b" stroke-width="1.6"/>
+<line x1="443.0" y1="245.1" x2="453.0" y2="245.1" stroke="#64748b" stroke-width="1.6"/>
+<line x1="443.0" y1="503.0" x2="453.0" y2="503.0" stroke="#64748b" stroke-width="1.6"/>
+<rect x="455.0" y="357.0" width="144.3" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#64748b" stroke-width="1"/>
+<text x="461.0" y="370.0" class="t-mono" style="fill:#64748b">L_stub,raw = 1.025 mm</text>
+<text x="461.0" y="383.0" class="t-mono" style="fill:#64748b">(before L6..L5 BD)</text>
+<rect x="284.0" y="522" width="216" height="20" rx="3" fill="#dbeafe" stroke="#2563eb" stroke-width="1"/>
+<text x="392.0" y="535.5" text-anchor="middle" class="t-mono" style="fill:#1d4ed8">Backdrill L6 &#x2192; L5 (0.155 mm cut)</text>
+<line x1="786.0" y1="117.4" x2="786.0" y2="375.3" stroke="#15803d" stroke-width="1.6"/>
+<line x1="781.0" y1="117.4" x2="791.0" y2="117.4" stroke="#15803d" stroke-width="1.6"/>
+<line x1="781.0" y1="375.3" x2="791.0" y2="375.3" stroke="#15803d" stroke-width="1.6"/>
+<rect x="641.0" y="229.4" width="138.0" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#15803d" stroke-width="1"/>
+<text x="647.0" y="242.4" class="t-mono" style="fill:#15803d">L_transit = 1.025 mm</text>
+<text x="647.0" y="255.4" class="t-mono" style="fill:#15803d">t_Z = 6.85 ps</text>
+<line x1="898.0" y1="245.1" x2="898.0" y2="379.7" stroke="#dc2626" stroke-width="1.6"/>
+<line x1="893.0" y1="245.1" x2="903.0" y2="245.1" stroke="#dc2626" stroke-width="1.6"/>
+<line x1="893.0" y1="379.7" x2="903.0" y2="379.7" stroke="#dc2626" stroke-width="1.6"/>
+<rect x="905.0" y="295.4" width="169.5" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#dc2626" stroke-width="1"/>
+<text x="911.0" y="308.4" class="t-mono" style="fill:#dc2626">CUT CONFLICT</text>
+<text x="911.0" y="321.4" class="t-mono" style="fill:#dc2626">stop_z &gt; L4_bot + 1 nm</text>
+<line x1="898.0" y1="379.7" x2="898.0" y2="503.0" stroke="#991b1b" stroke-width="1.6"/>
+<line x1="893.0" y1="379.7" x2="903.0" y2="379.7" stroke="#991b1b" stroke-width="1.6"/>
+<line x1="893.0" y1="503.0" x2="903.0" y2="503.0" stroke="#991b1b" stroke-width="1.6"/>
+<rect x="905.0" y="424.3" width="144.3" height="34.0" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#991b1b" stroke-width="1"/>
+<text x="911.0" y="437.3" class="t-mono" style="fill:#991b1b">L_stub,raw = 0.490 mm</text>
+<text x="911.0" y="450.3" class="t-mono" style="fill:#991b1b">f_qtr = 78.5 GHz</text>
+<rect x="720.0" y="522" width="244" height="20" rx="3" fill="#fff1f2" stroke="#fca5a5" stroke-width="1"/>
+<text x="842.0" y="535.5" text-anchor="middle" class="t-mono" style="fill:#991b1b">CONFLICT flagged in timing; BD skipped</text>
+<rect x="30" y="554" width="1060" height="38" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="42" y="570" class="t-note">Key geometric distinction: vertical delay t_Z integrates between copper MID-PLANES (dashed), whereas stub length L_stub is measured between</text>
+<text x="42" y="584" class="t-note">OUTER copper faces (L3_bot..L5_bot / L6_bot). BackDrilling DRC evaluates only valid non-conflicting applied backdrills; timing surfaces CONFLICT.</text>
+</svg>

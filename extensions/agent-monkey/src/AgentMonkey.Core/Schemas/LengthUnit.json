@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:length_unit:a0",
+    "anyOf": [
+        {
+            "type": "string",
+            "const": "mil"
+        },
+        {
+            "type": "string",
+            "const": "mm"
+        },
+        {
+            "type": "string",
+            "const": "nm"
+        }
+    ],
+    "description": "mil (the default, as Altium), mm or nm."
+}

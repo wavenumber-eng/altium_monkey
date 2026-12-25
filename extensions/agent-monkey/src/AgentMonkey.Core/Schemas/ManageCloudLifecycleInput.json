@@ -1,0 +1,162 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_cloud_lifecycle_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/CloudLifecycleAction",
+            "description": "Action: list_transitions, transition_state, assign_tags, or update_item_metadata."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional target vault GUID (defaults to active connected enterprise workspace)."
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Cloud item GUID. Supply at least one of item_guid, revision_guid, or hrid."
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Cloud item revision GUID."
+        },
+        "hrid": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Cloud item or revision HRID (e.g. CMP-00123)."
+        },
+        "transition_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Explicit transition GUID for action=\"transition_state\"."
+        },
+        "target_state": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Target lifecycle state GUID or HRID name for action=\"transition_state\" (matched against valid outgoing transitions)."
+        },
+        "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Audit note recorded with the lifecycle state change."
+        },
+        "tag_guids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Tag GUIDs to assign for action=\"assign_tags\"."
+        },
+        "tag_names": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Tag HRID names to resolve (and optionally create) for action=\"assign_tags\"."
+        },
+        "tag_family_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Tag family GUID used if create_missing_tags=true creates a new workspace tag."
+        },
+        "create_missing_tags": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, creates missing tag_names inside tag_family_guid (default false)."
+        },
+        "replace_existing": {
+            "type": "boolean",
+            "default": false,
+            "description": "When false (default), appends tags via AddItemTags; when true, replaces the item's tag set via AssignItemTags (requires at least one tag)."
+        },
+        "include_available_tags": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true on action=\"list_transitions\", also returns available workspace tags (default false)."
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Updated item description for action=\"update_item_metadata\"."
+        },
+        "revision_comment": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Updated revision comment for action=\"update_item_metadata\"."
+        },
+        "revision_description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Updated revision description for action=\"update_item_metadata\"."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 100,
+            "description": "Parameters to add or update on the item/revision for action=\"update_item_metadata\"."
+        },
+        "remove_parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Parameter names to delete on the item/revision for action=\"update_item_metadata\"."
+        },
+        "parameter_target": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "revision"
+                },
+                {
+                    "type": "string",
+                    "const": "item"
+                }
+            ],
+            "default": "revision",
+            "description": "Target record for parameter edits on update_item_metadata (\"revision\" default, or \"item\")."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates and previews write actions without mutating A365 (default false)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_cloud_lifecycle.",
+    "$defs": {
+        "CloudLifecycleAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_transitions"
+                },
+                {
+                    "type": "string",
+                    "const": "transition_state"
+                },
+                {
+                    "type": "string",
+                    "const": "assign_tags"
+                },
+                {
+                    "type": "string",
+                    "const": "update_item_metadata"
+                }
+            ],
+            "description": "Allowed actions for manage_cloud_lifecycle."
+        }
+    }
+}

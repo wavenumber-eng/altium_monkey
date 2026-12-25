@@ -1,0 +1,121 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:run_outjob_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.run_outjob_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "outjob_path": {
+            "type": "string"
+        },
+        "output_dir": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "executed": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/OutJobRunItem"
+            }
+        },
+        "generated_files": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/OutJobGeneratedFile"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "outjob_path",
+        "output_dir",
+        "dry_run",
+        "executed",
+        "generated_files",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of run_outjob.",
+    "$defs": {
+        "OutJobRunItem": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "generator": {
+                    "type": "string"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "succeeded": {
+                    "type": "boolean"
+                },
+                "message": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "name",
+                "generator",
+                "category",
+                "succeeded",
+                "message"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One output generator execution status inside run_outjob."
+        },
+        "OutJobGeneratedFile": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "relative_path": {
+                    "type": "string"
+                },
+                "bytes": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "path",
+                "relative_path",
+                "bytes"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One generated output file produced by run_outjob."
+        }
+    }
+}

@@ -14,6 +14,7 @@ from .altium_pcb_region_outline import (
     format_region_angle_token,
     format_region_mil_token,
 )
+from .altium_pcb_stream_helpers import format_bool_text as _flag
 from .altium_pcb_text_codec import encode_pcb_code_unit_list, encode_pcb_record
 from .altium_record_types import PcbLayer
 
@@ -170,10 +171,6 @@ def _coerce_kind(kind: PcbDimensionKind | int | str) -> int:
     if not 1 <= value <= 255:
         raise ValueError("a dimension record names a kind from 1 to 255")
     return value
-
-
-def _flag(value: bool) -> str:
-    return "TRUE" if value else "FALSE"
 
 
 def _finite_token(value: float, label: str) -> str:

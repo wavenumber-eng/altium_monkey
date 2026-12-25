@@ -1,0 +1,67 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:capture_view_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full path of an open schematic, library, board, or multi-board document."
+        },
+        "mode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "auto"
+                },
+                {
+                    "type": "string",
+                    "const": "window"
+                },
+                {
+                    "type": "string",
+                    "const": "vector"
+                }
+            ],
+            "default": "auto",
+            "description": "Capture mode: auto tries live Altium view capture and falls back to vector render; vector always renders live primitives directly."
+        },
+        "max_width": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "default": 1280,
+            "description": "Maximum output width in pixels (64..2048, default 1280)."
+        },
+        "max_height": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "default": 960,
+            "description": "Maximum output height in pixels (64..2048, default 960)."
+        },
+        "object_ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Optional object ids to highlight/zoom in the capture."
+        },
+        "output_path": {
+            "type": "string",
+            "description": "Optional absolute .png file path to also write the captured image to disk."
+        },
+        "include_base64": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to include image_base64 (and an MCP image content block); false to return metadata only."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for capture_view."
+}

@@ -136,10 +136,12 @@ from .altium_record_sch__object_definition import AltiumSchObjectDefinition
 from .altium_sch_binding import SchematicBindingContext
 from .altium_record_types import (
     CoordPoint,
+    ReadOnlyState,
     SchPrimitive,
     SchRecordType,
     _generate_available_unique_id,
 )
+from ._sch_managed_defaults import TEXT_COLOR
 from .altium_record_types import generate_unique_id as generate_sch_unique_id
 from .altium_object_collection import ObjectCollection, ObjectCollectionView
 
@@ -2929,6 +2931,13 @@ class AltiumSchDoc(JsonApplyMixin):
                 self._assign_index_in_sheet_sequence(list(owner.entries), dirty=True)
             elif isinstance(owner, AltiumSchSheetSymbol):
                 self._assign_index_in_sheet_sequence(list(owner.entries), dirty=True)
+            elif isinstance(owner, AltiumSchPin):
+                pin_children = [
+                    child
+                    for child in self.all_objects
+                    if getattr(child, "parent", None) is owner
+                ]
+                self._assign_index_in_sheet_sequence(pin_children, dirty=True)
 
     @staticmethod
     def _raw_record_has_index_in_sheet(raw_record: Any) -> bool:
@@ -3364,70 +3373,126 @@ class AltiumSchDoc(JsonApplyMixin):
             obj for obj in self.all_objects if getattr(obj, "parent", None) is component
         ]
 
+    def _build_owned_children_index(self) -> dict[int, list[object]]:
+        owned: dict[int, list[object]] = {}
+        for obj in self.all_objects:
+            parent = getattr(obj, "parent", None)
+            if parent is not None:
+                owned.setdefault(id(parent), []).append(obj)
+        return owned
+
+    @staticmethod
+    def _merged_direct_children(
+        obj: object,
+        owned: dict[int, list[object]],
+    ) -> list[object]:
+        merged: list[object] = []
+        seen: set[int] = set()
+        for child in getattr(obj, "children", None) or ():
+            child_id = id(child)
+            if child_id not in seen:
+                seen.add(child_id)
+                merged.append(child)
+        for child in owned.get(id(obj), ()):
+            child_id = id(child)
+            if child_id not in seen:
+                seen.add(child_id)
+                merged.append(child)
+        return merged
+
+    def _is_additional_component_descendant(self, obj: object) -> bool:
+        return getattr(
+            obj, "_source_stream", "FileHeader"
+        ) == "Additional" or self._is_additional_stream_object(obj)
+
+    def _collect_component_group_streams(
+        self,
+        component: AltiumSchComponent,
+    ) -> tuple[list[tuple[object, object]], set[int]]:
+        """Return FileHeader DFS (child, parent) pairs and all reachable descendant IDs."""
+        owned = self._build_owned_children_index()
+        file_header_pairs: list[tuple[object, object]] = []
+        all_group_ids: set[int] = set()
+        visited: set[int] = {id(component)}
+
+        def _walk(parent_obj: object, in_additional: bool) -> None:
+            for child in self._merged_direct_children(parent_obj, owned):
+                child_id = id(child)
+                if child_id in visited:
+                    continue
+                visited.add(child_id)
+                all_group_ids.add(child_id)
+                child_additional = in_additional or (
+                    self._is_additional_component_descendant(child)
+                )
+                if not child_additional:
+                    file_header_pairs.append((child, parent_obj))
+                _walk(child, child_additional)
+
+        _walk(component, False)
+        return file_header_pairs, all_group_ids
+
     def _iter_component_group_objects(
         self,
         component: AltiumSchComponent,
     ) -> list[object]:
-        ordered: list[object] = []
-        # A pin keeps no children list; its parameters (PinUniqueId,
-        # HiddenNetName, DefaultNet) are found by their parent instead.
-        owned: dict[int, list[object]] = {}
-        for obj in self.all_objects:
-            parent = getattr(obj, "parent", None)
-            if parent is not None and not hasattr(parent, "children"):
-                owned.setdefault(id(parent), []).append(obj)
-
-        def _append_child_tree(obj: object) -> None:
-            ordered.append(obj)
-            children = getattr(obj, "children", None)
-            for child in list(
-                children if children is not None else owned.get(id(obj), ())
-            ):
-                _append_child_tree(child)
-
-        for child in self._iter_component_children(component):
-            _append_child_tree(child)
-        return ordered
-
-    @staticmethod
-    def _component_group_reordered_ids(
-        ordered_children: Collection[object],
-    ) -> set[int]:
-        """Return descendants reinserted by the component stream-order pass."""
-        reordered = {id(child) for child in ordered_children}
-        for child in ordered_children:
-            if not isinstance(child, AltiumSchImplementationList):
-                continue
-            for implementation in list(getattr(child, "children", [])):
-                reordered.add(id(implementation))
-                for implementation_child in list(
-                    getattr(implementation, "children", [])
-                ):
-                    reordered.add(id(implementation_child))
-                    if isinstance(implementation_child, AltiumSchMapDefinerList):
-                        reordered.update(
-                            id(map_child)
-                            for map_child in list(implementation_child.children)
-                        )
-        return reordered
+        file_header_pairs, _ = self._collect_component_group_streams(component)
+        return [child for child, _ in file_header_pairs]
 
     @staticmethod
     def _has_ancestor(obj: object, ancestor: object) -> bool:
+        seen: set[int] = {id(obj)}
         parent = getattr(obj, "parent", None)
         while parent is not None:
             if parent is ancestor:
                 return True
+            parent_id = id(parent)
+            if parent_id in seen:
+                return False
+            seen.add(parent_id)
             parent = getattr(parent, "parent", None)
         return False
 
     @staticmethod
     def _owning_component_for_object(obj: object | None) -> AltiumSchComponent | None:
+        seen: set[int] = set()
         current = obj
         while current is not None:
             if isinstance(current, AltiumSchComponent):
                 return current
+            current_id = id(current)
+            if current_id in seen:
+                return None
+            seen.add(current_id)
             current = getattr(current, "parent", None)
         return None
+
+    def _remove_component_group_for_sync(
+        self,
+        component: AltiumSchComponent,
+        file_header_ids: set[int],
+        all_group_ids: set[int],
+    ) -> None:
+        existing_children = [
+            obj for obj in list(self.all_objects) if self._has_ancestor(obj, component)
+        ]
+        for child in existing_children:
+            child_id = id(child)
+            if child_id in file_header_ids:
+                self._objects.remove(child)
+                self._uncategorize_object(child)
+            elif child_id not in all_group_ids:
+                self._objects.remove(child)
+                self._uncategorize_object(child)
+                self._detach_from_parent_relationships(child)
+                self._discard_detached_object_state(child)
+
+        # Also remove any FileHeader subtree member already in all_objects whose
+        # parent link was not yet attached so component_pos stays valid.
+        for obj in list(self.all_objects):
+            if id(obj) in file_header_ids:
+                self._objects.remove(obj)
+                self._uncategorize_object(obj)
 
     def _sync_component_group_objects(
         self,
@@ -3440,95 +3505,32 @@ class AltiumSchDoc(JsonApplyMixin):
         if component not in self.all_objects:
             return
 
-        ordered_children = self._iter_component_children(component)
-        ordered_group = self._iter_component_group_objects(component)
-        ordered_group_ids = {id(child) for child in ordered_group}
-        reordered_group_ids = self._component_group_reordered_ids(ordered_children)
-
-        existing_children = [
-            obj for obj in list(self.all_objects) if self._has_ancestor(obj, component)
-        ]
-        for child in existing_children:
-            child_id = id(child)
-            if child_id in ordered_group_ids and child_id not in reordered_group_ids:
-                continue
-            self._objects.remove(child)
-            self._uncategorize_object(child)
-            if child_id not in ordered_group_ids:
-                self._detach_from_parent_relationships(child)
-                self._discard_detached_object_state(child)
+        file_header_pairs, all_group_ids = self._collect_component_group_streams(
+            component
+        )
+        file_header_ids = {id(child) for child, _ in file_header_pairs}
+        self._remove_component_group_for_sync(component, file_header_ids, all_group_ids)
 
         component_pos = self.all_objects.index(component)
+        component_fh_pos = 0
+        for index, obj in enumerate(self.all_objects):
+            if index >= component_pos:
+                break
+            if not self._is_additional_component_descendant(obj):
+                component_fh_pos += 1
         insert_at = component_pos + 1
-        for child in ordered_children:
+        fh_pos = component_fh_pos + 1
+        pos_by_id: dict[int, int] = {id(component): component_fh_pos}
+        for child, immediate_parent in file_header_pairs:
             self._prepare_record_for_schdoc(child)
             self._bind_schematic_object(child)
-            self._attach_to_owner_relationships(child, component)
-            self._set_owned_object_owner_index(child, component_pos)
-            if child in self.all_objects:
-                self._objects.remove(child)
-                self._uncategorize_object(child)
+            self._attach_to_owner_relationships(child, immediate_parent)
+            self._set_owned_object_owner_index(child, pos_by_id[id(immediate_parent)])
             self._objects.insert(insert_at, child)
             self._categorize_object(child)
+            pos_by_id[id(child)] = fh_pos
             insert_at += 1
-
-            if not isinstance(child, AltiumSchImplementationList):
-                continue
-
-            implementation_list_pos = self.all_objects.index(child)
-            for implementation in list(getattr(child, "children", [])):
-                self._bind_schematic_object(implementation)
-                self._attach_to_owner_relationships(implementation, child)
-                self._set_owned_object_owner_index(
-                    implementation,
-                    implementation_list_pos,
-                )
-                if implementation in self.all_objects:
-                    self._objects.remove(implementation)
-                    self._uncategorize_object(implementation)
-                self._objects.insert(insert_at, implementation)
-                self._categorize_object(implementation)
-                insert_at += 1
-
-                implementation_pos = self.all_objects.index(implementation)
-                for implementation_child in list(
-                    getattr(implementation, "children", [])
-                ):
-                    self._bind_schematic_object(implementation_child)
-                    self._attach_to_owner_relationships(
-                        implementation_child,
-                        implementation,
-                    )
-                    self._set_owned_object_owner_index(
-                        implementation_child,
-                        implementation_pos,
-                    )
-                    if implementation_child in self.all_objects:
-                        self._objects.remove(implementation_child)
-                        self._uncategorize_object(implementation_child)
-                    self._objects.insert(insert_at, implementation_child)
-                    self._categorize_object(implementation_child)
-                    insert_at += 1
-
-                    if not isinstance(
-                        implementation_child,
-                        AltiumSchMapDefinerList,
-                    ):
-                        continue
-                    map_pos = self.all_objects.index(implementation_child)
-                    for map_child in list(implementation_child.children):
-                        self._bind_schematic_object(map_child)
-                        self._attach_to_owner_relationships(
-                            map_child,
-                            implementation_child,
-                        )
-                        self._set_owned_object_owner_index(map_child, map_pos)
-                        if map_child in self.all_objects:
-                            self._objects.remove(map_child)
-                            self._uncategorize_object(map_child)
-                        self._objects.insert(insert_at, map_child)
-                        self._categorize_object(map_child)
-                        insert_at += 1
+            fh_pos += 1
 
         self._invalidate_structural_sync(component)
 
@@ -3943,7 +3945,10 @@ class AltiumSchDoc(JsonApplyMixin):
             root_index_dirty=owner is None,
             index_owner=(
                 owner
-                if isinstance(owner, (AltiumSchHarnessConnector, AltiumSchSheetSymbol))
+                if isinstance(
+                    owner,
+                    (AltiumSchHarnessConnector, AltiumSchSheetSymbol, AltiumSchPin),
+                )
                 else None
             ),
         )
@@ -4008,7 +4013,10 @@ class AltiumSchDoc(JsonApplyMixin):
             root_index_dirty=owner is None,
             index_owner=(
                 owner
-                if isinstance(owner, (AltiumSchHarnessConnector, AltiumSchSheetSymbol))
+                if isinstance(
+                    owner,
+                    (AltiumSchHarnessConnector, AltiumSchSheetSymbol, AltiumSchPin),
+                )
                 else None
             ),
         )
@@ -4063,6 +4071,9 @@ class AltiumSchDoc(JsonApplyMixin):
                 AltiumSchComponent,
                 AltiumSchImplementationList,
                 AltiumSchImplementation,
+                AltiumSchMapDefinerList,
+                AltiumSchImplParams,
+                AltiumSchPin,
                 AltiumSchParameterSet,
                 AltiumSchPort,
                 AltiumSchNote,
@@ -4110,7 +4121,10 @@ class AltiumSchDoc(JsonApplyMixin):
             root_index_dirty=parent is None,
             index_owner=(
                 parent
-                if isinstance(parent, (AltiumSchHarnessConnector, AltiumSchSheetSymbol))
+                if isinstance(
+                    parent,
+                    (AltiumSchHarnessConnector, AltiumSchSheetSymbol, AltiumSchPin),
+                )
                 else None
             ),
         )
@@ -4226,6 +4240,151 @@ class AltiumSchDoc(JsonApplyMixin):
             self._restore_authoring_mutation_state(snapshot)
             raise
 
+    def _resolve_pin_unique_id_font(self) -> int:
+        if self.font_manager.sheet.font_id_count >= 1:
+            return 1
+        return self.font_manager.get_or_create_font("Times New Roman", 10)
+
+    @staticmethod
+    def _allocate_fresh_unique_id(used_ids: set[str]) -> str:
+        fresh = _generate_available_unique_id(
+            generate_sch_unique_id,
+            lambda candidate: candidate in used_ids,
+        )
+        used_ids.add(fresh)
+        return fresh
+
+    @classmethod
+    def _ensure_pin_has_unique_id(
+        cls,
+        pin: AltiumSchPin,
+        used_ids: set[str],
+    ) -> str:
+        pin_uid = pin.unique_id or ""
+        if pin_uid in {"", "$$$"}:
+            pin_uid = cls._allocate_fresh_unique_id(used_ids)
+            pin._update_unique_id(pin_uid)
+        else:
+            used_ids.add(pin_uid)
+        return pin_uid
+
+    @staticmethod
+    def _build_pin_unique_id_parameter(
+        pin: AltiumSchPin,
+        pin_uid: str,
+        param_uid: str,
+        font_id: int,
+    ) -> AltiumSchParameter:
+        param = AltiumSchParameter()
+        param.owner_part_id = -1
+        param.location = CoordPoint(
+            pin.location.x,
+            pin.location.y,
+            pin.location.x_frac,
+            pin.location.y_frac,
+        )
+        param.color = TEXT_COLOR
+        param.font_id = font_id
+        param.is_hidden = True
+        param.read_only_state = ReadOnlyState.NONE
+        param.name = "PinUniqueId"
+        param.text = pin_uid
+        param.unique_id = param_uid
+        return param
+
+    def _pins_missing_pin_unique_id(
+        self,
+        component: AltiumSchComponent,
+    ) -> list[AltiumSchPin]:
+        pins_with_uid = {
+            id(obj.parent)
+            for obj in self.all_objects
+            if isinstance(obj, AltiumSchParameter)
+            and isinstance(getattr(obj, "parent", None), AltiumSchPin)
+            and obj.name.casefold() == "pinuniqueid"
+        }
+        return [
+            obj
+            for obj in self.all_objects
+            if isinstance(obj, AltiumSchPin)
+            and getattr(obj, "parent", None) is component
+            and not self._is_additional_component_descendant(obj)
+            and id(obj) not in pins_with_uid
+        ]
+
+    def _attach_pin_unique_id_batch(
+        self,
+        missing_pins: list[AltiumSchPin],
+        repaired_pins: list[tuple[AltiumSchPin, str | None]],
+    ) -> list[AltiumSchParameter]:
+        font_id = self._resolve_pin_unique_id_font()
+        used_ids = {
+            uid
+            for obj in self.all_objects
+            if isinstance(uid := getattr(obj, "unique_id", None), str) and uid
+        }
+        created: list[AltiumSchParameter] = []
+        for pin in missing_pins:
+            original_pin_uid = pin.unique_id
+            pin_uid = self._ensure_pin_has_unique_id(pin, used_ids)
+            if pin.unique_id != original_pin_uid:
+                repaired_pins.append((pin, original_pin_uid))
+            param_uid = self._allocate_fresh_unique_id(used_ids)
+            param = self._build_pin_unique_id_parameter(
+                pin, pin_uid, param_uid, font_id
+            )
+            self._mark_default_source_stream(param)
+            self._prepare_record_for_schdoc(param)
+            self._bind_schematic_object(param)
+            self._attach_to_owner_relationships(param, pin)
+            self._objects.append(param)
+            self._set_managed_unique_id_lock(param, True)
+            self._invalidate_structural_sync(
+                param,
+                root_index_dirty=False,
+                index_owner=pin,
+            )
+            self._categorize_object(param)
+            created.append(param)
+        return created
+
+    @public_api
+    def ensure_pin_unique_id_parameters(
+        self,
+        component: AltiumSchComponent,
+    ) -> list[AltiumSchParameter]:
+        """Ensure each pin of an attached component owns a hidden PinUniqueId parameter.
+
+        Pins that already own a ``PinUniqueId`` parameter (matched
+        case-insensitively) are skipped. Missing or sentinel pin ``UniqueID``
+        values are repaired before populating each parameter's ``Text``.
+        Returns the newly created parameter records in pin stream order.
+        """
+        if not isinstance(component, AltiumSchComponent) or not any(
+            obj is component for obj in self.all_objects
+        ):
+            raise ValueError(
+                "component must be an AltiumSchComponent attached to this schematic document"
+            )
+        missing_pins = self._pins_missing_pin_unique_id(component)
+        if not missing_pins:
+            return []
+
+        snapshot = self._capture_authoring_mutation_state()
+        repaired_pins: list[tuple[AltiumSchPin, str | None]] = []
+        try:
+            created = self._attach_pin_unique_id_batch(missing_pins, repaired_pins)
+            self._sync_component_group_objects(component)
+            return created
+        except Exception:
+            for pin, original_pin_uid in repaired_pins:
+                if original_pin_uid is None:
+                    pin.unique_id = None
+                else:
+                    pin._update_unique_id(original_pin_uid)
+            self._restore_authoring_mutation_state(snapshot)
+            raise
+
     def add_component_from_library(
         self,
         library_path: str | Path,
@@ -4237,6 +4396,8 @@ class AltiumSchDoc(JsonApplyMixin):
         is_mirrored: bool = False,
         part_id: int = 1,
         display_mode: int = 0,
+        *,
+        include_pin_unique_id_parameters: bool = False,
     ) -> AltiumSchComponent:
         """
         Place a component from a SchLib symbol and return the live component record.
@@ -4245,7 +4406,9 @@ class AltiumSchDoc(JsonApplyMixin):
         carries the bodies and pins of every part plus the part-zero children
         (OwnerPartId 0, common to all parts, such as power pins), ``part_id``
         selects the shown part (CurrentPartId), and the stored PartCount is
-        the number of parts plus one (part zero).
+        the number of parts plus one (part zero). When
+        ``include_pin_unique_id_parameters`` is True, a hidden ``PinUniqueId``
+        parameter is also created under every placed pin in DFS order.
         """
         from .altium_symbol_transform import generate_unique_id
 
@@ -4303,6 +4466,8 @@ class AltiumSchDoc(JsonApplyMixin):
             component.index_in_sheet = self._get_object_position(component)
             component.all_pin_count = len(component.pins)
             component._has_all_pin_count = True
+            if include_pin_unique_id_parameters:
+                self.ensure_pin_unique_id_parameters(component)
             return component
         except Exception:
             self._restore_authoring_mutation_state(snapshot)
@@ -7229,6 +7394,17 @@ class AltiumSchDoc(JsonApplyMixin):
             raise SchDocContainerError(
                 "malformed", "staged SchDoc object inventory changed during cloning"
             )
+        live_to_staged_id = {
+            id(live_object): id(staged_object)
+            for staged_object, live_object in zip(
+                staged_objects, live_objects, strict=True
+            )
+        }
+        staged._dirty_index_owner_ids = {
+            live_to_staged_id[owner_id]
+            for owner_id in self._dirty_index_owner_ids
+            if owner_id in live_to_staged_id
+        }
         return staged, {
             id(staged_object): live_object
             for staged_object, live_object in zip(
@@ -7270,6 +7446,11 @@ class AltiumSchDoc(JsonApplyMixin):
             vars(live_font_manager).update(vars(candidate_font_manager))
             candidate_state["_font_manager"] = live_font_manager
 
+        candidate_state["_dirty_index_owner_ids"] = {
+            id(memo[owner_id])
+            for owner_id in candidate_state.get("_dirty_index_owner_ids", ())
+            if owner_id in memo
+        }
         vars(self).clear()
         vars(self).update(candidate_state)
         vars(self).pop("_schematic_binding_context", None)
@@ -7762,8 +7943,8 @@ class AltiumSchDoc(JsonApplyMixin):
         self._sync_embedded_images_from_objects()
         self._recalculate_indices()
         fileheader_objects = self._objects_for_stream("FileHeader")
-        additional_objects = self._objects_for_stream("Additional")
         self._fileheader_objects = list(fileheader_objects)
+        additional_objects = self._objects_for_stream("Additional")
         self._additional_objects = list(additional_objects)
         writer = AltiumOleWriter()
         writer.addEntry(

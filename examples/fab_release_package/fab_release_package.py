@@ -149,7 +149,7 @@ def build_fab_release_package(output_dir: Path = OUTPUT_DIR) -> dict[str, object
         virtual_layers=VIRTUAL_LAYERS,
         virtual_options=opts_omit,
     )
-    # ODB++Design v8.1u4 (.tgz archive, positive internal planes) with the same
+    # ODB++ (.tgz archive, positive internal planes) with the same
     # virtual layers emitted as CONTEXT=MISC, TYPE=DOCUMENT layers outside the
     # physical BOARD stackup (empty virtual layers such as CUTOUTS on a cutout-free
     # board are omitted automatically, matching IPC-2581B).

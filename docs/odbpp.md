@@ -1,11 +1,11 @@
-# ODB++ (v8.1 Update 4)
+# ODB++
 
-`altium-monkey` and `altium-cruncher` (`acr`) write **Siemens ODB++Design v8.1
-Update 4** (`ODB_VERSION_MAJOR=8`, `ODB_VERSION_MINOR=1`) fabrication packages
+`altium-monkey` and `altium-cruncher` (`acr`) write **ODB++** fabrication packages targeting the Siemens ODB++Design v8.1
+Update 4 specification (`ODB_VERSION_MAJOR=8`, `ODB_VERSION_MINOR=1`)
 directly from the shared [`FabView`](fab.md) pipeline.
 
 Both the Python library (`Fab.to_odbpp`) and the standalone native
-`altium-cruncher` binary read the exact same normalized `FabView`
+`x3` CLI read the exact same normalized `FabView`
 (`geometry="plotted"`, `copies="steps"`, `variant="fabrication"`,
 `edge_cutouts="fold"`) and produce **deterministic, byte-identical inner ASCII
 files** from the same view.
@@ -57,7 +57,7 @@ odb.write("out/odbpp")
 
 Both the Python CLI (`acr`) and the standalone native `altium-cruncher` binary
 (which shares the exact same `FabView` export engine) expose the standalone
-`odbpp` subcommand and integrated `fab` orchestration:
+`odbpp` subcommand and combined `fab` export:
 
 ```powershell
 # Initialize a commented starter fab.jsonc without running an export
@@ -82,6 +82,9 @@ acr odbpp board.PcbDoc -o out/odbpp --no-cache --no-color
 
 # Combined fabrication package: Gerbers + NC drill + ODB++ (into out/fab/odbpp/)
 acr fab project.PrjPcb --odbpp -o out/fab
+
+# Experimental (first release): repour active signal-layer polygons before export
+acr odbpp board.PcbDoc --repour -o out/odbpp
 
 # Disable ODB++ for one run even when outputs.odbpp is true in fab.jsonc
 acr fab project.PrjPcb --no-odbpp -o out/fab
@@ -212,7 +215,7 @@ odb.write("out/odbpp")
 See [Virtual Fab Layers](virtual_layers.md) for the full 17-layer catalog and
 `VirtualLayerOptions` reference.
 
-## Units: `inch` Default vs. First-Class `mm`
+## Units: `inch` Default vs. Metric `mm`
 
 ### Why `units="inch"` Is The Default
 
@@ -222,13 +225,13 @@ to `units="inch"` avoids legacy metric-handling quirks in older CAM readers
 while preserving full native precision: 7 decimal places of an inch equals
 **2.54 nm** (one exact Altium internal unit).
 
-### First-Class `units="mm"` & Per-Field Unit Domains
+### Metric `units="mm"` & Per-Field Unit Domains
 
 Metric export (`units="mm"`) uses 6 decimal places of a millimetre (**1 nm**
 exact grid) and fixes Altium's metric scaling bugs
 ([AOD-080](altium_output_differences.md#aod-080)). Rather than applying one
 blanket scale factor, every numeric field is converted directly from exact
-integer nanometres through its typed ODB++Design v8.1u4 unit domain using
+integer nanometres through its typed ODB++ unit domain using
 exact integer round-half-to-even arithmetic (zero float drift, no scientific
 notation, `-0` normalized to `0`):
 
@@ -238,7 +241,7 @@ notation, `-0` normalized to `0`):
 | `MIL_MICRON` | mils (4 dec) | micrometres (3 dec) | Standard symbol names (`r`, `donut_r`, `s`, `rect`, `oval`, `rectxr`, `oct`, `rectxc`), drill `tools` (`DRILL_SIZE`, `FINISH_SIZE`, `MIN_TOL`, `MAX_TOL`), `.backdrill_max_depth`, `.backdrill_max_stub_drill` |
 | `OZ_MICRON` | oz/ft² (4 dec) | micrometres (3 dec) | `.copper_weight` (using Altium's `1 oz = 1.378 mil = 35.0012 µm` basis) |
 | `MIL_MM` | mils (4 dec) | mm (6 dec) | Drill `tools` `THICKNESS` |
-| Literal constant | `0.002` | `0.002` | `netlists/cadnet/netlist` SMD test-point radius per v8.1u4 spec |
+| Literal constant | `0.002` | `0.002` | `netlists/cadnet/netlist` SMD test-point radius per ODB++ spec |
 
 ## Archive Containers (`tgz`, `zip`, `directory`)
 
@@ -270,7 +273,7 @@ source of polarity misreads on complex multi-net split planes.
 `altium-monkey` supports both representations from the same `FabView`:
 
 - **`plane_mode="positive"` (default):** Declares `TYPE=POWER_GROUND` with
-  `POLARITY=POSITIVE` — 100% legal under ODB++Design v8.1u4 — and writes the
+  `POLARITY=POSITIVE` — fully valid under the ODB++ specification — and writes the
   resolved positive split-plane copper surfaces directly from `FabView`'s
   `PLANE<n>COPPER` layer, with every antipad, split gap, pullback, and thermal
   relief already cut cleanly into simple non-self-crossing `S` surfaces and
@@ -291,7 +294,7 @@ pixel-identical after rasterizing negative planes against the board profile.
 | Domain | ODB++ Files & Records | Details |
 | --- | --- | --- |
 | **Stackup & Matrix** | `matrix/matrix`, `layers/*/attrlist`, `misc/attrlist`, `misc/userattr` | Full physical stackup (`SIGNAL`, `POWER_GROUND`, `DIELECTRIC`, `SOLDER_MASK`, `SOLDER_PASTE`, `SILK_SCREEN`, coverlays with `ADD_TYPE=COVERLAY`, `DOCUMENT`) with explicit `ID`, `ROW`, `CONTEXT`, `TYPE`, `ADD_TYPE`, `FORM`, `POLARITY`, `.copper_weight`, `.layer_dielectric`, `.board_thickness`, and declared `misc/userattr`. Supports **>32 copper layers (128+ layers)** with no 32-layer cap ([AOD-086](altium_output_differences.md#aod-086)). |
-| **Symbols** | `features` `$n` table + `symbols/sym_<n>/{features,attrlist}` | Writes 8 standard v8.1u4 parametric symbols (`r<d>`, `donut_r<od>x<id>`, `s<w>`, `rect<w>x<h>`, `oval<l>x<w>`, `rect<w>x<h>xr<r>`, `oct<w>x<h>x<c>`, `rect<w>x<h>xc<c>x<corners>`) plus deduplicated local-origin custom surfaces under `symbols/sym_<n>/{features,attrlist}` for trapezoids, arbitrary polygons, arc pads, offset lands, and custom thermals ([AOD-088](altium_output_differences.md#aod-088)). *(The independent clean-room verification reader decodes the full Appendix A parametric table.)* |
+| **Symbols** | `features` `$n` table + `symbols/sym_<n>/{features,attrlist}` | Writes 8 standard ODB++ parametric symbols (`r<d>`, `donut_r<od>x<id>`, `s<w>`, `rect<w>x<h>`, `oval<l>x<w>`, `rect<w>x<h>xr<r>`, `oct<w>x<h>x<c>`, `rect<w>x<h>xc<c>x<corners>`) plus deduplicated local-origin custom surfaces under `symbols/sym_<n>/{features,attrlist}` for trapezoids, arbitrary polygons, arc pads, offset lands, and custom thermals ([AOD-088](altium_output_differences.md#aod-088)). *(The independent clean-room verification reader decodes the full Appendix A parametric table.)* |
 | **Board Profile & Rout** | `steps/<step>/profile`, `layers/rout/{features,attrlist}` | Simple CW outer `I` island with edge-touching cutouts folded as notches, strictly interior cutouts written as CCW `H` holes in `profile`, and `rout` cutout paths with waste-side cutter compensation and spec-compliant comma-separated attributes ([AOD-077](altium_output_differences.md#aod-077), [AOD-082](altium_output_differences.md#aod-082)). |
 | **Drills & Tools** | `layers/drill*/{features,tools,attrlist}` | Plated, non-plated, and via holes across through, blind, and buried spans; round holes, slotted holes (round-tool `L` strokes), and rectangular/square holes; per-tool `MIN_TOL`/`MAX_TOL`, `TYPE`, and `TYPE2`. |
 | **Backdrills, Microvias & Counterholes** | `matrix/matrix`, `layers/drill*/{attrlist,tools,features}` | Real non-zero backdrill spans (`START_NAME != END_NAME`, `ADD_TYPE=BACKDRILL`, `.drill_layer_direction`, `.backdrill_max_depth`, `.backdrill_max_stub_drill`); laser microvias (`.via_type=Laser`, `tools TYPE2=LASER`); counterbores/countersinks (`ADD_TYPE=DUAL_DIAMETER`, accurate `.drill` classification) ([AOD-085](altium_output_differences.md#aod-085)). |
@@ -304,7 +307,7 @@ pixel-identical after rasterizing negative planes against the board profile.
 ## Known Altium ODB++ Defects Fixed (`AOD-077`–`AOD-090`)
 
 Every entry below documents a confirmed bug or specification violation in
-Altium Designer's ODB++ v8.1 output that `altium-monkey` fixes by default. See
+Altium Designer's ODB++ output that `altium-monkey` fixes by default. See
 the [Altium Output Differences (AOD)](altium_output_differences.md#odb)
 register for full evidence and BugCrunch references.
 
@@ -313,7 +316,7 @@ register for full evidence and BugCrunch references.
 | [AOD-077](altium_output_differences.md#aod-077) | Space-separated attributes (`;0=2 1=1`) in `rout` feature files | Writes spec-compliant comma-separated attributes (`;0=2,1=1`) |
 | [AOD-078](altium_output_differences.md#aod-078) | Panel `STEP-REPEAT` `ANGLE` truncated to integer degrees | Writes exact floating-point clockwise `ANGLE` with `NX=1, NY=1` per rotated copy |
 | [AOD-079](altium_output_differences.md#aod-079) | Mirrored embedded board arrays written as `MIRROR=NO` with undeclared `_board_flipped=1` | Writes `FLIP=YES` on symmetric buildups or a dedicated flipped child step when asymmetric |
-| [AOD-080](altium_output_differences.md#aod-080) | Metric `UNITS=MM` coordinate and symbol scaling errors | Converts every field from exact integer nm through typed v8.1u4 unit domains |
+| [AOD-080](altium_output_differences.md#aod-080) | Metric `UNITS=MM` coordinate and symbol scaling errors | Converts every field from exact integer nm through typed ODB++ unit domains |
 | [AOD-081](altium_output_differences.md#aod-081) | Microscopic arcs quantizing with `start == end` into 360° copper shorts | Applies a sweep-aware post-quantization arc guard; genuine full circles split into >= 3 `OC` segments |
 | [AOD-082](altium_output_differences.md#aod-082) | Interior cutouts omitted from `profile`; wrong `rout` cutter compensation side | Writes CCW `H` holes in `profile` and waste-side cutter compensation in `rout` |
 | [AOD-083](altium_output_differences.md#aod-083) | Self-intersecting surfaces, inverted TrueType boxes, coarse chorded arcs | Writes simple non-self-crossing CW/CCW `S` surfaces from `geometry="plotted"` and exact `OC` arcs |
@@ -385,7 +388,7 @@ the board profile base surface plus negative `PLANE<n>` void features with
   breaks exact half-ties in even-denominator domains such as `MIL_MICRON` and
   `OZ_MICRON`). Metric `INCH_MM` coordinates quantize onto an exact **1 nm**
   grid (`1e-6 mm`, 6 decimal places). See the
-  [per-field unit domain table](#first-class-unitsmm-per-field-unit-domains)
+  [per-field unit domain table](#metric-unitsmm-per-field-unit-domains)
   for the complete domain-to-field mapping.
 
 ### Rigid Placement Decomposition & Symbol Deduplication
@@ -399,7 +402,7 @@ the board profile base surface plus negative `PLANE<n>` void features with
   4-decimal clockwise degrees. Isotropic symbols (`r`, `donut_r`) normalize to
   orient `0`.
 - **Standard vs. custom symbol export:** Closed shapes matching any of the 8
-  standard v8.1u4 parametric forms in the
+  standard ODB++ parametric forms in the
   [Coverage Matrix](#feature-stackup-coverage-matrix) (`r`, `donut_r`, `s`,
   `rect`, `oval`, `rectxr`, `oct`, `rectxc`) use parametric symbol names
   directly. All other shapes under a rigid placement are recentered at a
@@ -472,7 +475,7 @@ sanitizer:
   `matrix/matrix` `ID=<uid>` with strictly CW `I` islands and CCW `H` holes.
 - **1-level `STEP-REPEAT` panels:** Multi-level embedded board hierarchies are
   recursively flattened (`collect_flattened_repeats`) to the single
-  `STEP-REPEAT` level allowed by ODB++Design v8.1u4. `UnifiedMatrix` aligns
+  `STEP-REPEAT` level allowed by the ODB++ specification. `UnifiedMatrix` aligns
   layer names, ordering, and UIDs across the panel root and all child steps
   (padding any missing layers with empty feature files so every step matches the
   matrix). Rotated placements decompose to `NX=1, NY=1` so array step-pitch
@@ -518,7 +521,7 @@ time directly into the container selected in
 ODB++ quality is enforced by an independent verification stack built strictly
 without circular self-testing:
 
-- **Independent clean-room ODB++Design v8.1u4 conformance checker
+- **Independent clean-room ODB++ conformance checker
   (`profile="strict"`):** Zero imports from any ODB++ writer. Implements **85
   distinct rule checks** derived section-by-section from the Siemens
   ODB++Design v8.1 Update 4 specification — covering archive safety,
@@ -543,8 +546,8 @@ without circular self-testing:
   copper, mask, paste, silkscreen, and through drills), and compare against
   desktop Altium reference Gerbers within **`0.5 mil`** on fabrication layers
   and **`1.0 mil`** on text layers.
-- **Synthetic torture suites & large-scale board hardening:** Dedicated
-  synthetic torture suites stress painter-order polarity, extreme/microscopic
+- **Synthetic edge-case suites & large-scale board testing:** Dedicated
+  synthetic test suites stress painter-order polarity, extreme/microscopic
   arcs, depth-3 nested islands and holes, sub-micron shallow arc crescent
   slivers, 180° collinear foldbacks, rotated and mirrored asymmetric custom
   symbols, far/negative/`-0` coordinates, oblique slots, `UNITS=MM`,

@@ -2,22 +2,21 @@
 
 from __future__ import annotations
 
+from altium_monkey.fab.odbpp.area_regions import (
+    _arc,
+    _corners,
+    _offset,
+    _point,
+    _rounded_ring,
+)
 from altium_monkey.geom.generated import (
-    Coordinate2D,
     GeomCapsule2D,
     GeomChamferedRectangle2D,
     GeomDisk2D,
-    GeomPathSegment2D,
-    GeomPathSegmentCircularArc,
-    GeomPathSegmentLine,
     GeomPlanarRegion,
-    GeomPoint2D,
     GeomRectangle2D,
-    GeomRing2D,
     GeomRoundedRectangle2D,
 )
-
-_Corner = tuple[float, float]
 
 
 def area_region(geometry: object) -> GeomPlanarRegion | None:
@@ -49,53 +48,4 @@ def area_region(geometry: object) -> GeomPlanarRegion | None:
     return None
 
 
-def _corners(centre: Coordinate2D, width: float, height: float) -> list[_Corner]:
-    x, y, w, h = float(centre.x), float(centre.y), width / 2, height / 2
-    return [(x + w, y - h), (x + w, y + h), (x - w, y + h), (x - w, y - h)]
-
-
-def _rounded_ring(centres: list[_Corner], radius: float) -> GeomPlanarRegion:
-    """The convex outline of disks of ``radius`` about ``centres`` given in
-    counter-clockwise order: a quarter (or wider) arc about each centre,
-    joined by straight edges; a radius of 0 gives the polygon itself."""
-
-    if radius <= 0:
-        points = [_point(x, y) for x, y in centres]
-        segs: list[GeomPathSegment2D] = [GeomPathSegmentLine() for _ in points]
-        return GeomPlanarRegion(outer=GeomRing2D(points=points, segs=segs))
-    if len(centres) == 1:
-        (x, y) = centres[0]
-        points = [_point(x + radius, y), _point(x - radius, y)]
-        segs = [_arc(x, y), _arc(x, y)]
-        return GeomPlanarRegion(outer=GeomRing2D(points=points, segs=segs))
-    points, segs = [], []
-    count = len(centres)
-    for index, (x, y) in enumerate(centres):
-        before = centres[index - 1]
-        after = centres[(index + 1) % count]
-        start = _offset(before, (x, y), radius)
-        end = _offset((x, y), after, radius)
-        points.extend(
-            [_point(x + start[0], y + start[1]), _point(x + end[0], y + end[1])]
-        )
-        segs.extend([_arc(x, y), GeomPathSegmentLine()])
-    return GeomPlanarRegion(outer=GeomRing2D(points=points, segs=segs))
-
-
-def _offset(first: _Corner, second: _Corner, radius: float) -> _Corner:
-    """The outward normal of the edge ``first`` -> ``second`` of a counter
-    clockwise outline, of length ``radius``."""
-
-    dx, dy = second[0] - first[0], second[1] - first[1]
-    length = (dx * dx + dy * dy) ** 0.5 or 1.0
-    return (dy / length * radius, -dx / length * radius)
-
-
-def _arc(x: float, y: float) -> GeomPathSegmentCircularArc:
-    return GeomPathSegmentCircularArc(
-        center=_point(x, y), direction="ccw", major_arc=False
-    )
-
-
-def _point(x: float, y: float) -> GeomPoint2D:
-    return GeomPoint2D(round(x), round(y))
+__all__ = ["_arc", "_corners", "_offset", "_point", "_rounded_ring", "area_region"]

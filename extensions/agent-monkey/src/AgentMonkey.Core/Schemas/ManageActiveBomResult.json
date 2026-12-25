@@ -1,0 +1,190 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_activebom_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.activebom_manage"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/ActiveBomAction"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "bom_document_path": {
+            "type": "string"
+        },
+        "activebom_available": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "document_modified": {
+            "type": "boolean"
+        },
+        "total_items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "missing_solution_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "lifecycle_risk_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "out_of_stock_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "diagnostics": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ActiveBomDiagnosticItem"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "project_path",
+        "bom_document_path",
+        "activebom_available",
+        "dry_run",
+        "mutated",
+        "document_modified",
+        "total_items",
+        "missing_solution_count",
+        "lifecycle_risk_count",
+        "out_of_stock_count",
+        "diagnostics",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_activebom.",
+    "$defs": {
+        "ActiveBomAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "get_health"
+                },
+                {
+                    "type": "string",
+                    "const": "add_alternate"
+                },
+                {
+                    "type": "string",
+                    "const": "add_custom_row"
+                },
+                {
+                    "type": "string",
+                    "const": "update_item"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_item"
+                }
+            ],
+            "description": "Allowed actions for manage_activebom."
+        },
+        "ActiveBomDiagnosticItem": {
+            "type": "object",
+            "properties": {
+                "designators": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "mpn": {
+                    "type": "string"
+                },
+                "manufacturer": {
+                    "type": "string"
+                },
+                "solution_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "min_unit_price": {
+                    "type": "number"
+                },
+                "currency": {
+                    "type": "string"
+                },
+                "total_stock": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                },
+                "lifecycle_status": {
+                    "type": "string"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "designators",
+                "comment",
+                "description",
+                "mpn",
+                "manufacturer",
+                "solution_count",
+                "lifecycle_status",
+                "issues"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One ActiveBOM health diagnostic entry for a BOM line item."
+        }
+    }
+}

@@ -65,6 +65,26 @@ class _ProjectSetPreview:
     )
 
 
+def _collect_system_member_files(member: PrjMbdMember, files: set[Path]) -> None:
+    if member.kind == PrjMbdMemberKind.BOARD_PROJECT:
+        return
+    if member.kind == PrjMbdMemberKind.MULTIBOARD_PROJECT:
+        raise ValueError("Nested PrjMbd staging is not qualified")
+    if not member.exists or member.resolved_path is None:
+        if member.kind in {
+            PrjMbdMemberKind.SYSTEM_DESIGN,
+            PrjMbdMemberKind.HARNESS_PROJECT,
+        }:
+            raise ValueError(
+                f"Referenced system member missing: {member.authored_path}"
+            )
+        return
+    resolved = member.resolved_path.resolve()
+    files.add(resolved)
+    if member.kind == PrjMbdMemberKind.HARNESS_PROJECT:
+        files.update(path for path in declared_project_paths(resolved) if path.is_file())
+
+
 def _system_files(source: Path) -> tuple[Path, ...]:
     files = {source}
     structure = source.with_suffix(".PrjMbdStructure")
@@ -73,28 +93,7 @@ def _system_files(source: Path) -> tuple[Path, ...]:
             raise ValueError("System structure companion must be an unaliased file")
         files.add(structure)
     for member in _relocatable_members(source):
-        if member.kind == PrjMbdMemberKind.BOARD_PROJECT:
-            continue
-        if member.kind == PrjMbdMemberKind.MULTIBOARD_PROJECT:
-            raise ValueError("Nested PrjMbd staging is not qualified")
-        if not member.exists or member.resolved_path is None:
-            if member.kind in {
-                PrjMbdMemberKind.SYSTEM_DESIGN,
-                PrjMbdMemberKind.HARNESS_PROJECT,
-            }:
-                raise ValueError(
-                    f"Referenced system member missing: {member.authored_path}"
-                )
-            # Unprocessed System documents obey the same presence policy as
-            # unprocessed board documents. Their original references survive.
-            continue
-        files.add(member.resolved_path.resolve())
-        if member.kind == PrjMbdMemberKind.HARNESS_PROJECT:
-            files.update(
-                path
-                for path in declared_project_paths(member.resolved_path.resolve())
-                if path.is_file()
-            )
+        _collect_system_member_files(member, files)
     return tuple(sorted(files))
 
 
@@ -188,6 +187,24 @@ def _set_projects(source: Path) -> tuple[Path, ...]:
     )
 
 
+def _is_retained_project(
+    project: Path,
+    net_decisions: Mapping[Path, tuple[_NetRename, ...]],
+    field_decisions: Mapping[
+        Path,
+        Mapping[tuple[Path, AltiumSchematicFieldSelector], tuple[str, str | None]],
+    ],
+) -> bool:
+    nets_retained = all(
+        row.old_name == row.new_name for row in net_decisions.get(project, ())
+    )
+    fields_retained = all(
+        new is None or new == old
+        for old, new in field_decisions.get(project, {}).values()
+    )
+    return nets_retained and fields_retained
+
+
 def preview_schematic_project_set_decisions(
     source: Path,
     net_decisions: Mapping[Path, tuple[_NetRename, ...]],
@@ -206,11 +223,7 @@ def preview_schematic_project_set_decisions(
     retained = {
         project
         for project in affected
-        if all(row.old_name == row.new_name for row in net_decisions.get(project, ()))
-        and all(
-            new is None or new == old
-            for old, new in field_decisions.get(project, {}).values()
-        )
+        if _is_retained_project(project, net_decisions, field_decisions)
     }
     previews = tuple(
         _preview_project(
@@ -388,6 +401,31 @@ def _validate_set(batch: _ProjectSetPreview) -> None:
         raise ValueError("Project-set source changed since preview")
 
 
+def _verify_staged_project_set_outputs(
+    batch: _ProjectSetPreview,
+    output: Path,
+    edits: Mapping[Path, tuple[AltiumSchematicFieldRename, ...]],
+) -> None:
+    for preview in batch.projects:
+        staged = output / "candidate" / preview.project.relative_to(batch.source_root)
+        if preview.project in batch.untouched_baselines:
+            batch.untouched_baselines[preview.project].verify(staged)
+        else:
+            _verify_staged(preview, staged)
+        _verify_authored_records(preview, staged, edits)
+        _regenerate_harness_files(staged)
+    for project in batch.untouched_projects:
+        staged = output / "candidate" / project.relative_to(batch.source_root)
+        _regenerate_harness_files(staged)
+        batch.untouched_baselines[project].verify(staged)
+    for path, digest in batch.hashes.items():
+        if path in edits:
+            continue
+        staged_path = output / "candidate" / path.relative_to(batch.source_root)
+        if sha256(staged_path.read_bytes()).hexdigest() != digest:
+            raise ValueError("Unedited system/project file changed during staging")
+
+
 def apply_schematic_project_set(batch: _ProjectSetPreview, output: Path) -> Path:
     """Stage one common tree, apply deduplicated edits and verify every child project."""
     if batch.issues:
@@ -406,29 +444,7 @@ def apply_schematic_project_set(batch: _ProjectSetPreview, output: Path) -> Path
     _execute_staged_mco(operations, output)
     staged_source = output / "candidate" / batch.source.relative_to(batch.source_root)
     _verify_container(batch, staged_source)
-    for preview in batch.projects:
-        staged = output / "candidate" / preview.project.relative_to(batch.source_root)
-        if preview.project in batch.untouched_baselines:
-            batch.untouched_baselines[preview.project].verify(staged)
-        else:
-            _verify_staged(preview, staged)
-        _verify_authored_records(preview, staged, edits)
-        _regenerate_harness_files(staged)
-    for project in batch.untouched_projects:
-        staged = output / "candidate" / project.relative_to(batch.source_root)
-        _regenerate_harness_files(staged)
-        batch.untouched_baselines[project].verify(staged)
-    for path, digest in batch.hashes.items():
-        if (
-            path not in edits
-            and sha256(
-                (
-                    output / "candidate" / path.relative_to(batch.source_root)
-                ).read_bytes()
-            ).hexdigest()
-            != digest
-        ):
-            raise ValueError("Unedited system/project file changed during staging")
+    _verify_staged_project_set_outputs(batch, output, edits)
     qualification = (
         "affected projects; untouched child source/diagnostic baselines preserved"
         if batch.untouched_projects

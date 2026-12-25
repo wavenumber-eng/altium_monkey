@@ -26,9 +26,6 @@ if TYPE_CHECKING:
 from .altium_pcblib_defaults import DEFAULT_PCBLIB_FILE_HEADER_MAGIC
 from .altium_pcblib_defaults import DEFAULT_PCBLIB_PAD_VIA_LIBRARY_GUID
 from .altium_pcblib_defaults import build_default_pcblib_library_data_segments
-from .altium_pcb_stream_helpers import (
-    count_length_prefixed_records as _count_length_prefixed_records,
-)
 from .altium_pcb_stream_helpers import format_bool_text as _format_bool_text
 from .altium_pcb_stream_helpers import try_mechanical_layer_number
 from .altium_pcb_stream_helpers import PcbKeyValueTextEntryMixin
@@ -60,6 +57,7 @@ from .altium_pcblib import (
     _plan_pcblib_storage_names,
     _footprint_parameter_signature,
     _serialize_footprint_parameters,
+    _parse_pcblib_widestrings_with_extras,
     _sync_footprint_primitive_parameter_stream,
     _sync_footprint_via_structure_streams,
     encode_pcblib_widestrings,
@@ -177,8 +175,12 @@ def _build_footprint_parameters(spec: "PcbLibFootprintSpec") -> bytes:
     return _serialize_footprint_parameters(parameters, spec.footprint.raw_parameters)
 
 
-def _build_footprint_widestrings(strings: dict[int, str] | None = None) -> bytes:
-    return encode_pcblib_widestrings(dict(strings or {}))
+def _build_footprint_widestrings(
+    strings: dict[int, str] | None = None,
+    *,
+    extra_pairs: Sequence[str] | None = None,
+) -> bytes:
+    return encode_pcblib_widestrings(dict(strings or {}), extra_pairs=extra_pairs or ())
 
 
 def _build_primitive_guid_record(type_id: int, index: int, guid: uuid.UUID) -> bytes:
@@ -198,7 +200,12 @@ def _import_primitive_guid_records(
             spec.component_guid = guid
         elif index < len(spec.footprint._record_order):
             primitive = spec.footprint._record_order[index]
-            if PcbLibBuilder._primitive_guid_type_id(primitive) == type_id:
+            expected_type = PcbLibBuilder._primitive_guid_type_id(primitive)
+            if (
+                expected_type == type_id
+                or {expected_type, type_id} == {0x0C, 0x5A}
+                or {expected_type, type_id} == {0x0B, 0x59}
+            ):
                 spec.primitive_guids[primitive] = guid
 
 
@@ -1320,9 +1327,10 @@ class PcbLibLibraryData:
             for segment in self.segments
             if (match := key_re.match(segment.key or "")) is not None
         }
-        resolved_group_index = int(group_index)
-        if resolved_group_index in occupied_indices:
-            resolved_group_index = max(occupied_indices) + 1
+        # Always allocate the next contiguous index past existing rows
+        # (zero gaps): Altium iterates LAYER_V8_{i} / V9_CACHE_LAYER{i}
+        # from 0 and breaks at the first missing index.
+        resolved_group_index = max(occupied_indices) + 1 if occupied_indices else 0
         group_key = f"{key_prefix}{resolved_group_index}{separator}"
         row_segments = tuple(
             PcbLibLibraryDataSegment(raw=f"{group_key}{field_name.upper()}={value}")
@@ -1605,6 +1613,80 @@ class PcbLibLibraryData:
         updated = updated.with_board_record_value(
             "DISPLAYUNIT", str(settings.display_unit)
         )
+        return updated
+
+    def with_display_unit(self, display_unit: int) -> "PcbLibLibraryData":
+        """Return a copy with ``DISPLAYUNIT`` (and grid display unit) updated."""
+        if isinstance(display_unit, bool):
+            raise TypeError("display_unit must be 0 (metric) or 1 (imperial)")
+        unit_int = int(display_unit)
+        if unit_int not in (0, 1):
+            raise ValueError("display_unit must be 0 (metric) or 1 (imperial)")
+        unit_text = str(unit_int)
+        board_du = self.get_board_record("DISPLAYUNIT")
+        if board_du is not None:
+            existing_du = board_du.get_value("DISPLAYUNIT")
+            du_suffix = (
+                "\r\n"
+                if existing_du and existing_du.endswith("\r\n")
+                else ("\r" if existing_du and existing_du.endswith("\r") else "")
+            )
+            updated = self.with_board_record_value(
+                "DISPLAYUNIT", f"{unit_text}{du_suffix}"
+            )
+        else:
+            existing_du_seg = next(
+                (
+                    seg
+                    for seg in self.segments
+                    if (seg.key or "").strip().upper() == "DISPLAYUNIT"
+                ),
+                None,
+            )
+            existing_du = None if existing_du_seg is None else existing_du_seg.value
+            du_key = (
+                existing_du_seg.key
+                if existing_du_seg is not None and existing_du_seg.key is not None
+                else "DISPLAYUNIT"
+            )
+            du_suffix = (
+                "\r\n"
+                if existing_du and existing_du.endswith("\r\n")
+                else ("\r" if existing_du and existing_du.endswith("\r") else "")
+            )
+            updated = self._with_segment_value(du_key, f"{unit_text}{du_suffix}")
+        guides = updated.get_board_record("LIBGRIDSNGUIDE")
+        if guides is not None:
+            raw_guides = guides.get_value("LIBGRIDSNGUIDE")
+            if raw_guides is not None and "GR0_DISPLAYUNIT<EQ>" in raw_guides.upper():
+                patched = re.sub(
+                    r"(?i)(GR0_DISPLAYUNIT<EQ>)\d+",
+                    rf"\g<1>{unit_text}",
+                    raw_guides,
+                )
+                updated = updated.with_board_record_value("LIBGRIDSNGUIDE", patched)
+        else:
+            guides_seg = next(
+                (
+                    seg
+                    for seg in updated.segments
+                    if (seg.key or "").strip().upper() == "LIBGRIDSNGUIDE"
+                ),
+                None,
+            )
+            raw_guides = None if guides_seg is None else guides_seg.value
+            if raw_guides is not None and "GR0_DISPLAYUNIT<EQ>" in raw_guides.upper():
+                patched = re.sub(
+                    r"(?i)(GR0_DISPLAYUNIT<EQ>)\d+",
+                    rf"\g<1>{unit_text}",
+                    raw_guides,
+                )
+                guides_key = (
+                    guides_seg.key
+                    if guides_seg is not None and guides_seg.key is not None
+                    else "LIBGRIDSNGUIDE"
+                )
+                updated = updated._with_segment_value(guides_key, patched)
         return updated
 
     @property
@@ -2425,15 +2507,43 @@ class PcbLibLibraryData:
                         PcbLibLibraryDataSegment(raw=f"{key}={update_map[key]}")
                     )
 
-        missing_segments = tuple(
+        missing_segments = [
             PcbLibLibraryDataSegment(raw=f"{key}={value}")
             for key, value in update_map.items()
             if key not in seen_keys
-        )
+        ]
         if missing_segments:
-            insert_index = (
-                layer_table_ranges[0][1] if layer_table_ranges else len(new_segments)
-            )
+            anchor_index: int | None = None
+            for idx in range(len(new_segments) - 1, -1, -1):
+                key = new_segments[idx].key
+                if key is not None and key.lstrip("\r").upper().startswith("LAYERV7_"):
+                    anchor_index = idx
+                    break
+            if anchor_index is None:
+                for idx in range(len(new_segments) - 1, -1, -1):
+                    key = new_segments[idx].key
+                    if (
+                        key is not None
+                        and _LEGACY_LAYER_KEY_RE.match(key.lstrip("\r")) is not None
+                    ):
+                        anchor_index = idx
+                        break
+            if anchor_index is not None:
+                had_cr = new_segments[anchor_index].raw.endswith("\r")
+                if had_cr:
+                    new_segments[anchor_index] = PcbLibLibraryDataSegment(
+                        raw=new_segments[anchor_index].raw[:-1]
+                    )
+                    missing_segments[-1] = PcbLibLibraryDataSegment(
+                        raw=missing_segments[-1].raw + "\r"
+                    )
+                insert_index = anchor_index + 1
+            else:
+                insert_index = (
+                    layer_table_ranges[-1][1]
+                    if layer_table_ranges
+                    else len(new_segments)
+                )
             new_segments[insert_index:insert_index] = missing_segments
         return PcbLibLibraryData(
             segments=tuple(new_segments),
@@ -3063,6 +3173,7 @@ class PcbLibFootprintSpec:
     revision_guid: str = ""
     component_guid: uuid.UUID = field(default_factory=uuid.uuid4)
     widestrings: dict[int, str] = field(default_factory=dict)
+    widestrings_extra_pairs: list[str] = field(default_factory=list)
     primitive_guids: dict[object, uuid.UUID] = field(default_factory=dict)
     primitive_unique_ids: dict[object, str] = field(default_factory=dict)
     preserved_primitive_guids: bytes | None = None
@@ -3412,6 +3523,10 @@ class PcbLibBuilder:
             preserved_uniqueid_info_header=owned_footprint.raw_uniqueid_info_header,
         )
 
+        if owned_footprint.raw_widestrings is not None:
+            _, spec.widestrings_extra_pairs = _parse_pcblib_widestrings_with_extras(
+                owned_footprint.raw_widestrings
+            )
         self._sync_footprint_widestrings(spec)
         _import_primitive_guid_records(spec, owned_footprint.raw_primitive_guids)
         _import_primitive_unique_id_records(spec, owned_footprint.raw_uniqueid_info)
@@ -3599,6 +3714,12 @@ class PcbLibBuilder:
         spec.preserved_primitive_guids_header = None
         spec.preserved_uniqueid_info = None
         spec.preserved_uniqueid_info_header = None
+        footprint.raw_header = None
+        footprint.raw_data = None
+        footprint.raw_primitive_guids = None
+        footprint.raw_primitive_guids_header = None
+        footprint.raw_uniqueid_info = None
+        footprint.raw_uniqueid_info_header = None
         if isinstance(primitive, AltiumPcbPad):
             footprint.pads.append(primitive)
         elif isinstance(primitive, AltiumPcbVia):
@@ -3804,6 +3925,8 @@ class PcbLibBuilder:
             solder_mask_expansion_bottom_mils=solder_mask_expansion_bottom_mils,
             jumper_id=jumper_id,
         )
+        if corner_radius_percent is not None:
+            footprint.raw_corner_radius_chamfer = None
         self._append_primitive(footprint, pad)
         return pad
 
@@ -4032,6 +4155,8 @@ class PcbLibBuilder:
                 layer=body_layer_id,
             )
         )
+        footprint.raw_extended_primitive_info = None
+        footprint.raw_extended_primitive_info_header = None
 
     def add_track(
         self,
@@ -4166,6 +4291,13 @@ class PcbLibBuilder:
             is_assy_testpoint_top=is_assy_testpoint_top,
             is_assy_testpoint_bottom=is_assy_testpoint_bottom,
         )
+        if (
+            int(via.ipc4761_via_type) != int(PcbIpc4761ViaType.NONE)
+            or via.via_structure is not None
+        ):
+            footprint.raw_via_structures = None
+            footprint.raw_via_structure_manager = None
+            footprint._via_structure_signature = None
         self._append_primitive(footprint, via)
         return via
 
@@ -4224,6 +4356,8 @@ class PcbLibBuilder:
             len(records),
         )
         records.insert(at, record)
+        footprint.raw_extended_primitive_info = None
+        footprint.raw_extended_primitive_info_header = None
         return record
 
     def add_region(
@@ -4324,6 +4458,7 @@ class PcbLibBuilder:
         spec = self._spec_for_footprint(footprint)
         wide_index = self._next_widestring_index(spec)
         spec.widestrings[wide_index] = text
+        footprint.raw_widestrings = None
         text_record = build_authored_text(
             text=text,
             position_mils=(x_mil, y_mil),
@@ -4582,7 +4717,10 @@ class PcbLibBuilder:
             footprint.raw_data = footprint.serialize_data_stream()
             footprint.raw_header = struct.pack("<I", primitive_count)
             footprint.raw_parameters = _build_footprint_parameters(spec)
-            footprint.raw_widestrings = _build_footprint_widestrings(spec.widestrings)
+            footprint.raw_widestrings = _build_footprint_widestrings(
+                spec.widestrings,
+                extra_pairs=spec.widestrings_extra_pairs,
+            )
             footprint.raw_primitive_guids = (
                 spec.preserved_primitive_guids
                 if spec.preserved_primitive_guids is not None
@@ -4601,17 +4739,9 @@ class PcbLibBuilder:
                 footprint.raw_extended_primitive_info_header = struct.pack(
                     "<I", len(footprint.extended_primitive_information)
                 )
-            elif footprint.raw_extended_primitive_info is not None:
-                footprint.raw_extended_primitive_info_header = (
-                    footprint.raw_extended_primitive_info_header
-                    if footprint.raw_extended_primitive_info_header is not None
-                    else struct.pack(
-                        "<I",
-                        _count_length_prefixed_records(
-                            footprint.raw_extended_primitive_info
-                        ),
-                    )
-                )
+            else:
+                footprint.raw_extended_primitive_info = None
+                footprint.raw_extended_primitive_info_header = None
             if spec.preserved_uniqueid_info is not None:
                 footprint.raw_uniqueid_info = spec.preserved_uniqueid_info
                 footprint.raw_uniqueid_info_header = spec.preserved_uniqueid_info_header

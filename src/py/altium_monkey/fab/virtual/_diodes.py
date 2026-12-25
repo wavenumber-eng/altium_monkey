@@ -6,7 +6,7 @@ Resolution precedence per fitted component on the requested side:
    - ``CATHODE_PAD`` (if present, skips auto-detection heuristics; value
      ``"none"``/``"false"``/``"off"`` suppresses the glyph)
    - optional ``ANODE_PAD``
-   - optional ``DIODE_TYPE`` (``normal``, ``led``, ``schottky``, ``zener``, ``tvs``)
+   - optional ``DIODE_TYPE`` (``normal``, ``led``, ``schottky``, ``zener``, ``tvs``, ``bidirectional_tvs``)
    - optional ``DIODE_COLOR`` (hex ``#RRGGBB`` or named colour for SVG shading)
 3. Auto-detection heuristics (only when neither override nor ``CATHODE_PAD``
    parameter decided the component):
@@ -118,6 +118,7 @@ _SUBTYPE_DEFAULT_PALETTE: dict[DiodeType, tuple[str, str]] = {
     "schottky": ("#007C83", "#005A60"),
     "zener": ("#C16B00", "#874B00"),
     "tvs": ("#8E44AD", "#623075"),
+    "bidirectional_tvs": ("#8E44AD", "#623075"),
     "led": ("#74BC00", "#487400"),
 }
 
@@ -171,12 +172,28 @@ def _normalize_diode_type(raw: str | None) -> DiodeType | None:
         "standard",
     }:
         return "normal"
-    if tok in {"led", "light_emitting", "light-emitting"}:
+    if tok in {"led", "light_emitting", "light-emitting", "light emitting"}:
         return "led"
     if tok in {"schottky", "sbd"}:
         return "schottky"
     if tok in {"zener"}:
         return "zener"
+    if tok in {
+        "bidirectional_tvs",
+        "bidirectional-tvs",
+        "tvs_bi",
+        "tvs-bi",
+        "bi_tvs",
+        "bi-tvs",
+        "bidir_tvs",
+        "bidir-tvs",
+        "tvs_bidir",
+        "tvs-bidir",
+        "tvs_bidirectional",
+        "tvs-bidirectional",
+        "bidirectional",
+    }:
+        return "bidirectional_tvs"
     if tok in {"tvs", "esd", "transient"}:
         return "tvs"
     return None
@@ -208,6 +225,106 @@ def _has_word_token(blob_lower: str, keyword: str) -> bool:
     return bool(re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z])", blob_lower))
 
 
+_JEDEC_BIDIR_TVS_FAMILIES: tuple[str, ...] = (
+    "smaj",
+    "smbj",
+    "smcj",
+    "smdj",
+    "smlj",
+    "p4sma",
+    "p6smb",
+    "1.5smc",
+    "p4ke",
+    "p6ke",
+    "1.5ke",
+    "5kp",
+    "15kp",
+    "tpsma",
+    "tpsmb",
+    "tpsmc",
+    "tpsmd",
+    "sm4t",
+    "sm6t",
+    "sm15t",
+    "sma6j",
+    "smb10j",
+)
+_JEDEC_BIDIR_TVS_TAILS: frozenset[str] = frozenset(
+    {"", "q", "h", "he3", "m3", "hm3", "tr", "13", "e3"}
+)
+
+
+def _has_np_suffix_token(blob_lower: str) -> bool:
+    for needle in ("_np", "-np"):
+        start = 0
+        while True:
+            idx = blob_lower.find(needle, start)
+            if idx == -1:
+                break
+            end = idx + len(needle)
+            if end == len(blob_lower) or not (
+                blob_lower[end].isascii() and blob_lower[end].isalnum()
+            ):
+                return True
+            start = idx + 1
+    return False
+
+
+def _is_jedec_bidir_tvs_token(tok: str) -> bool:
+    rest: str | None = None
+    for family in _JEDEC_BIDIR_TVS_FAMILIES:
+        if tok.startswith(family):
+            rest = tok[len(family) :]
+            break
+    if rest is None:
+        return False
+    n = len(rest)
+    i = 0
+    while i < n and rest[i].isascii() and rest[i].isdigit():
+        i += 1
+    if i == 0:
+        return False
+    if i < n and rest[i] in (".", "v"):
+        i += 1
+        frac_start = i
+        while i < n and rest[i].isascii() and rest[i].isdigit():
+            i += 1
+        if i == frac_start:
+            return False
+    if i >= n or rest[i] != "c":
+        return False
+    tail = rest[i + 1 :]
+    after_a = tail[1:] if tail.startswith("a") else tail
+    return after_a in _JEDEC_BIDIR_TVS_TAILS
+
+
+def _is_bidirectional_tvs_text(blob_lower: str) -> bool:
+    if "unidirectional" in blob_lower or "uni-directional" in blob_lower:
+        return False
+    if (
+        "bidirectional" in blob_lower
+        or "bi-directional" in blob_lower
+        or "bi-dir" in blob_lower
+        or "non-polarized" in blob_lower
+        or "non_polarized" in blob_lower
+        or "non polarized" in blob_lower
+        or _has_np_suffix_token(blob_lower)
+        or _has_word_token(blob_lower, "bidir")
+        or _has_word_token(blob_lower, "bi_tvs")
+        or _has_word_token(blob_lower, "bidir_tvs")
+        or _has_word_token(blob_lower, "tvs_bi")
+        or _has_word_token(blob_lower, "tvs_bidir")
+        or _has_word_token(blob_lower, "bidirectional_tvs")
+        or _has_word_token(blob_lower, "tvs_bidirectional")
+    ):
+        return True
+    return any(
+        _is_jedec_bidir_tvs_token(tok)
+        for tok in re.split(r"[^a-z0-9.]+", blob_lower)
+        if tok
+    )
+
+
 def _infer_diode_type(ref: str, blob: str) -> DiodeType:
     blob_lower = blob.lower()
     if ref.upper().startswith("LED") or _has_word_token(blob_lower, "led"):
@@ -219,10 +336,17 @@ def _infer_diode_type(ref: str, blob: str) -> DiodeType:
         return "schottky"
     if any(_has_word_token(blob_lower, kw) for kw in ("zener", "mmbz", "bzt", "bzx")):
         return "zener"
-    if any(
-        _has_word_token(blob_lower, kw)
-        for kw in ("tvs", "esd", "smaj", "smbj", "smcj", "pesd")
+    if (
+        any(
+            _has_word_token(blob_lower, kw)
+            for kw in ("tvs", "esd", "smaj", "smbj", "smcj", "pesd")
+        )
+        or "surge suppressor" in blob_lower
+        or "transient voltage" in blob_lower
+        or _is_bidirectional_tvs_text(blob_lower)
     ):
+        if _is_bidirectional_tvs_text(blob_lower):
+            return "bidirectional_tvs"
         return "tvs"
     return "normal"
 
@@ -422,18 +546,27 @@ def _resolve_diode(
     if not ok:
         return None
 
-    cathodes, anodes = _resolve_diode_pin_groups(
-        pins, cathode_spec, anode_spec, effective, options
-    )
-    if not cathodes or not anodes:
-        return None
-
-    color_param_val = effective.raw_value(cfg.color_parameter)
     diode_type: DiodeType = (
         _normalize_diode_type(override.diode_type if override else None)
         or _normalize_diode_type(type_param_val)
         or _infer_diode_type(ref, blob)
     )
+
+    cathodes, anodes = _resolve_diode_pin_groups(
+        pins, cathode_spec, anode_spec, effective, options
+    )
+    if (
+        (not cathodes or not anodes)
+        and diode_type == "bidirectional_tvs"
+        and len(unique_names) == 2
+    ):
+        first_name = next((p.name.strip() for p in pins if p.name.strip()), None)
+        if first_name is not None:
+            anodes, cathodes = _split_pins_by_name(pins, first_name)
+    if not cathodes or not anodes:
+        return None
+
+    color_param_val = effective.raw_value(cfg.color_parameter)
     explicit_color = (
         _parse_color(override.color if override else None)
         or _parse_color(color_param_val)
@@ -583,19 +716,15 @@ def _collect_diode_pad_indexes(
     return lands_by_owner, lands_by_pin, lands_by_comp, hole_centers
 
 
-def _emit_diode_glyph(
+def _diode_glyph_frame(
     comp: FabComponent,
     resolved: ResolvedDiode,
     side: Literal["top", "bottom"],
-    spec_name: str,
-    spec_key: str,
     lands_by_owner: dict[str, PlacedLand],
     lands_by_pin: dict[tuple[str, str], PlacedLand],
     lands_by_comp: dict[str, list[PlacedLand]],
     hole_centers: dict[str, PlacedPoint],
-    items: list[PlacedItem],
-    styles: dict[str, VirtualItemStyle],
-) -> None:
+) -> tuple[PlacedPoint, PlacedPoint, PlacedPoint, float, float] | None:
     a_pts = [
         pt
         for pin in resolved.anode_pins
@@ -609,7 +738,7 @@ def _emit_diode_glyph(
         is not None
     ]
     if not a_pts or not c_pts:
-        return
+        return None
 
     a = (
         sum(pt[0] for pt in a_pts) / len(a_pts),
@@ -622,7 +751,7 @@ def _emit_diode_glyph(
     dx, dy = c[0] - a[0], c[1] - a[1]
     length = math.hypot(dx, dy)
     if not math.isfinite(length) or length < 100_000.0:
-        return
+        return None
     u = (dx / length, dy / length)
     p = (-u[1], u[0])
     if side == "bottom":
@@ -646,9 +775,180 @@ def _emit_diode_glyph(
         span = max(max(proj) - min(proj), length * 0.55)
     else:
         span = length * 0.65
+    return a, u, p, length, span
+
+
+def _diode_triangle_specs(
+    a: PlacedPoint,
+    u: PlacedPoint,
+    p: PlacedPoint,
+    *,
+    prefix_id: str,
+    is_bidir: bool,
+    base: float,
+    tip: float,
+    wing: float,
+    mid: float,
+    tri_h: float,
+    half_gap: float,
+    tip_off: float,
+) -> tuple[tuple[str, tuple[PlacedPoint, PlacedPoint, PlacedPoint]], ...]:
+    if is_bidir:
+        return (
+            (
+                f"{prefix_id}.tri_l",
+                (
+                    _frame_point(a, u, p, mid - half_gap, -tri_h),
+                    _frame_point(a, u, p, mid - half_gap, tri_h),
+                    _frame_point(a, u, p, mid - tip_off, 0.0),
+                ),
+            ),
+            (
+                f"{prefix_id}.tri_r",
+                (
+                    _frame_point(a, u, p, mid + half_gap, tri_h),
+                    _frame_point(a, u, p, mid + half_gap, -tri_h),
+                    _frame_point(a, u, p, mid + tip_off, 0.0),
+                ),
+            ),
+        )
+    return (
+        (
+            f"{prefix_id}.tri",
+            (
+                _frame_point(a, u, p, base, wing),
+                _frame_point(a, u, p, base, -wing),
+                _frame_point(a, u, p, tip, 0.0),
+            ),
+        ),
+    )
+
+
+def _diode_bar_spec(
+    resolved: ResolvedDiode,
+    *,
+    is_bidir: bool,
+    tip: float,
+    wing: float,
+    mid: float,
+    tip_off: float,
+    bar_h: float,
+    dangle: float,
+    line_w: float,
+    bidir_line_w: float,
+    bar_style: VirtualItemStyle,
+) -> tuple[list[tuple[str, list[tuple[float, float]]]], float, VirtualItemStyle]:
+    if resolved.diode_type == "schottky":
+        return (
+            [
+                (
+                    "bar",
+                    [
+                        (tip - wing * 0.52, wing * 0.55),
+                        (tip - wing * 0.52, wing),
+                        (tip, wing),
+                        (tip, -wing),
+                        (tip + wing * 0.52, -wing),
+                        (tip + wing * 0.52, -wing * 0.55),
+                    ],
+                )
+            ],
+            max(line_w * 0.85, _MIN_LINE_WIDTH_NM),
+            VirtualItemStyle(
+                stroke=resolved.stroke_color,
+                halo_color="#FFFFFF",
+                halo_width_nm=line_w * 1.5,
+            ),
+        )
+    if resolved.diode_type in ("zener", "tvs"):
+        return (
+            [
+                (
+                    "bar",
+                    [
+                        (tip - wing * 0.36, wing * 1.18),
+                        (tip, wing),
+                        (tip, -wing),
+                        (tip + wing * 0.36, -wing * 1.18),
+                    ],
+                )
+            ],
+            max(line_w * 0.85, _MIN_LINE_WIDTH_NM),
+            VirtualItemStyle(
+                stroke=resolved.stroke_color,
+                halo_color="#FFFFFF",
+                halo_width_nm=line_w * 1.5,
+            ),
+        )
+    if is_bidir:
+        x_l = mid - tip_off
+        x_r = mid + tip_off
+        return (
+            [
+                (
+                    "bar_l",
+                    [
+                        (x_l + dangle, bar_h + dangle),
+                        (x_l, bar_h),
+                        (x_l, -bar_h),
+                        (x_l - dangle, -bar_h - dangle),
+                    ],
+                ),
+                (
+                    "bar_r",
+                    [
+                        (x_r + dangle, bar_h + dangle),
+                        (x_r, bar_h),
+                        (x_r, -bar_h),
+                        (x_r - dangle, -bar_h - dangle),
+                    ],
+                ),
+            ],
+            bidir_line_w,
+            VirtualItemStyle(
+                stroke=resolved.stroke_color,
+                halo_color="#FFFFFF",
+                halo_width_nm=bidir_line_w * 1.75,
+            ),
+        )
+    return (
+        [("bar", [(tip, wing), (tip, -wing)])],
+        line_w * 1.25,
+        bar_style,
+    )
+
+
+def _emit_diode_glyph(
+    comp: FabComponent,
+    resolved: ResolvedDiode,
+    side: Literal["top", "bottom"],
+    spec_name: str,
+    spec_key: str,
+    lands_by_owner: dict[str, PlacedLand],
+    lands_by_pin: dict[tuple[str, str], PlacedLand],
+    lands_by_comp: dict[str, list[PlacedLand]],
+    hole_centers: dict[str, PlacedPoint],
+    items: list[PlacedItem],
+    styles: dict[str, VirtualItemStyle],
+) -> None:
+    frame = _diode_glyph_frame(
+        comp,
+        resolved,
+        side,
+        lands_by_owner,
+        lands_by_pin,
+        lands_by_comp,
+        hole_centers,
+    )
+    if frame is None:
+        return
+    a, u, p, length, span = frame
 
     wing = min(length * _SYMBOL_HALF_WIDTH_RATIO, span * 0.43)
     line_w = max(wing * _LINE_WIDTH_RATIO, _MIN_LINE_WIDTH_NM)
+    is_bidir = resolved.diode_type == "bidirectional_tvs"
+    bidir_line_w = max(line_w * 0.42, _MIN_LINE_WIDTH_NM)
+    shaft_w = bidir_line_w if is_bidir else line_w
     base = length / 3.0
     tip = length * 2.0 / 3.0
     prefix_id = f"diode.{comp.id}"
@@ -656,13 +956,13 @@ def _emit_diode_glyph(
     stroke_style = VirtualItemStyle(
         stroke=resolved.stroke_color,
         halo_color="#FFFFFF",
-        halo_width_nm=line_w * 2.0,
+        halo_width_nm=shaft_w * 2.0,
     )
     fill_style = VirtualItemStyle(
         fill=resolved.fill_color,
         stroke=resolved.stroke_color,
         halo_color="#FFFFFF",
-        halo_width_nm=line_w * 2.0,
+        halo_width_nm=shaft_w * 2.0,
     )
     bar_style = VirtualItemStyle(
         stroke=resolved.stroke_color,
@@ -673,7 +973,7 @@ def _emit_diode_glyph(
     shaft_pts = [_frame_point(a, u, p, 0.0, 0.0), _frame_point(a, u, p, length, 0.0)]
     for st in _polyline_strokes(
         shaft_pts,
-        width_nm=line_w,
+        width_nm=shaft_w,
         layer_name=spec_name,
         layer_key=spec_key,
         kind="diode_shaft",
@@ -682,64 +982,67 @@ def _emit_diode_glyph(
         items.append(st)
         styles[st.id] = stroke_style
 
-    tri_pts = (
-        _frame_point(a, u, p, base, wing),
-        _frame_point(a, u, p, base, -wing),
-        _frame_point(a, u, p, tip, 0.0),
-    )
-    tri_id = f"{prefix_id}.tri"
-    items.append(
-        PlacedArea(
-            layer=spec_name,
-            net=None,
-            kind="diode_body",
-            id=tri_id,
-            source=None,
-            shape=PlacedOutline(pieces=tri_pts),
-            layer_key=spec_key,
-        )
-    )
-    styles[tri_id] = fill_style
+    mid = length * 0.5
+    tri_h = 0.58 * wing
+    tri_len = 2.0 * tri_h
+    half_gap = 0.25 * tri_len
+    tip_off = half_gap + tri_len
+    bar_h = 1.20 * tri_h
+    dangle = 0.80 * tri_h
 
-    if resolved.diode_type == "schottky":
-        bar_local = [
-            (tip - wing * 0.52, wing * 0.55),
-            (tip - wing * 0.52, wing),
-            (tip, wing),
-            (tip, -wing),
-            (tip + wing * 0.52, -wing),
-            (tip + wing * 0.52, -wing * 0.55),
-        ]
-        bar_width = max(line_w * 0.85, _MIN_LINE_WIDTH_NM)
-        effective_bar_style = VirtualItemStyle(
-            stroke=resolved.stroke_color,
-            halo_color="#FFFFFF",
-            halo_width_nm=line_w * 1.5,
+    tri_specs = _diode_triangle_specs(
+        a,
+        u,
+        p,
+        prefix_id=prefix_id,
+        is_bidir=is_bidir,
+        base=base,
+        tip=tip,
+        wing=wing,
+        mid=mid,
+        tri_h=tri_h,
+        half_gap=half_gap,
+        tip_off=tip_off,
+    )
+    for tri_id, tri_pts in tri_specs:
+        items.append(
+            PlacedArea(
+                layer=spec_name,
+                net=None,
+                kind="diode_body",
+                id=tri_id,
+                source=None,
+                shape=PlacedOutline(pieces=tri_pts),
+                layer_key=spec_key,
+            )
         )
-    elif resolved.diode_type in ("zener", "tvs"):
-        bar_local = [
-            (tip - wing * 0.36, wing * 1.18),
-            (tip, wing),
-            (tip, -wing),
-            (tip + wing * 0.36, -wing * 1.18),
-        ]
-        bar_width = line_w * 1.25
-        effective_bar_style = bar_style
-    else:
-        bar_local = [(tip, wing), (tip, -wing)]
-        bar_width = line_w * 1.25
-        effective_bar_style = bar_style
-    bar_pts = [_frame_point(a, u, p, al, nm) for al, nm in bar_local]
-    for st in _polyline_strokes(
-        bar_pts,
-        width_nm=bar_width,
-        layer_name=spec_name,
-        layer_key=spec_key,
-        kind="diode_bar",
-        id_prefix=f"{prefix_id}.bar",
-    ):
-        items.append(st)
-        styles[st.id] = effective_bar_style
+        styles[tri_id] = fill_style
+
+    bar_polylines, bar_width, effective_bar_style = _diode_bar_spec(
+        resolved,
+        is_bidir=is_bidir,
+        tip=tip,
+        wing=wing,
+        mid=mid,
+        tip_off=tip_off,
+        bar_h=bar_h,
+        dangle=dangle,
+        line_w=line_w,
+        bidir_line_w=bidir_line_w,
+        bar_style=bar_style,
+    )
+    for bar_suffix, bar_local in bar_polylines:
+        bar_pts = [_frame_point(a, u, p, al, nm) for al, nm in bar_local]
+        for st in _polyline_strokes(
+            bar_pts,
+            width_nm=bar_width,
+            layer_name=spec_name,
+            layer_key=spec_key,
+            kind="diode_bar",
+            id_prefix=f"{prefix_id}.{bar_suffix}",
+        ):
+            items.append(st)
+            styles[st.id] = effective_bar_style
 
     if resolved.diode_type == "led":
         _emit_led_rays(

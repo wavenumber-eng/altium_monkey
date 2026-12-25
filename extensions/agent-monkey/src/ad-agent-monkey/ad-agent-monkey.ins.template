@@ -1,0 +1,48 @@
+ClientInsFile 1.0
+
+Server
+    EditorName        = 'ad-agent-monkey'
+    EditorExePath     = 'ad-agent-monkey.dll'
+    EditorDescription = 'Agent Monkey'
+    Version           = 'Version {{VERSION}}'
+    Date              = '{{DATE}}'
+    HelpAboutInfo     = 'Live Altium design access for AI agents over a loopback MCP endpoint.'
+    Copyright         = 'Agent Monkey contributors'
+    SystemExtension   = True
+End
+
+PanelInfo
+    Name              = 'ad-agent-monkey'
+    Category          = 'Agent Monkey'
+    Bitmap            = ''
+    Hotkey            = ''
+    ButtonVisible     = True
+    CanDockVertical   = True
+    CanDockHorizontal = True
+End
+
+EditorWindowKind
+    Name                  = 'AgentMonkeyDocs'
+    NewWindowCaption      = 'Agent Monkey Docs'
+    NewWindowExtention    = 'AgentMonkeyDocs'
+    WindowKindDescription = 'Agent Monkey documentation web view'
+    IconName              = 'Home'
+
+    EditorBar
+        Name = 'MNAgentMonkeyDocsMenu'
+        BarType = Menu
+    End
+
+    EditorClasses
+        'WebApp'
+    End
+
+    FileExtensions
+        'AgentMonkeyDocs = Agent Monkey documentation web view'
+    End
+End
+
+Command Name = 'ShowPanel'         LongSummary = 'Show the Agent Monkey panel' End
+Command Name = 'ShowDocs'          LongSummary = 'Open Agent Monkey documentation' End
+Command Name = 'ShowMcpSettings'   LongSummary = 'Open Agent Monkey MCP & API Setup' End
+Command Name = 'ShowAgentTerminal' LongSummary = 'Open Agent Terminal...' End

@@ -1,0 +1,33 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:repour_polygons_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project."
+        },
+        "polygons": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional list of polygon ids or names to repour; omit to repour all polygons on the board."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to preview which polygons would be repoured without modifying the board."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for repour_polygons."
+}

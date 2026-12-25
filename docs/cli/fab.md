@@ -9,10 +9,13 @@ and populated boards for mechanical CAD or the web.
 
 | Command | Purpose | Primary Inputs |
 | --- | --- | --- |
-| [`acr fab`](commands/fab.md) | Write configured Gerber X2/X1, NC drill, optional IPC-2581B, and optional ODB++Design v8.1u4 from `fab.jsonc` (plus opt-in `bake_to_pcbdoc`) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`acr drc`](commands/drc.md) *(experimental)* | Run headless 15-rule PCB Design Rule Check (first release; supports `--rules`, `--via-mode`, `--repour`, `--batch-options`, `--show-waived`, `--json`, `--no-fail`) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`acr timing`](commands/timing.md) *(experimental)* | Run 3D Z-stack xSignal timing, via-stub resonance analysis, and optional `--back-annotate-vias` (`Vias6` delay write-back) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`x3 impedance`](commands/impedance.md) *(native `x3`)* | Run the built-in 2D quasi-TEM impedance field solver for board-profile audits, stackup line solving/synthesis, along-trace cross-section slicing (`--net`, `--diff-pair`, `--point`), routed-trace parasitic capacitance, and wideband frequency sweeps | `.PcbDoc` or `--stackup FILE` (`impedance.stackup.a0`) |
+| [`acr fab`](commands/fab.md) | Write configured Gerber X2/X1, NC drill, optional IPC-2581B, and optional ODB++ from `fab.jsonc` (plus opt-in `bake_to_pcbdoc` and experimental `--repour`) | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr gerbz`](commands/gerbz.md) | Write Gerber and NC drill files only using `fab.jsonc` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr ipc2581`](commands/ipc2581.md) | Write IPC-2581B (`.cvg`) fabrication packages only using `fab.jsonc` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
-| [`acr odbpp`](commands/odbpp.md) | Write ODB++Design v8.1u4 packages (`.tgz`, `.zip`, or directory tree) directly into `<output>` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
+| [`acr odbpp`](commands/odbpp.md) | Write ODB++ packages (`.tgz`, `.zip`, or directory tree) directly into `<output>` | `.PrjPcb` or `.PcbDoc` *(or omit for CWD auto-detect)* |
 | [`acr vdoc`](commands/vdoc.md) (`virtual-doc`, `virtual_doc`) | Bake `FabView` virtual layers onto Altium mechanical layers (`MECHANICAL35..51` defaults) using `vdoc.jsonc` | `.PrjPcb`, `.PcbDoc`, or `.PcbLib` |
 | [`acr bom`](commands/bom.md) | Generate normalized schematic or project BOMs (`CSV`, `JSON`, `XLSX`) using `bom.config` | `.PrjPcb` or `.SchDoc` |
 | [`acr pnp`](commands/pnp.md) | Export Pick and Place placement tables (`CSV`, `JSON`, `XLSX`, `CPL`) using `bom.config` | `.PrjPcb` |
@@ -43,7 +46,7 @@ acr gerbz board.PcbDoc -o out/gerbers
 # Run IPC-2581B only (ignoring gerber/drill/odbpp)
 acr ipc2581 board.PcbDoc -o out/ipc2581
 
-# Run standalone ODB++Design v8.1u4 export (Python `acr` or native Rust `altium-cruncher`)
+# Run standalone ODB++ export (Python `acr` or native `x3`)
 acr odbpp board.PcbDoc -o out/odbpp
 acr odbpp board.PcbDoc -o out/odbpp --units mm --plane-mode negative --archive zip --json
 ```
@@ -54,7 +57,7 @@ Key capabilities configured through `fab.jsonc`:
   `pad_masters`, `drill_guide`, `drill_drawing`, `virtual_layers.cutouts.on_profile`,
   and `mechanical_layers` (`[]`, `["used"]`, `["altium"]`, or explicit selectors).
 - **Dual-key custom extensions**: remap any Gerber output extension using
-  either canonical `FabView` keys (`"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`,
+  either `FabView` layer keys (`"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`,
   `"CUTOUTS"`, `"PAD_LABELS_TOP"`) or Altium default extensions (`"GTL"`,
   `"GTO"`, `"GM"`, `"GPLT"`).
 - **All 17 board-derived virtual layers & unified `"virtual_layers"` config**:
@@ -73,8 +76,7 @@ Key capabilities configured through `fab.jsonc`:
   sub-struct is shared by `fab.jsonc`, `vdoc.jsonc`, `pcb.svg.config`,
   `acr toon`, `acr dr`, and MCO baking — with sibling `fab.jsonc` inherited
   read-only. Emits directly into Gerber X2 (`OtherDrawing`), IPC-2581B
-  (`DOCUMENT`/`ASSEMBLY` layers outside `<StackupGroup>`), and ODB++Design
-  v8.1u4 (`CONTEXT=MISC`, `TYPE=DOCUMENT` layers outside the physical `BOARD`
+  (`DOCUMENT`/`ASSEMBLY` layers outside `<StackupGroup>`), and ODB++ (`CONTEXT=MISC`, `TYPE=DOCUMENT` layers outside the physical `BOARD`
   stackup). See [Virtual Fab Layers](../virtual_layers.md).
 - **Opt-in `bake_to_pcbdoc` section**: optionally bake configured virtual
   layers onto `.PcbDoc` mechanical layers as part of `acr fab` (`enabled: false`
@@ -83,13 +85,18 @@ Key capabilities configured through `fab.jsonc`:
 - **IPC-2581B options**: configure `merge_net_ties`, `edge_cutouts`,
   `document_layers`, `include_virtual_layers`, `virtual_layers`, `bom`, and
   `populate`. See [IPC-2581B](../ipc2581.md).
-- **ODB++Design v8.1u4 options**: enable `outputs.odbpp: true` (or pass
+- **ODB++ options**: enable `outputs.odbpp: true` (or pass
   `--odbpp` / `--no-odbpp`) and configure `odbpp.units` (`"inch"` or `"mm"`),
   `odbpp.archive` (`"tgz"`, `"zip"`, or `"directory"`), `odbpp.plane_mode`
   (`"positive"` or `"negative"`), `odbpp.job_name`, `odbpp.creation_date`,
   `odbpp.document_layers`, `odbpp.include_virtual_layers`, and
   `odbpp.virtual_layers` (or `--virtual-layers` / `--no-virtual-layers` on
-  `acr odbpp`). See [ODB++ (v8.1u4)](../odbpp.md).
+  `acr odbpp`). See [ODB++](../odbpp.md).
+- **Experimental semantic polygon repour (`--repour`)**: pass `--repour` to
+  `acr fab`, `acr gerbz`, `acr ipc2581`, `acr odbpp`, or `acr drc` to recompute
+  active signal-layer polygon pours from semantic design rules instead of using
+  cached `.PcbDoc` pour copper (first release; cached copper remains the
+  default). See [PCB DRC & Semantic Polygon Repour](../drc_and_pour.md).
 - **Fonts & diagnostics**: configure TrueType font policy (`altium` or
   `embedded_first`, `files`, `folders`, `standard_only`) and inspect per-board
   reports (`<board>.fab-report.json`).
@@ -206,7 +213,7 @@ acr vdoc footprints.PcbLib --footprints QFN48,BGA64 -o out/footprints_vdoc.PcbLi
 
 In the folder with your `.PrjPcb`, run `acr step` / `x3 step` for mechanical CAD or `acr glb` / `x3 glb` for a browser. Cruncher reads the boards listed in the project and writes one file per board under `./output/step` or `./output/glb`. To export one board from a project, use `--doc` with its name or project-relative path. If two boards have the same filename, the output keeps their project folders so each has its own file. An explicit `.PcbDoc` opens the board directly.
 
-`acr step` and `acr glb` run in pure Python using `wn-geometer` (no `x3` executable required). `x3 step` and `x3 glb` are the standalone native Rust equivalents targeting Windows x64 and macOS arm64. Place the matching Geometer executable beside `x3`, install `wn-geometer` in your Python environment, or set `GEOMETER_EXE` to its full path.
+`acr step` and `acr glb` run in pure Python using `wn-geometer` (no `x3` executable required). `x3 step` and `x3 glb` are the standalone native Rust equivalents distributed for Windows x64. Place the matching Geometer executable beside `x3.exe`, install `wn-geometer` in your Python environment, or set `GEOMETER_EXE` to its full path.
 
 Both runtimes share Geometer `2026.12.9`'s CAD-neutral assembly and GLB engine: STEP exports write the board stack via `geometer.micro_step` / `geometer-micro-step` and invoke `geometer step-assembly` whenever component models, free board-level 3D bodies, or resolved embedded board array child instances are included (single-board bare exports with both `--no-component-models` and `--no-board-models` need no external process). GLB exports invoke `geometer glb-assembly` for native C++ 2D face-texture rasterization, optional geometry-mode extrusions, STEP tessellation, and optional Google Draco mesh compression. For embedded board array panels, each unique child `.PcbDoc` is built once and instanced per array placement (including rotated and mirrored copies); missing or cyclic child `.PcbDoc` files emit a warning and fall back to the flattened geometry stored in the panel `.PcbDoc`.
 
@@ -376,10 +383,13 @@ and output template options.
 
 ## Related Guides
 
+- [Impedance Field Solver Deep Dive](../impedance_solver.md) — mathematical formulation, validation tables, and limits behind `x3 impedance` and `--velocity-source field-solver`
+- [3D Z-Stack Timing & Via-Stub Deep Dive](../zstack_timing.md) — physical models, planar slowness resolution, mid-plane Z-axis via delay, quarter-wave stub resonance (`f_qtr`), and xSignal graph extraction behind `acr timing` / `x3 timing`
+- [PCB DRC, 3D Z-Stack Timing & Semantic Polygon Repour](../drc_and_pour.md) — 15-rule DRC coverage, tapeout sign-off expectations, Z-stack timing, and `--repour`
 - [Fab & FabView](../fab.md) — Python API behind `acr fab`, `gerbz`, `ipc2581`, and `odbpp`
 - [Gerber & NC Drill](../gerber.md) — Gerber X2/X1, Excellon NC drill, custom extensions, and virtual layers
 - [IPC-2581B](../ipc2581.md) — single-file `.cvg` fabrication & assembly export (`acr ipc2581`)
-- [ODB++ (v8.1u4)](../odbpp.md) — ODB++Design v8.1u4 units, archives, planes, virtual layers, and `AOD-077`–`AOD-090`
+- [ODB++](../odbpp.md) — ODB++ units, archives, planes, virtual layers, and `AOD-077`–`AOD-090`
 - [Virtual Fab Layers](../virtual_layers.md) — all 17 virtual layers, pad labels, and mechanical-layer baking API
 - [Monkey Change Orders (MCO)](mco.md) — `pcbdoc.bake_virtual_layers`, `pcblib.bake_virtual_layers`, and `pcbdoc.export_layer_step`
 - [Gerber Contract](../format_contracts/gerber.md) — Gerber X2/X1 specification guarantees

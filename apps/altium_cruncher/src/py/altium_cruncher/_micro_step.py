@@ -244,65 +244,64 @@ def _reverse_ring(ring: StepRing) -> StepRing:
     return StepRing(tuple(rev_pts), tuple(rev_segs))
 
 
-def _sanitize_and_orient_ring(ring: StepRing, *, want_ccw: bool) -> StepRing | None:
-    """Clean degenerate edges, split arcs > 180 deg, and enforce winding."""
-    n = len(ring.points)
-    clean_pts: list[StepPoint2D] = []
-    clean_segs: list[StepArcSegment | None] = []
-
-    for i in range(n):
-        p0 = ring.points[i]
-        p1 = ring.points[(i + 1) % n]
-        seg = ring.segs[i]
-        if seg is None:
-            if _dist2d(p0, p1) < _EPS_DIST:
-                continue
+def _sanitize_arc_segment(
+    p0: StepPoint2D,
+    p1: StepPoint2D,
+    seg: StepArcSegment,
+    clean_pts: list[StepPoint2D],
+    clean_segs: list[StepArcSegment | None],
+) -> None:
+    a0, sweep, radius = _arc_sweep_rad(
+        p0, p1, seg.center, seg.clockwise, seg.major_arc
+    )
+    if radius < _EPS_DIST:
+        if _dist2d(p0, p1) >= _EPS_DIST:
             clean_pts.append(p0)
             clean_segs.append(None)
-        else:
+        return
+    if abs(sweep) * radius < _EPS_DIST:
+        return
+    center = seg.center
+    if abs(_dist2d(p0, center) - _dist2d(p1, center)) > 1e-5 and _dist2d(p0, p1) > _EPS_DIST:
+        repaired = _recompute_equidistant_center(p0, p1, center, radius)
+        if repaired is not None:
+            center = repaired
             a0, sweep, radius = _arc_sweep_rad(
-                p0, p1, seg.center, seg.clockwise, seg.major_arc
+                p0, p1, center, seg.clockwise, seg.major_arc
             )
-            if radius < _EPS_DIST:
-                if _dist2d(p0, p1) >= _EPS_DIST:
-                    clean_pts.append(p0)
-                    clean_segs.append(None)
-                continue
-            arc_len = abs(sweep) * radius
-            if arc_len < _EPS_DIST:
-                continue
-            # Ensure center is equidistant from p0 and p1 for exact STEP CIRCLE fit.
-            r0 = _dist2d(p0, seg.center)
-            r1 = _dist2d(p1, seg.center)
-            center = seg.center
-            if abs(r0 - r1) > 1e-5 and _dist2d(p0, p1) > _EPS_DIST:
-                repaired = _recompute_equidistant_center(p0, p1, center, radius)
-                if repaired is not None:
-                    center = repaired
-                    a0, sweep, radius = _arc_sweep_rad(
-                        p0, p1, center, seg.clockwise, seg.major_arc
-                    )
-            # Split any arc > 180 deg (or full 360 deg) so every STEP arc <= 180 deg.
-            if abs(sweep) > math.pi + 1e-5:
-                parts = 2 if abs(sweep) <= 2.0 * math.pi + 1e-5 else 3
-                cx, cy = center
-                for k in range(parts):
-                    if k == 0:
-                        sp = p0
-                    else:
-                        ang = a0 + sweep * (k / parts)
-                        sp = (cx + radius * math.cos(ang), cy + radius * math.sin(ang))
-                    clean_pts.append(sp)
-                    clean_segs.append(
-                        StepArcSegment(center=center, clockwise=seg.clockwise)
-                    )
-            else:
-                clean_pts.append(p0)
-                clean_segs.append(
-                    StepArcSegment(center=center, clockwise=seg.clockwise)
-                )
+    _append_split_arc(p0, center, radius, a0, sweep, seg.clockwise, clean_pts, clean_segs)
 
-    # Second pass: drop any residual zero-length straight segment created by filtering.
+
+def _append_split_arc(
+    p0: StepPoint2D,
+    center: StepPoint2D,
+    radius: float,
+    a0: float,
+    sweep: float,
+    clockwise: bool,
+    clean_pts: list[StepPoint2D],
+    clean_segs: list[StepArcSegment | None],
+) -> None:
+    if abs(sweep) <= math.pi + 1e-5:
+        clean_pts.append(p0)
+        clean_segs.append(StepArcSegment(center=center, clockwise=clockwise))
+        return
+    parts = 2 if abs(sweep) <= 2.0 * math.pi + 1e-5 else 3
+    cx, cy = center
+    for k in range(parts):
+        if k == 0:
+            sp = p0
+        else:
+            ang = a0 + sweep * (k / parts)
+            sp = (cx + radius * math.cos(ang), cy + radius * math.sin(ang))
+        clean_pts.append(sp)
+        clean_segs.append(StepArcSegment(center=center, clockwise=clockwise))
+
+
+def _drop_zero_length_lines(
+    clean_pts: list[StepPoint2D],
+    clean_segs: list[StepArcSegment | None],
+) -> None:
     changed = True
     while changed and len(clean_pts) >= 2:
         changed = False
@@ -314,20 +313,37 @@ def _sanitize_and_orient_ring(ring: StepRing, *, want_ccw: bool) -> StepRing | N
                 changed = True
                 break
 
-    if len(clean_pts) < 2:
-        return None
-    if len(clean_pts) == 2 and clean_segs[0] is None and clean_segs[1] is None:
-        return None
 
+def _ring_is_degenerate(
+    clean_pts: list[StepPoint2D], clean_segs: list[StepArcSegment | None]
+) -> bool:
+    return len(clean_pts) < 2 or (
+        len(clean_pts) == 2 and clean_segs[0] is None and clean_segs[1] is None
+    )
+
+
+def _sanitize_and_orient_ring(ring: StepRing, *, want_ccw: bool) -> StepRing | None:
+    """Clean degenerate edges, split arcs > 180 deg, and enforce winding."""
+    n = len(ring.points)
+    clean_pts: list[StepPoint2D] = []
+    clean_segs: list[StepArcSegment | None] = []
+    for i in range(n):
+        p0, p1, seg = ring.points[i], ring.points[(i + 1) % n], ring.segs[i]
+        if seg is None:
+            if _dist2d(p0, p1) >= _EPS_DIST:
+                clean_pts.append(p0)
+                clean_segs.append(None)
+        else:
+            _sanitize_arc_segment(p0, p1, seg, clean_pts, clean_segs)
+
+    _drop_zero_length_lines(clean_pts, clean_segs)
+    if _ring_is_degenerate(clean_pts, clean_segs):
+        return None
     result = StepRing(tuple(clean_pts), tuple(clean_segs))
     area = _ring_signed_area(result)
     if abs(area) < 1e-10:
         return None
-    if want_ccw and area < 0.0:
-        result = _reverse_ring(result)
-    elif not want_ccw and area > 0.0:
-        result = _reverse_ring(result)
-    return result
+    return _reverse_ring(result) if (area < 0.0) == want_ccw else result
 
 
 def _recompute_equidistant_center(
@@ -406,62 +422,7 @@ def _rotate_pt(pt: StepPoint2D, cos_a: float, sin_a: float) -> StepPoint2D:
     return (pt[0] * cos_a - pt[1] * sin_a, pt[0] * sin_a + pt[1] * cos_a)
 
 
-def _canonicalize_shape(
-    shape: StepShape2D,
-) -> tuple[tuple[object, ...], StepShape2D, StepTransform2D] | None:
-    """Normalize a shape to a centered, rotation-canonical prototype + transform.
-
-    Returns ``(dedup_key, canonical_shape, placement_transform)`` or ``None`` if
-    the shape is too complex or degenerate for canonical instancing.
-    """
-    if isinstance(shape, StepDisk):
-        if shape.radius <= _EPS_DIST:
-            return None
-        rq = _q(shape.radius)
-        r = rq / (10**_QUANT_DECIMALS)
-        return (
-            ("disk", rq),
-            StepDisk(0.0, 0.0, r),
-            StepTransform2D(x=shape.cx, y=shape.cy),
-        )
-
-    if isinstance(shape, StepAnnulus):
-        if shape.outer_radius <= _EPS_DIST:
-            return None
-        if (
-            shape.inner_radius <= _EPS_DIST
-            or shape.inner_radius >= shape.outer_radius - _EPS_DIST
-        ):
-            return _canonicalize_shape(StepDisk(shape.cx, shape.cy, shape.outer_radius))
-        roq = _q(shape.outer_radius)
-        riq = _q(shape.inner_radius)
-        ro = roq / (10**_QUANT_DECIMALS)
-        ri = riq / (10**_QUANT_DECIMALS)
-        return (
-            ("annulus", roq, riq),
-            StepAnnulus(0.0, 0.0, ro, ri),
-            StepTransform2D(x=shape.cx, y=shape.cy),
-        )
-
-    # Only canonicalize compact profiles (pads, capsules, rounded rects, octagons,
-    # small slots/symbols). Large copper pours (> 32 vertices) stay unique.
-    if len(shape.outer.points) > 32 or len(shape.holes) > 4:
-        return None
-    if any(len(h.points) > 16 for h in shape.holes):
-        return None
-
-    oriented = _shape_to_rings(shape)
-    if oriented is None:
-        return None
-    outer, holes = oriented
-
-    # Compute AABB center (robust for symmetric pads/capsules/rects/arcs)
-    xs = [p[0] for p in outer.points]
-    ys = [p[1] for p in outer.points]
-    cx = 0.5 * (min(xs) + max(xs))
-    cy = 0.5 * (min(ys) + max(ys))
-
-    # Determine canonical orientation from the longest straight edge (or chord 0->1)
+def _reference_edge_orientation(outer: StepRing) -> tuple[int, float]:
     best_len = -1.0
     best_idx = 0
     best_angle = 0.0
@@ -469,53 +430,75 @@ def _canonicalize_shape(
     for i in range(n):
         p0 = outer.points[i]
         p1 = outer.points[(i + 1) % n]
-        seg = outer.segs[i]
-        length = _dist2d(p0, p1)
-        score = length + (1000.0 if seg is None else 0.0)
+        score = _dist2d(p0, p1) + (1000.0 if outer.segs[i] is None else 0.0)
         if score > best_len + 1e-6:
             best_len = score
             best_idx = i
             best_angle = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-
-    # Rotate by -best_angle around (cx, cy) so reference edge lies along +X
     rot_deg = math.degrees(best_angle) % 360.0
     if abs(rot_deg - 360.0) < 1e-6 or abs(rot_deg) < 1e-6:
         rot_deg = 0.0
+    return best_idx, rot_deg
+
+
+def _canonicalize_ring(
+    ring: StepRing,
+    start_idx: int,
+    cx: float,
+    cy: float,
+    cos_a: float,
+    sin_a: float,
+) -> tuple[StepRing, tuple[tuple[int, ...], ...]]:
+    m = len(ring.points)
+    pts_local: list[StepPoint2D] = []
+    segs_local: list[StepArcSegment | None] = []
+    key_items: list[tuple[int, ...]] = []
+    for k in range(m):
+        idx = (start_idx + k) % m
+        px, py = ring.points[idx]
+        lx, ly = _rotate_pt((px - cx, py - cy), cos_a, sin_a)
+        pts_local.append((lx, ly))
+        seg = ring.segs[idx]
+        if seg is None:
+            segs_local.append(None)
+            key_items.append((0, _q(lx), _q(ly)))
+        else:
+            acx, acy = _rotate_pt(
+                (seg.center[0] - cx, seg.center[1] - cy), cos_a, sin_a
+            )
+            segs_local.append(StepArcSegment((acx, acy), seg.clockwise))
+            key_items.append(
+                (1, _q(lx), _q(ly), _q(acx), _q(acy), int(seg.clockwise))
+            )
+    return StepRing(tuple(pts_local), tuple(segs_local)), tuple(key_items)
+
+
+def _canonicalize_profile(
+    shape: StepExtrusionProfile,
+) -> tuple[tuple[object, ...], StepShape2D, StepTransform2D] | None:
+    if (
+        len(shape.outer.points) > 32
+        or len(shape.holes) > 4
+        or any(len(h.points) > 16 for h in shape.holes)
+    ):
+        return None
+    oriented = _shape_to_rings(shape)
+    if oriented is None:
+        return None
+    outer, holes = oriented
+    xs = [p[0] for p in outer.points]
+    ys = [p[1] for p in outer.points]
+    cx = 0.5 * (min(xs) + max(xs))
+    cy = 0.5 * (min(ys) + max(ys))
+    best_idx, rot_deg = _reference_edge_orientation(outer)
     rad = math.radians(-rot_deg)
-    cos_a = math.cos(rad)
-    sin_a = math.sin(rad)
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
 
-    def _xform_ring(
-        ring: StepRing, start_idx: int
-    ) -> tuple[StepRing, tuple[tuple[int, ...], ...]]:
-        m = len(ring.points)
-        pts_local: list[StepPoint2D] = []
-        segs_local: list[StepArcSegment | None] = []
-        key_items: list[tuple[int, ...]] = []
-        for k in range(m):
-            idx = (start_idx + k) % m
-            px, py = ring.points[idx]
-            lx, ly = _rotate_pt((px - cx, py - cy), cos_a, sin_a)
-            pts_local.append((lx, ly))
-            seg = ring.segs[idx]
-            if seg is None:
-                segs_local.append(None)
-                key_items.append((0, _q(lx), _q(ly)))
-            else:
-                acx, acy = _rotate_pt(
-                    (seg.center[0] - cx, seg.center[1] - cy), cos_a, sin_a
-                )
-                segs_local.append(StepArcSegment((acx, acy), seg.clockwise))
-                key_items.append(
-                    (1, _q(lx), _q(ly), _q(acx), _q(acy), int(seg.clockwise))
-                )
-        return StepRing(tuple(pts_local), tuple(segs_local)), tuple(key_items)
-
-    canon_outer, outer_key = _xform_ring(outer, best_idx)
+    canon_outer, outer_key = _canonicalize_ring(outer, best_idx, cx, cy, cos_a, sin_a)
     canon_holes: list[StepRing] = []
     hole_keys: list[tuple[tuple[int, ...], ...]] = []
     for hole in holes:
-        ch, hk = _xform_ring(hole, 0)
+        ch, hk = _canonicalize_ring(hole, 0, cx, cy, cos_a, sin_a)
         canon_holes.append(ch)
         hole_keys.append(hk)
     hole_keys.sort()
@@ -526,6 +509,37 @@ def _canonicalize_shape(
         StepExtrusionProfile(canon_outer, tuple(canon_holes)),
         StepTransform2D(x=cx, y=cy, rotation_deg=rot_deg),
     )
+
+
+def _canonicalize_shape(
+    shape: StepShape2D,
+) -> tuple[tuple[object, ...], StepShape2D, StepTransform2D] | None:
+    """Normalize a shape to a centered, rotation-canonical prototype + transform."""
+    if isinstance(shape, StepDisk):
+        if shape.radius <= _EPS_DIST:
+            return None
+        rq = _q(shape.radius)
+        return (
+            ("disk", rq),
+            StepDisk(0.0, 0.0, rq / (10**_QUANT_DECIMALS)),
+            StepTransform2D(x=shape.cx, y=shape.cy),
+        )
+    if isinstance(shape, StepAnnulus):
+        if shape.outer_radius <= _EPS_DIST:
+            return None
+        if (
+            shape.inner_radius <= _EPS_DIST
+            or shape.inner_radius >= shape.outer_radius - _EPS_DIST
+        ):
+            return _canonicalize_shape(StepDisk(shape.cx, shape.cy, shape.outer_radius))
+        roq, riq = _q(shape.outer_radius), _q(shape.inner_radius)
+        scale = 10**_QUANT_DECIMALS
+        return (
+            ("annulus", roq, riq),
+            StepAnnulus(0.0, 0.0, roq / scale, riq / scale),
+            StepTransform2D(x=shape.cx, y=shape.cy),
+        )
+    return _canonicalize_profile(shape)
 
 
 # ---------------------------------------------------------------------------
@@ -729,6 +743,110 @@ class _StepBuilder:
         pds_nauo = self.emit(f"PRODUCT_DEFINITION_SHAPE('','',#{nauo})")
         self.emit(f"CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{rr},#{pds_nauo})")
 
+    def _emit_ring_segment_side(
+        self,
+        p0: StepPoint2D,
+        p1: StepPoint2D,
+        seg: StepArcSegment | None,
+        vb_pair: tuple[int, int],
+        vt_pair: tuple[int, int],
+        z0: float,
+        z1: float,
+    ) -> tuple[int, int, int, str]:
+        if seg is None:
+            dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+            length = math.hypot(dx, dy)
+            tx, ty = (dx / length, dy / length) if length > 1e-12 else (1.0, 0.0)
+            tdir = self.direction(tx, ty, 0.0)
+            vec = self.emit(f"VECTOR('',#{tdir},1.)")
+            pb0 = self.point(p0[0], p0[1], z0)
+            pt0 = self.point(p0[0], p0[1], z1)
+            line_b = self.emit(f"LINE('',#{pb0},#{vec})")
+            line_t = self.emit(f"LINE('',#{pt0},#{vec})")
+            ec_b = self.emit(f"EDGE_CURVE('',#{vb_pair[0]},#{vb_pair[1]},#{line_b},.T.)")
+            ec_t = self.emit(f"EDGE_CURVE('',#{vt_pair[0]},#{vt_pair[1]},#{line_t},.T.)")
+            ndir = self.direction(ty, -tx, 0.0)
+            pax = self.axis2(pb0, ndir, tdir)
+            return ec_b, ec_t, self.emit(f"PLANE('',#{pax})"), ".T."
+
+        cx, cy = seg.center
+        radius = 0.5 * (_dist2d(p0, seg.center) + _dist2d(p1, seg.center))
+        r_str = _fmt_num(radius)
+        circ_axis = self.dir_z_neg_id if seg.clockwise else self.dir_z_pos_id
+        cb = self.point(cx, cy, z0)
+        ct = self.point(cx, cy, z1)
+        cax_b = self.axis2(cb, circ_axis, self.dir_x_pos_id)
+        cax_t = self.axis2(ct, circ_axis, self.dir_x_pos_id)
+        circ_b = self.emit(f"CIRCLE('',#{cax_b},{r_str})")
+        circ_t = self.emit(f"CIRCLE('',#{cax_t},{r_str})")
+        ec_b = self.emit(f"EDGE_CURVE('',#{vb_pair[0]},#{vb_pair[1]},#{circ_b},.T.)")
+        ec_t = self.emit(f"EDGE_CURVE('',#{vt_pair[0]},#{vt_pair[1]},#{circ_t},.T.)")
+        cyl_ax = self.axis2(cb, self.dir_z_pos_id, self.dir_x_pos_id)
+        surf = self.emit(f"CYLINDRICAL_SURFACE('',#{cyl_ax},{r_str})")
+        return ec_b, ec_t, surf, (".F." if seg.clockwise else ".T.")
+
+    def _emit_ring_walls(
+        self,
+        ring: StepRing,
+        z0: float,
+        z1: float,
+        side_faces: list[int],
+    ) -> tuple[int, int]:
+        pts, segs = ring.points, ring.segs
+        n = len(pts)
+        vb: list[int] = []
+        vt: list[int] = []
+        ev: list[int] = []
+        for x, y in pts:
+            pb = self.point(x, y, z0)
+            pt = self.point(x, y, z1)
+            vbi = self.emit(f"VERTEX_POINT('',#{pb})")
+            vti = self.emit(f"VERTEX_POINT('',#{pt})")
+            vb.append(vbi)
+            vt.append(vti)
+            vec = self.emit(f"VECTOR('',#{self.dir_z_pos_id},1.)")
+            line = self.emit(f"LINE('',#{pb},#{vec})")
+            ev.append(self.emit(f"EDGE_CURVE('',#{vbi},#{vti},#{line},.T.)"))
+
+        eb: list[int] = []
+        et: list[int] = []
+        for i in range(n):
+            j = (i + 1) % n
+            ec_b, ec_t, surf, face_same_sense = self._emit_ring_segment_side(
+                pts[i], pts[j], segs[i], (vb[i], vb[j]), (vt[i], vt[j]), z0, z1
+            )
+            eb.append(ec_b)
+            et.append(ec_t)
+            oe_bot = self.emit(f"ORIENTED_EDGE('',*,*,#{ec_b},.T.)")
+            oe_right = self.emit(f"ORIENTED_EDGE('',*,*,#{ev[j]},.T.)")
+            oe_top = self.emit(f"ORIENTED_EDGE('',*,*,#{ec_t},.F.)")
+            oe_left = self.emit(f"ORIENTED_EDGE('',*,*,#{ev[i]},.F.)")
+            eloop = self.emit(
+                f"EDGE_LOOP('',(#{oe_bot},#{oe_right},#{oe_top},#{oe_left}))"
+            )
+            fbound = self.emit(f"FACE_OUTER_BOUND('',#{eloop},.T.)")
+            side_faces.append(
+                self.emit(f"ADVANCED_FACE('',(#{fbound}),#{surf},{face_same_sense})")
+            )
+
+        top_oes = [f"#{self.emit(f'ORIENTED_EDGE(\'\',*,*,#{ec_t},.T.)')}" for ec_t in et]
+        top_loop = self.emit(f"EDGE_LOOP('',({','.join(top_oes)}))")
+        bot_oes = [
+            f"#{self.emit(f'ORIENTED_EDGE(\'\',*,*,#{eb[i]},.F.)')}"
+            for i in range(n - 1, -1, -1)
+        ]
+        bot_loop = self.emit(f"EDGE_LOOP('',({','.join(bot_oes)}))")
+        return top_loop, bot_loop
+
+    def _emit_cap_face(self, loops: list[int], z: float, normal_dir_id: int) -> int:
+        bounds: list[str] = []
+        for idx, loop_id in enumerate(loops):
+            btype = "FACE_OUTER_BOUND" if idx == 0 else "FACE_BOUND"
+            bounds.append(f"#{self.emit(f'{btype}(\'\',#{loop_id},.T.)')}")
+        cap_ax = self.axis2(self.point(0.0, 0.0, z), normal_dir_id, self.dir_x_pos_id)
+        cap_plane = self.emit(f"PLANE('',#{cap_ax})")
+        return self.emit(f"ADVANCED_FACE('',({','.join(bounds)}),#{cap_plane},.T.)")
+
     def emit_extruded_solid(
         self,
         name: str,
@@ -741,146 +859,16 @@ class _StepBuilder:
         if z1 <= z0 + 1e-9:
             raise ValueError(f"Extrusion requires z1 > z0 (got z0={z0}, z1={z1})")
 
-        all_rings = (outer, *holes)
         side_faces: list[int] = []
         top_loops: list[int] = []
         bot_loops: list[int] = []
+        for ring in (outer, *holes):
+            top_loop, bot_loop = self._emit_ring_walls(ring, z0, z1, side_faces)
+            top_loops.append(top_loop)
+            bot_loops.append(bot_loop)
 
-        for ring in all_rings:
-            pts = ring.points
-            segs = ring.segs
-            n = len(pts)
-
-            vb: list[int] = []
-            vt: list[int] = []
-            for x, y in pts:
-                pb = self.point(x, y, z0)
-                pt = self.point(x, y, z1)
-                vb.append(self.emit(f"VERTEX_POINT('',#{pb})"))
-                vt.append(self.emit(f"VERTEX_POINT('',#{pt})"))
-
-            ev: list[int] = []
-            for i in range(n):
-                x, y = pts[i]
-                pb = self.point(x, y, z0)
-                vec = self.emit(f"VECTOR('',#{self.dir_z_pos_id},1.)")
-                line = self.emit(f"LINE('',#{pb},#{vec})")
-                ev.append(self.emit(f"EDGE_CURVE('',#{vb[i]},#{vt[i]},#{line},.T.)"))
-
-            eb: list[int] = []
-            et: list[int] = []
-            for i in range(n):
-                j = (i + 1) % n
-                p0 = pts[i]
-                p1 = pts[j]
-                seg = segs[i]
-
-                if seg is None:
-                    dx = p1[0] - p0[0]
-                    dy = p1[1] - p0[1]
-                    length = math.hypot(dx, dy)
-                    tx, ty = (dx / length, dy / length) if length > 1e-12 else (1.0, 0.0)
-                    tdir = self.direction(tx, ty, 0.0)
-                    vec = self.emit(f"VECTOR('',#{tdir},1.)")
-
-                    pb0 = self.point(p0[0], p0[1], z0)
-                    pt0 = self.point(p0[0], p0[1], z1)
-                    line_b = self.emit(f"LINE('',#{pb0},#{vec})")
-                    line_t = self.emit(f"LINE('',#{pt0},#{vec})")
-                    ec_b = self.emit(
-                        f"EDGE_CURVE('',#{vb[i]},#{vb[j]},#{line_b},.T.)"
-                    )
-                    ec_t = self.emit(
-                        f"EDGE_CURVE('',#{vt[i]},#{vt[j]},#{line_t},.T.)"
-                    )
-                    eb.append(ec_b)
-                    et.append(ec_t)
-
-                    # Side planar face with outward normal = (ty, -tx, 0)
-                    ndir = self.direction(ty, -tx, 0.0)
-                    pax = self.axis2(pb0, ndir, tdir)
-                    surf = self.emit(f"PLANE('',#{pax})")
-                    face_same_sense = ".T."
-                else:
-                    cx, cy = seg.center
-                    r0 = _dist2d(p0, seg.center)
-                    r1 = _dist2d(p1, seg.center)
-                    radius = 0.5 * (r0 + r1)
-                    r_str = _fmt_num(radius)
-
-                    # Circle axis: +Z for CCW arcs, -Z for CW arcs so edge curve_sense is always .T.
-                    circ_axis = (
-                        self.dir_z_neg_id if seg.clockwise else self.dir_z_pos_id
-                    )
-                    cb = self.point(cx, cy, z0)
-                    ct = self.point(cx, cy, z1)
-                    cax_b = self.axis2(cb, circ_axis, self.dir_x_pos_id)
-                    cax_t = self.axis2(ct, circ_axis, self.dir_x_pos_id)
-                    circ_b = self.emit(f"CIRCLE('',#{cax_b},{r_str})")
-                    circ_t = self.emit(f"CIRCLE('',#{cax_t},{r_str})")
-                    ec_b = self.emit(
-                        f"EDGE_CURVE('',#{vb[i]},#{vb[j]},#{circ_b},.T.)"
-                    )
-                    ec_t = self.emit(
-                        f"EDGE_CURVE('',#{vt[i]},#{vt[j]},#{circ_t},.T.)"
-                    )
-                    eb.append(ec_b)
-                    et.append(ec_t)
-
-                    # Cylindrical side surface with axis +Z (natural normal radially outward).
-                    # CCW arc => solid is inside => outward normal is radially outward => .T.
-                    # CW arc  => solid is outside => outward normal is radially inward  => .F.
-                    cyl_ax = self.axis2(cb, self.dir_z_pos_id, self.dir_x_pos_id)
-                    surf = self.emit(f"CYLINDRICAL_SURFACE('',#{cyl_ax},{r_str})")
-                    face_same_sense = ".F." if seg.clockwise else ".T."
-
-                oe_bot = self.emit(f"ORIENTED_EDGE('',*,*,#{ec_b},.T.)")
-                oe_right = self.emit(f"ORIENTED_EDGE('',*,*,#{ev[j]},.T.)")
-                oe_top = self.emit(f"ORIENTED_EDGE('',*,*,#{ec_t},.F.)")
-                oe_left = self.emit(f"ORIENTED_EDGE('',*,*,#{ev[i]},.F.)")
-                eloop = self.emit(
-                    f"EDGE_LOOP('',(#{oe_bot},#{oe_right},#{oe_top},#{oe_left}))"
-                )
-                fbound = self.emit(f"FACE_OUTER_BOUND('',#{eloop},.T.)")
-                side_faces.append(
-                    self.emit(f"ADVANCED_FACE('',(#{fbound}),#{surf},{face_same_sense})")
-                )
-
-            top_oes = [
-                f"#{self.emit(f'ORIENTED_EDGE(\'\',*,*,#{ec_t},.T.)')}" for ec_t in et
-            ]
-            top_loops.append(self.emit(f"EDGE_LOOP('',({','.join(top_oes)}))"))
-
-            bot_oes = [
-                f"#{self.emit(f'ORIENTED_EDGE(\'\',*,*,#{eb[i]},.F.)')}"
-                for i in range(n - 1, -1, -1)
-            ]
-            bot_loops.append(self.emit(f"EDGE_LOOP('',({','.join(bot_oes)}))"))
-
-        # Top face at z1, normal (0, 0, +1)
-        top_bounds: list[str] = []
-        for idx, loop_id in enumerate(top_loops):
-            btype = "FACE_OUTER_BOUND" if idx == 0 else "FACE_BOUND"
-            top_bounds.append(f"#{self.emit(f'{btype}(\'\',#{loop_id},.T.)')}")
-        top_pt = self.point(0.0, 0.0, z1)
-        top_ax = self.axis2(top_pt, self.dir_z_pos_id, self.dir_x_pos_id)
-        top_plane = self.emit(f"PLANE('',#{top_ax})")
-        top_face = self.emit(
-            f"ADVANCED_FACE('',({','.join(top_bounds)}),#{top_plane},.T.)"
-        )
-
-        # Bottom face at z0, normal (0, 0, -1)
-        bot_bounds: list[str] = []
-        for idx, loop_id in enumerate(bot_loops):
-            btype = "FACE_OUTER_BOUND" if idx == 0 else "FACE_BOUND"
-            bot_bounds.append(f"#{self.emit(f'{btype}(\'\',#{loop_id},.T.)')}")
-        bot_pt = self.point(0.0, 0.0, z0)
-        bot_ax = self.axis2(bot_pt, self.dir_z_neg_id, self.dir_x_pos_id)
-        bot_plane = self.emit(f"PLANE('',#{bot_ax})")
-        bot_face = self.emit(
-            f"ADVANCED_FACE('',({','.join(bot_bounds)}),#{bot_plane},.T.)"
-        )
-
+        top_face = self._emit_cap_face(top_loops, z1, self.dir_z_pos_id)
+        bot_face = self._emit_cap_face(bot_loops, z0, self.dir_z_neg_id)
         all_faces = [f"#{fid}" for fid in (*side_faces, top_face, bot_face)]
         shell = self.emit(f"CLOSED_SHELL('',({','.join(all_faces)}))")
         return self.emit(f"MANIFOLD_SOLID_BREP({_step_str(name)},#{shell})")
@@ -1032,33 +1020,93 @@ def build_micro_step(
     for b in bodies:
         _prescan(b)
 
-    def _emit_body(body: StepBody) -> tuple[int, int] | None:
-        nonlocal prototype_count, instance_count, unique_solid_count, total_solid_count, occ_counter
+    def _partition_body_shapes(
+        body: StepBody,
+    ) -> tuple[
+        list[StepShape2D],
+        list[tuple[tuple[object, ...], StepShape2D, StepTransform2D]],
+    ]:
+        if not enable_instancing or id(body) not in body_canon_map:
+            return list(body.shapes), []
+        unique: list[StepShape2D] = []
+        auto_occ: list[tuple[tuple[object, ...], StepShape2D, StepTransform2D]] = []
+        for idx, (full_key, cshape, xform) in enumerate(body_canon_map[id(body)]):
+            if (
+                full_key is not None
+                and xform is not None
+                and auto_groups[full_key] >= min_instance_count
+            ):
+                auto_occ.append((full_key, cshape, xform))
+            else:
+                unique.append(body.shapes[idx])
+        return unique, auto_occ
 
-        unique_shapes: list[StepShape2D] = []
-        auto_occurrences: list[
-            tuple[tuple[object, ...], StepShape2D, StepTransform2D]
-        ] = []
-
-        if enable_instancing and id(body) in body_canon_map:
-            entries = body_canon_map[id(body)]
-            for idx, (full_key, cshape, xform) in enumerate(entries):
-                if (
-                    full_key is not None
-                    and xform is not None
-                    and auto_groups[full_key] >= min_instance_count
-                ):
-                    auto_occurrences.append((full_key, cshape, xform))
-                else:
-                    unique_shapes.append(body.shapes[idx])
-        else:
-            unique_shapes.extend(body.shapes)
-
-        has_assembly_children = bool(
-            auto_occurrences or body.instances or body.children
+    def _get_auto_proto(
+        body: StepBody, full_key: tuple[object, ...], cshape: StepShape2D
+    ) -> tuple[int, int] | None:
+        nonlocal prototype_count, total_solid_count
+        proto_pair = auto_proto_cache.get(full_key)
+        if proto_pair is not None:
+            return proto_pair
+        emitted = builder.emit_leaf_part(
+            name=f"{body.name}_proto_{prototype_count + 1}",
+            color_rgb=body.color_rgb,
+            z0=body.z0_mm,
+            z1=body.z1_mm,
+            shapes=(cshape,),
         )
+        if emitted is None:
+            return None
+        p_pd, p_sr, n_solids = emitted
+        proto_pair = (p_pd, p_sr)
+        auto_proto_cache[full_key] = proto_pair
+        prototype_count += 1
+        total_solid_count += n_solids
+        return proto_pair
 
-        if not has_assembly_children:
+    def _collect_assembly_links(
+        body: StepBody,
+        unique_shapes: list[StepShape2D],
+        auto_occurrences: list[tuple[tuple[object, ...], StepShape2D, StepTransform2D]],
+    ) -> list[tuple[int, int, StepTransform2D, str]]:
+        nonlocal instance_count, unique_solid_count, total_solid_count
+        links: list[tuple[int, int, StepTransform2D, str]] = []
+        if unique_shapes:
+            emitted = builder.emit_leaf_part(
+                name=f"{body.name}_geometry",
+                color_rgb=body.color_rgb,
+                z0=body.z0_mm,
+                z1=body.z1_mm,
+                shapes=tuple(unique_shapes),
+            )
+            if emitted is not None:
+                u_pd, u_sr, n_solids = emitted
+                unique_solid_count += n_solids
+                total_solid_count += n_solids
+                links.append((u_pd, u_sr, StepTransform2D(), f"{body.name}_geometry"))
+        for full_key, cshape, xform in auto_occurrences:
+            proto_pair = _get_auto_proto(body, full_key, cshape)
+            if proto_pair is not None:
+                instance_count += 1
+                links.append(
+                    (proto_pair[0], proto_pair[1], xform, f"{body.name}_inst_{instance_count}")
+                )
+        for inst in body.instances:
+            proto_pair = _get_explicit_proto(inst.prototype)
+            if proto_pair is not None:
+                instance_count += 1
+                occ_label = inst.name or f"{inst.prototype.name}_{instance_count}"
+                links.append((proto_pair[0], proto_pair[1], inst.transform, occ_label))
+        for child in body.children:
+            child_res = _emit_body(child)
+            if child_res is not None:
+                links.append((child_res[0], child_res[1], StepTransform2D(), child.name))
+        return links
+
+    def _emit_body(body: StepBody) -> tuple[int, int] | None:
+        nonlocal unique_solid_count, total_solid_count, occ_counter
+        unique_shapes, auto_occurrences = _partition_body_shapes(body)
+        if not (auto_occurrences or body.instances or body.children):
             emitted = builder.emit_leaf_part(
                 name=body.name,
                 color_rgb=body.color_rgb,
@@ -1073,72 +1121,9 @@ def build_micro_step(
             total_solid_count += n_solids
             return pd, sr
 
-        child_links: list[tuple[int, int, StepTransform2D, str]] = []
-
-        if unique_shapes:
-            emitted = builder.emit_leaf_part(
-                name=f"{body.name}_geometry",
-                color_rgb=body.color_rgb,
-                z0=body.z0_mm,
-                z1=body.z1_mm,
-                shapes=tuple(unique_shapes),
-            )
-            if emitted is not None:
-                u_pd, u_sr, n_solids = emitted
-                unique_solid_count += n_solids
-                total_solid_count += n_solids
-                child_links.append(
-                    (u_pd, u_sr, StepTransform2D(), f"{body.name}_geometry")
-                )
-
-        for full_key, cshape, xform in auto_occurrences:
-            proto_pair = auto_proto_cache.get(full_key)
-            if proto_pair is None:
-                proto_name = f"{body.name}_proto_{prototype_count + 1}"
-                emitted = builder.emit_leaf_part(
-                    name=proto_name,
-                    color_rgb=body.color_rgb,
-                    z0=body.z0_mm,
-                    z1=body.z1_mm,
-                    shapes=(cshape,),
-                )
-                if emitted is None:
-                    continue
-                p_pd, p_sr, n_solids = emitted
-                proto_pair = (p_pd, p_sr)
-                auto_proto_cache[full_key] = proto_pair
-                prototype_count += 1
-                total_solid_count += n_solids
-            instance_count += 1
-            child_links.append(
-                (
-                    proto_pair[0],
-                    proto_pair[1],
-                    xform,
-                    f"{body.name}_inst_{instance_count}",
-                )
-            )
-
-        for inst in body.instances:
-            proto_pair = _get_explicit_proto(inst.prototype)
-            if proto_pair is None:
-                continue
-            instance_count += 1
-            occ_label = inst.name or f"{inst.prototype.name}_{instance_count}"
-            child_links.append(
-                (proto_pair[0], proto_pair[1], inst.transform, occ_label)
-            )
-
-        for child in body.children:
-            child_res = _emit_body(child)
-            if child_res is not None:
-                child_links.append(
-                    (child_res[0], child_res[1], StepTransform2D(), child.name)
-                )
-
+        child_links = _collect_assembly_links(body, unique_shapes, auto_occurrences)
         if not child_links:
             return None
-
         asm_pd, asm_sr = builder.create_assembly_node(body.name)
         for c_pd, c_sr, xform, occ_name in child_links:
             occ_counter += 1

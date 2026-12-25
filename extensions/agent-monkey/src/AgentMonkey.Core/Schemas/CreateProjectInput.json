@@ -1,0 +1,52 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_project_input:a0",
+    "type": "object",
+    "properties": {
+        "folder_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute folder path where the new project file will be created (created if missing)."
+        },
+        "file_name": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 200,
+            "description": "Project file name, for example PowerStage.PrjPcb or SystemRack.PrjMbd."
+        },
+        "kind": {
+            "$ref": "#/$defs/ProjectCreateKind",
+            "default": "pcb_project",
+            "description": "Project kind: pcb_project (.PrjPcb, default) or multiboard_project (.PrjMbd)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate everything without creating files or opening Altium projects."
+        }
+    },
+    "required": [
+        "folder_path",
+        "file_name"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to create a new Altium .PrjPcb or .PrjMbd project and open it.",
+    "$defs": {
+        "ProjectCreateKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "pcb_project"
+                },
+                {
+                    "type": "string",
+                    "const": "multiboard_project"
+                }
+            ],
+            "description": "Project type supported by create_project."
+        }
+    }
+}

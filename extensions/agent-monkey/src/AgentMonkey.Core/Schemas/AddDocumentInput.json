@@ -1,0 +1,32 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:add_document_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file (.PrjPcb)."
+        },
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an existing .SchDoc, .PcbDoc, .SchLib, or .PcbLib file on disk to attach."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to check everything and return the receipt without modifying the project."
+        }
+    },
+    "required": [
+        "project_path",
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "An existing document file on disk to attach to an open project."
+}

@@ -23,6 +23,7 @@ from ._producer_label import (
     _extent,
     _justified_corner,
     _quarter_turn,
+    _readable_orientation,
     _rotate,
 )
 from ._producer_sheet import _f32
@@ -233,15 +234,23 @@ def emit_netlabel(
         raise SchPaintRenderError("render", "unsupported_direct_netlabel_display")
     clean = _clean_output(builder, source.text)
     color = int(source.color or 0) if effective_color is None else effective_color
+    display_turn = _readable_orientation(
+        int(source.orientation), text.labels.display_strings_as_rotated
+    )
     text.labels.check_output(
         builder,
         clean,
         source.font_id,
         color,
-        rotation=int(source.orientation) * 90.0,
+        rotation=display_turn * 90.0,
     )
     width, height = text.measure(clean, source.font_id)
-    anchor = _netlabel_anchor(source, round(width), round(height))
+    anchor = _netlabel_anchor(
+        source,
+        round(width),
+        round(height),
+        display_strings_as_rotated=text.labels.display_strings_as_rotated,
+    )
     text.draw(
         builder,
         source.text,
@@ -249,11 +258,17 @@ def emit_netlabel(
         anchor,
         color,
         bottom=True,
-        orientation=int(source.orientation),
+        orientation=display_turn,
     )
 
 
-def _netlabel_anchor(source: AltiumSchNetLabel, width: int, height: int) -> NativePoint:
+def _netlabel_anchor(
+    source: AltiumSchNetLabel,
+    width: int,
+    height: int,
+    *,
+    display_strings_as_rotated: bool = True,
+) -> NativePoint:
     justification = int(source.justification)
     left, right = _extent(width, justification % 3)
     bottom, top = _extent(height, justification // 3)
@@ -267,4 +282,6 @@ def _netlabel_anchor(source: AltiumSchNetLabel, width: int, height: int) -> Nati
         x + max(point[0] for point in rotated),
         y + max(point[1] for point in rotated),
     )
-    return _justified_corner(bounds, turn)
+    return _justified_corner(
+        bounds, turn, display_strings_as_rotated=display_strings_as_rotated
+    )

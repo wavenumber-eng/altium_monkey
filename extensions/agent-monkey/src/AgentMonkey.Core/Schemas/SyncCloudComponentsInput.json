@@ -1,0 +1,64 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:sync_cloud_components_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/CloudComponentSyncAction",
+            "description": "Action: \"check_status\" (inspect) or \"update_revisions\" (update out-of-date cloud components in memory without saving)."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Full path of an open .SchDoc to inspect/update. Supply either document_path or project_path."
+        },
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Full path of an open project (.PrjPcb) to scan/update all open .SchDoc sheets."
+        },
+        "designators": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional list of designators (e.g. [\"U1\", \"R5\"]) to scope inspection or update."
+        },
+        "object_ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional list of component object IDs (UniqueId) to scope inspection or update."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates and reports which components would update without mutating sheets (default false)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for sync_cloud_components.",
+    "$defs": {
+        "CloudComponentSyncAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "check_status"
+                },
+                {
+                    "type": "string",
+                    "const": "update_revisions"
+                }
+            ],
+            "description": "Allowed actions for sync_cloud_components."
+        }
+    }
+}

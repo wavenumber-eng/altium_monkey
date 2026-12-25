@@ -155,6 +155,7 @@ class _BoardInput:
     moment: datetime
     fonts: FontSettings
     fab_settings: FabSettings | None = None
+    repour_polygons: bool = False
 
     def resolved_settings(self) -> FabSettings:
         return (
@@ -549,6 +550,7 @@ def resolve_fab_board_inputs(
     )
     moment = getattr(args, "output_moment", None) or datetime.now()
     parameter_source = getattr(args, "parameter_source", None)
+    repour = bool(getattr(args, "repour", False))
     boards = []
     for path in inputs:
         resolved_fab = resolution.fab_settings.get(path)
@@ -565,14 +567,17 @@ def resolve_fab_board_inputs(
                     parameter_source=parameter_source,
                 ),
             )
-        boards.extend(
-            _boards_of(
-                path,
-                resolution.settings[path],
-                moment,
-                resolved_fab,
-            )
+        input_boards = _boards_of(
+            path,
+            resolution.settings[path],
+            moment,
+            resolved_fab,
         )
+        if repour:
+            input_boards = [
+                replace(item, repour_polygons=True) for item in input_boards
+            ]
+        boards.extend(input_boards)
     return boards, resolution
 
 
@@ -590,6 +595,44 @@ def _effective_outputs(
         ipc2581=base.ipc2581 if force_ipc2581 is None else force_ipc2581,
         odbpp=base.odbpp if force_odbpp is None else force_odbpp,
     )
+
+
+def _effective_gerber_settings(
+    base: GerberSettings,
+    *,
+    altium_reference: bool,
+    x2_attributes: bool | None,
+) -> GerberSettings:
+    if altium_reference:
+        return GerberSettings(
+            x2_attributes=base.x2_attributes if x2_attributes is None else x2_attributes,
+            keepout=True,
+            profile=True,
+            pad_masters=True,
+            drill_guide=True,
+            drill_drawing=True,
+            mechanical_layers=None,
+            extensions=base.extensions,
+            virtual_layers=(),
+        )
+    if x2_attributes is not None:
+        return replace(base, x2_attributes=x2_attributes)
+    return base
+
+
+def _prepare_output_dirs(
+    output_dir: Path, outputs: OutputSettings
+) -> tuple[Path, Path, Path]:
+    gerber_dir = output_dir / GERBER_FOLDER
+    ipc_dir = output_dir / IPC2581_FOLDER
+    odbpp_dir = output_dir / ODBPP_FOLDER
+    if outputs.gerbers or outputs.nc_drill:
+        gerber_dir.mkdir(parents=True, exist_ok=True)
+    if outputs.ipc2581:
+        ipc_dir.mkdir(parents=True, exist_ok=True)
+    if outputs.odbpp:
+        odbpp_dir.mkdir(parents=True, exist_ok=True)
+    return gerber_dir, ipc_dir, odbpp_dir
 
 
 def _write_board_fab_outputs(
@@ -620,44 +663,12 @@ def _write_board_fab_outputs(
         force_ipc2581=force_ipc2581,
         force_odbpp=force_odbpp,
     )
-    gerber_dir = output_dir / GERBER_FOLDER
-    if outputs.gerbers or outputs.nc_drill:
-        gerber_dir.mkdir(parents=True, exist_ok=True)
-    ipc_dir = output_dir / IPC2581_FOLDER
-    if outputs.ipc2581:
-        ipc_dir.mkdir(parents=True, exist_ok=True)
-    odbpp_dir = output_dir / ODBPP_FOLDER
-    if outputs.odbpp:
-        odbpp_dir.mkdir(parents=True, exist_ok=True)
-
-    gerber_cfg = resolved.gerbers
-    if altium_reference:
-        gerber_cfg = GerberSettings(
-            x2_attributes=gerber_cfg.x2_attributes
-            if x2_attributes is None
-            else x2_attributes,
-            keepout=True,
-            profile=True,
-            pad_masters=True,
-            drill_guide=True,
-            drill_drawing=True,
-            mechanical_layers=None,
-            extensions=gerber_cfg.extensions,
-            virtual_layers=(),
-        )
-    elif x2_attributes is not None:
-        gerber_cfg = GerberSettings(
-            x2_attributes=x2_attributes,
-            keepout=gerber_cfg.keepout,
-            profile=gerber_cfg.profile,
-            pad_masters=gerber_cfg.pad_masters,
-            drill_guide=gerber_cfg.drill_guide,
-            drill_drawing=gerber_cfg.drill_drawing,
-            mechanical_layers=gerber_cfg.mechanical_layers,
-            extensions=gerber_cfg.extensions,
-            virtual_layers=gerber_cfg.virtual_layers,
-        )
-
+    gerber_dir, ipc_dir, odbpp_dir = _prepare_output_dirs(output_dir, outputs)
+    gerber_cfg = _effective_gerber_settings(
+        resolved.gerbers,
+        altium_reference=altium_reference,
+        x2_attributes=x2_attributes,
+    )
     ipc_cfg = ipc2581_override if ipc2581_override is not None else resolved.ipc2581
     odbpp_cfg = odbpp_override if odbpp_override is not None else resolved.odbpp
 
@@ -765,6 +776,8 @@ def board_fab(document: AltiumPcbDoc, board: _BoardInput) -> Fab:
     if board.project is not None:
         context["project"] = str(board.project)
     fab = document.fab(**context)
+    if board.repour_polygons:
+        fab = fab.with_repour_polygons(True)
     if fonts.recorded is not None:
         fab = fab._with_installed_fonts(fonts.recorded)
     return fab
@@ -993,6 +1006,154 @@ def selected_odbpp_virtual_layers(
     return _merge_virtual_layer_keys(odbpp_cfg.virtual_layers, enabled)
 
 
+def _write_board_gerbers(
+    fab: Fab,
+    board: _BoardInput,
+    gerber_dir: Path,
+    gerber_cfg: GerberSettings,
+    virtual_cfg: VirtualLayerSettings,
+    labels: _SourceLabels,
+    examples: int,
+    report: _BoardReport,
+    mark: float,
+    *,
+    altium_reference: bool,
+    hlr_cache: AssemblyHlrCache | None,
+    style: _FabStyle,
+    console: CruncherUI,
+) -> tuple[FabView, _FabStyle, bool]:
+    virtual_keys = (
+        [] if altium_reference else _selected_gerber_virtual_layers(gerber_cfg, virtual_cfg)
+    )
+    profile_cutouts = False if altium_reference else virtual_cfg.cutouts.on_profile
+    gerber_kwargs: dict[str, object] = {
+        "x2_attributes": gerber_cfg.x2_attributes,
+        "degenerate_strokes": "draw",
+        "unconnected_inner_lands": "draw",
+        "keepout": gerber_cfg.keepout,
+        "profile": gerber_cfg.profile,
+        "pad_masters": gerber_cfg.pad_masters,
+        "drill_guide": gerber_cfg.drill_guide,
+        "drill_drawing": gerber_cfg.drill_drawing,
+        "extensions": dict(gerber_cfg.extensions),
+        "virtual_layers": virtual_keys,
+        "profile_cutouts": profile_cutouts,
+    }
+    if gerber_cfg.mechanical_layers is not None:
+        gerber_kwargs["mechanical_layers"] = list(gerber_cfg.mechanical_layers)
+    with console.spinner(
+        f"Writing Gerbers for {board.pcbdoc.name}...", log_when_plain=False
+    ) as spin:
+        virtual_opts = (
+            _build_virtual_options(
+                virtual_cfg,
+                hlr_cache=hlr_cache,
+                style=style,
+                spinner=spin,
+                interactive=console.interactive,
+            )
+            if (virtual_keys or profile_cutouts)
+            else None
+        )
+        gerbers = fab.to_gerbers(
+            virtual_options=virtual_opts,  # type: ignore[arg-type]
+            **cast("dict[str, object]", gerber_kwargs),  # type: ignore[arg-type]
+        )
+        _remove_earlier_gerbers(gerber_dir, board.pcbdoc.stem)
+        gerbers.write(gerber_dir)
+    _stage(report, "layers", mark, _found(gerbers), style)
+    view = fab.view(
+        geometry="plotted",
+        copies="flatten",
+        variant="fabrication",
+        degenerate_strokes="draw",
+    )
+    rows = {row.key: row for row in view.layers()}
+    layer_entries = [
+        (_layer_row(file, rows, labels), file.name.rsplit(".", 1)[-1])
+        for file in gerbers.values()
+    ]
+    st, printed_header = _log_gerber_layer_entries(layer_entries, examples, report, style)
+    report.omitted = [
+        {"output": item.output, "files": item.files, "reason": item.reason}
+        for item in gerbers.omitted
+    ]
+    return view, st, printed_header
+
+
+def _log_gerber_layer_entries(
+    layer_entries: list[tuple[FabLayer, str]],
+    examples: int,
+    report: _BoardReport,
+    style: _FabStyle,
+) -> tuple[_FabStyle, bool]:
+    st = style
+    printed_header = False
+    if layer_entries:
+        ext_w = max(_COL_EXT_MIN, *(len(ext) for _, ext in layer_entries))
+        layer_w = max(
+            _COL_LAYER_MIN, *(len(str(row["layer"])) for row, _ in layer_entries)
+        )
+        st = _FabStyle(color=st.color, ext_w=ext_w, layer_w=layer_w)
+        hdr, rule = st.table_header()
+        log.info("%s", hdr)
+        log.info("%s", rule)
+        printed_header = True
+    for row, ext in layer_entries:
+        report.layers.append(row)
+        _log_layer(row, ext, examples, st)
+    return st, printed_header
+
+
+def _finalize_board_report_diagnostics(
+    fab: Fab,
+    view: FabView | None,
+    labels: _SourceLabels,
+    report: _BoardReport,
+    style: _FabStyle,
+) -> None:
+    resolved_view = view or fab.view(
+        geometry="plotted",
+        copies="flatten",
+        variant="fabrication",
+        degenerate_strokes="draw",
+    )
+    _add_fonts(resolved_view, labels, report, style)
+    report.diagnostics += _board_notes(resolved_view, labels)
+    diagnostics = [report.diagnostics, *(row["diagnostics"] for row in report.layers)]
+    if report.drill is not None:
+        diagnostics.append(report.drill["diagnostics"])
+    if report.odbpp is not None:
+        diagnostics.append(report.odbpp["diagnostics"])
+    diagnostics.append(report.font_diagnostics)
+    report.error_codes = _code_totals(diagnostics, "error")
+    report.warning_codes = _code_totals(diagnostics, "warning")
+
+
+def _load_board_and_fab(
+    board: _BoardInput,
+    report: _BoardReport,
+    style: _FabStyle,
+    console: CruncherUI,
+) -> tuple[Fab, _SourceLabels, float]:
+    from altium_monkey.altium_pcbdoc import AltiumPcbDoc
+
+    mark = time.perf_counter()
+    with console.spinner(f"Loading PCB {board.pcbdoc.name}...", log_when_plain=False):
+        document = AltiumPcbDoc.from_file(board.pcbdoc)
+    mark = _stage(report, "read", mark, "read the board", style)
+    with console.spinner(
+        f"Building FabView for {board.pcbdoc.name}...", log_when_plain=False
+    ):
+        fab = board_fab(document, board)
+    if board.project is not None:
+        report.diagnostics += [
+            _board_row(item.severity, item.code, item.message)
+            for item in fab.diagnostics
+        ]
+    return fab, _SourceLabels(document), mark
+
+
 def _write_board_outputs(
     board: _BoardInput,
     *,
@@ -1011,99 +1172,29 @@ def _write_board_outputs(
     style: _FabStyle | None = None,
     ui: CruncherUI | None = None,
 ) -> None:
-    from altium_monkey.altium_pcbdoc import AltiumPcbDoc
-
     st = style if style is not None else _FabStyle()
     console = ui if ui is not None else CruncherUI(no_color=not st.color)
-    mark = time.perf_counter()
-    with console.spinner(f"Loading PCB {board.pcbdoc.name}...", log_when_plain=False):
-        document = AltiumPcbDoc.from_file(board.pcbdoc)
-    mark = _stage(report, "read", mark, "read the board", st)
-    with console.spinner(
-        f"Building FabView for {board.pcbdoc.name}...", log_when_plain=False
-    ):
-        fab = board_fab(document, board)
-    if board.project is not None:
-        report.diagnostics += [
-            _board_row(item.severity, item.code, item.message)
-            for item in fab.diagnostics
-        ]
-    labels = _SourceLabels(document)
+    fab, labels, mark = _load_board_and_fab(board, report, st, console)
     view: FabView | None = None
     virtual_cfg = board.resolved_settings().virtual_layers
     printed_header = False
 
     if outputs.gerbers:
-        if altium_reference:
-            virtual_keys: list[str] = []
-            profile_cutouts = False
-        else:
-            virtual_keys = _selected_gerber_virtual_layers(gerber_cfg, virtual_cfg)
-            profile_cutouts = virtual_cfg.cutouts.on_profile
-        gerber_kwargs: dict[str, object] = {
-            "x2_attributes": gerber_cfg.x2_attributes,
-            "degenerate_strokes": "draw",
-            "unconnected_inner_lands": "draw",
-            "keepout": gerber_cfg.keepout,
-            "profile": gerber_cfg.profile,
-            "pad_masters": gerber_cfg.pad_masters,
-            "drill_guide": gerber_cfg.drill_guide,
-            "drill_drawing": gerber_cfg.drill_drawing,
-            "extensions": dict(gerber_cfg.extensions),
-            "virtual_layers": virtual_keys,
-            "profile_cutouts": profile_cutouts,
-        }
-        if gerber_cfg.mechanical_layers is not None:
-            gerber_kwargs["mechanical_layers"] = list(gerber_cfg.mechanical_layers)
-        with console.spinner(
-            f"Writing Gerbers for {board.pcbdoc.name}...", log_when_plain=False
-        ) as spin:
-            virtual_opts = (
-                _build_virtual_options(
-                    virtual_cfg,
-                    hlr_cache=hlr_cache,
-                    style=st,
-                    spinner=spin,
-                    interactive=console.interactive,
-                )
-                if (virtual_keys or profile_cutouts)
-                else None
-            )
-            gerbers = fab.to_gerbers(
-                virtual_options=virtual_opts,  # type: ignore[arg-type]
-                **cast("dict[str, object]", gerber_kwargs),  # type: ignore[arg-type]
-            )
-            _remove_earlier_gerbers(gerber_dir, board.pcbdoc.stem)
-            gerbers.write(gerber_dir)
-        mark = _stage(report, "layers", mark, _found(gerbers), st)
-        view = fab.view(
-            geometry="plotted",
-            copies="flatten",
-            variant="fabrication",
-            degenerate_strokes="draw",
+        view, st, printed_header = _write_board_gerbers(
+            fab,
+            board,
+            gerber_dir,
+            gerber_cfg,
+            virtual_cfg,
+            labels,
+            examples,
+            report,
+            mark,
+            altium_reference=altium_reference,
+            hlr_cache=hlr_cache,
+            style=st,
+            console=console,
         )
-        rows = {row.key: row for row in view.layers()}
-        layer_entries = [
-            (_layer_row(file, rows, labels), file.name.rsplit(".", 1)[-1])
-            for file in gerbers.values()
-        ]
-        if layer_entries:
-            ext_w = max(_COL_EXT_MIN, *(len(ext) for _, ext in layer_entries))
-            layer_w = max(
-                _COL_LAYER_MIN, *(len(str(row["layer"])) for row, _ in layer_entries)
-            )
-            st = _FabStyle(color=st.color, ext_w=ext_w, layer_w=layer_w)
-            hdr, rule = st.table_header()
-            log.info("%s", hdr)
-            log.info("%s", rule)
-            printed_header = True
-        for row, ext in layer_entries:
-            report.layers.append(row)
-            _log_layer(row, ext, examples, st)
-        report.omitted = [
-            {"output": item.output, "files": item.files, "reason": item.reason}
-            for item in gerbers.omitted
-        ]
 
     if outputs.nc_drill:
         if not printed_header:
@@ -1153,35 +1244,27 @@ def _write_board_outputs(
             print_header=not printed_header,
             ui=console,
         )
-        printed_header = True
 
     bake_cfg = board.resolved_settings().bake_to_pcbdoc
     if bake_cfg.enabled and not altium_reference:
-        _run_bake_to_pcbdoc(
-            board,
-            bake_cfg,
-            virtual_cfg,
-            style=st,
-            ui=console,
-        )
+        _run_bake_to_pcbdoc(board, bake_cfg, virtual_cfg, style=st, ui=console)
 
-    if view is None:
-        view = fab.view(
-            geometry="plotted",
-            copies="flatten",
-            variant="fabrication",
-            degenerate_strokes="draw",
-        )
-    _add_fonts(view, labels, report, st)
-    report.diagnostics += _board_notes(view, labels)
-    diagnostics = [report.diagnostics, *(row["diagnostics"] for row in report.layers)]
-    if report.drill is not None:
-        diagnostics.append(report.drill["diagnostics"])
-    if report.odbpp is not None:
-        diagnostics.append(report.odbpp["diagnostics"])
-    diagnostics.append(report.font_diagnostics)
-    report.error_codes = _code_totals(diagnostics, "error")
-    report.warning_codes = _code_totals(diagnostics, "warning")
+    _finalize_board_report_diagnostics(fab, view, labels, report, st)
+
+
+def _resolve_fab_bake_layer_map(
+    bake_cfg: BakeToPcbdocSettings,
+    virtual_cfg: VirtualLayerSettings,
+) -> dict[str, str]:
+    from altium_cruncher.altium_cruncher_vdoc_config import DEFAULT_VDOC_LAYER_MAP
+
+    if bake_cfg.layers:
+        return dict(bake_cfg.layers)
+    return {
+        key: DEFAULT_VDOC_LAYER_MAP[key]
+        for key in _enabled_virtual_layer_keys(virtual_cfg)
+        if key in DEFAULT_VDOC_LAYER_MAP
+    }
 
 
 def _run_bake_to_pcbdoc(
@@ -1193,7 +1276,6 @@ def _run_bake_to_pcbdoc(
     ui: CruncherUI | None = None,
 ) -> None:
     """Opt-in mechanical-layer bake executed through MCO ``pcbdoc.bake_virtual_layers``."""
-    from altium_cruncher.altium_cruncher_vdoc_config import DEFAULT_VDOC_LAYER_MAP
     from altium_cruncher.virtual_layers_config import virtual_settings_to_raw_dict
     from altium_cruncher.altium_cruncher_mco import (
         MCO_SCHEMA,
@@ -1201,14 +1283,7 @@ def _run_bake_to_pcbdoc(
         execute_mco,
     )
 
-    layer_map = dict(bake_cfg.layers)
-    if not layer_map:
-        enabled_keys = _enabled_virtual_layer_keys(virtual_cfg)
-        layer_map = {
-            key: DEFAULT_VDOC_LAYER_MAP[key]
-            for key in enabled_keys
-            if key in DEFAULT_VDOC_LAYER_MAP
-        }
+    layer_map = _resolve_fab_bake_layer_map(bake_cfg, virtual_cfg)
     if not layer_map:
         log.info(
             "  %s", style.dim("bake_to_pcbdoc enabled, but no virtual layers mapped")
@@ -1259,17 +1334,14 @@ def _run_bake_to_pcbdoc(
         err = result.results[-1].error or result.results[-1].message
         raise RuntimeError(f"bake_to_pcbdoc failed: {err}")
     outputs = result.results[0].outputs
-    total_written = int(cast(int, outputs.get("total_written", 0)))
-    total_cleared = int(cast(int, outputs.get("total_cleared", 0)))
-    unions_created = int(cast(int, outputs.get("unions_created", 0)))
     log.info(
         "  %s %s %s (%d written, %d cleared, %d unions)",
         style.ok_mark(),
         style.header("bake_to_pcbdoc:"),
         target_output.name,
-        total_written,
-        total_cleared,
-        unions_created,
+        int(cast(int, outputs.get("total_written", 0))),
+        int(cast(int, outputs.get("total_cleared", 0))),
+        int(cast(int, outputs.get("unions_created", 0))),
     )
 
 
@@ -1591,28 +1663,26 @@ def _font_line(entry: ViewFontUse) -> str:
     return f"{entry.message} {advice}"
 
 
+def _remove_reported_gerber_files(gerber_dir: Path, prior_report: Path) -> None:
+    if not prior_report.is_file():
+        return
+    try:
+        payload = json.loads(prior_report.read_text(encoding="utf-8"))
+        for row in payload.get("layers", ()):
+            name = row.get("file") if isinstance(row, dict) else None
+            if isinstance(name, str) and name and "/" not in name and "\\" not in name:
+                candidate = gerber_dir / name
+                if candidate.is_file():
+                    candidate.unlink()
+    except (OSError, ValueError):
+        pass
+
+
 def _remove_earlier_gerbers(gerber_dir: Path, stem: str) -> None:
     """The writer never replaces a file; clean this board's earlier Gerbers,
     including any custom-extension files recorded in its prior fab report."""
 
-    prior_report = gerber_dir / f"{stem}{REPORT_SUFFIX}"
-    if prior_report.is_file():
-        try:
-            payload = json.loads(prior_report.read_text(encoding="utf-8"))
-            for row in payload.get("layers", ()):
-                name = row.get("file") if isinstance(row, dict) else None
-                if (
-                    isinstance(name, str)
-                    and name
-                    and "/" not in name
-                    and "\\" not in name
-                ):
-                    candidate = gerber_dir / name
-                    if candidate.is_file():
-                        candidate.unlink()
-        except (OSError, ValueError):
-            pass
-
+    _remove_reported_gerber_files(gerber_dir, gerber_dir / f"{stem}{REPORT_SUFFIX}")
     for path in gerber_dir.iterdir():
         same_board = path.stem.casefold() == stem.casefold()
         if same_board and path.is_file() and OUR_GERBER.fullmatch(path.suffix[1:]):
@@ -1821,20 +1891,24 @@ def _short(message: object) -> str:
     return text if len(text) <= _MESSAGE_CHARS else text[: _MESSAGE_CHARS - 3] + "..."
 
 
-def _log_board_summary(report: _BoardReport, style: _FabStyle) -> None:
-    if report.error is not None:
-        return
+def _board_summary_parts(report: _BoardReport) -> list[str]:
     parts: list[str] = []
     if report.layers:
         statuses = Counter(str(layer["status"]) for layer in report.layers)
         parts.extend(f"{count} {status}" for status, count in sorted(statuses.items()))
-    if report.drill is not None and not report.layers:
+    elif report.drill is not None:
         parts.append(f"NC drill {report.drill['status']}")
     if report.ipc2581_status is not None:
         parts.append(f"IPC-2581 {report.ipc2581_status}")
     if report.odbpp is not None:
         parts.append(f"ODB++ {report.odbpp['status']}")
-    summary = ", ".join(parts) or "no outputs"
+    return parts
+
+
+def _log_board_summary(report: _BoardReport, style: _FabStyle) -> None:
+    if report.error is not None:
+        return
+    summary = ", ".join(_board_summary_parts(report)) or "no outputs"
     done_text = f"done in {report.seconds:.2f} s: {summary}"
     if report.error_codes:
         log.info("  %s", style.warning(done_text))
@@ -1921,6 +1995,73 @@ def _log_configs(resolution: FabConfigResolution) -> None:
         )
 
 
+def _render_fab_header(
+    ui: CruncherUI, command_title: str, boards: list[_BoardInput], output_dir: Path
+) -> None:
+    single = len(boards) == 1
+    subject = boards[0].pcbdoc.name if single else f"{len(boards)} board(s)"
+    ui.header(
+        command_title,
+        subject,
+        rows=(
+            ("Board" if single else "Boards", str(boards[0].pcbdoc) if single else f"{len(boards)} board(s)"),
+            ("Output", str(output_dir)),
+        ),
+    )
+
+
+def _execute_fab_boards(
+    boards: list[_BoardInput],
+    output_dir: Path,
+    *,
+    x2_override: bool | None,
+    examples: int,
+    force_gerbers: bool | None,
+    force_drill: bool | None,
+    force_ipc2581: bool | None,
+    force_odbpp: bool | None,
+    altium_reference: bool,
+    ipc2581_override: Ipc2581Settings | None,
+    odbpp_override: OdbppSettings | None,
+    hlr_cache: AssemblyHlrCache | None,
+    style: _FabStyle,
+    ui: CruncherUI,
+) -> tuple[int, bool, bool, bool]:
+    failed = 0
+    wrote_gerbers = False
+    wrote_ipc2581 = False
+    wrote_odbpp = False
+    for board in boards:
+        eff = _effective_outputs(
+            board.resolved_settings().outputs,
+            force_gerbers=force_gerbers,
+            force_drill=force_drill,
+            force_ipc2581=force_ipc2581,
+            force_odbpp=force_odbpp,
+        )
+        wrote_gerbers |= eff.gerbers or eff.nc_drill
+        wrote_ipc2581 |= eff.ipc2581
+        wrote_odbpp |= eff.odbpp
+        report = _write_board_fab_outputs(
+            board,
+            output_dir,
+            x2_attributes=x2_override,
+            examples=examples,
+            force_gerbers=force_gerbers,
+            force_drill=force_drill,
+            force_ipc2581=force_ipc2581,
+            force_odbpp=force_odbpp,
+            altium_reference=altium_reference,
+            ipc2581_override=ipc2581_override,
+            odbpp_override=odbpp_override,
+            hlr_cache=hlr_cache,
+            style=style,
+            ui=ui,
+        )
+        failed += report.error is not None
+    return failed, wrote_gerbers, wrote_ipc2581, wrote_odbpp
+
+
 def run_fab_command(
     args: argparse.Namespace,
     *,
@@ -1944,12 +2085,7 @@ def run_fab_command(
     if not boards:
         log.error("No board written: the input names no PcbDoc that exists")
         return 1
-    output = getattr(args, "output", None)
-    output_dir = (output or Path.cwd() / "output").resolve()
-    examples = int(getattr(args, "examples", DEFAULT_EXAMPLES))
-    x1 = bool(getattr(args, "x1", False))
-    x2_override: bool | None = False if x1 else None
-    altium_reference = bool(getattr(args, "altium_reference", False))
+    output_dir = (getattr(args, "output", None) or Path.cwd() / "output").resolve()
     force_gerbers, force_drill, force_ipc2581, force_odbpp = _apply_output_flags(
         args,
         force_gerbers=force_gerbers,
@@ -1957,62 +2093,35 @@ def run_fab_command(
         force_ipc2581=force_ipc2581,
         force_odbpp=force_odbpp,
     )
-    no_cache = bool(getattr(args, "no_cache", False))
-    cache_dir_arg = getattr(args, "cache_dir", None)
     no_color = bool(getattr(args, "no_color", False))
     style = _FabStyle(color=_should_use_color(no_color))
     ui = CruncherUI(no_color=no_color)
-    subject = boards[0].pcbdoc.name if len(boards) == 1 else f"{len(boards)} board(s)"
-    ui.header(
-        command_title,
-        subject,
-        rows=(
-            (
-                "Board" if len(boards) == 1 else "Boards",
-                str(boards[0].pcbdoc)
-                if len(boards) == 1
-                else f"{len(boards)} board(s)",
-            ),
-            ("Output", str(output_dir)),
-        ),
+    _render_fab_header(ui, command_title, boards, output_dir)
+    model_cache = (
+        None
+        if getattr(args, "no_cache", False)
+        else PcbSvgModelCache(directory=getattr(args, "cache_dir", None))
     )
-    model_cache = None if no_cache else PcbSvgModelCache(directory=cache_dir_arg)
     hlr_cache: AssemblyHlrCache | None = (
         _FabAssemblyHlrCache(model_cache) if model_cache is not None else None
     )
-    failed = 0
-    wrote_gerbers = False
-    wrote_ipc2581 = False
-    wrote_odbpp = False
     try:
-        for board in boards:
-            eff = _effective_outputs(
-                board.resolved_settings().outputs,
-                force_gerbers=force_gerbers,
-                force_drill=force_drill,
-                force_ipc2581=force_ipc2581,
-                force_odbpp=force_odbpp,
-            )
-            wrote_gerbers |= eff.gerbers or eff.nc_drill
-            wrote_ipc2581 |= eff.ipc2581
-            wrote_odbpp |= eff.odbpp
-            report = _write_board_fab_outputs(
-                board,
-                output_dir,
-                x2_attributes=x2_override,
-                examples=examples,
-                force_gerbers=force_gerbers,
-                force_drill=force_drill,
-                force_ipc2581=force_ipc2581,
-                force_odbpp=force_odbpp,
-                altium_reference=altium_reference,
-                ipc2581_override=ipc2581_override,
-                odbpp_override=odbpp_override,
-                hlr_cache=hlr_cache,
-                style=style,
-                ui=ui,
-            )
-            failed += report.error is not None
+        failed, wrote_gerbers, wrote_ipc2581, wrote_odbpp = _execute_fab_boards(
+            boards,
+            output_dir,
+            x2_override=False if getattr(args, "x1", False) else None,
+            examples=int(getattr(args, "examples", DEFAULT_EXAMPLES)),
+            force_gerbers=force_gerbers,
+            force_drill=force_drill,
+            force_ipc2581=force_ipc2581,
+            force_odbpp=force_odbpp,
+            altium_reference=bool(getattr(args, "altium_reference", False)),
+            ipc2581_override=ipc2581_override,
+            odbpp_override=odbpp_override,
+            hlr_cache=hlr_cache,
+            style=style,
+            ui=ui,
+        )
     finally:
         if model_cache is not None:
             model_cache.prune()
@@ -2137,6 +2246,11 @@ def add_common_fab_arguments(parser: argparse.ArgumentParser) -> None:
         "--embedded-fonts-first",
         action="store_true",
         help="draw the board's embedded fonts first, not Altium's rule (fonts.policy)",
+    )
+    parser.add_argument(
+        "--repour",
+        action="store_true",
+        help="recompute signal-layer polygon pours from semantic rules",
     )
     parser.add_argument(
         "--parameter-source",

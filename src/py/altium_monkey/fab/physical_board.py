@@ -940,6 +940,233 @@ def _emit_via_barrels(
         )
 
 
+def _warn_missing_backdrill_contours(
+    view: FabView,
+    exclude_copies: frozenset[str],
+    warnings: list[str],
+) -> None:
+    enlarged_backdrills = {
+        h.id
+        for h in view.holes()
+        if h.role == "backdrill" and not _copy_excluded(getattr(h, "copy", None), exclude_copies)
+    }
+    for hole in view.holes():
+        if _copy_excluded(getattr(hole, "copy", None), exclude_copies):
+            continue
+        if not _is_set(hole.backdrills):
+            continue
+        for bd in hole.backdrills:
+            face = "top" if bd.face == "top" else "bottom"
+            bd_id = f"{hole.id}.backdrill.{face}"
+            if bd_id not in enlarged_backdrills:
+                warnings.append(
+                    f"{bd_id}: no enlarged tool contour for the backdrill to {bd.stop_key}. "
+                    "The original hole is present."
+                )
+
+
+def _collect_copper_elevations(section: _Section) -> dict[str, tuple[float, float]]:
+    copper_elevations: dict[str, tuple[float, float]] = {}
+    for r in section.rows:
+        if (
+            r.material is not None
+            and r.material.kind == PhysicalMaterialKind.COPPER
+            and r.source is not None
+            and _is_set(r.source.layer_key)
+            and r.source.layer_key is not None
+        ):
+            copper_elevations[r.source.layer_key] = (r.z0, r.z1)
+    return copper_elevations
+
+
+def _row_body_color(
+    sec: _Section,
+    src: fv.FabStackRow,
+    *,
+    is_copper: bool,
+    copper_rgb: RgbColor,
+) -> RgbColor:
+    if is_copper:
+        return copper_rgb
+    override_hex = None
+    if sec.sub is not None and _is_set(sec.sub.colours) and sec.sub.colours:
+        for entry in sec.sub.colours:
+            if entry.row == src.id:
+                override_hex = entry.colour
+                break
+    row_hex = override_hex or (src.colour if _is_set(src.colour) else None)
+    return parse_hex_color(row_hex, COLOR_SUBSTRATE_DEFAULT)
+
+
+def _emit_row_slab_bodies(
+    *,
+    sec_idx: int,
+    sec: _Section,
+    row: _Row,
+    src: fv.FabStackRow,
+    is_copper: bool,
+    color: RgbColor,
+    phys_layer: PhysicalLayer,
+    ink: list[StepShape2D] | None,
+    slabs: list[PhysicalSlab],
+    slab_geoms: dict[int, shapely.Geometry],
+    filled_cuts: list[_Cut],
+    cut_drills: bool,
+    surfaces_only: bool,
+    bodies: list[PhysicalBody],
+) -> None:
+    for slab_idx, slab in enumerate(slabs):
+        low = max(row.z0, slab.z0_mm)
+        high = min(row.z1, slab.z1_mm)
+        if high - low < 1e-9:
+            continue
+        if is_copper:
+            mid = 0.5 * (low + high)
+            plugs = [c.shape for c in filled_cuts if c.low < mid < c.high]
+            if plugs and cut_drills:
+                filling = board_intersect(slab.shapes, plugs)
+                if filling:
+                    bodies.append(
+                        PhysicalBody(
+                            body=StepBody(
+                                name=f"{sec.name}__{src.name} via fill",
+                                color_rgb=COLOR_SUBSTRATE_DEFAULT,
+                                z0_mm=low,
+                                z1_mm=high,
+                                shapes=tuple(filling),
+                            ),
+                            physical_layer=PhysicalLayer(
+                                section=sec_idx,
+                                material=PhysicalMaterial(PhysicalMaterialKind.SUBSTRATE),
+                            ),
+                        )
+                    )
+            if ink is None:
+                continue
+            slab_geom = slab_geoms.get(slab_idx)
+            if slab_geom is None:
+                slab_geom = shapes_union_geom(slab.shapes)
+                shapely.prepare(slab_geom)
+                slab_geoms[slab_idx] = slab_geom
+            shapes = _clip_copper_to_slab(ink, slab, slab_geom)
+        else:
+            if surfaces_only:
+                continue
+            shapes = list(slab.shapes)
+        if shapes:
+            bodies.append(
+                PhysicalBody(
+                    body=StepBody(
+                        name=f"{sec.name}__{src.name}",
+                        color_rgb=color,
+                        z0_mm=low,
+                        z1_mm=high,
+                        shapes=tuple(shapes),
+                    ),
+                    physical_layer=phys_layer,
+                )
+            )
+
+
+def _emit_section_bodies(
+    *,
+    sec_idx: int,
+    sec: _Section,
+    primary_section: _Section,
+    view: FabView,
+    origin: StepPoint2D,
+    options: BoardArtwork,
+    artwork: _ArtworkCache,
+    copper_rgb: RgbColor,
+    pf: PanelFilter,
+    cut_drills: bool,
+    surfaces_only: bool,
+    warnings: list[str],
+    bodies: list[PhysicalBody],
+) -> PhysicalSection:
+    stock_low, stock_high = sec.stock_bounds()
+    copper_low, copper_high = sec.copper_bounds()
+    emitted_profile = (
+        board_difference(sec.profile, list(pf.subtract_profiles))
+        if pf.subtract_profiles
+        else list(sec.profile)
+    )
+    if not emitted_profile:
+        return PhysicalSection(
+            name=sec.name,
+            profile=list(sec.profile),
+            bottom_mm=copper_low,
+            top_mm=copper_high,
+            slabs=[],
+        )
+    cuts = _collect_cuts(view, origin, sec, primary_section, warnings, pf.exclude_copies)
+    slabs = _build_slabs(emitted_profile, stock_low, stock_high, cuts, cut_drills=cut_drills)
+    phys_sec = PhysicalSection(
+        name=sec.name,
+        profile=list(sec.profile),
+        bottom_mm=copper_low,
+        top_mm=copper_high,
+        slabs=slabs,
+    )
+    filled_cuts = [c for c in cuts if c.filled]
+    slab_geoms: dict[int, shapely.Geometry] = {}
+
+    for row in sec.rows:
+        if row.z1 <= row.z0 + 1e-9 or row.material is None:
+            continue
+        mat = row.material
+        phys_layer = PhysicalLayer(section=sec_idx, material=mat)
+        if mat.kind in (PhysicalMaterialKind.SOLDER_MASK, PhysicalMaterialKind.SILKSCREEN):
+            film = artwork.film(mat, sec, emitted_profile, cuts)
+            if film is not None and film[0]:
+                f_shapes, f_rgb, f_alpha, f_name = film
+                bodies.append(
+                    PhysicalBody(
+                        body=StepBody(
+                            name=f_name,
+                            color_rgb=f_rgb,
+                            opacity=f_alpha,
+                            z0_mm=row.z0,
+                            z1_mm=row.z1,
+                            shapes=tuple(f_shapes),
+                        ),
+                        physical_layer=phys_layer,
+                    )
+                )
+            continue
+
+        src = row.source
+        if src is None:
+            continue
+        is_copper = mat.kind == PhysicalMaterialKind.COPPER
+        color = _row_body_color(sec, src, is_copper=is_copper, copper_rgb=copper_rgb)
+        ink = None
+        if is_copper:
+            ckey = artwork.copper_key(row)
+            if ckey is not None:
+                ink = artwork.shapes(ckey, "copper")
+        _emit_row_slab_bodies(
+            sec_idx=sec_idx,
+            sec=sec,
+            row=row,
+            src=src,
+            is_copper=is_copper,
+            color=color,
+            phys_layer=phys_layer,
+            ink=ink,
+            slabs=slabs,
+            slab_geoms=slab_geoms,
+            filled_cuts=filled_cuts,
+            cut_drills=cut_drills,
+            surfaces_only=surfaces_only,
+            bodies=bodies,
+        )
+
+    if options.via_barrels and cut_drills and not surfaces_only:
+        _emit_via_barrels(sec, cuts, copper_rgb, sec_idx, bodies)
+    return phys_sec
+
+
 def _build_physical_board(
     view: FabView,
     options: BoardArtwork,
@@ -951,23 +1178,7 @@ def _build_physical_board(
     origin = (nm_f(view.board().origin.x), nm_f(view.board().origin.y))
     warnings: list[str] = []
 
-    enlarged_backdrills = {
-        h.id
-        for h in view.holes()
-        if h.role == "backdrill" and not _copy_excluded(getattr(h, "copy", None), pf.exclude_copies)
-    }
-    for hole in view.holes():
-        if _copy_excluded(getattr(hole, "copy", None), pf.exclude_copies):
-            continue
-        if _is_set(hole.backdrills):
-            for bd in hole.backdrills:
-                face = "top" if bd.face == "top" else "bottom"
-                bd_id = f"{hole.id}.backdrill.{face}"
-                if bd_id not in enlarged_backdrills:
-                    warnings.append(
-                        f"{bd_id}: no enlarged tool contour for the backdrill to {bd.stop_key}. "
-                        "The original hole is present."
-                    )
+    _warn_missing_backdrill_contours(view, pf.exclude_copies, warnings)
 
     outline = _board_profile_shapes(view, origin)
     sections = _build_sections(view, outline, origin, warnings)
@@ -982,150 +1193,30 @@ def _build_physical_board(
         else None,
         COLOR_COPPER,
     )
-
-    copper_elevations: dict[str, tuple[float, float]] = {}
-    for r in sections[0].rows:
-        if (
-            r.material is not None
-            and r.material.kind == PhysicalMaterialKind.COPPER
-            and r.source is not None
-            and _is_set(r.source.layer_key)
-            and r.source.layer_key is not None
-        ):
-            copper_elevations[r.source.layer_key] = (r.z0, r.z1)
+    copper_elevations = _collect_copper_elevations(sections[0])
 
     physical_sections: list[PhysicalSection] = []
     bodies: list[PhysicalBody] = []
     cut_drills = options.drills == "cut"
 
     for sec_idx, sec in enumerate(sections):
-        stock_low, stock_high = sec.stock_bounds()
-        copper_low, copper_high = sec.copper_bounds()
-        emitted_profile = (
-            board_difference(sec.profile, list(pf.subtract_profiles))
-            if pf.subtract_profiles
-            else list(sec.profile)
-        )
-        if not emitted_profile:
-            physical_sections.append(
-                PhysicalSection(
-                    name=sec.name,
-                    profile=list(sec.profile),
-                    bottom_mm=copper_low,
-                    top_mm=copper_high,
-                    slabs=[],
-                )
+        physical_sections.append(
+            _emit_section_bodies(
+                sec_idx=sec_idx,
+                sec=sec,
+                primary_section=sections[0],
+                view=view,
+                origin=origin,
+                options=options,
+                artwork=artwork,
+                copper_rgb=copper_rgb,
+                pf=pf,
+                cut_drills=cut_drills,
+                surfaces_only=surfaces_only,
+                warnings=warnings,
+                bodies=bodies,
             )
-            continue
-        cuts = _collect_cuts(view, origin, sec, sections[0], warnings, pf.exclude_copies)
-        slabs = _build_slabs(emitted_profile, stock_low, stock_high, cuts, cut_drills=cut_drills)
-        phys_sec = PhysicalSection(
-            name=sec.name,
-            profile=list(sec.profile),
-            bottom_mm=copper_low,
-            top_mm=copper_high,
-            slabs=slabs,
         )
-        physical_sections.append(phys_sec)
-        filled_cuts = [c for c in cuts if c.filled]
-        slab_geoms: dict[int, shapely.Geometry] = {}
-
-        for row in sec.rows:
-            if row.z1 <= row.z0 + 1e-9 or row.material is None:
-                continue
-            mat = row.material
-            phys_layer = PhysicalLayer(section=sec_idx, material=mat)
-            if mat.kind in (PhysicalMaterialKind.SOLDER_MASK, PhysicalMaterialKind.SILKSCREEN):
-                film = artwork.film(mat, sec, emitted_profile, cuts)
-                if film is not None and film[0]:
-                    f_shapes, f_rgb, f_alpha, f_name = film
-                    bodies.append(
-                        PhysicalBody(
-                            body=StepBody(
-                                name=f_name,
-                                color_rgb=f_rgb,
-                                opacity=f_alpha,
-                                z0_mm=row.z0,
-                                z1_mm=row.z1,
-                                shapes=tuple(f_shapes),
-                            ),
-                            physical_layer=phys_layer,
-                        )
-                    )
-                continue
-
-            src = row.source
-            if src is None:
-                continue
-            is_copper = mat.kind == PhysicalMaterialKind.COPPER
-            override_hex = None
-            if sec.sub is not None and _is_set(sec.sub.colours) and sec.sub.colours:
-                for entry in sec.sub.colours:
-                    if entry.row == src.id:
-                        override_hex = entry.colour
-                        break
-            row_hex = override_hex or (src.colour if _is_set(src.colour) else None)
-            color = copper_rgb if is_copper else parse_hex_color(row_hex, COLOR_SUBSTRATE_DEFAULT)
-            ink = None
-            if is_copper:
-                ckey = artwork.copper_key(row)
-                if ckey is not None:
-                    ink = artwork.shapes(ckey, "copper")
-
-            for slab_idx, slab in enumerate(slabs):
-                low = max(row.z0, slab.z0_mm)
-                high = min(row.z1, slab.z1_mm)
-                if high - low < 1e-9:
-                    continue
-                if is_copper:
-                    mid = 0.5 * (low + high)
-                    plugs = [c.shape for c in filled_cuts if c.low < mid < c.high]
-                    if plugs and cut_drills:
-                        filling = board_intersect(slab.shapes, plugs)
-                        if filling:
-                            bodies.append(
-                                PhysicalBody(
-                                    body=StepBody(
-                                        name=f"{sec.name}__{src.name} via fill",
-                                        color_rgb=COLOR_SUBSTRATE_DEFAULT,
-                                        z0_mm=low,
-                                        z1_mm=high,
-                                        shapes=tuple(filling),
-                                    ),
-                                    physical_layer=PhysicalLayer(
-                                        section=sec_idx,
-                                        material=PhysicalMaterial(PhysicalMaterialKind.SUBSTRATE),
-                                    ),
-                                )
-                            )
-                    if ink is None:
-                        continue
-                    slab_geom = slab_geoms.get(slab_idx)
-                    if slab_geom is None:
-                        slab_geom = shapes_union_geom(slab.shapes)
-                        shapely.prepare(slab_geom)
-                        slab_geoms[slab_idx] = slab_geom
-                    shapes = _clip_copper_to_slab(ink, slab, slab_geom)
-                else:
-                    if surfaces_only:
-                        continue
-                    shapes = list(slab.shapes)
-                if shapes:
-                    bodies.append(
-                        PhysicalBody(
-                            body=StepBody(
-                                name=f"{sec.name}__{src.name}",
-                                color_rgb=color,
-                                z0_mm=low,
-                                z1_mm=high,
-                                shapes=tuple(shapes),
-                            ),
-                            physical_layer=phys_layer,
-                        )
-                    )
-
-        if options.via_barrels and cut_drills and not surfaces_only:
-            _emit_via_barrels(sec, cuts, copper_rgb, sec_idx, bodies)
 
     return PhysicalBoard(
         bodies=bodies,

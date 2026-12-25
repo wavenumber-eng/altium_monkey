@@ -1,0 +1,281 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:design_rules_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.design_rules"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "rules": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/DesignRuleRecord"
+            }
+        },
+        "file_path": {
+            "type": "string"
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "action",
+        "dry_run",
+        "units",
+        "rules",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_design_rules.",
+    "$defs": {
+        "DesignRuleRecord": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "rule_kind": {
+                    "type": "string"
+                },
+                "scope1": {
+                    "type": "string"
+                },
+                "scope2": {
+                    "type": "string"
+                },
+                "priority": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "drc_enabled": {
+                    "type": "boolean"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "net_scope": {
+                    "type": "string"
+                },
+                "layer_kind": {
+                    "type": "string"
+                },
+                "defined_by_logical_document": {
+                    "type": "boolean"
+                },
+                "summary": {
+                    "type": "string"
+                },
+                "clearance": {
+                    "type": "number"
+                },
+                "min_width": {
+                    "type": "number"
+                },
+                "preferred_width": {
+                    "type": "number"
+                },
+                "max_width": {
+                    "type": "number"
+                },
+                "min_hole": {
+                    "type": "number"
+                },
+                "preferred_hole": {
+                    "type": "number"
+                },
+                "max_hole": {
+                    "type": "number"
+                },
+                "min_diameter": {
+                    "type": "number"
+                },
+                "preferred_diameter": {
+                    "type": "number"
+                },
+                "max_diameter": {
+                    "type": "number"
+                },
+                "min_gap": {
+                    "type": "number"
+                },
+                "preferred_gap": {
+                    "type": "number"
+                },
+                "max_gap": {
+                    "type": "number"
+                },
+                "layer_values": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/RuleLayerValue"
+                    }
+                },
+                "clearance_matrix": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ClearanceMatrixEntry"
+                    }
+                },
+                "routing_layers": {
+                    "$ref": "#/$defs/RecordBoolean"
+                },
+                "settings": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                },
+                "raw_parameters": {
+                    "$ref": "#/$defs/RecordString"
+                }
+            },
+            "required": [
+                "id",
+                "name",
+                "rule_kind",
+                "scope1",
+                "scope2",
+                "priority",
+                "enabled",
+                "drc_enabled",
+                "comment",
+                "net_scope",
+                "layer_kind",
+                "defined_by_logical_document",
+                "summary"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One PCB design rule read back from a live board."
+        },
+        "RuleLayerValue": {
+            "type": "object",
+            "properties": {
+                "layer": {
+                    "type": "string",
+                    "description": "Canonical layer token (e.g. TOP, MID1, BOTTOM)."
+                },
+                "min_width": {
+                    "type": "number"
+                },
+                "preferred_width": {
+                    "type": "number"
+                },
+                "max_width": {
+                    "type": "number"
+                },
+                "min_gap": {
+                    "type": "number"
+                },
+                "preferred_gap": {
+                    "type": "number"
+                },
+                "max_gap": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "layer"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-layer width and/or differential-pair gap bounds for WIDTH and DIFFERENTIAL_PAIRS_ROUTING rules."
+        },
+        "ClearanceMatrixEntry": {
+            "type": "object",
+            "properties": {
+                "object1": {
+                    "type": "string",
+                    "description": "Canonical object clearance token (ARC, TRACK, SMD_PAD, TH_PAD, VIA, FILL, POLY, REGION, TEXT, HOLE, OUTLINE_EDGE, CAVITY_EDGE, CUTOUT_EDGE, SPLIT_BARRIER, SPLIT_CONTINUATION)."
+                },
+                "object2": {
+                    "type": "string"
+                },
+                "clearance": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "object1",
+                "object2",
+                "clearance"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One object-pair cell in a CLEARANCE or BOARD_OUTLINE_CLEARANCE matrix."
+        },
+        "RecordBoolean": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "boolean"
+            }
+        },
+        "RecordPreferenceScalar": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/PreferenceScalar"
+            }
+        },
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        },
+        "PreferenceScalar": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "string"
+                }
+            ],
+            "description": "Scalar preference value accepted on writes, expect checks, and typed snapshots."
+        }
+    }
+}

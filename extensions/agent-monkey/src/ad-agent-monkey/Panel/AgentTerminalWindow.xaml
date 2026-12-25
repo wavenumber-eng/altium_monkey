@@ -1,0 +1,40 @@
+<Window x:Class="AgentMonkeyWpf.AgentTerminalWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Agent Monkey — Agent Terminal"
+        Width="1040"
+        Height="640"
+        MinWidth="680"
+        MinHeight="380"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip">
+  <Grid x:Name="RootGrid">
+    <Border x:Name="BrowserContainer" />
+    <StackPanel x:Name="FallbackPanel"
+                Visibility="Collapsed"
+                VerticalAlignment="Center"
+                HorizontalAlignment="Center"
+                Margin="24"
+                MaxWidth="560">
+      <TextBlock x:Name="FallbackTitle"
+                 Text="Embedded WebView Unavailable"
+                 FontSize="16"
+                 FontWeight="SemiBold"
+                 Margin="0,0,0,8" />
+      <TextBlock x:Name="FallbackDetail"
+                 TextWrapping="Wrap"
+                 Margin="0,0,0,14" />
+      <WrapPanel Orientation="Horizontal">
+        <Button x:Name="ReloadTerminalFallbackButton"
+                Content="Reload Terminal"
+                Padding="14,6"
+                Margin="0,0,8,0"
+                Click="OnReloadClick" />
+        <Button x:Name="OpenBrowserFallbackButton"
+                Content="Open Agent Terminal in Browser"
+                Padding="14,6"
+                Click="OnOpenInBrowserClick" />
+      </WrapPanel>
+    </StackPanel>
+  </Grid>
+</Window>

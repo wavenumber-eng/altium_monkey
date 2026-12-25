@@ -125,7 +125,29 @@ class PcbPadThermalProfile(NamedTuple):
     entries: int
     expansion: int
     unreported_tail: bytes
-    """Bytes +23..+29, which the component JSON export does not report."""
+    """Bytes +23..+29: conductor_by_pad_edge, min_distance, enable_min_distance, use_custom_relief."""
+
+    @property
+    def conductor_by_pad_edge(self) -> bool:
+        """Byte +23: whether conductors attach by pad edge."""
+        return len(self.unreported_tail) >= 1 and self.unreported_tail[0] != 0
+
+    @property
+    def min_distance(self) -> int:
+        """Bytes +24..+28: minimum conductor distance in internal units (default 150000)."""
+        if len(self.unreported_tail) < 5:
+            return 150_000
+        return struct.unpack_from("<i", self.unreported_tail, 1)[0]
+
+    @property
+    def enable_min_distance(self) -> bool:
+        """Byte +28: whether minimum conductor distance is enforced."""
+        return len(self.unreported_tail) >= 6 and self.unreported_tail[5] != 0
+
+    @property
+    def use_custom_relief(self) -> bool:
+        """Byte +29: whether custom relief settings are active."""
+        return len(self.unreported_tail) >= 7 and self.unreported_tail[6] != 0
 
 
 def decode_pcb_thermal_profile(entry: bytes) -> PcbPadThermalProfile:
@@ -231,8 +253,13 @@ _LEGACY_ROUNDED_CORNER_PERCENT = 50
 _ALT_SHAPE_OVERRIDE = {
     9: PadShape.ROUNDED_RECTANGLE,
 }
+_PAD_PIN_PACKAGE_LENGTH_OFFSET = 158
 _PAD_HOLE_POSITIVE_TOLERANCE_OFFSET = 162
 _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET = 166
+_PAD_EXTENSION_OLD_PROPAGATION_DELAY_OFFSET = 4
+_PAD_EXTENSION_PROPAGATION_DELAY_OFFSET = 18
+_PAD_EXTENSION_MODERN_LENGTH = 26
+_PAD_SECONDS_TO_PS = 1e12
 _PAD_SUBRECORD5_EXTENDED_START = 61
 # SubRecord 5 bytes through the hole size (offset 45..48).
 _PAD_SUBRECORD5_REQUIRED_BYTES = 49
@@ -278,6 +305,7 @@ _SIDED_LAYER_TOKEN_FLIP = {
 }
 _PAD_FULL_STACK_DEFAULT_CORNER_PERCENT = 50
 _PAD_ALT_SHAPE_ROUNDED_RECTANGLE = 9
+_PAD_SUBRECORD6_OVERRIDE_OFFSET = 531
 _PAD_SUBRECORD6_SEQUENCE_FIELDS = (
     (0, 0, 29, 4),
     (1, 116, 29, 4),
@@ -325,6 +353,84 @@ def _validate_pad_jumper_id(value: int | None) -> int:
             f"pad jumper_id {value} does not fit signed 32-bit integer storage"
         )
     return value
+
+
+def _read_pad_propagation_delay_ps(content: bytes) -> float:
+    """Decode pad propagation delay (ps) from the SubRecord 5 extension."""
+    if len(content) <= 176 or content[171] == 0:
+        return 0.0
+    declared = struct.unpack_from("<I", content, 172)[0]
+    length = min(declared, len(content) - 176)
+    if length >= _PAD_EXTENSION_MODERN_LENGTH:
+        ps = (
+            float(
+                struct.unpack_from(
+                    "<d", content, 176 + _PAD_EXTENSION_PROPAGATION_DELAY_OFFSET
+                )[0]
+            )
+            * _PAD_SECONDS_TO_PS
+        )
+        if math.isfinite(ps):
+            return ps
+    elif length >= _PAD_EXTENSION_OLD_PROPAGATION_DELAY_OFFSET + 4:
+        ps = (
+            float(
+                struct.unpack_from(
+                    "<f", content, 176 + _PAD_EXTENSION_OLD_PROPAGATION_DELAY_OFFSET
+                )[0]
+            )
+            * _PAD_SECONDS_TO_PS
+        )
+        if math.isfinite(ps):
+            return ps
+    return 0.0
+
+
+def _write_pad_timing_fields(
+    ext_data: bytearray,
+    *,
+    pin_package_length: int,
+    write_propagation_delay: bool,
+    propagation_delay_ps: float,
+) -> None:
+    """Write PinPackageLength (+158) and PropagationDelay (+180 f32, +194 f64),
+    splicing 18B->26B extensions strictly before any trailing thermal profiles."""
+    pkg_off = _PAD_PIN_PACKAGE_LENGTH_OFFSET - _PAD_SUBRECORD5_EXTENDED_START
+    if len(ext_data) >= pkg_off + 4:
+        struct.pack_into("<i", ext_data, pkg_off, int(pin_package_length))
+    if not write_propagation_delay:
+        return
+    ext_flag_off = 171 - _PAD_SUBRECORD5_EXTENDED_START
+    ext_len_off = 172 - _PAD_SUBRECORD5_EXTENDED_START
+    ext_start_off = 176 - _PAD_SUBRECORD5_EXTENDED_START
+    modern_end = _PAD_SUBRECORD5_MODERN_LENGTH - _PAD_SUBRECORD5_EXTENDED_START
+    if len(ext_data) >= ext_start_off and ext_data[ext_flag_off] != 0:
+        existing_len = struct.unpack_from("<I", ext_data, ext_len_off)[0]
+        if existing_len < _PAD_EXTENSION_MODERN_LENGTH:
+            splice_pos = min(ext_start_off + existing_len, len(ext_data))
+            insert_zeros = max(0, modern_end - splice_pos)
+            if insert_zeros > 0:
+                ext_data[splice_pos:splice_pos] = b"\x00" * insert_zeros
+            if splice_pos <= 184 - _PAD_SUBRECORD5_EXTENDED_START:
+                ext_data[184 - _PAD_SUBRECORD5_EXTENDED_START] = 1
+            if splice_pos <= 185 - _PAD_SUBRECORD5_EXTENDED_START:
+                ext_data[185 - _PAD_SUBRECORD5_EXTENDED_START] = 1
+            struct.pack_into("<I", ext_data, ext_len_off, _PAD_EXTENSION_MODERN_LENGTH)
+        elif len(ext_data) < modern_end:
+            ext_data.extend(b"\x00" * (modern_end - len(ext_data)))
+    else:
+        if len(ext_data) < modern_end:
+            ext_data.extend(b"\x00" * (modern_end - len(ext_data)))
+        ext_data[ext_flag_off] = 1
+        struct.pack_into("<I", ext_data, ext_len_off, _PAD_EXTENSION_MODERN_LENGTH)
+        struct.pack_into("<I", ext_data, ext_start_off, 0)
+        ext_data[184 - _PAD_SUBRECORD5_EXTENDED_START] = 1
+        ext_data[185 - _PAD_SUBRECORD5_EXTENDED_START] = 1
+    seconds = float(propagation_delay_ps) * 1.0e-12
+    old_off = ext_start_off + _PAD_EXTENSION_OLD_PROPAGATION_DELAY_OFFSET
+    modern_off = ext_start_off + _PAD_EXTENSION_PROPAGATION_DELAY_OFFSET
+    struct.pack_into("<f", ext_data, old_off, seconds)
+    struct.pack_into("<d", ext_data, modern_off, seconds)
 
 
 def _write_separate_bottom_solder(
@@ -382,6 +488,9 @@ class AltiumPcbPad(PcbGraphicalObject):
         self.designator: str = ""
         self.height: int = 0  # Internal units
         self.hole_size: int = 0  # Internal units (0 = SMT)
+        self._pin_package_length: int = 0
+        self._propagation_delay_ps: float = 0.0
+        self._has_propagation_delay: bool = False
         self._hole_positive_tolerance: int = PCB_HOLE_TOLERANCE_UNSET
         self._hole_negative_tolerance: int = PCB_HOLE_TOLERANCE_UNSET
         self._has_hole_tolerances: bool = False
@@ -488,6 +597,7 @@ class AltiumPcbPad(PcbGraphicalObject):
         self._subrecord5_extended_signature: tuple | None = None
         self._subrecord6_data: bytes = b""  # Raw SubRecord 6 for round-trip
         self._subrecord6_signature: tuple | None = None
+        self._subrecord6_override_raw: int | None = None
 
         # Shared header fields (same layout as Track/Fill/Arc)
         self._flags: int = 0
@@ -524,6 +634,19 @@ class AltiumPcbPad(PcbGraphicalObject):
         Return the PCB pad record discriminator.
         """
         return PcbRecordType.PAD
+
+    @property
+    def override_with_v6_6_shapes(self) -> bool:
+        """Whether SubRecord 6 applies the alternate per-layer shape lanes."""
+        if self._subrecord6_override_raw is not None:
+            return bool(self._subrecord6_override_raw)
+        return any(
+            int(value) == _PAD_ALT_SHAPE_ROUNDED_RECTANGLE for value in self.alt_shape
+        )
+
+    @override_with_v6_6_shapes.setter
+    def override_with_v6_6_shapes(self, value: bool) -> None:
+        self._subrecord6_override_raw = 1 if value else 0
 
     @property
     def removed_copper_layers(self) -> tuple[bool, ...]:
@@ -657,6 +780,56 @@ class AltiumPcbPad(PcbGraphicalObject):
     def hole_negative_tolerance(self, value: int) -> None:
         self._hole_negative_tolerance = int(value)
         self._has_hole_tolerances = True
+
+    @property
+    def pin_package_length(self) -> int:
+        """Die/package internal pin length in internal units (10,000 IU = 1 mil)."""
+        return int(self._pin_package_length)
+
+    @pin_package_length.setter
+    def pin_package_length(self, value: int) -> None:
+        raw = int(value)
+        if raw < -2147483648 or raw > 2147483647:
+            raise ValueError("pin_package_length does not fit signed 32-bit storage")
+        self._pin_package_length = raw
+
+    @property
+    def pin_package_length_mils(self) -> float:
+        """Die/package internal pin length in mils."""
+        return float(self._pin_package_length) / 10000.0
+
+    @property
+    def pin_package_length_mm(self) -> float:
+        """Die/package internal pin length in millimeters."""
+        return self.pin_package_length_mils * 0.0254
+
+    @property
+    def propagation_delay_ps(self) -> float:
+        """Die/package signal propagation delay in picoseconds."""
+        return float(self._propagation_delay_ps)
+
+    @propagation_delay_ps.setter
+    def propagation_delay_ps(self, value: float) -> None:
+        delay = float(value)
+        if not math.isfinite(delay) or delay < 0.0:
+            raise ValueError("propagation_delay_ps must be finite and non-negative")
+        try:
+            struct.pack("<f", delay * 1.0e-12)
+        except OverflowError as exc:
+            raise ValueError(
+                "propagation_delay_ps does not fit IEEE-754 f32 seconds storage"
+            ) from exc
+        self._propagation_delay_ps = delay
+        self._has_propagation_delay = True
+
+    @property
+    def propagation_delay(self) -> float:
+        """Alias for propagation_delay_ps (picoseconds)."""
+        return self.propagation_delay_ps
+
+    @propagation_delay.setter
+    def propagation_delay(self, value: float) -> None:
+        self.propagation_delay_ps = value
 
     @property
     def paste_settings(self) -> PcbPadPasteSettings | None:
@@ -1222,6 +1395,14 @@ class AltiumPcbPad(PcbGraphicalObject):
                 ],
             )[0]
 
+        if len(content) >= _PAD_PIN_PACKAGE_LENGTH_OFFSET + 4:
+            self._pin_package_length = struct.unpack(
+                "<i",
+                content[
+                    _PAD_PIN_PACKAGE_LENGTH_OFFSET : _PAD_PIN_PACKAGE_LENGTH_OFFSET + 4
+                ],
+            )[0]
+
         if len(content) >= _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET + 4:
             self._hole_positive_tolerance = struct.unpack(
                 "<i",
@@ -1238,6 +1419,9 @@ class AltiumPcbPad(PcbGraphicalObject):
                 ],
             )[0]
             self._has_hole_tolerances = True
+
+        self._propagation_delay_ps = _read_pad_propagation_delay_ps(content)
+        self._has_propagation_delay = False
 
         # Capture any extended data beyond offset 61 (for round-trip compatibility)
         # (includes unknown byte + pad_mode + mask fields + everything after)
@@ -1317,7 +1501,8 @@ class AltiumPcbPad(PcbGraphicalObject):
                 )
                 pos += 4
 
-            # Skip 1 byte padding
+            # Alternate-shape override flag (uint8 at offset 531)
+            self._subrecord6_override_raw = content[pos]
             pos += 1
 
             # Alt shapes (32 layers, uint8 each = 32 bytes)
@@ -1436,6 +1621,7 @@ class AltiumPcbPad(PcbGraphicalObject):
             tuple(self.hole_offset_y),
             tuple(self.alt_shape),
             tuple(self.corner_radius),
+            self._subrecord6_override_raw,
         )
 
     def _full_stack_state_signature(self) -> tuple:
@@ -1536,6 +1722,9 @@ class AltiumPcbPad(PcbGraphicalObject):
             bool(self._has_hole_tolerances),
             int(self._hole_positive_tolerance),
             int(self._hole_negative_tolerance),
+            int(self._pin_package_length),
+            bool(self._has_propagation_delay),
+            float(self._propagation_delay_ps),
         )
 
     def _mask_fields_need_modern_record(self, extended_length: int) -> bool:
@@ -1611,6 +1800,10 @@ class AltiumPcbPad(PcbGraphicalObject):
         tolerances_end = (
             _PAD_HOLE_NEGATIVE_TOLERANCE_OFFSET + 4 - _PAD_SUBRECORD5_EXTENDED_START
         )
+        if (self._pin_package_length != 0 or self._has_propagation_delay) and len(
+            ext_data
+        ) < tolerances_end:
+            self._has_hole_tolerances = True
         # A saved record that already holds the tolerances keeps its length:
         # its extension block (+171) frames the bytes after it, and an older
         # save's shorter block (18 bytes, a 194-byte record) would read as a
@@ -1698,6 +1891,12 @@ class AltiumPcbPad(PcbGraphicalObject):
             struct.pack_into(
                 "<i", ext_data, neg_ext_offset, int(self._hole_negative_tolerance)
             )
+        _write_pad_timing_fields(
+            ext_data,
+            pin_package_length=int(self._pin_package_length),
+            write_propagation_delay=bool(self._has_propagation_delay),
+            propagation_delay_ps=float(self._propagation_delay_ps),
+        )
         built = bytes(ext_data)
         self._subrecord5_extended_data = built
         self._subrecord5_extended_signature = current_sig
@@ -1719,6 +1918,19 @@ class AltiumPcbPad(PcbGraphicalObject):
                 self.full_stack_layer_entries,
                 self._removed_copper_layer_pending,
             )
+        )
+
+    def _effective_subrecord6_override_byte(self) -> int:
+        """Return the SubRecord 6 offset 531 override flag byte."""
+        if self._subrecord6_override_raw is not None:
+            return int(self._subrecord6_override_raw) & 0xFF
+        return (
+            1
+            if any(
+                int(value) == _PAD_ALT_SHAPE_ROUNDED_RECTANGLE
+                for value in self.alt_shape
+            )
+            else 0
         )
 
     def _synthesize_subrecord6_data(self) -> bytes:
@@ -1765,7 +1977,7 @@ class AltiumPcbPad(PcbGraphicalObject):
             content.extend(struct.pack("<i", value))
         for value in hole_offset_y:
             content.extend(struct.pack("<i", value))
-        content.append(0)
+        content.append(self._effective_subrecord6_override_byte())
         content.extend(bytes(v & 0xFF for v in alt_shape))
         content.extend(bytes(v & 0xFF for v in corner_radius))
 
@@ -1958,6 +2170,21 @@ class AltiumPcbPad(PcbGraphicalObject):
         for field_index, offset, width in _PAD_SUBRECORD6_SCALAR_FIELDS:
             if original[field_index] != current[field_index]:
                 overlaid[offset : offset + width] = synthesized[offset : offset + width]
+        if original[10] != current[10]:
+            overlaid[_PAD_SUBRECORD6_OVERRIDE_OFFSET] = synthesized[
+                _PAD_SUBRECORD6_OVERRIDE_OFFSET
+            ]
+        elif original[8] != current[8]:
+            orig_rounded = any(
+                int(value) == _PAD_ALT_SHAPE_ROUNDED_RECTANGLE
+                for value in cast(tuple[int, ...], original[8])
+            )
+            curr_rounded = any(
+                int(value) == _PAD_ALT_SHAPE_ROUNDED_RECTANGLE
+                for value in cast(tuple[int, ...], current[8])
+            )
+            if orig_rounded != curr_rounded:
+                overlaid[_PAD_SUBRECORD6_OVERRIDE_OFFSET] = 1 if curr_rounded else 0
         return bytes(overlaid)
 
     def _overlay_subrecord6_typed_fields(
@@ -2119,6 +2346,8 @@ class AltiumPcbPad(PcbGraphicalObject):
         )
 
         self._subrecord6_data = built
+        if len(built) >= _PAD_SUBRECORD6_GEOMETRY_BYTES:
+            self._subrecord6_override_raw = built[_PAD_SUBRECORD6_OVERRIDE_OFFSET]
         self._parse_subrecord6_tail(built)
         self._subrecord6_geometry_signature = (
             self._subrecord6_geometry_state_signature()

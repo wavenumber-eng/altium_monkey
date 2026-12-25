@@ -1,0 +1,98 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_managed_project_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.managed_project_admin"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/ManagedProjectAdminAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "project_guid": {
+            "type": "string"
+        },
+        "project_name": {
+            "type": "string"
+        },
+        "permissions": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "dry_run",
+        "mutated",
+        "project_guid",
+        "project_name",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_managed_project.",
+    "$defs": {
+        "ManagedProjectAdminAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "update_project"
+                },
+                {
+                    "type": "string",
+                    "const": "set_parameters"
+                },
+                {
+                    "type": "string",
+                    "const": "add_sharing"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_sharing"
+                }
+            ],
+            "description": "Allowed actions for manage_managed_project."
+        }
+    }
+}

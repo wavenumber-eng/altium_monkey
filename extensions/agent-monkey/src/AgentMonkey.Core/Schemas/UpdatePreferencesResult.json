@@ -1,0 +1,163 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:update_preferences_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.preferences_update"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "scope": {
+            "$ref": "#/$defs/UpdatePreferencesScope"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "apply_status": {
+            "$ref": "#/$defs/PreferencesApplyStatus"
+        },
+        "changed_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "backup_path": {
+            "type": "string",
+            "description": "Path of the backup snapshot written before mutation, when backup_path was provided."
+        },
+        "previous_values": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PreferencePreviousValue"
+            },
+            "description": "Pre-change and post-change values for every entry so callers can roll back in one call."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "scope",
+        "dry_run",
+        "apply_status",
+        "changed_count",
+        "previous_values",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of update_preferences.",
+    "$defs": {
+        "UpdatePreferencesScope": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "server"
+                },
+                {
+                    "type": "string",
+                    "const": "internal"
+                }
+            ],
+            "description": "Scope for update_preferences."
+        },
+        "PreferencesApplyStatus": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "applied_live"
+                },
+                {
+                    "type": "string",
+                    "const": "restart_required"
+                },
+                {
+                    "type": "string",
+                    "const": "dry_run"
+                }
+            ],
+            "description": "How update_preferences applied changes to the live Altium session."
+        },
+        "PreferencePreviousValue": {
+            "type": "object",
+            "properties": {
+                "server": {
+                    "type": "string"
+                },
+                "section": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "type": {
+                    "$ref": "#/$defs/PreferenceValueType"
+                },
+                "existed": {
+                    "type": "boolean"
+                },
+                "previous_value": {
+                    "type": "string"
+                },
+                "new_value": {
+                    "type": "string"
+                },
+                "changed": {
+                    "type": "boolean"
+                },
+                "restart_required": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "key",
+                "type",
+                "existed",
+                "previous_value",
+                "new_value",
+                "changed",
+                "restart_required"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Recorded before/after state for one entry in update_preferences, enabling 1-call rollback."
+        },
+        "PreferenceValueType": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "bool"
+                },
+                {
+                    "type": "string",
+                    "const": "int"
+                },
+                {
+                    "type": "string",
+                    "const": "double"
+                },
+                {
+                    "type": "string",
+                    "const": "string"
+                }
+            ],
+            "description": "Scalar value type for Altium preference entries."
+        }
+    }
+}

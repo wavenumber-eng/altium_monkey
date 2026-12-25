@@ -422,6 +422,7 @@ class AltiumPcbFootprint:
 
         # Raw binary data for round-trip
         self.raw_header: bytes | None = None
+        self._had_header_stream: bool = True
         self.raw_data: bytes | None = None
         self.raw_parameters: bytes | None = None
         self.raw_primitive_parameters: bytes | None = None
@@ -448,7 +449,7 @@ class AltiumPcbFootprint:
         self._parameter_signature: tuple[tuple[str, str], ...] | None = None
         self._primitive_parameter_signature: tuple[tuple[str, str], ...] | None = None
         self._via_structure_signature: (
-            tuple[tuple[int, int | None, bytes | None], ...] | None
+            tuple[tuple[int | None, int, int | None, bytes | None], ...] | None
         ) = None
         self._via_structure_parse_failed: bool = False
         self._authoring_builder: Any | None = None
@@ -469,6 +470,51 @@ class AltiumPcbFootprint:
         via-structure side table indexes mixed primitive records.
         """
         return tuple(self._record_order)
+
+    @public_api
+    def remove_primitive(self, primitive: object) -> None:
+        """
+        Remove a single primitive from this footprint by object identity.
+
+        Rebases footprint side tables (`PrimitiveGuids`,
+        `UniqueIDPrimitiveInformation`, `ExtendedPrimitiveInformation`,
+        `CornerRadiusChamfer`, `ViaStructures`, `SharedUnion`,
+        `CustomMaskShapes`), compacts `WideStrings` when a text is removed,
+        updates custom-pad `Region` `PADINDEX` links, updates library
+        `ComponentParamsTOC` `Pad Count`, and prunes newly unreferenced 3D
+        models across the owning library.
+
+        Args:
+            primitive: Live primitive instance belonging to this footprint.
+
+        Raises:
+            ValueError: If the primitive is not owned by this footprint or
+                cannot be removed safely without breaking companion invariants.
+        """
+        self.remove_primitives((primitive,))
+
+    @public_api
+    def remove_primitives(self, primitives: Iterable[object]) -> None:
+        """
+        Atomically remove one or more primitives from this footprint by object identity.
+
+        Pre-validates all targets and companion constraints before mutating
+        the footprint or its owning library. Removing a custom-pad anchor
+        `Pad` together with its linked `Region` records in the same batch is
+        permitted; leaving a surviving `Region` pointing to a deleted `Pad`
+        raises `ValueError`.
+
+        Args:
+            primitives: Iterable of distinct live primitive instances belonging
+                to this footprint.
+
+        Raises:
+            ValueError: If any target is unknown, duplicated, or violates
+                companion stream invariants.
+        """
+        from ._altium_pcblib_removal import remove_footprint_primitives
+
+        remove_footprint_primitives(self, primitives)
 
     def primitive_guid(self, record_index: int) -> tuple[int, uuid.UUID] | None:
         """
@@ -1980,6 +2026,41 @@ class AltiumPcbFootprint:
 # ============================================================================
 
 
+def _parse_pcblib_widestrings_with_extras(
+    data: bytes,
+) -> tuple[dict[int, str], list[str]]:
+    """Parse PcbLib WideStrings into (index -> text, preserved non-ENCODEDTEXT pairs)."""
+    if not data or len(data) < 4:
+        return {}, []
+
+    length = struct.unpack("<I", data[0:4])[0]
+    if length == 0 or 4 + length > len(data):
+        return {}, []
+
+    props_str = decode_pcb_ansi(data[4 : 4 + length]).rstrip("\x00")
+
+    strings: dict[int, str] = {}
+    extras: list[str] = []
+    for pair in props_str.split("|"):
+        if not pair:
+            continue
+        if "=" not in pair:
+            extras.append(pair)
+            continue
+        key, val = pair.split("=", 1)
+        if key.upper().startswith("ENCODEDTEXT"):
+            try:
+                index = int(key[len("ENCODEDTEXT") :])
+            except ValueError:
+                extras.append(pair)
+                continue
+            strings[index] = _pcblib_widestring_text(val)
+        else:
+            extras.append(pair)
+
+    return strings, extras
+
+
 def _parse_pcblib_widestrings(data: bytes) -> dict[int, str]:
     """
     Parse PcbLib WideStrings stream into a string lookup table.
@@ -1995,29 +2076,7 @@ def _parse_pcblib_widestrings(data: bytes) -> dict[int, str]:
     Returns:
         Dict mapping index -> decoded text string
     """
-    if not data or len(data) < 4:
-        return {}
-
-    length = struct.unpack("<I", data[0:4])[0]
-    if length == 0 or 4 + length > len(data):
-        return {}
-
-    props_str = decode_pcb_ansi(data[4 : 4 + length]).rstrip("\x00")
-
-    strings = {}
-    for pair in props_str.split("|"):
-        if "=" not in pair or not pair.startswith("ENCODEDTEXT"):
-            continue
-        key, val = pair.split("=", 1)
-        # Extract index from key: "ENCODEDTEXT0" -> 0
-        try:
-            index = int(key[len("ENCODEDTEXT") :])
-        except ValueError:
-            continue
-        # The value lists the text's UTF-16 code units; an empty list is
-        # empty text.
-        strings[index] = _pcblib_widestring_text(val)
-
+    strings, _ = _parse_pcblib_widestrings_with_extras(data)
     return strings
 
 
@@ -2053,24 +2112,31 @@ def _resolve_pcblib_widestrings(footprint: "AltiumPcbFootprint") -> None:
         text.resolve_text_content(string_table)
 
 
-def encode_pcblib_widestrings(strings: dict[int, str]) -> bytes:
+def encode_pcblib_widestrings(
+    strings: dict[int, str],
+    *,
+    extra_pairs: Sequence[str] = (),
+) -> bytes:
     """
     The footprint `WideStrings` stream Altium writes for `strings`.
 
     A length prefix, then `|ENCODEDTEXT<index>=<UTF-16 code units>` per text
-    in index order and a closing NUL (no trailing pipe).
+    in index order, any preserved non-`ENCODEDTEXT` pairs, and a closing NUL.
     """
     parts = [
         f"ENCODEDTEXT{index}={encode_pcb_code_unit_list(text)}"
         for index, text in sorted(strings.items())
     ]
+    parts.extend(pair for pair in extra_pairs if pair)
     body = encode_pcb_ansi(("|" + "|".join(parts) if parts else "") + "\x00")
     return struct.pack("<I", len(body)) + body
 
 
 def _sync_footprint_widestrings(footprint: "AltiumPcbFootprint") -> None:
     """Rewrite the footprint `WideStrings` when a text no longer matches it."""
-    table = _parse_pcblib_widestrings(footprint.raw_widestrings or b"")
+    table, extras = _parse_pcblib_widestrings_with_extras(
+        footprint.raw_widestrings or b""
+    )
     stale = False
     for text in footprint.texts:
         if text.widestring_index is None:
@@ -2080,7 +2146,7 @@ def _sync_footprint_widestrings(footprint: "AltiumPcbFootprint") -> None:
             table[int(text.widestring_index)] = content
             stale = True
     if stale:
-        footprint.raw_widestrings = encode_pcblib_widestrings(table)
+        footprint.raw_widestrings = encode_pcblib_widestrings(table, extra_pairs=extras)
 
 
 def _parse_length_prefixed_properties(data: bytes) -> dict[str, str]:
@@ -2188,12 +2254,14 @@ def _primitive_parameter_signature(
 
 def _via_structure_signature(
     footprint: "AltiumPcbFootprint",
-) -> tuple[tuple[int, int | None, bytes | None], ...]:
-    signature: list[tuple[int, int | None, bytes | None]] = []
+) -> tuple[tuple[int | None, int, int | None, bytes | None], ...]:
+    index_by_id = {id(obj): idx for idx, obj in enumerate(footprint._record_order)}
+    signature: list[tuple[int | None, int, int | None, bytes | None]] = []
     for via in footprint.vias:
         via_structure = getattr(via, "via_structure", None)
         signature.append(
             (
+                index_by_id.get(id(via)),
                 int(getattr(via, "ipc4761_via_type", PcbIpc4761ViaType.NONE)),
                 getattr(via, "via_structure_index", None),
                 None if via_structure is None else via_structure.to_payload(),
@@ -2720,7 +2788,11 @@ class AltiumPcbLib:
     """
 
     def __init__(
-        self, filepath: Path | str | None = None, *, debug: bool = False
+        self,
+        filepath: Path | str | None = None,
+        *,
+        debug: bool = False,
+        display_unit: Literal["metric", "imperial", "mm", "mil"] | int | None = None,
     ) -> None:
         """
         Create an AltiumPcbLib.
@@ -2735,11 +2807,16 @@ class AltiumPcbLib:
                 `.PcbLib` path. Omit it to create an empty library without an
                 associated destination.
             debug: Enable parser debug logging for an existing source file.
+            display_unit: Optional library display unit override (`"metric"` /
+                `"mm"` / `0` for metric, `"imperial"` / `"mil"` / `1` for
+                imperial). Defaults to imperial (`1`) for new libraries.
         """
         self.filepath: Path | None = Path(filepath) if filepath is not None else None
         self.footprints: list[AltiumPcbFootprint] = []
         self.models_3d: dict[str, bytes] = {}
         self.library_header: dict[str, str] = {}
+        self._parsed_display_unit: str | None = None
+        self._display_unit_override: int | None = None
 
         # Raw binary streams for round-trip
         self.raw_file_header: bytes | None = None
@@ -2786,6 +2863,106 @@ class AltiumPcbLib:
             # as one here.
             if self.filepath.is_file() and self.filepath.stat().st_size > 0:
                 self._parse_existing_file(debug)
+        if display_unit is not None:
+            self.display_unit = display_unit
+
+    @staticmethod
+    def _normalize_display_unit_code(
+        value: Literal["metric", "imperial", "mm", "mil"] | int | str,
+    ) -> int:
+        if isinstance(value, bool):
+            raise TypeError(
+                "display_unit must be 'metric', 'imperial', 'mm', 'mil', 0, or 1"
+            )
+        if isinstance(value, int):
+            if value in (0, 1):
+                return value
+            raise ValueError("display_unit integer must be 0 (metric) or 1 (imperial)")
+        if isinstance(value, str):
+            token = value.strip().lower()
+            if token in ("metric", "mm", "0"):
+                return 0
+            if token in ("imperial", "mil", "1"):
+                return 1
+            raise ValueError(
+                "display_unit must be 'metric', 'imperial', 'mm', 'mil', 0, or 1"
+            )
+        raise TypeError(
+            "display_unit must be 'metric', 'imperial', 'mm', 'mil', 0, or 1"
+        )
+
+    def _resolved_display_unit_override(self) -> int | None:
+        header_val = self.library_header.get("DISPLAYUNIT")
+        if self._display_unit_override is not None:
+            if header_val is not None and header_val != str(
+                self._display_unit_override
+            ):
+                return self._normalize_display_unit_code(header_val)
+            return self._display_unit_override
+        if header_val is not None and header_val != self._parsed_display_unit:
+            return self._normalize_display_unit_code(header_val)
+        return None
+
+    @property
+    def display_unit(self) -> Literal["metric", "imperial"]:
+        """Return the library display unit (`"metric"` or `"imperial"`)."""
+        header_val = self.library_header.get("DISPLAYUNIT")
+        if header_val is not None:
+            try:
+                code = self._normalize_display_unit_code(header_val)
+            except (TypeError, ValueError):
+                code = (
+                    self._display_unit_override
+                    if self._display_unit_override is not None
+                    else 1
+                )
+        elif self._display_unit_override is not None:
+            code = self._display_unit_override
+        else:
+            code = 1
+        return "metric" if code == 0 else "imperial"
+
+    @display_unit.setter
+    def display_unit(
+        self,
+        value: Literal["metric", "imperial", "mm", "mil"] | int,
+    ) -> None:
+        code = self._normalize_display_unit_code(value)
+        self._display_unit_override = code
+        self.library_header["DISPLAYUNIT"] = str(code)
+        if self._authoring_builder is not None:
+            self._apply_display_unit_to_builder(self._authoring_builder, code)
+
+    @staticmethod
+    def _apply_display_unit_to_builder(builder: Any, code: int) -> None:
+        builder.profile = replace(
+            builder.profile,
+            library_data=builder.profile.library_data.with_display_unit(code),
+        )
+
+    def _apply_display_unit_to_raw_library_data(self, code: int) -> None:
+        if not self.raw_library_data or len(self.raw_library_data) < 4:
+            return
+        header_len = struct.unpack("<I", self.raw_library_data[0:4])[0]
+        if len(self.raw_library_data) < 4 + header_len:
+            return
+        from .altium_pcblib_builder import PcbLibLibraryData
+
+        header_bytes = self.raw_library_data[4 : 4 + header_len]
+        tail_bytes = self.raw_library_data[4 + header_len :]
+        updated_lib_data = PcbLibLibraryData.from_bytes(header_bytes).with_display_unit(
+            code
+        )
+        updated_header = updated_lib_data.serialize()
+        self.raw_library_data = (
+            struct.pack("<I", len(updated_header)) + updated_header + tail_bytes
+        )
+        self.library_header["DISPLAYUNIT"] = str(code)
+        for seg in updated_lib_data.segments:
+            if seg.key == "LIBGRIDSNGUIDE" and seg.value is not None:
+                self.library_header["LIBGRIDSNGUIDE"] = seg.value
+                break
+        self._parsed_display_unit = str(code)
 
     def layers(self) -> "PcbLayerContext":
         """
@@ -2857,7 +3034,14 @@ class AltiumPcbLib:
     def _profile_for_authoring_builder(self) -> "PcbLibBuildProfile":
         from .altium_pcblib_builder import PcbLibBuildProfile
 
-        return PcbLibBuildProfile.from_library(self)
+        profile = PcbLibBuildProfile.from_library(self)
+        unit_override = self._resolved_display_unit_override()
+        if unit_override is not None:
+            profile = replace(
+                profile,
+                library_data=profile.library_data.with_display_unit(unit_override),
+            )
+        return profile
 
     def _ensure_authoring_builder(self) -> Any:
         if self._authoring_builder is not None:
@@ -2901,10 +3085,22 @@ class AltiumPcbLib:
     def _sync_from_authored_library(self, authored: "AltiumPcbLib") -> None:
         self.footprints = authored.footprints
         self.models_3d = authored.models_3d
-        self.library_header = authored.library_header
         self.raw_file_header = authored.raw_file_header
         self.raw_library_header = authored.raw_library_header
         self.raw_library_data = authored.raw_library_data
+        if authored.library_header:
+            self.library_header = dict(authored.library_header)
+        elif authored.raw_library_data and len(authored.raw_library_data) >= 4:
+            hdr_len = struct.unpack("<I", authored.raw_library_data[0:4])[0]
+            hdr_bytes = authored.raw_library_data[4 : 4 + hdr_len]
+            self.library_header = {
+                key: val
+                for key, val in decode_pcb_record(hdr_bytes).items()
+                if not key.startswith("UNHANDLED")
+            }
+        else:
+            self.library_header = {}
+        self._parsed_display_unit = self.library_header.get("DISPLAYUNIT")
         self.raw_models_header = authored.raw_models_header
         self.raw_models_data = authored.raw_models_data
         self.raw_models = authored.raw_models
@@ -3224,7 +3420,12 @@ class AltiumPcbLib:
             The `AltiumPcbFootprint` instance now owned by this library.
         """
         builder = self._ensure_authoring_builder()
-        source_library = getattr(footprint, "_library", None)
+        raw_source_library = getattr(footprint, "_library", None)
+        source_library = (
+            raw_source_library()
+            if isinstance(raw_source_library, weakref.ReferenceType)
+            else raw_source_library
+        )
         if source_library is not None and source_library is not self:
             source_model_entries = self._live_model_entries(source_library)
             seen_model_signatures = self._builder_seen_model_signatures(builder)
@@ -4118,6 +4319,7 @@ class AltiumPcbLib:
         for key, val in decode_pcb_record(lib_data[4 : 4 + header_len]).items():
             if not key.startswith("UNHANDLED"):
                 pcblib.library_header[key] = val
+        pcblib._parsed_display_unit = pcblib.library_header.get("DISPLAYUNIT")
         return 4 + header_len
 
     @staticmethod
@@ -4249,6 +4451,7 @@ class AltiumPcbLib:
         cls, ole: AltiumOleFile, footprint: "AltiumPcbFootprint", ole_name: str
     ) -> None:
         cls._load_optional_stream(ole, footprint, "raw_header", [ole_name, "Header"])
+        footprint._had_header_stream = footprint.raw_header is not None
         for path in _footprint_mask_companion_paths(ole, ole_name):
             footprint._mask_companion_streams["/".join(path[1:])] = ole.openstream(path)
         footprint._mask_companion_primitives = tuple(footprint._record_order)
@@ -4862,9 +5065,11 @@ class AltiumPcbLib:
             "fileversioninfo/header",
             "fileversioninfo/data",
         }
-        managed_streams.update(
-            f"library/models/{model_num}" for model_num in self.raw_models
-        )
+        if (
+            folded.startswith("library/models/")
+            and folded[len("library/models/") :].isdigit()
+        ):
+            return True
         top, separator, relative = folded.partition("/")
         if top in source_keys and separator:
             managed_relative = {
@@ -5032,7 +5237,7 @@ class AltiumPcbLib:
 
         if footprint.raw_header is not None:
             writer.add_stream(f"{storage_name}/Header", footprint.raw_header)
-        else:
+        elif getattr(footprint, "_had_header_stream", True):
             writer.add_stream(
                 f"{storage_name}/Header", struct.pack("<I", primitive_count)
             )
@@ -5164,6 +5369,9 @@ class AltiumPcbLib:
             # streams of its own to write.
             builder = self._ensure_authoring_builder()
         if builder is not None:
+            unit_override = self._resolved_display_unit_override()
+            if unit_override is not None:
+                self._apply_display_unit_to_builder(builder, unit_override)
             if builder.footprint_count == 0:
                 # Altium keeps at least one footprint in a library: saving a
                 # 0-byte PcbLib writes one empty footprint named PCBComponent_1.
@@ -5172,6 +5380,11 @@ class AltiumPcbLib:
             self._keep_source_side_streams(authored)
             self._apply_authored_source_storage_plan(authored)
             self._sync_from_authored_library(authored)
+            self._parsed_display_unit = self.library_header.get("DISPLAYUNIT")
+        else:
+            unit_override = self._resolved_display_unit_override()
+            if unit_override is not None:
+                self._apply_display_unit_to_raw_library_data(unit_override)
         self._write_pcblib(output_path=Path(filepath), debug=debug)
 
     def _keep_source_side_streams(self, authored: "AltiumPcbLib") -> None:
@@ -5227,10 +5440,7 @@ class AltiumPcbLib:
 
         builder = PcbLibBuilder(profile=self._profile_for_authoring_builder())
         builder.layer_kind_mapping_data = self._layer_kind_mapping_data
-        model_entries = collect_pcblib_embedded_model_entries(
-            self.raw_models_data,
-            self.raw_models,
-        )
+        model_entries = self._live_model_entries(self)
         seen_model_signatures: set[tuple] = set()
 
         for name in names:

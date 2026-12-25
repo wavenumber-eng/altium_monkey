@@ -190,52 +190,68 @@ class PcbLayerRef:
 
     @classmethod
     def from_legacy(cls, layer: int | PcbLayer) -> "PcbLayerRef":
+        if type(layer) is int:
+            cached = _LEGACY_REF_CACHE.get(layer)
+            if cached is not None:
+                return cached
+        elif type(layer) is PcbLayer:
+            cached = _LEGACY_REF_CACHE.get(int(layer))
+            if cached is not None:
+                return cached
         legacy_layer = _coerce_legacy_layer(layer)
         if legacy_layer == PcbLayer.TOP:
-            return cls.top()
-        if legacy_layer == PcbLayer.BOTTOM:
-            return cls.bottom()
-        if PcbLayer.MID1 <= legacy_layer <= PcbLayer.MID30:
-            return cls.mid_layer(int(legacy_layer) - PcbLayer.TOP.value)
-        if PcbLayer.INTERNAL_PLANE_1 <= legacy_layer <= PcbLayer.INTERNAL_PLANE_16:
-            return cls.internal_plane(
+            ref = cls.top()
+        elif legacy_layer == PcbLayer.BOTTOM:
+            ref = cls.bottom()
+        elif PcbLayer.MID1 <= legacy_layer <= PcbLayer.MID30:
+            ref = cls.mid_layer(int(legacy_layer) - PcbLayer.TOP.value)
+        elif PcbLayer.INTERNAL_PLANE_1 <= legacy_layer <= PcbLayer.INTERNAL_PLANE_16:
+            ref = cls.internal_plane(
                 int(legacy_layer) - PcbLayer.INTERNAL_PLANE_1.value + 1
             )
-        if PcbLayer.MECHANICAL_1 <= legacy_layer <= PcbLayer.MECHANICAL_16:
-            return cls.mechanical(int(legacy_layer) - PcbLayer.MECHANICAL_1.value + 1)
-        return cls(
-            family=PcbLayerFamily.MISC,
-            token=legacy_layer.to_json_name(),
-            legacy_layer=legacy_layer,
-            v7_saved_layer_id=_legacy_misc_v7_saved_layer_id(legacy_layer),
-        )
+        elif PcbLayer.MECHANICAL_1 <= legacy_layer <= PcbLayer.MECHANICAL_16:
+            ref = cls.mechanical(int(legacy_layer) - PcbLayer.MECHANICAL_1.value + 1)
+        else:
+            ref = cls(
+                family=PcbLayerFamily.MISC,
+                token=legacy_layer.to_json_name(),
+                legacy_layer=legacy_layer,
+                v7_saved_layer_id=_legacy_misc_v7_saved_layer_id(legacy_layer),
+            )
+        _LEGACY_REF_CACHE[int(legacy_layer)] = ref
+        return ref
 
     @classmethod
     def from_v7_saved_layer_id(cls, value: int) -> "PcbLayerRef":
+        if type(value) is int:
+            cached = _V7_SAVED_REF_CACHE.get(value)
+            if cached is not None:
+                return cached
         saved_layer_id = _native_int(value, field_name="v7_saved_layer_id")
         if saved_layer_id == _SIGNAL_BOTTOM_V7_SAVED_ID:
-            return cls.bottom()
-
-        prefix = saved_layer_id & 0xFFFF0000
-        species = saved_layer_id & 0x0000FFFF
-        if prefix == _SIGNAL_V7_SAVED_PREFIX and 1 <= species <= 0x7F:
-            if species == 1:
-                return cls.top()
-            return cls.mid_layer(species - 1)
-        if prefix == _INTERNAL_PLANE_V7_SAVED_PREFIX and 1 <= species <= 16:
-            return cls.internal_plane(species)
-        if prefix == _MECHANICAL_V7_SAVED_PREFIX and species > 0:
-            return cls.mechanical(species)
-
-        legacy_layer = _legacy_layer_from_system_v7_saved_layer_id(saved_layer_id)
-        if legacy_layer is not None:
-            return cls.from_legacy(legacy_layer)
-
-        return cls(
-            family=PcbLayerFamily.UNKNOWN,
-            token=f"UNKNOWN_SAVED_{saved_layer_id:08X}",
-            v7_saved_layer_id=saved_layer_id,
-        )
+            ref = cls.bottom()
+        else:
+            prefix = saved_layer_id & 0xFFFF0000
+            species = saved_layer_id & 0x0000FFFF
+            if prefix == _SIGNAL_V7_SAVED_PREFIX and 1 <= species <= 0x7F:
+                ref = cls.top() if species == 1 else cls.mid_layer(species - 1)
+            elif prefix == _INTERNAL_PLANE_V7_SAVED_PREFIX and 1 <= species <= 16:
+                ref = cls.internal_plane(species)
+            elif prefix == _MECHANICAL_V7_SAVED_PREFIX and species > 0:
+                ref = cls.mechanical(species)
+            else:
+                legacy_layer = _legacy_layer_from_system_v7_saved_layer_id(saved_layer_id)
+                if legacy_layer is not None:
+                    ref = cls.from_legacy(legacy_layer)
+                else:
+                    ref = cls(
+                        family=PcbLayerFamily.UNKNOWN,
+                        token=f"UNKNOWN_SAVED_{saved_layer_id:08X}",
+                        v7_saved_layer_id=saved_layer_id,
+                    )
+        if len(_V7_SAVED_REF_CACHE) < 4096:
+            _V7_SAVED_REF_CACHE[saved_layer_id] = ref
+        return ref
 
     @classmethod
     def parse(
@@ -950,17 +966,23 @@ def _optional_field_int(
     *,
     field_name: str,
 ) -> int | None:
-    if attr_name is None or not hasattr(owner, attr_name):
+    if attr_name is None:
         return None
-    value = getattr(owner, attr_name)
+    value = getattr(owner, attr_name, None)
     if value is None:
         return None
+    if type(value) is int:
+        return value
     if isinstance(value, bool):
         raise PcbLayerResolutionError(f"{field_name} must be an integer")
     try:
         return int(value)
     except (TypeError, ValueError) as exc:
         raise PcbLayerResolutionError(f"{field_name} must be an integer") from exc
+
+
+_LEGACY_REF_CACHE: dict[int, PcbLayerRef] = {}
+_V7_SAVED_REF_CACHE: dict[int, PcbLayerRef] = {}
 
 
 def _optional_field_str(owner: object, attr_name: str | None) -> str | None:

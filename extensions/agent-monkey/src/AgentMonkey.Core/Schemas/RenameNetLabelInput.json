@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:rename_net_label_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+        },
+        "unique_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+        },
+        "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+        }
+    },
+    "required": [
+        "document_path",
+        "unique_id",
+        "text"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A net label to rename in memory."
+}

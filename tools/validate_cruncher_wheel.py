@@ -12,6 +12,17 @@ import zipfile
 from pathlib import Path
 
 
+PUBLIC_CRUNCHER_FORBIDDEN_PATHS = (
+    "altium_cruncher/x3/",
+    "altium_cruncher/altium_cruncher_cmd_easyeda_review.py",
+    "altium_cruncher/altium_cruncher_cmd_easyeda_footprint_review.py",
+)
+REQUIRED_CRUNCHER_WHEEL_LICENSE_FILES = (
+    "LICENSE",
+    "NOTICE.md",
+)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
@@ -68,6 +79,49 @@ def _wheel_tags(wheel_path: Path) -> tuple[str, ...]:
     )
 
 
+def verify_cruncher_wheel_contents(wheel_path: Path) -> list[str]:
+    """Verify required licenses are present and forbidden internal modules are absent."""
+
+    with zipfile.ZipFile(wheel_path) as archive:
+        names = [name.replace("\\", "/") for name in archive.namelist()]
+    name_set = set(names)
+    violations = [
+        name
+        for name in names
+        if any(
+            name == forbidden.rstrip("/") or name.startswith(forbidden)
+            for forbidden in PUBLIC_CRUNCHER_FORBIDDEN_PATHS
+        )
+    ]
+    if violations:
+        raise SystemExit(
+            f"cruncher wheel {wheel_path.name} contains forbidden paths: "
+            f"{', '.join(violations[:5])}"
+        )
+    dist_info_prefix = next(
+        (
+            name.removesuffix("WHEEL")
+            for name in name_set
+            if name.endswith(".dist-info/WHEEL")
+        ),
+        None,
+    )
+    if dist_info_prefix is None:
+        raise SystemExit(f"wheel is missing .dist-info/WHEEL: {wheel_path}")
+    license_prefix = f"{dist_info_prefix}licenses/"
+    missing = [
+        rel
+        for rel in REQUIRED_CRUNCHER_WHEEL_LICENSE_FILES
+        if f"{license_prefix}{rel}" not in name_set
+    ]
+    if missing:
+        raise SystemExit(
+            f"cruncher wheel {wheel_path.name} is missing required license files: "
+            f"{', '.join(missing)}"
+        )
+    return sorted(name for name in name_set if name.startswith(license_prefix))
+
+
 def _expected_minor(python_selector: str) -> tuple[int, int]:
     pieces = python_selector.strip().split(".")
     if len(pieces) == 2 and all(piece.isdigit() for piece in pieces):
@@ -94,9 +148,11 @@ def validate_cruncher_wheel(
             raise SystemExit(f"{label} does not exist: {path}")
 
     digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    license_members = verify_cruncher_wheel_contents(wheel_path)
     print(f"wheel: {wheel_path.name}")
     print(f"sha256: {digest}")
     print(f"tags: {', '.join(_wheel_tags(wheel_path))}")
+    print(f"licenses: {len(license_members)} verified")
 
     expected_minor = _expected_minor(python_selector)
     environment = _clean_environment()

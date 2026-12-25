@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:point:a0",
+    "type": "object",
+    "properties": {
+        "x": {
+            "type": "number"
+        },
+        "y": {
+            "type": "number"
+        }
+    },
+    "required": [
+        "x",
+        "y"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A point, in the call's units."
+}

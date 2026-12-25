@@ -243,6 +243,7 @@ from altium_monkey.fab.view.resolved_inputs import (
     DifferentialPairFacts,
     PadRuleMaskCaches,
     PcbResolvedInputError,
+    XSignalFacts,
     RuleClassIndex,
     RuleObjectOwnership,
     pad_rule_mask_caches,
@@ -1180,6 +1181,7 @@ class PcbFabView:
         self._copper_sources_by_layer: (
             dict[PcbLayerRef | None, tuple[_CopperSourceCandidate, ...]] | None
         ) = None
+        self._skip_polygon_indices: frozenset[int] = frozenset()
         # What each draw method has drawn, by the method and its draw key,
         # kept for the bound revision (``_memo``).
         self._drawn: dict[tuple[object, ...], object] = {}
@@ -3100,7 +3102,17 @@ class PcbFabView:
         items: list[DrawnItem] = []
         diagnostics: list[PcbFabDiagnostic] = []
         layer_stack = self._layer_context()
+        skip_polygons = self._skip_polygon_indices
         for candidate in candidates:
+            if skip_polygons and candidate.collection_name in {
+                "tracks",
+                "arcs",
+                "regions",
+                "shapebased_regions",
+            }:
+                poly_idx = getattr(candidate.source, "polygon_index", None)
+                if isinstance(poly_idx, int) and poly_idx in skip_polygons:
+                    continue
             truetype_renderer, truetype_font_resolver = self._truetype_services(
                 candidate.source
             )
@@ -7159,16 +7171,148 @@ def _ownership(
     name = getattr(net, "name", None)
     pairs = _differential_pair_index(pcbdoc)
     facts = pairs.get(name) if isinstance(name, str) else None
+    xsignals = _xsignal_index(pcbdoc)
+    xs_facts = xsignals.get(name.strip().upper()) if isinstance(name, str) else None
+    board = getattr(pcbdoc, "board", None)
+    origin_mils = (
+        (float(getattr(board, "origin_x", 0.0)), float(getattr(board, "origin_y", 0.0)))
+        if board is not None
+        else (0.0, 0.0)
+    )
     return RuleObjectOwnership(
         net,
         component,
         facts if facts is not None else DifferentialPairFacts(None),
         net_classes=_net_classes(name if isinstance(name, str) else None, pcbdoc),
         pad_classes=_class_index(pcbdoc, PcbNetClassKind.PAD),
-        board_unit=_BOARD_UNITS.get(
-            getattr(getattr(pcbdoc, "board", None), "display_unit", None)
-        ),
+        board_unit=_BOARD_UNITS.get(getattr(board, "display_unit", None)),
+        board_origin_mils=origin_mils,
+        xsignal=xs_facts if xs_facts is not None else XSignalFacts(),
     )
+
+
+_XSIGNAL_INDEXES: WeakKeyDictionary[
+    AltiumPcbDoc, tuple[tuple[int, int, int, int], dict[str, XSignalFacts]]
+] = WeakKeyDictionary()
+
+
+def _pad_pin_to_net_map(pcbdoc: AltiumPcbDoc) -> dict[str, str]:
+    net_by_index = {
+        idx: net.name.strip()
+        for idx, net in enumerate(pcbdoc.nets)
+        if getattr(net, "name", "").strip()
+    }
+    comp_by_index = {
+        idx: comp.designator.strip()
+        for idx, comp in enumerate(pcbdoc.components)
+        if getattr(comp, "designator", "").strip()
+    }
+    pad_to_net: dict[str, str] = {}
+    for pad in pcbdoc.pads:
+        net_idx = pad.net_index
+        comp_idx = pad.component_index
+        if net_idx is None or comp_idx is None:
+            continue
+        net_name = net_by_index.get(net_idx)
+        comp_name = comp_by_index.get(comp_idx)
+        if net_name and comp_name:
+            pad_to_net.setdefault(
+                f"{comp_name}-{pad.designator.strip()}".upper(), net_name
+            )
+    return pad_to_net
+
+
+def _xsignals_by_net_key(pcbdoc: AltiumPcbDoc) -> dict[str, list[str]]:
+    if not pcbdoc.xsignals:
+        return {}
+    pad_to_net = _pad_pin_to_net_map(pcbdoc)
+    by_net: dict[str, list[str]] = {}
+    for xs in pcbdoc.xsignals:
+        xs_name = xs.name.strip()
+        if not xs_name:
+            continue
+        seen: set[str] = set()
+        for pin in xs.pins:
+            net_name = pad_to_net.get(pin.strip().upper())
+            if net_name:
+                key = net_name.upper()
+                if key not in seen:
+                    seen.add(key)
+                    by_net.setdefault(key, []).append(xs_name)
+    return by_net
+
+
+def _xnets_by_net_key(pcbdoc: AltiumPcbDoc) -> dict[str, list[str]]:
+    by_net: dict[str, list[str]] = {}
+    for cls in pcbdoc.xnet_classes:
+        if int(cls.kind) != int(PcbNetClassKind.XNET):
+            continue
+        cls_name = cls.name.strip()
+        if not cls_name:
+            continue
+        for member in cls.members:
+            key = member.strip().upper()
+            if key:
+                by_net.setdefault(key, []).append(cls_name)
+    return by_net
+
+
+def _matching_signal_class_names(
+    classes: Sequence[AltiumPcbNetClass],
+    kind: PcbNetClassKind,
+    members: tuple[str, ...],
+) -> tuple[str, ...]:
+    if not members:
+        return ()
+    folded = {m.upper() for m in members}
+    matched: list[str] = []
+    seen: set[str] = set()
+    for cls in classes:
+        if int(cls.kind) != int(kind):
+            continue
+        name = cls.name.strip()
+        key = name.upper()
+        if not name or key in seen:
+            continue
+        if cls.super_class or any(m.strip().upper() in folded for m in cls.members):
+            seen.add(key)
+            matched.append(name)
+    return tuple(matched)
+
+
+def _xsignal_index(pcbdoc: AltiumPcbDoc) -> dict[str, XSignalFacts]:
+    """Map upper-cased net name to its xSignal and xNet class memberships."""
+    sig = (
+        len(pcbdoc.xsignals),
+        len(pcbdoc.xsignal_classes),
+        len(pcbdoc.xnet_classes),
+        len(pcbdoc.pads),
+    )
+    cached = _XSIGNAL_INDEXES.get(pcbdoc)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    if not pcbdoc.xsignals and not pcbdoc.xnet_classes:
+        result: dict[str, XSignalFacts] = {}
+        _XSIGNAL_INDEXES[pcbdoc] = (sig, result)
+        return result
+    xs_by_net = _xsignals_by_net_key(pcbdoc)
+    xnet_by_net = _xnets_by_net_key(pcbdoc)
+    result = {}
+    for key in set(xs_by_net) | set(xnet_by_net):
+        xs_names = tuple(xs_by_net.get(key, ()))
+        xn_names = tuple(xnet_by_net.get(key, ()))
+        result[key] = XSignalFacts(
+            xsignal_names=xs_names,
+            xsignal_class_names=_matching_signal_class_names(
+                pcbdoc.xsignal_classes, PcbNetClassKind.SIGNAL, xs_names
+            ),
+            xnet_names=xn_names,
+            xnet_class_names=_matching_signal_class_names(
+                pcbdoc.xnet_classes, PcbNetClassKind.XNET_CLASS, xn_names
+            ),
+        )
+    _XSIGNAL_INDEXES[pcbdoc] = (sig, result)
+    return result
 
 
 # Board6 DISPLAYUNIT, the board's display unit: 0 metric, 1 imperial.

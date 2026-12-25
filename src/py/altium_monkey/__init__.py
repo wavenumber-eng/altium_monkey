@@ -419,6 +419,10 @@ from .altium_record_pcb__net import AltiumPcbNet
 from .altium_pcb_enums import PcbNetClassKind
 from .altium_record_pcb__netclass import AltiumPcbNetClass
 from .altium_record_pcb__differential_pair import AltiumPcbDifferentialPair
+from .altium_record_pcb__xsignal import (
+    AltiumImpedancePropagationEntry,
+    AltiumPcbXSignal,
+)
 from .altium_pcb_enums import PcbViaMode
 from .altium_pcb_via_structure import (
     AltiumPcbViaStructure,
@@ -702,6 +706,8 @@ __all__ = [
     "AltiumPcbNet",
     "AltiumPcbNetClass",
     "AltiumPcbDifferentialPair",
+    "AltiumPcbXSignal",
+    "AltiumImpedancePropagationEntry",
     "PcbNetClassKind",
     "AltiumPcbVia",
     "PcbViaMode",

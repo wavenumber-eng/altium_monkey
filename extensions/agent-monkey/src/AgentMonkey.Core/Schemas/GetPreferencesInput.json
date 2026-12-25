@@ -1,0 +1,121 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_preferences_input:a0",
+    "type": "object",
+    "properties": {
+        "scope": {
+            "$ref": "#/$defs/PreferencesScope",
+            "default": "summary",
+            "description": "Inspection scope:\n- summary (default): low-token orientation snapshot (UI theme, servers list, key Workspace/Schematic/PCB settings, internal options count);\n- servers: list loaded and well-known preference servers with exists/read_only/section_count;\n- server: inspect a specific preference server via IOptionsManager (lists sections if section is omitted, or reads entries if section is provided);\n- internal: read Altium Advanced Settings / Internal Options (IClient.GetInternalOptions);\n- typed: strongly-typed domain dump (system, workspace, schematic, pcb, board)."
+        },
+        "server": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Preference server root name for scope \"server\" (for example \"Client\", \"SCH\", \"PCB\", \"AdvPCB\", \"WorkspaceManager\")."
+        },
+        "section": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Section name under server for scope \"server\". Omit to enumerate sections."
+        },
+        "keys": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional specific key names to read when scope is \"server\" and section is provided."
+        },
+        "global": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true with scope \"server\", reads via IOptionsManager.GetGlobalOptionsReader(server)."
+        },
+        "filter": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Case-insensitive substring filter applied to section names, key names, or internal option names/descriptions."
+        },
+        "modified_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true with scope \"internal\", returns only options whose current value differs from default."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "Maximum number of sections, entries, or internal options returned (default 200 for server, 100 for internal; max 500)."
+        },
+        "domain": {
+            "$ref": "#/$defs/PreferencesTypedDomain",
+            "default": "all",
+            "description": "Domain filter for scope \"typed\" (\"all\", \"system\", \"workspace\", \"schematic\", \"pcb\", or \"board\"; default \"all\")."
+        },
+        "board_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of an open .PcbDoc for scope \"typed\" domain \"board\" (defaults to the active PCB board)."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_preferences.",
+    "$defs": {
+        "PreferencesScope": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "summary"
+                },
+                {
+                    "type": "string",
+                    "const": "servers"
+                },
+                {
+                    "type": "string",
+                    "const": "server"
+                },
+                {
+                    "type": "string",
+                    "const": "internal"
+                },
+                {
+                    "type": "string",
+                    "const": "typed"
+                }
+            ],
+            "description": "Scope for get_preferences."
+        },
+        "PreferencesTypedDomain": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "all"
+                },
+                {
+                    "type": "string",
+                    "const": "system"
+                },
+                {
+                    "type": "string",
+                    "const": "workspace"
+                },
+                {
+                    "type": "string",
+                    "const": "schematic"
+                },
+                {
+                    "type": "string",
+                    "const": "pcb"
+                },
+                {
+                    "type": "string",
+                    "const": "board"
+                }
+            ],
+            "description": "Domain filter for get_preferences with scope \"typed\"."
+        }
+    }
+}

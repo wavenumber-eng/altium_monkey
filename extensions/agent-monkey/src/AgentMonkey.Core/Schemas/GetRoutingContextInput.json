@@ -1,0 +1,96 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_routing_context_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional filter: net names to include (case-insensitive). Unknown names add warnings[] rather than failing. When combined with diff_pairs, nets[] includes the union of both filters; when given alone, diff_pairs[] also narrows to pairs touching these nets."
+        },
+        "diff_pairs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Optional filter: differential pair names to include (case-insensitive); also includes those pairs' P/N nets in nets[]. Unknown names add warnings[]."
+        },
+        "diff_pairs_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, only nets belonging to a differential pair are returned in nets[]."
+        },
+        "unrouted_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, only nets with unrouted_count > 0 are returned in nets[]."
+        },
+        "include_rules": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true (default), includes enabled routing rule summaries (clearance, width, via, diff-pair, matched/min-max length)."
+        },
+        "connectivity_path": {
+            "$ref": "#/$defs/ConnectivityPathQuery",
+            "description": "Optional primitive-id pair to trace through Altium's live connectivity graph."
+        },
+        "refresh": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true (default), calls ConnectivelyValidateNets() before reading lengths and unrouted counts."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2000,
+            "default": 200,
+            "description": "Maximum number of nets returned in nets[] (default 200)."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_routing_context.",
+    "$defs": {
+        "ConnectivityPathQuery": {
+            "type": "object",
+            "properties": {
+                "from_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "to_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "from_id",
+                "to_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Primitive pair to trace via Altium's live connectivity graph."
+        }
+    }
+}

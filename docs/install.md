@@ -2,7 +2,7 @@
 
 `altium-monkey` and `altium-cruncher` are distributed from the same public
 GitHub repository as **two separate PyPI wheels** so library consumers keep a
-lean dependency footprint while CLI users get turnkey command-line workflows
+lean dependency footprint while CLI users get ready-to-run command-line workflows
 without separate-repository version churn:
 
 | Package | PyPI Name | Purpose | Recommended Install |
@@ -17,7 +17,7 @@ without separate-repository version churn:
   `altium-cruncher`. Free-threaded Python builds are not part of the current
   support contract.
 - **Operating systems:** Windows (`amd64`), macOS (`arm64`), and Linux
-  (`x86_64` and `aarch64`, `manylinux_2_35`), governed by the required
+  (`x86_64` and `aarch64`, `manylinux_2_35`), matching the required
   `wn-geometer` geometry dependency.
 - **Desktop Altium commands:** Most library APIs and CLI commands run
   cross-platform without Altium Designer installed. Only desktop automation
@@ -164,37 +164,42 @@ uv tool install --force `
 
 ## Standalone Native CLI (`x3`)
 
-In addition to the Python `altium-cruncher` wheel (`acr`, `altium-cruncher`, `ad`), a standalone
-native Rust CLI archive (`x3` / `x3.exe`) is built for **Windows (`windows-x64`)** and
-**macOS (`macos-arm64`)** with **zero Python runtime required**. It shares the same command flags,
-JSONC config files (`fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `board-3d.jsonc`, `mate.a0.jsonc`), and
+In addition to the cross-platform Python `altium-cruncher` wheel (`acr`, `altium-cruncher`, `ad`),
+the standalone native Rust CLI (`x3.exe` + statically linked `/MT` `geometer.exe`) is distributed
+for **Windows (`windows-x64`)** inside `tools\x3\` of the prebuilt
+**[Agent Monkey](https://wavenumber-eng.github.io/altium_monkey/agent-monkey/)** release `.zip`
+(and as a standalone `x3` release `.zip`) with **zero Python runtime required**. Running Agent
+Monkey's `install.ps1` copies `x3.exe`, `geometer.exe`, and `licenses\` into
+`%LOCALAPPDATA%\AgentMonkey\bin\` automatically — or you can copy `tools\x3\` out of the zip to
+use `x3` standalone on any Windows x64 machine. It closely mirrors `acr` command flags, JSONC config files
+(`fab.jsonc`, `vdoc.jsonc`, `pcb-layer-step.jsonc`, `board-3d.jsonc`, `mate.a0.jsonc`), and
 `CruncherUI` terminal formatting (progress/diagnostics on `stderr`, machine-readable JSON on
-`stdout`).
+`stdout`), and adds native-only `x3 impedance`, `x3 inspect mba`, and `--velocity-source field-solver`
+on `timing` and `drc`.
 
-### Verify Archive Checksum & Build Provenance
+### What Is Bundled & Checksum Verification
 
-Every native release archive ships with a sibling `.sha256` checksum file and a `licenses/`
-directory containing complete third-party notices for every compiled Rust crate:
+Every Windows native release archive ships with a sibling `.sha256` checksum file and contains:
+
+- `x3.exe` — standalone native CLI executable
+- `geometer.exe` — statically linked (`/MT`) companion geometry engine powering `step`, `glb`, `pcb-layer-step`, and `pcb-svg --preset toon`
+- `native-build-receipt.json` — embedded version, commit, and artifact SHA-256 receipt
+- `licenses/` — complete third-party notices for all compiled Rust crates and Geometer/OCCT (LGPL-2.1)
 
 ```powershell
 # Windows (PowerShell): verify SHA-256 against the sibling .sha256 file
-Get-FileHash .\altium-cruncher-<version>-windows-x64-<commit>-<hash>.zip -Algorithm SHA256
-Get-Content  .\altium-cruncher-<version>-windows-x64-<commit>-<hash>.zip.sha256
+Get-FileHash .\x3-<version>-windows-x64-<commit>-<hash>.zip -Algorithm SHA256
+Get-Content  .\x3-<version>-windows-x64-<commit>-<hash>.zip.sha256
 
-# Inspect embedded version, commit, target triple, and lockfile provenance
+# Inspect embedded version, commit, target triple, and build metadata
 .\x3.exe --version
 .\x3.exe --build-info
 ```
 
-```bash
-# macOS (arm64): verify SHA-256 and inspect provenance
-shasum -a 256 -c altium-cruncher-<version>-macos-arm64-<commit>-<hash>.zip.sha256
-./x3 --version
-./x3 --build-info
-```
-
+For full `x3` command usage, root flags, impedance examples, and Agent Monkey integration, see the
+**[Agent Monkey `x3` Companion CLI Guide](https://wavenumber-eng.github.io/altium_monkey/agent-monkey/guides/x3-cli.html)**.
 Check the **Runtime** column in the [Full Command Reference](cli/commands.md) to see which
-commands are already available in both `Python (acr)` and the native binary.
+commands are available in `Python (acr)`, `Native (x3)`, or both.
 
 ## Next Steps
 

@@ -1,0 +1,82 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:webview_responses_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.webview_responses"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "view_token": {
+            "type": "string"
+        },
+        "latest_sequence": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "timed_out": {
+            "type": "boolean"
+        },
+        "responses": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/WebViewResponseItem"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "view_token",
+        "latest_sequence",
+        "timed_out",
+        "responses"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_webview_responses.",
+    "$defs": {
+        "WebViewResponseItem": {
+            "type": "object",
+            "properties": {
+                "sequence": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "response_id": {
+                    "type": "string"
+                },
+                "event": {
+                    "type": "string"
+                },
+                "submitted_at_utc": {
+                    "type": "string"
+                },
+                "payload": {}
+            },
+            "required": [
+                "sequence",
+                "response_id",
+                "event",
+                "submitted_at_utc",
+                "payload"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One structured user response submitted from an interactive WebView page (form, GUI, or drawing canvas) via window.agentMonkey.submit(payload, eventName)."
+        }
+    }
+}

@@ -1,0 +1,62 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:post_message_input:a0",
+    "type": "object",
+    "properties": {
+        "level": {
+            "type": "string",
+            "default": "info",
+            "maxLength": 16,
+            "description": "Severity level: \"info\" (default), \"success\", \"warning\", or \"error\"."
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 140
+        },
+        "body": {
+            "type": "string",
+            "maxLength": 4000
+        },
+        "source": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Optional label identifying the agent or workflow posting this message."
+        },
+        "report_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional local .html report path (clicking opens it inside Altium's WebView tab)."
+        },
+        "report_url": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional Agent Monkey loopback report URL (/views/... or /docs/...)."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional Altium document path for click-to-jump cross-probing from the Messages panel."
+        },
+        "object_ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Optional object IDs on document_path to select and zoom when clicked."
+        },
+        "focus_panel": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to show/focus the Agent Monkey dockable panel in Altium (default false)."
+        }
+    },
+    "required": [
+        "title"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Posts an agent status update, warning, or clickable report/object link to the Agent Monkey Messages panel."
+}

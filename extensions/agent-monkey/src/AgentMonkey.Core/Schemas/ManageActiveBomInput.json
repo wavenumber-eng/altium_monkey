@@ -1,0 +1,120 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_activebom_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/ActiveBomAction",
+            "description": "Action: get_health, add_alternate, add_custom_row, update_item, or delete_item."
+        },
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open Altium project (.PrjPcb)."
+        },
+        "bom_document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional explicit open .BomDoc path (defaults to the project's ActiveBOM document)."
+        },
+        "catalog_id": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Target catalog item ID (required for add_alternate, update_item, delete_item)."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Cloud component vault GUID (for add_alternate; defaults to active connected workspace)."
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Cloud component item GUID (required for add_alternate)."
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Cloud component revision GUID (required for add_alternate)."
+        },
+        "comment": {
+            "type": "string",
+            "maxLength": 512,
+            "description": "Item comment (for add_custom_row or update_item)."
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Item description (for add_custom_row or update_item)."
+        },
+        "line_number": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Explicit BOM line number (for add_custom_row or update_item)."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 100,
+            "description": "Parameters to set on the catalog item (for add_custom_row or update_item)."
+        },
+        "remove_parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Parameter names to remove on update_item."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100,
+            "description": "Maximum diagnostic rows returned by get_health (default 100, max 500)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates and previews write actions without modifying ActiveBOM (default false)."
+        }
+    },
+    "required": [
+        "action",
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_activebom.",
+    "$defs": {
+        "ActiveBomAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "get_health"
+                },
+                {
+                    "type": "string",
+                    "const": "add_alternate"
+                },
+                {
+                    "type": "string",
+                    "const": "add_custom_row"
+                },
+                {
+                    "type": "string",
+                    "const": "update_item"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_item"
+                }
+            ],
+            "description": "Allowed actions for manage_activebom."
+        }
+    }
+}

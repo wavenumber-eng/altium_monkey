@@ -4,7 +4,7 @@
 
 [experimental] inspect projects, nets and system endpoints without edits.
 
-> **Experimental:** Read-only project, net, connector, and multi-board system endpoint inspection commands.
+> **Experimental:** Read-only project, net, connector, and multi-board system endpoint inspection commands. Native `x3 inspect mba` additionally inspects `.MbaDoc` 3D assemblies (or all `.MbaDoc` members of a `.PrjMbd`) headlessly — reporting engine family, poses, mates, 3D STEP vs `.xbf`/`.c3d` cache health, repeated C0 board groups, and Altium UI stall-risk warnings without touching Altium.
 
 | Property | Value |
 | --- | --- |
@@ -17,6 +17,18 @@
 ```text
 acr inspect [-h] {projects,nets,connectors,system-endpoints,system-nets} ...
 ```
+
+## Arguments And Options
+
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `system-nets --template` `<FILE>` | — | Write a fresh CSV or grouped JSON rename template alongside `x3 inspect system-nets`. |
+| `system-nets --json` `<FILE>` | — | Write grouped system-net inspection JSON (connections and naming objects) to `<FILE>`. |
+| `mba [FILE.MbaDoc\|PROJECT.PrjMbd] --json` | `False` | **Native `x3` only:** Inspect Multi-Board 3D Assemblies (`.MbaDoc` or all assembly members of a `.PrjMbd`) headlessly without opening Altium, emitting `altium_cruncher.mba_inspect.a0` JSON on `stdout` (engine family, archive size, parts, poses, mates, 3D STEP/cache health, repeated C0 board groups, and Altium UI stall-risk warnings). |
+| `mba -o`, `mba --output` `<FILE>` | — | **Native `x3` only:** Write `altium_cruncher.mba_inspect.a0` JSON to a fresh file (never overwrites existing files). |
+| `mba --no-color` | `False` | **Native `x3` only:** Disable ANSI colors on `stderr` when rendering `x3 inspect mba` terminal tables. |
 
 ## Subcommands
 
@@ -145,6 +157,10 @@ acr inspect nets project.PrjPcb
 
 # Inspect cross-board system nets in a .PrjMbd
 acr inspect system-nets system.PrjMbd
+
+# Headlessly inspect a Multi-Board 3D Assembly (.MbaDoc or .PrjMbd) with native x3
+x3 inspect mba system.PrjMbd
+x3 inspect mba assembly.MbaDoc --json
 ```
 
 ## Related

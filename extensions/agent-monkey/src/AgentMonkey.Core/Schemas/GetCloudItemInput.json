@@ -1,0 +1,71 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_cloud_item_input:a0",
+    "type": "object",
+    "properties": {
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional vault GUID (defaults to active connected Enterprise / A365 workspace)."
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Item GUID (supply at least one of item_guid, revision_guid, or hrid)."
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Specific item revision GUID."
+        },
+        "hrid": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Item or item-revision HRID (e.g. \"CMP-00123\" or \"CMP-00123-1\")."
+        },
+        "include_all_revisions": {
+            "type": "boolean",
+            "default": true
+        },
+        "include_links": {
+            "type": "boolean",
+            "default": true
+        },
+        "include_files": {
+            "type": "boolean",
+            "default": true
+        },
+        "include_state_history": {
+            "type": "boolean",
+            "default": true
+        },
+        "include_tags": {
+            "type": "boolean",
+            "default": true
+        },
+        "include_bom_hierarchy": {
+            "type": "boolean",
+            "default": false
+        },
+        "bom_max_levels": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "default": 4
+        },
+        "include_where_used": {
+            "type": "boolean",
+            "default": false
+        },
+        "where_used_limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_cloud_item."
+}

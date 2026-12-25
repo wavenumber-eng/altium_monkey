@@ -1,0 +1,28 @@
+{
+  "schema": "altium_extension.identity.a0",
+  "product": "Agent Monkey",
+  "version": "2026.12.25.0",
+  "module_name": "ad-agent-monkey",
+  "local_appdata_directory": "AgentMonkey",
+  "registry": {
+    "guid": "C04BA02C-D51F-434A-AB33-D09C9106E14E",
+    "category_guid": "793A1F67-0B22-4E01-A5DE-3176A1E8C60D",
+    "created_by": "Agent Monkey",
+    "title": "Agent Monkey",
+    "short_description": "Live Altium design access for AI agents",
+    "long_description": "Serves the open Altium session to Claude Code, Codex, Google Antigravity, Gemini CLI and scripts over a loopback MCP endpoint and JSON API."
+  },
+  "legacy_names": [],
+  "supported_products": ["Altium Designer", "Altium Designer Develop"],
+  "dotnet_sdk_major": 10,
+  "source_paths": ["src", "assets/icons", "docs", "contracts/main.tsp", "contracts/tspconfig.yaml", "scripts/install/setup-clients.ps1", "identity.json", "Directory.Build.props", "Directory.Build.targets", "global.json", "NuGet.config"],
+  "package_excludes": ["runtimes", "*.pdb", "*.xml"],
+  "vendor_assemblies": ["Altium.*.dll"],
+  "packages": [
+    { "name": "net6.0", "runtime": "net6.0", "framework": "net6.0-windows", "build_host": "24.10.1" },
+    { "name": "net8.0", "runtime": "net8.0", "framework": "net8.0-windows", "build_host": "26.1.1" },
+    { "name": "net10.0", "runtime": "net10.0", "framework": "net10.0-windows", "build_host": "26.12.2" }
+  ],
+  "port": 8770,
+  "log_filename": "agent-monkey.log"
+}

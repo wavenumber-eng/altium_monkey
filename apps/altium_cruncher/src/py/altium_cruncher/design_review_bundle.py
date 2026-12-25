@@ -21,12 +21,12 @@ under ``designs/<design_stem>/``.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
 import time
-from typing import Any
 
 from altium_monkey.altium_schematic_contract import (
     SchematicContractLimits,
@@ -164,6 +164,570 @@ class _PublishedDesign:
     source_entry: str
 
 
+def _collect_design_notes(
+    owner: PreparedReview,
+    definition: dto.CompilationDefinition,
+    pages: list[dto.CompilationPage],
+    limits: SchematicContractLimits,
+    ui: DesignReviewUI | None,
+) -> tuple[dict[str, list[dict[str, object]]], dict[str, list[dict[str, object]]], list[str]]:
+    notes_by_doc: dict[str, list[dict[str, object]]] = {}
+    notes_by_sheet_name: dict[str, list[dict[str, object]]] = {}
+    seen_docs: list[str] = []
+    for page in pages:
+        if page.document_path in notes_by_doc:
+            continue
+        seen_docs.append(page.document_path)
+        try:
+            records = owner.schematic_text_records(
+                definition.id, page.document_path, limits=limits
+            )
+            collected = collect_sheet_notes(page.document_path, records)
+        except Exception as error:  # noqa: BLE001
+            if ui is not None:
+                ui.step_warn(f"Notes unavailable for {Path(page.document_path).name}:", str(error))
+            else:
+                log.warning("Notes unavailable for %s: %s", Path(page.document_path).name, error)
+            collected = []
+        notes_by_doc[page.document_path] = collected
+        notes_by_sheet_name[Path(page.document_path).name] = collected
+    return notes_by_doc, notes_by_sheet_name, seen_docs
+
+
+def _render_schematic_page(
+    owner: PreparedReview,
+    req: GraphicsRequest,
+    limits: SchematicContractLimits,
+    page_index: int,
+    total_pages: int,
+    sheet_name: str,
+    ui: DesignReviewUI | None,
+) -> object:
+    if ui is None:
+        return owner.schematic_graphics(req, limits=limits, options=_SCHEMATIC_SVG_OPTIONS)
+    with ui.spinner(
+        f"Rendering schematic [{page_index}/{total_pages}] {sheet_name}...",
+        log_when_plain=False,
+    ):
+        return owner.schematic_graphics(req, limits=limits, options=_SCHEMATIC_SVG_OPTIONS)
+
+
+def _record_unavailable_page(
+    *,
+    root: Path,
+    definition: dto.CompilationDefinition,
+    instance_path: tuple[str, ...],
+    page: dto.CompilationPage,
+    svg_rel: str,
+    diag_rel: str,
+    page_index: int,
+    total_pages: int,
+    error: Exception,
+    report_pages: list[dict[str, object]],
+    sheets_meta: list[dict[str, object]],
+    ui: DesignReviewUI | None,
+) -> None:
+    sheet_name = Path(page.document_path).name
+    reason = failure_reason(error)
+    diag_bytes = encode_page_diagnostics(
+        definition_ref=definition.id,
+        instance_path=instance_path,
+        realized_page_ref=page.id,
+        document_path=page.document_path,
+        status="unavailable",
+        entries=[unavailable_diagnostic(reason)],
+    )
+    _write_file(root, diag_rel, diag_bytes)
+    report_pages.append(
+        {
+            "definition_ref": definition.id,
+            "instance_path": list(instance_path),
+            "realized_page_ref": page.id,
+            "document_path": page.document_path,
+            "sheet": sheet_name,
+            "status": "unavailable",
+            "reason": reason,
+            "diagnostics": diag_rel,
+            "errors": 1,
+            "warnings": 0,
+            "infos": 0,
+        }
+    )
+    sheets_meta.append(
+        {
+            "sheet": sheet_name,
+            "page_ref": page.id,
+            "status": "unavailable",
+            "reason": reason,
+            "diagnostics": diag_rel,
+        }
+    )
+    if ui is not None:
+        ui.step_err(f"[{page_index}/{total_pages}] {sheet_name}", f"unavailable: {reason}")
+    else:
+        log.warning("Schematic SVG unavailable: %s: %s", svg_rel, reason)
+
+
+def _report_written_page(
+    *,
+    ui: DesignReviewUI | None,
+    page_index: int,
+    total_pages: int,
+    sheet_name: str,
+    name_width: int,
+    svg_rel: str,
+    elapsed_s: float,
+    errors: int,
+    warnings_count: int,
+) -> None:
+    if ui is None:
+        log.info("Schematic SVG: %s", svg_rel)
+        return
+    badge_bits: list[str] = []
+    if errors:
+        badge_bits.append(f"{errors} err")
+    if warnings_count:
+        badge_bits.append(f"{warnings_count} warn")
+    ui.step_ok(
+        f"[{page_index}/{total_pages}] {sheet_name:<{name_width}}",
+        target=svg_rel,
+        elapsed_s=elapsed_s,
+        badge=", ".join(badge_bits),
+        badge_style="red" if errors else "yellow",
+    )
+
+
+def _publish_single_schematic_page(
+    *,
+    root: Path,
+    owner: PreparedReview,
+    definition: dto.CompilationDefinition,
+    instance_path: tuple[str, ...],
+    prefix: str,
+    page: dto.CompilationPage,
+    svg_name: str,
+    page_index: int,
+    total_pages: int,
+    name_width: int,
+    limits: SchematicContractLimits,
+    notes_by_doc: dict[str, list[dict[str, object]]],
+    note_enrichment: dict[str, dict[str, object]],
+    report_pages: list[dict[str, object]],
+    sheets_meta: list[dict[str, object]],
+    ui: DesignReviewUI | None,
+) -> None:
+    stem = Path(svg_name).stem
+    svg_rel = f"{prefix}schematics/{svg_name}"
+    layout_rel = f"{prefix}schematics/{stem}.layout.json"
+    diag_rel = f"{prefix}schematics/{stem}.diagnostics.json"
+    sheet_name = Path(page.document_path).name
+    if ui is None:
+        log.info("Rendering schematic [%d/%d]: %s", page_index, total_pages, sheet_name)
+    req = GraphicsRequest(
+        definition_ref=definition.id,
+        instance_path=instance_path,
+        realized_page_ref=page.id,
+        document_path=page.document_path,
+        physical_document_key=page.physical_document_key,
+        file=svg_rel,
+        paint_ir="",
+        bindings="",
+        diagnostics=diag_rel,
+    )
+    t_page = time.perf_counter()
+    try:
+        pair = _render_schematic_page(owner, req, limits, page_index, total_pages, sheet_name, ui)
+    except Exception as error:  # noqa: BLE001
+        _record_unavailable_page(
+            root=root,
+            definition=definition,
+            instance_path=instance_path,
+            page=page,
+            svg_rel=svg_rel,
+            diag_rel=diag_rel,
+            page_index=page_index,
+            total_pages=total_pages,
+            error=error,
+            report_pages=report_pages,
+            sheets_meta=sheets_meta,
+            ui=ui,
+        )
+        return
+
+    _write_file(root, svg_rel, getattr(pair, "svg"))
+    layout_payload, page_note_extra = build_page_layout(
+        definition=definition,
+        page=page,
+        svg_relpath=svg_rel,
+        paint_ir_json=getattr(pair, "paint_ir_json"),
+        bindings_json=getattr(pair, "bindings_json"),
+        sheet_notes=notes_by_doc.get(page.document_path, ()),
+    )
+    note_enrichment.update(page_note_extra)
+    _write_file(root, layout_rel, _json_bytes(layout_payload))
+
+    entries = [page_diagnostic(item) for item in getattr(pair, "diagnostics")]
+    errors, warnings_count, infos = severities(entries)
+    diag_written: str | None = None
+    if entries:
+        _write_file(
+            root,
+            diag_rel,
+            encode_page_diagnostics(
+                definition_ref=definition.id,
+                instance_path=instance_path,
+                realized_page_ref=page.id,
+                document_path=page.document_path,
+                status="written",
+                entries=entries,
+            ),
+        )
+        diag_written = diag_rel
+
+    _report_written_page(
+        ui=ui,
+        page_index=page_index,
+        total_pages=total_pages,
+        sheet_name=sheet_name,
+        name_width=name_width,
+        svg_rel=svg_rel,
+        elapsed_s=time.perf_counter() - t_page,
+        errors=errors,
+        warnings_count=warnings_count,
+    )
+    report_row: dict[str, object] = {
+        "definition_ref": definition.id,
+        "instance_path": list(instance_path),
+        "realized_page_ref": page.id,
+        "document_path": page.document_path,
+        "sheet": sheet_name,
+        "file": svg_rel,
+        "layout": layout_rel,
+        "status": "written",
+        "errors": errors,
+        "warnings": warnings_count,
+        "infos": infos,
+    }
+    sheet_row: dict[str, object] = {
+        "sheet": sheet_name,
+        "page_ref": page.id,
+        "status": "written",
+        "svg": svg_rel,
+        "layout": layout_rel,
+    }
+    if diag_written is not None:
+        report_row["diagnostics"] = diag_written
+        sheet_row["diagnostics"] = diag_written
+    report_pages.append(report_row)
+    sheets_meta.append(sheet_row)
+
+
+def _publish_optional_source_docs(
+    *,
+    root: Path,
+    owner: PreparedReview,
+    definition_id: str,
+    prefix: str,
+    seen_docs: list[str],
+    limits: SchematicContractLimits,
+    issues: list[str],
+) -> list[dict[str, str]]:
+    source_doc_files: list[dict[str, str]] = []
+    used_src: set[str] = set()
+    for doc_path in seen_docs:
+        base = sanitize_filename_stem(Path(doc_path).stem, fallback="sheet")
+        stem, suffix = base, 2
+        while stem.casefold() in used_src:
+            stem = f"{base}_{suffix}"
+            suffix += 1
+        used_src.add(stem.casefold())
+        rel = f"{prefix}source_documents/{stem}.schdoc.json"
+        try:
+            _write_file(root, rel, owner.schematic_source_json(definition_id, doc_path, limits=limits))
+            source_doc_files.append({"sheet": Path(doc_path).name, "file": rel})
+        except Exception as error:  # noqa: BLE001
+            issues.append(f"Source JSON unavailable for {Path(doc_path).name}: {error}")
+    return source_doc_files
+
+
+def _write_board_metadata_files(
+    *,
+    root: Path,
+    pcb_dir_rel: str,
+    pcbdoc: object,
+    view: object,
+    doc_path: str,
+    board_filename: str,
+    components: list[dict[str, object]],
+    nets: dict[str, dict[str, object]],
+    limits: SchematicContractLimits,
+) -> tuple[str, str, str]:
+    pnp_rel = f"{pcb_dir_rel}/pnp.csv"
+    _write_file(root, pnp_rel, encode_pnp_csv(view))  # type: ignore[arg-type]
+    summary_payload = build_board_summary(
+        pcbdoc=pcbdoc,  # type: ignore[arg-type]
+        view=view,  # type: ignore[arg-type]
+        document_path=doc_path,
+        schematic_components=components,
+        schematic_nets=nets,
+    )
+    summary_rel = f"{pcb_dir_rel}/board_summary.json"
+    _write_file(root, summary_rel, _json_bytes(summary_payload))
+    routing_payload = build_pcb_routing_context_payload(
+        pcbdoc,  # type: ignore[arg-type]
+        source=board_filename,
+        board=Path(doc_path).stem,
+        limits=limits,
+    )
+    routing_rel = f"{pcb_dir_rel}/routing_context.json"
+    _write_file(root, routing_rel, _json_bytes(routing_payload))
+    return pnp_rel, summary_rel, routing_rel
+
+
+def _write_board_metadata_with_ui(
+    *,
+    root: Path,
+    pcb_dir_rel: str,
+    pcbdoc: object,
+    view: object,
+    doc_path: str,
+    board_filename: str,
+    components: list[dict[str, object]],
+    nets: dict[str, dict[str, object]],
+    limits: SchematicContractLimits,
+    ui: DesignReviewUI | None,
+) -> tuple[str, str, str]:
+    t_meta = time.perf_counter()
+    if ui is None:
+        return _write_board_metadata_files(
+            root=root,
+            pcb_dir_rel=pcb_dir_rel,
+            pcbdoc=pcbdoc,
+            view=view,
+            doc_path=doc_path,
+            board_filename=board_filename,
+            components=components,
+            nets=nets,
+            limits=limits,
+        )
+    with ui.spinner("Writing PnP, board summary & routing context..."):
+        result = _write_board_metadata_files(
+            root=root,
+            pcb_dir_rel=pcb_dir_rel,
+            pcbdoc=pcbdoc,
+            view=view,
+            doc_path=doc_path,
+            board_filename=board_filename,
+            components=components,
+            nets=nets,
+            limits=limits,
+        )
+    ui.step_ok(
+        "Board data",
+        "pnp.csv, board_summary.json, routing_context.json",
+        elapsed_s=time.perf_counter() - t_meta,
+    )
+    return result
+
+
+def _report_pcb_graphics_warnings(
+    warnings_list: Sequence[str], ui: DesignReviewUI | None
+) -> None:
+    for warn in warnings_list:
+        if ui is not None:
+            ui.step_warn("PCB graphics:", warn)
+        else:
+            log.warning("PCB graphics: %s", warn)
+
+
+def _publish_single_board(
+    *,
+    root: Path,
+    owner: PreparedReview,
+    doc_path: str,
+    board_idx: int,
+    total_boards: int,
+    pcb_dir_rel: str,
+    pcb_ctx: object,
+    effective_variant: str | None,
+    use_file_backed: bool,
+    components: list[dict[str, object]],
+    nets: dict[str, dict[str, object]],
+    options: DesignReviewOptions,
+    limits: SchematicContractLimits,
+    job: PcbSvgRenderJob,
+    issues: list[str],
+    ui: DesignReviewUI | None,
+) -> dict[str, object]:
+    board_filename = Path(doc_path).name
+    if ui is not None:
+        ui.section(f"PCB [{board_idx}/{total_boards}]", board_filename)
+    else:
+        log.info("Processing PCB [%d/%d]: %s", board_idx, total_boards, board_filename)
+    prepared_board = owner._pcb_sources.sources.get(doc_path)
+    pcbdoc = getattr(prepared_board, "document", None)
+    read_path = getattr(prepared_board, "read_path", None)
+    if pcbdoc is None:
+        reason = getattr(prepared_board, "reason", None) or "PCB document could not be loaded."
+        issues.append(f"PCB unavailable ({board_filename}): {reason}")
+        if ui is not None:
+            ui.step_warn(f"PCB unavailable ({board_filename}):", reason)
+        return {
+            "board": Path(doc_path).stem,
+            "source_file": board_filename,
+            "status": "unavailable",
+            "reason": reason,
+        }
+
+    if use_file_backed and isinstance(read_path, Path) and read_path.is_file():
+        from altium_monkey.altium_pcbdoc import AltiumPcbDoc
+
+        pcbdoc = AltiumPcbDoc.from_file(read_path)
+
+    fab, view = _build_board_fab_with_ui(
+        pcbdoc, getattr(pcb_ctx, "project_parameters"), effective_variant, job, board_filename, ui
+    )
+    pnp_rel, summary_rel, routing_rel = _write_board_metadata_with_ui(
+        root=root,
+        pcb_dir_rel=pcb_dir_rel,
+        pcbdoc=pcbdoc,
+        view=view,
+        doc_path=doc_path,
+        board_filename=board_filename,
+        components=components,
+        nets=nets,
+        limits=limits,
+        ui=ui,
+    )
+    render_result = render_dr_pcb_graphics(
+        pcbdoc=pcbdoc,
+        fab=fab,
+        view=view,
+        board_key=Path(doc_path).stem,
+        source_name=board_filename,
+        project_entry=getattr(pcb_ctx, "entry_path"),
+        pcb_dir_rel=pcb_dir_rel,
+        bundle_root=root,
+        options=options.pcb,
+        job=job,
+        ui=ui,
+    )
+    _report_pcb_graphics_warnings(render_result.warnings, ui)
+    return {
+        "board": Path(doc_path).stem,
+        "source_file": board_filename,
+        "status": "written",
+        "pnp": pnp_rel,
+        "board_summary": summary_rel,
+        "routing_context": routing_rel,
+        "svg_manifest": render_result.manifest_relpath,
+        "layers": list(render_result.layers),
+        "views": list(render_result.views),
+    }
+
+
+def _build_board_fab_with_ui(
+    pcbdoc: object,
+    project_parameters: dict[str, str],
+    effective_variant: str | None,
+    job: PcbSvgRenderJob,
+    board_filename: str,
+    ui: DesignReviewUI | None,
+) -> tuple[object, object]:
+    t_fab = time.perf_counter()
+    if ui is None:
+        log.info("Building FabView, PnP, board summary & routing context...")
+        return build_fab_for_board(pcbdoc, project_parameters, effective_variant, job)  # type: ignore[arg-type]
+    with ui.spinner(f"Building FabView for {board_filename}..."):
+        fab, view = build_fab_for_board(pcbdoc, project_parameters, effective_variant, job)  # type: ignore[arg-type]
+    ui.step_ok("FabView", f"{len(view.placements())} placement(s)", elapsed_s=time.perf_counter() - t_fab)
+    return fab, view
+
+
+def _publish_design_boards(
+    *,
+    root: Path,
+    owner: PreparedReview,
+    definition: dto.CompilationDefinition,
+    prefix: str,
+    effective_variant: str | None,
+    components: list[dict[str, object]],
+    nets: dict[str, dict[str, object]],
+    options: DesignReviewOptions,
+    limits: SchematicContractLimits,
+    job: PcbSvgRenderJob,
+    issues: list[str],
+    ui: DesignReviewUI | None,
+) -> list[dict[str, object]]:
+    board_docs = sorted({row.document_path for row in definition.boards})
+    selected_boards = [doc for doc in board_docs if _board_matches_selector(doc, options.pcb.pcbdoc)]
+    if options.pcb.pcbdoc and not selected_boards and board_docs:
+        issues.append(f"PCB selector {options.pcb.pcbdoc!r} matched no board in {definition.id}.")
+    if not selected_boards:
+        return []
+    pcb_ctx = owner.pcb_design_context(definition.id)
+    used_board_stems: set[str] = set()
+    multi = len(selected_boards) > 1
+    use_file_backed = needs_file_backed_pcbdoc(options.pcb)
+    return [
+        _publish_single_board(
+            root=root,
+            owner=owner,
+            doc_path=doc_path,
+            board_idx=board_idx,
+            total_boards=len(selected_boards),
+            pcb_dir_rel=f"{prefix}pcb/{_board_stem(doc_path, used_board_stems)}" if multi else f"{prefix}pcb",
+            pcb_ctx=pcb_ctx,
+            effective_variant=effective_variant,
+            use_file_backed=use_file_backed,
+            components=components,
+            nets=nets,
+            options=options,
+            limits=limits,
+            job=job,
+            issues=issues,
+            ui=ui,
+        )
+        for board_idx, doc_path in enumerate(selected_boards, start=1)
+    ]
+
+
+def _publish_bom_and_notes(
+    *,
+    root: Path,
+    definition_id: str,
+    source_entry: str,
+    prefix: str,
+    components: list[dict[str, object]],
+    notes_by_sheet_name: dict[str, list[dict[str, object]]],
+    note_enrichment: dict[str, dict[str, object]],
+    ui: DesignReviewUI | None,
+) -> tuple[dict[str, object], str, str]:
+    t_bom = time.perf_counter()
+    notes_payload = build_consolidated_notes_payload(
+        source_input=Path(source_entry).name if source_entry else definition_id,
+        notes_by_sheet=notes_by_sheet_name,
+        note_enrichment=note_enrichment,
+    )
+    notes_rel = f"{prefix}notes.json"
+    _write_file(root, notes_rel, _json_bytes(notes_payload))
+    bom_rel = f"{prefix}bom.csv"
+    _write_file(root, bom_rel, encode_bom_csv(components))
+    if ui is not None:
+        fitted = sum(1 for row in components if bool(row.get("fitted", True)))
+        note_counts = notes_payload.get("counts", {})
+        n_notes = note_counts.get("notes", 0) if isinstance(note_counts, dict) else 0
+        n_free = note_counts.get("free_text", 0) if isinstance(note_counts, dict) else 0
+        ui.step_ok(
+            "BOM & notes",
+            f"{fitted} fitted, {len(components) - fitted} DNP | {n_notes} note(s), {n_free} free text",
+            elapsed_s=time.perf_counter() - t_bom,
+        )
+    else:
+        log.info("Writing BOM and consolidated notes...")
+    return notes_payload, bom_rel, notes_rel
+
+
 def _publish_design_section(
     *,
     root: Path,
@@ -186,442 +750,82 @@ def _publish_design_section(
         if isinstance(definition.source, dto.CompilationDesignSource)
         else ""
     )
-    effective_variant, components = extract_design_components(
-        definition, variant=options.variant
-    )
+    effective_variant, components = extract_design_components(definition, variant=options.variant)
     nets = extract_design_nets(definition, components)
-
-    # 1. Collect authored notes per unique .SchDoc once (in sheet order).
-    schematic = definition.schematic
     pages = (
-        list(schematic.pages)
-        if isinstance(schematic, dto.CompilationSchematic)
+        list(definition.schematic.pages)
+        if isinstance(definition.schematic, dto.CompilationSchematic)
         else []
     )
-    notes_by_doc: dict[str, list[dict[str, Any]]] = {}
-    notes_by_sheet_name: dict[str, list[dict[str, Any]]] = {}
-    seen_docs: list[str] = []
-    for page in pages:
-        if page.document_path not in notes_by_doc:
-            seen_docs.append(page.document_path)
-            try:
-                records = owner.schematic_text_records(
-                    definition.id, page.document_path, limits=limits
-                )
-                collected = collect_sheet_notes(page.document_path, records)
-            except Exception as error:  # noqa: BLE001
-                if ui is not None:
-                    ui.step_warn(
-                        f"Notes unavailable for {Path(page.document_path).name}:",
-                        str(error),
-                    )
-                else:
-                    log.warning(
-                        "Notes unavailable for %s: %s",
-                        Path(page.document_path).name,
-                        error,
-                    )
-                collected = []
-            notes_by_doc[page.document_path] = collected
-            notes_by_sheet_name[Path(page.document_path).name] = collected
-
-    # 2. Schematic SVGs + lightweight SVG-space layout sidecars (no Paint IR/bindings on disk).
+    notes_by_doc, notes_by_sheet_name, seen_docs = _collect_design_notes(
+        owner, definition, pages, limits, ui
+    )
     filenames = page_svg_filenames(pages)
-    sheets_meta: list[dict[str, Any]] = []
-    note_enrichment: dict[str, dict[str, Any]] = {}
+    sheets_meta: list[dict[str, object]] = []
+    note_enrichment: dict[str, dict[str, object]] = {}
     if ui is not None and pages:
-        sec_title = f"Schematics — {design_label}" if design_label else "Schematics"
-        ui.section(sec_title, f"({len(pages)} page(s))")
-
-    name_width = max((len(Path(p.document_path).name) for p in pages), default=12)
-    name_width = min(max(name_width, 12), 34)
-
-    for page_index, (page, svg_name) in enumerate(
-        zip(pages, filenames, strict=True), start=1
-    ):
-        stem = Path(svg_name).stem
-        svg_rel = f"{prefix}schematics/{svg_name}"
-        layout_rel = f"{prefix}schematics/{stem}.layout.json"
-        diag_rel = f"{prefix}schematics/{stem}.diagnostics.json"
-        sheet_name = Path(page.document_path).name
-
-        if ui is None:
-            log.info(
-                "Rendering schematic [%d/%d]: %s",
-                page_index,
-                len(pages),
-                sheet_name,
-            )
-        req = GraphicsRequest(
-            definition_ref=definition.id,
-            instance_path=instance_path,
-            realized_page_ref=page.id,
-            document_path=page.document_path,
-            physical_document_key=page.physical_document_key,
-            file=svg_rel,
-            paint_ir="",
-            bindings="",
-            diagnostics=diag_rel,
-        )
-        t_page = time.perf_counter()
-        try:
-            if ui is not None:
-                with ui.spinner(
-                    f"Rendering schematic [{page_index}/{len(pages)}] {sheet_name}...",
-                    log_when_plain=False,
-                ):
-                    pair = owner.schematic_graphics(
-                        req,
-                        limits=limits,
-                        options=_SCHEMATIC_SVG_OPTIONS,
-                    )
-            else:
-                pair = owner.schematic_graphics(
-                    req,
-                    limits=limits,
-                    options=_SCHEMATIC_SVG_OPTIONS,
-                )
-        except Exception as error:  # noqa: BLE001
-            reason = failure_reason(error)
-            entries = [unavailable_diagnostic(reason)]
-            diag_bytes = encode_page_diagnostics(
-                definition_ref=definition.id,
-                instance_path=instance_path,
-                realized_page_ref=page.id,
-                document_path=page.document_path,
-                status="unavailable",
-                entries=entries,
-            )
-            _write_file(root, diag_rel, diag_bytes)
-            report_pages.append(
-                {
-                    "definition_ref": definition.id,
-                    "instance_path": list(instance_path),
-                    "realized_page_ref": page.id,
-                    "document_path": page.document_path,
-                    "sheet": sheet_name,
-                    "status": "unavailable",
-                    "reason": reason,
-                    "diagnostics": diag_rel,
-                    "errors": 1,
-                    "warnings": 0,
-                    "infos": 0,
-                }
-            )
-            sheets_meta.append(
-                {
-                    "sheet": sheet_name,
-                    "page_ref": page.id,
-                    "status": "unavailable",
-                    "reason": reason,
-                    "diagnostics": diag_rel,
-                }
-            )
-            if ui is not None:
-                ui.step_err(
-                    f"[{page_index}/{len(pages)}] {sheet_name}",
-                    f"unavailable: {reason}",
-                )
-            else:
-                log.warning("Schematic SVG unavailable: %s: %s", svg_rel, reason)
-            continue
-
-        _write_file(root, svg_rel, pair.svg)
-
-        layout_payload, page_note_extra = build_page_layout(
+        ui.section(f"Schematics — {design_label}" if design_label else "Schematics", f"({len(pages)} page(s))")
+    name_width = min(max(max((len(Path(p.document_path).name) for p in pages), default=12), 12), 34)
+    for page_index, (page, svg_name) in enumerate(zip(pages, filenames, strict=True), start=1):
+        _publish_single_schematic_page(
+            root=root,
+            owner=owner,
             definition=definition,
+            instance_path=instance_path,
+            prefix=prefix,
             page=page,
-            svg_relpath=svg_rel,
-            paint_ir_json=pair.paint_ir_json,
-            bindings_json=pair.bindings_json,
-            sheet_notes=notes_by_doc.get(page.document_path, ()),
+            svg_name=svg_name,
+            page_index=page_index,
+            total_pages=len(pages),
+            name_width=name_width,
+            limits=limits,
+            notes_by_doc=notes_by_doc,
+            note_enrichment=note_enrichment,
+            report_pages=report_pages,
+            sheets_meta=sheets_meta,
+            ui=ui,
         )
-        note_enrichment.update(page_note_extra)
-        _write_file(root, layout_rel, _json_bytes(layout_payload))
 
-        entries = [page_diagnostic(item) for item in pair.diagnostics]
-        errors, warnings_count, infos = severities(entries)
-        diag_written: str | None = None
-        if entries:
-            diag_bytes = encode_page_diagnostics(
-                definition_ref=definition.id,
-                instance_path=instance_path,
-                realized_page_ref=page.id,
-                document_path=page.document_path,
-                status="written",
-                entries=entries,
-            )
-            _write_file(root, diag_rel, diag_bytes)
-            diag_written = diag_rel
-
-        if ui is not None:
-            badge_bits: list[str] = []
-            if errors:
-                badge_bits.append(f"{errors} err")
-            if warnings_count:
-                badge_bits.append(f"{warnings_count} warn")
-            ui.step_ok(
-                f"[{page_index}/{len(pages)}] {sheet_name:<{name_width}}",
-                target=svg_rel,
-                elapsed_s=time.perf_counter() - t_page,
-                badge=", ".join(badge_bits),
-                badge_style="red" if errors else "yellow",
-            )
-        else:
-            log.info("Schematic SVG: %s", svg_rel)
-
-        report_row: dict[str, Any] = {
-            "definition_ref": definition.id,
-            "instance_path": list(instance_path),
-            "realized_page_ref": page.id,
-            "document_path": page.document_path,
-            "sheet": Path(page.document_path).name,
-            "file": svg_rel,
-            "layout": layout_rel,
-            "status": "written",
-            "errors": errors,
-            "warnings": warnings_count,
-            "infos": infos,
-        }
-        if diag_written is not None:
-            report_row["diagnostics"] = diag_written
-        report_pages.append(report_row)
-
-        sheet_row: dict[str, Any] = {
-            "sheet": Path(page.document_path).name,
-            "page_ref": page.id,
-            "status": "written",
-            "svg": svg_rel,
-            "layout": layout_rel,
-        }
-        if diag_written is not None:
-            sheet_row["diagnostics"] = diag_written
-        sheets_meta.append(sheet_row)
-
-    # 3. Optional raw schematic source JSONs (--include-source-docs), named by real .SchDoc stem.
-    source_doc_files: list[dict[str, str]] = []
-    if options.include_source_docs:
-        used_src: set[str] = set()
-        for doc_path in seen_docs:
-            base = sanitize_filename_stem(Path(doc_path).stem, fallback="sheet")
-            stem = base
-            suffix = 2
-            while stem.casefold() in used_src:
-                stem = f"{base}_{suffix}"
-                suffix += 1
-            used_src.add(stem.casefold())
-            rel = f"{prefix}source_documents/{stem}.schdoc.json"
-            try:
-                raw_bytes = owner.schematic_source_json(
-                    definition.id, doc_path, limits=limits
-                )
-                _write_file(root, rel, raw_bytes)
-                source_doc_files.append(
-                    {"sheet": Path(doc_path).name, "file": rel}
-                )
-            except Exception as error:  # noqa: BLE001
-                issues.append(f"Source JSON unavailable for {Path(doc_path).name}: {error}")
-
-    # 4. Consolidated notes.json & flat bom.csv.
-    t_bom = time.perf_counter()
-    notes_payload = build_consolidated_notes_payload(
-        source_input=Path(source_entry).name if source_entry else definition.id,
-        notes_by_sheet=notes_by_sheet_name,
+    source_doc_files = (
+        _publish_optional_source_docs(
+            root=root,
+            owner=owner,
+            definition_id=definition.id,
+            prefix=prefix,
+            seen_docs=seen_docs,
+            limits=limits,
+            issues=issues,
+        )
+        if options.include_source_docs
+        else []
+    )
+    notes_payload, bom_rel, notes_rel = _publish_bom_and_notes(
+        root=root,
+        definition_id=definition.id,
+        source_entry=source_entry,
+        prefix=prefix,
+        components=components,
+        notes_by_sheet_name=notes_by_sheet_name,
         note_enrichment=note_enrichment,
+        ui=ui,
     )
-    notes_rel = f"{prefix}notes.json"
-    _write_file(root, notes_rel, _json_bytes(notes_payload))
-
-    bom_rel = f"{prefix}bom.csv"
-    _write_file(root, bom_rel, encode_bom_csv(components))
-    if ui is not None:
-        fitted = sum(1 for row in components if bool(row.get("fitted", True)))
-        dnp = len(components) - fitted
-        note_counts = notes_payload.get("counts", {})
-        n_notes = note_counts.get("notes", 0) if isinstance(note_counts, dict) else 0
-        n_free = note_counts.get("free_text", 0) if isinstance(note_counts, dict) else 0
-        ui.step_ok(
-            "BOM & notes",
-            f"{fitted} fitted, {dnp} DNP | {n_notes} note(s), {n_free} free text",
-            elapsed_s=time.perf_counter() - t_bom,
-        )
-    else:
-        log.info("Writing BOM and consolidated notes...")
-
-    # 5. PCB artifacts (pnp.csv, board_summary.json, routing_context.json, B&W copper plots).
-    board_docs = sorted({row.document_path for row in definition.boards})
-    selected_boards = [
-        doc for doc in board_docs if _board_matches_selector(doc, options.pcb.pcbdoc)
-    ]
-    if options.pcb.pcbdoc and not selected_boards and board_docs:
-        issues.append(
-            f"PCB selector {options.pcb.pcbdoc!r} matched no board in {definition.id}."
-        )
-
-    boards_meta: list[dict[str, Any]] = []
-    if selected_boards:
-        pcb_ctx = owner.pcb_design_context(definition.id)
-        used_board_stems: set[str] = set()
-        multi_board_in_design = len(selected_boards) > 1
-        use_file_backed = needs_file_backed_pcbdoc(options.pcb)
-        for board_idx, doc_path in enumerate(selected_boards, start=1):
-            b_stem = _board_stem(doc_path, used_board_stems)
-            pcb_dir_rel = (
-                f"{prefix}pcb/{b_stem}" if multi_board_in_design else f"{prefix}pcb"
-            )
-            board_filename = Path(doc_path).name
-            if ui is not None:
-                ui.section(
-                    f"PCB [{board_idx}/{len(selected_boards)}]",
-                    board_filename,
-                )
-            else:
-                log.info(
-                    "Processing PCB [%d/%d]: %s",
-                    board_idx,
-                    len(selected_boards),
-                    board_filename,
-                )
-            prepared_board = owner._pcb_sources.sources.get(doc_path)
-            pcbdoc = getattr(prepared_board, "document", None)
-            read_path = getattr(prepared_board, "read_path", None)
-            if pcbdoc is None:
-                reason = (
-                    getattr(prepared_board, "reason", None)
-                    or "PCB document could not be loaded."
-                )
-                issues.append(f"PCB unavailable ({board_filename}): {reason}")
-                if ui is not None:
-                    ui.step_warn(f"PCB unavailable ({board_filename}):", reason)
-                boards_meta.append(
-                    {
-                        "board": Path(doc_path).stem,
-                        "source_file": board_filename,
-                        "status": "unavailable",
-                        "reason": reason,
-                    }
-                )
-                continue
-
-            if use_file_backed and isinstance(read_path, Path) and read_path.is_file():
-                from altium_monkey.altium_pcbdoc import AltiumPcbDoc
-
-                pcbdoc = AltiumPcbDoc.from_file(read_path)
-
-            t_fab = time.perf_counter()
-            if ui is not None:
-                with ui.spinner(f"Building FabView for {board_filename}..."):
-                    fab, view = build_fab_for_board(
-                        pcbdoc,
-                        pcb_ctx.project_parameters,
-                        effective_variant,
-                        job,
-                    )
-                ui.step_ok(
-                    "FabView",
-                    f"{len(view.placements())} placement(s)",
-                    elapsed_s=time.perf_counter() - t_fab,
-                )
-            else:
-                log.info("Building FabView, PnP, board summary & routing context...")
-                fab, view = build_fab_for_board(
-                    pcbdoc,
-                    pcb_ctx.project_parameters,
-                    effective_variant,
-                    job,
-                )
-
-            t_meta = time.perf_counter()
-            if ui is not None:
-                with ui.spinner("Writing PnP, board summary & routing context..."):
-                    pnp_rel = f"{pcb_dir_rel}/pnp.csv"
-                    _write_file(root, pnp_rel, encode_pnp_csv(view))
-
-                    summary_payload = build_board_summary(
-                        pcbdoc=pcbdoc,
-                        view=view,
-                        document_path=doc_path,
-                        schematic_components=components,
-                        schematic_nets=nets,
-                    )
-                    summary_rel = f"{pcb_dir_rel}/board_summary.json"
-                    _write_file(root, summary_rel, _json_bytes(summary_payload))
-
-                    routing_payload = build_pcb_routing_context_payload(
-                        pcbdoc,
-                        source=board_filename,
-                        board=Path(doc_path).stem,
-                        limits=limits,
-                    )
-                    routing_rel = f"{pcb_dir_rel}/routing_context.json"
-                    _write_file(root, routing_rel, _json_bytes(routing_payload))
-                ui.step_ok(
-                    "Board data",
-                    "pnp.csv, board_summary.json, routing_context.json",
-                    elapsed_s=time.perf_counter() - t_meta,
-                )
-            else:
-                pnp_rel = f"{pcb_dir_rel}/pnp.csv"
-                _write_file(root, pnp_rel, encode_pnp_csv(view))
-
-                summary_payload = build_board_summary(
-                    pcbdoc=pcbdoc,
-                    view=view,
-                    document_path=doc_path,
-                    schematic_components=components,
-                    schematic_nets=nets,
-                )
-                summary_rel = f"{pcb_dir_rel}/board_summary.json"
-                _write_file(root, summary_rel, _json_bytes(summary_payload))
-
-                routing_payload = build_pcb_routing_context_payload(
-                    pcbdoc,
-                    source=board_filename,
-                    board=Path(doc_path).stem,
-                    limits=limits,
-                )
-                routing_rel = f"{pcb_dir_rel}/routing_context.json"
-                _write_file(root, routing_rel, _json_bytes(routing_payload))
-
-            render_result = render_dr_pcb_graphics(
-                pcbdoc=pcbdoc,
-                fab=fab,
-                view=view,
-                board_key=Path(doc_path).stem,
-                source_name=board_filename,
-                project_entry=pcb_ctx.entry_path,
-                pcb_dir_rel=pcb_dir_rel,
-                bundle_root=root,
-                options=options.pcb,
-                job=job,
-                ui=ui,
-            )
-            for warn in render_result.warnings:
-                if ui is not None:
-                    ui.step_warn("PCB graphics:", warn)
-                else:
-                    log.warning("PCB graphics: %s", warn)
-
-            boards_meta.append(
-                {
-                    "board": Path(doc_path).stem,
-                    "source_file": Path(doc_path).name,
-                    "status": "written",
-                    "pnp": pnp_rel,
-                    "board_summary": summary_rel,
-                    "routing_context": routing_rel,
-                    "svg_manifest": render_result.manifest_relpath,
-                    "layers": list(render_result.layers),
-                    "views": list(render_result.views),
-                }
-            )
-
-    erc_hints = extract_design_erc_hints(
-        definition, components, mated_net_ids=mated_net_ids
+    boards_meta = _publish_design_boards(
+        root=root,
+        owner=owner,
+        definition=definition,
+        prefix=prefix,
+        effective_variant=effective_variant,
+        components=components,
+        nets=nets,
+        options=options,
+        limits=limits,
+        job=job,
+        issues=issues,
+        ui=ui,
     )
+    erc_hints = extract_design_erc_hints(definition, components, mated_net_ids=mated_net_ids)
     power_rails = extract_power_rails(definition, components)
     directives = extract_sheet_directives(seen_docs, nets)
-
     design_summary = build_design_summary_section(
         definition=definition,
         effective_variant=effective_variant,
@@ -1161,6 +1365,85 @@ def _build_report_payload(
     return payload, written_pages
 
 
+def _summarize_manifest_boards(
+    manifest_designs: list[dict[str, object]],
+) -> tuple[int, int, int]:
+    total_boards = 0
+    written_boards = 0
+    total_pcb_plots = 0
+    for design_entry in manifest_designs:
+        boards = design_entry.get("boards")
+        if not isinstance(boards, list):
+            continue
+        for board in boards:
+            if not isinstance(board, dict):
+                continue
+            total_boards += 1
+            if board.get("status") == "written":
+                written_boards += 1
+            layers = board.get("layers")
+            views = board.get("views")
+            total_pcb_plots += (len(layers) if isinstance(layers, list) else 0) + (
+                len(views) if isinstance(views, list) else 0
+            )
+    return total_boards, written_boards, total_pcb_plots
+
+
+def _publish_root_designs(
+    *,
+    root: Path,
+    owner: PreparedReview,
+    data: dto.CompilationC0,
+    root_def: dto.CompilationDefinition,
+    entry_path: str,
+    opts: DesignReviewOptions,
+    active_limits: SchematicContractLimits,
+    job: PcbSvgRenderJob,
+    report_pages: list[dict[str, object]],
+    issues: list[str],
+    ui: DesignReviewUI,
+) -> tuple[dict[str, object], list[dict[str, object]], dict[str, str], bool]:
+    if root_def.kind == "system":
+        return _publish_multiboard_system(
+            root=root,
+            owner=owner,
+            data=data,
+            root_def=root_def,
+            entry_path=entry_path,
+            options=opts,
+            limits=active_limits,
+            job=job,
+            report_pages=report_pages,
+            issues=issues,
+            ui=ui,
+        )
+    published = _publish_design_section(
+        root=root,
+        owner=owner,
+        definition=root_def,
+        instance_path=(),
+        prefix="",
+        options=opts,
+        limits=active_limits,
+        job=job,
+        report_pages=report_pages,
+        issues=issues,
+        ui=ui,
+    )
+    review_summary: dict[str, object] = {
+        "schema": REVIEW_SUMMARY_SCHEMA,
+        "input": Path(entry_path).name,
+        "root_kind": "design",
+        **published.summary,
+    }
+    manifest_designs = [
+        _manifest_design_entry(
+            definition_id=root_def.id, prefix="", design_summary=published.summary
+        )
+    ]
+    return review_summary, manifest_designs, {}, False
+
+
 def write_design_review_bundle_d0(
     input_file: Path,
     output_dir: Path,
@@ -1186,16 +1469,11 @@ def write_design_review_bundle_d0(
     ui.header(input_file, root, auto_detected=opts.auto_detected_label)
     ui.section("Preparation")
     owner = prepare_review(input_file, limits=active_limits, ui=ui)
-    compilation = owner.compilation
     data = owner.compilation_dto()
     entry_path = compilation_entry(data)
     incomplete["input"] = entry_path
-
-    # Protect source inputs against accidental overwrite.
-    resolved_input = input_file.resolve()
-    if root.resolve() == resolved_input:
+    if root.resolve() == input_file.resolve():
         raise ValueError(f"Review output aliases input file: {input_file}")
-
     _write_file(root, manifest_path, _json_bytes(incomplete))
 
     issues: list[str] = []
@@ -1203,76 +1481,27 @@ def write_design_review_bundle_d0(
     job = PcbSvgRenderJob(model_cache=PcbSvgModelCache(), workers=DEFAULT_WORKERS)
     try:
         replace_bundle_file(
-            root, "compilation.json", compilation.to_json(limits=active_limits) + b"\n"
+            root, "compilation.json", owner.compilation.to_json(limits=active_limits) + b"\n"
         )
-
-        root_def = next(
-            row for row in data.definitions if row.id == data.root_definition_ref
-        )
-        is_multiboard = root_def.kind == "system"
-        extra_root_files: dict[str, str] = {}
-        is_partial_system = False
-
-        if not is_multiboard:
-            published = _publish_design_section(
-                root=root,
-                owner=owner,
-                definition=root_def,
-                instance_path=(),
-                prefix="",
-                options=opts,
-                limits=active_limits,
-                job=job,
-                report_pages=report_pages,
-                issues=issues,
-                ui=ui,
-            )
-            review_summary: dict[str, object] = {
-                "schema": REVIEW_SUMMARY_SCHEMA,
-                "input": Path(entry_path).name,
-                "root_kind": "design",
-                **published.summary,
-            }
-            manifest_designs: list[dict[str, object]] = [
-                _manifest_design_entry(
-                    definition_id=root_def.id,
-                    prefix="",
-                    design_summary=published.summary,
-                )
-            ]
-        else:
-            (
-                review_summary,
-                manifest_designs,
-                extra_root_files,
-                is_partial_system,
-            ) = _publish_multiboard_system(
+        root_def = next(row for row in data.definitions if row.id == data.root_definition_ref)
+        review_summary, manifest_designs, extra_root_files, is_partial_system = (
+            _publish_root_designs(
                 root=root,
                 owner=owner,
                 data=data,
                 root_def=root_def,
                 entry_path=entry_path,
-                options=opts,
-                limits=active_limits,
+                opts=opts,
+                active_limits=active_limits,
                 job=job,
                 report_pages=report_pages,
                 issues=issues,
                 ui=ui,
             )
-
+        )
         _write_file(root, "review_summary.json", _json_bytes(review_summary))
         report_payload, written_pages = _build_report_payload(entry_path, report_pages)
-        replace_bundle_file(
-            root, "design_review_report.json", _json_bytes(report_payload)
-        )
-
-        manifest_files = {
-            "readme": "README.md",
-            "review_summary": "review_summary.json",
-            "compilation": "compilation.json",
-            "report": "design_review_report.json",
-            **extra_root_files,
-        }
+        replace_bundle_file(root, "design_review_report.json", _json_bytes(report_payload))
         status_str = _bundle_status(
             is_partial_system=is_partial_system,
             report_pages=report_pages,
@@ -1283,18 +1512,27 @@ def write_design_review_bundle_d0(
             "status": status_str,
             "input": entry_path,
             "root_kind": root_def.kind,
-            "files": manifest_files,
+            "files": {
+                "readme": "README.md",
+                "review_summary": "review_summary.json",
+                "compilation": "compilation.json",
+                "report": "design_review_report.json",
+                **extra_root_files,
+            },
             "designs": manifest_designs,
             "issues": issues,
         }
-        readme_bytes = _render_readme(
-            input_path=entry_path,
-            root_kind=root_def.kind,
-            is_multiboard=is_multiboard,
-            summary=review_summary,
-            manifest=complete,
+        _write_file(
+            root,
+            "README.md",
+            _render_readme(
+                input_path=entry_path,
+                root_kind=root_def.kind,
+                is_multiboard=(root_def.kind == "system"),
+                summary=review_summary,
+                manifest=complete,
+            ),
         )
-        _write_file(root, "README.md", readme_bytes)
         _write_file(root, manifest_path, _json_bytes(complete))
     except Exception as error:
         incomplete_issues.append(str(error) or type(error).__name__)
@@ -1306,30 +1544,8 @@ def write_design_review_bundle_d0(
     finally:
         job.finish()
 
-    total_boards = 0
-    written_boards = 0
-    total_pcb_plots = 0
-    for design_entry in manifest_designs:
-        boards = design_entry.get("boards")
-        if not isinstance(boards, list):
-            continue
-        for board in boards:
-            if not isinstance(board, dict):
-                continue
-            total_boards += 1
-            if board.get("status") == "written":
-                written_boards += 1
-            layers = board.get("layers")
-            views = board.get("views")
-            if isinstance(layers, list):
-                total_pcb_plots += len(layers)
-            if isinstance(views, list):
-                total_pcb_plots += len(views)
-
+    total_boards, written_boards, total_pcb_plots = _summarize_manifest_boards(manifest_designs)
     totals = report_payload.get("totals", {})
-    total_errors = totals.get("errors", 0) if isinstance(totals, dict) else 0
-    total_warnings = totals.get("warnings", 0) if isinstance(totals, dict) else 0
-
     ui.summary(
         root_kind=root_def.kind,
         status=status_str,
@@ -1338,8 +1554,8 @@ def write_design_review_bundle_d0(
         manifest_path=manifest_path,
         written_pages=written_pages,
         total_pages=len(report_pages),
-        total_errors=int(total_errors) if isinstance(total_errors, int) else 0,
-        total_warnings=int(total_warnings) if isinstance(total_warnings, int) else 0,
+        total_errors=_int_field(totals, "errors") if isinstance(totals, dict) else 0,
+        total_warnings=_int_field(totals, "warnings") if isinstance(totals, dict) else 0,
         written_boards=written_boards,
         total_boards=total_boards,
         total_pcb_plots=total_pcb_plots,

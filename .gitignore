@@ -1,7 +1,7 @@
 # Build/packaging
 dist/
 dist-cruncher/
-build/
+/build/
 site/
 site_rust/
 _site/

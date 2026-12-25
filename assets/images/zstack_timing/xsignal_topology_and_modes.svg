@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Multi-hop xSignal chain topology and delay budget comparison across timing modes">
+<defs>
+  <style>
+    .t-title { font: 700 16px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-sub { font: 400 11.2px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-panel { font: 700 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-panel-sub { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-axis { font: 600 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+    .t-tick { font: 500 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #475569; }
+    .t-lbl { font: 600 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-mono { font: 600 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #1e293b; }
+    .t-note { font: 500 9.6px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-leg { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+  </style>
+
+</defs>
+<rect x="1" y="1" width="1118" height="618" rx="6" fill="#fbfaf7" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="24" y="31" class="t-title">Multi-Hop xSignal Graph Topology &amp; Via Accounting Modes (AOD-092)</text>
+<text x="24" y="50" class="t-sub">Series passive chain extraction plus True-Z vs. Altium (Via.PropagationDelay == 0) vs. post-back-annotation proportional scaling</text>
+<rect x="18" y="64" width="1084" height="202" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="34" y="85" class="t-panel">(a) Multi-Hop xSignal Chain Across Series Passive C1 (6-Layer 1.590 mm Board)</text>
+<rect x="34" y="96" width="548" height="122" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9" stroke-dasharray="4 3"/>
+<text x="44" y="112" class="t-mono" style="fill:#1d4ed8">Hop 1 (Net A: U1-A1 &#x2192; C1-1)</text>
+<rect x="698" y="96" width="388" height="122" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9" stroke-dasharray="4 3"/>
+<text x="708" y="112" class="t-mono" style="fill:#0f766e">Hop 2 (Net B: C1-2 &#x2192; J1-1)</text>
+<rect x="46.0" y="146.0" width="108.0" height="60.0" rx="4" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.4"/>
+<text x="100.0" y="164.0" text-anchor="middle" class="t-lbl">U1 BGA</text>
+<text x="100.0" y="179.0" text-anchor="middle" class="t-mono">Pin A1</text>
+<text x="100.0" y="193.0" text-anchor="middle" class="t-note">pkg 7.40 ps</text>
+<line x1="154.0" y1="176.0" x2="206.0" y2="176.0" stroke="#1d4ed8" stroke-width="2.2"/>
+<polygon points="205.0,172.0 212.0,176.0 205.0,180.0" fill="#1d4ed8"/>
+<text x="183.0" y="168.0" text-anchor="middle" class="t-mono" style="fill:#1d4ed8">L1 5mm</text>
+<rect x="212.0" y="146.0" width="98.0" height="60.0" rx="4" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
+<text x="261.0" y="164.0" text-anchor="middle" class="t-lbl">Via 1</text>
+<text x="261.0" y="179.0" text-anchor="middle" class="t-mono">L1 &#x2192; L4</text>
+<text x="261.0" y="193.0" text-anchor="middle" class="t-note">partial 6.85 ps</text>
+<line x1="310.0" y1="176.0" x2="372.0" y2="176.0" stroke="#0f766e" stroke-width="2.2"/>
+<polygon points="371.0,172.0 378.0,176.0 371.0,180.0" fill="#0f766e"/>
+<text x="344.0" y="168.0" text-anchor="middle" class="t-mono" style="fill:#0f766e">L4 18mm</text>
+<rect x="378.0" y="146.0" width="98.0" height="60.0" rx="4" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.4"/>
+<text x="427.0" y="164.0" text-anchor="middle" class="t-lbl">Via 2</text>
+<text x="427.0" y="179.0" text-anchor="middle" class="t-mono">L4 &#x2192; L1</text>
+<text x="427.0" y="193.0" text-anchor="middle" class="t-note">partial 6.85 ps</text>
+<line x1="476.0" y1="176.0" x2="588.0" y2="176.0" stroke="#1d4ed8" stroke-width="2.2"/>
+<polygon points="587.0,172.0 594.0,176.0 587.0,180.0" fill="#1d4ed8"/>
+<text x="535.0" y="168.0" text-anchor="middle" class="t-mono" style="fill:#1d4ed8">L1 pad</text>
+<rect x="594.0" y="146.0" width="94.0" height="60.0" rx="4" fill="#f0fdf4" stroke="#86efac" stroke-width="1.4"/>
+<text x="641.0" y="164.0" text-anchor="middle" class="t-lbl">Series C1</text>
+<text x="641.0" y="179.0" text-anchor="middle" class="t-mono">Pin 1 &#x2192; 2</text>
+<text x="641.0" y="193.0" text-anchor="middle" class="t-note">AC cap hop</text>
+<line x1="688.0" y1="176.0" x2="754.0" y2="176.0" stroke="#1d4ed8" stroke-width="2.2"/>
+<polygon points="753.0,172.0 760.0,176.0 753.0,180.0" fill="#1d4ed8"/>
+<text x="724.0" y="168.0" text-anchor="middle" class="t-mono" style="fill:#1d4ed8">L1 6mm</text>
+<rect x="760.0" y="146.0" width="104.0" height="60.0" rx="4" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.4"/>
+<text x="812.0" y="164.0" text-anchor="middle" class="t-lbl">Via 3</text>
+<text x="812.0" y="179.0" text-anchor="middle" class="t-mono">L1 &#x2192; L6</text>
+<text x="812.0" y="193.0" text-anchor="middle" class="t-note">full 10.04 ps</text>
+<line x1="864.0" y1="176.0" x2="936.0" y2="176.0" stroke="#1d4ed8" stroke-width="2.2"/>
+<polygon points="935.0,172.0 942.0,176.0 935.0,180.0" fill="#1d4ed8"/>
+<text x="903.0" y="168.0" text-anchor="middle" class="t-mono" style="fill:#1d4ed8">L6 4mm</text>
+<rect x="942.0" y="146.0" width="128.0" height="60.0" rx="4" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.4"/>
+<text x="1006.0" y="164.0" text-anchor="middle" class="t-lbl">J1 Connector</text>
+<text x="1006.0" y="179.0" text-anchor="middle" class="t-mono">Pin 1</text>
+<text x="1006.0" y="193.0" text-anchor="middle" class="t-note">0.00 ps pkg</text>
+<text x="34" y="242" class="t-note">Per-net 3-tier Dijkstra (strict &#x2192; relaxed_pv &#x2192; fallback +100 ps) trims tracks to pad bodies and deduplicates shared barrels across hops.</text>
+<rect x="18" y="278" width="1084" height="324" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="34" y="299" class="t-panel">(b) Flight-Time Budget Comparison Across Via Accounting Modes (ps)</text>
+<text x="34" y="315" class="t-panel-sub">Shows exact AOD-092 behavior including Altium proportional scaling active_span / full_span on partial-depth through-vias after back-annotation</text>
+<rect x="34.0" y="328" width="12" height="12" rx="2" fill="#7c3aed" fill-opacity="0.95" stroke="#7c3aed" stroke-width="1"/>
+<text x="51.0" y="338" class="t-leg">Die / Pkg (Pads6)</text>
+<rect x="172.0" y="328" width="12" height="12" rx="2" fill="#1d4ed8" fill-opacity="0.95" stroke="#1d4ed8" stroke-width="1"/>
+<text x="189.0" y="338" class="t-leg">Outer Microstrip (L1/L6)</text>
+<rect x="352.0" y="328" width="12" height="12" rx="2" fill="#0f766e" fill-opacity="0.95" stroke="#0f766e" stroke-width="1"/>
+<text x="369.0" y="338" class="t-leg">Inner Stripline (L4)</text>
+<rect x="508.0" y="328" width="12" height="12" rx="2" fill="#15803d" fill-opacity="0.95" stroke="#15803d" stroke-width="1"/>
+<text x="525.0" y="338" class="t-leg">Via 3 Full-Depth (L1&#x2192;L6)</text>
+<rect x="730.0" y="328" width="12" height="12" rx="2" fill="#b45309" fill-opacity="0.95" stroke="#b45309" stroke-width="1"/>
+<text x="747.0" y="338" class="t-leg">Vias 1+2 Partial (L1&#x2194;L4)</text>
+<rect x="952.0" y="328" width="12" height="12" rx="2" fill="#dc2626" fill-opacity="0.28" stroke="#dc2626" stroke-width="1"/>
+<text x="969.0" y="338" class="t-leg">Scaling / Omission Gap</text>
+<line x1="264.0" y1="354" x2="264.0" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="264.0" y="550" text-anchor="middle" class="t-tick">0 ps</text>
+<line x1="374.8" y1="354" x2="374.8" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="374.8" y="550" text-anchor="middle" class="t-tick">50 ps</text>
+<line x1="485.5" y1="354" x2="485.5" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="485.5" y="550" text-anchor="middle" class="t-tick">100 ps</text>
+<line x1="596.3" y1="354" x2="596.3" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="596.3" y="550" text-anchor="middle" class="t-tick">150 ps</text>
+<line x1="707.1" y1="354" x2="707.1" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="707.1" y="550" text-anchor="middle" class="t-tick">200 ps</text>
+<line x1="817.8" y1="354" x2="817.8" y2="534" stroke="#e2e8f0" stroke-width="1"/>
+<text x="817.8" y="550" text-anchor="middle" class="t-tick">250 ps</text>
+<text x="252.0" y="379.0" text-anchor="end" class="t-lbl">True-Z (--via-mode true-z)</text>
+<text x="252.0" y="394.0" text-anchor="end" class="t-note">Exact integrated layer-to-layer Z</text>
+<rect x="264.0" y="364.0" width="16.4" height="34" fill="#7c3aed" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="280.4" y="364.0" width="187.4" height="34" fill="#1d4ed8" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="467.8" y="364.0" width="264.4" height="34" fill="#0f766e" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="732.1" y="364.0" width="22.2" height="34" fill="#15803d" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="754.4" y="364.0" width="30.4" height="34" fill="#b45309" stroke="#ffffff" stroke-width="0.9"/>
+<text x="794.7" y="379.0" class="t-mono">235.04 ps</text>
+<text x="794.7" y="394.0" class="t-note" style="fill:#15803d;font-weight:600">Vias: +23.74 ps (exact)</text>
+<text x="252.0" y="437.0" text-anchor="end" class="t-lbl">Altium (Via.PropagationDelay == 0)</text>
+<text x="252.0" y="452.0" text-anchor="end" class="t-note">Default unannotated board (AOD-092)</text>
+<rect x="264.0" y="422.0" width="16.4" height="34" fill="#7c3aed" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="280.4" y="422.0" width="187.4" height="34" fill="#1d4ed8" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="467.8" y="422.0" width="264.4" height="34" fill="#0f766e" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="732.1" y="422.0" width="52.6" height="34" fill="#dc2626" fill-opacity="0.22" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="3 2"/>
+<text x="794.7" y="437.0" class="t-mono">211.30 ps</text>
+<text x="794.7" y="452.0" class="t-note" style="fill:#991b1b;font-weight:600">Omitted: -23.74 ps (0.00 ps via)</text>
+<text x="252.0" y="495.0" text-anchor="end" class="t-lbl">Altium after --back-annotate-vias</text>
+<text x="252.0" y="510.0" text-anchor="end" class="t-note">Full-depth 1:1; partial scaled by L_act/L_full</text>
+<rect x="264.0" y="480.0" width="16.4" height="34" fill="#7c3aed" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="280.4" y="480.0" width="187.4" height="34" fill="#1d4ed8" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="467.8" y="480.0" width="264.4" height="34" fill="#0f766e" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="732.1" y="480.0" width="22.2" height="34" fill="#15803d" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="754.4" y="480.0" width="20.5" height="34" fill="#b45309" stroke="#ffffff" stroke-width="0.9"/>
+<rect x="774.9" y="480.0" width="9.8" height="34" fill="#dc2626" fill-opacity="0.22" stroke="#dc2626" stroke-width="1.3" stroke-dasharray="3 2"/>
+<text x="794.7" y="495.0" class="t-mono">230.61 ps</text>
+<text x="794.7" y="510.0" class="t-note" style="fill:#92400e;font-weight:600">Vias: +19.31 ps (&#x0394; -4.43 ps partial)</text>
+<rect x="34" y="560" width="1052" height="32" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="44" y="580" class="t-note">Partial-depth Via 1 &amp; Via 2 ratio = 1.025 / 1.515 = 0.677 (Altium counts 4.63 ps each vs. 6.85 ps True-Z); full-depth Via 3 matches 1:1 (10.04 ps).</text>
+</svg>

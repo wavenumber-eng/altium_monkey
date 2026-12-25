@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 474" width="980" height="474" font-family="Inter,Segoe UI,Arial,sans-serif">
+<rect width="980" height="474" rx="12" fill="#0F141A"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#F1F5F9">10-Layer Megtron-6 / FR-408HR Z-Stack Via Transitions &amp; Resonant Stubs</text>
+<text x="28" y="54" font-size="12" fill="#94A3B8">Board thickness: 1.717 mm (67.6 mil) -- Active Z-path (green) vs. unused stub (red) vs. bottom backdrill (blue)</text>
+<rect x="145.0" y="84.0" width="815.0" height="6.1" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="91.1" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L1 Top (Sig)</text>
+<rect x="145.0" y="90.1" width="815.0" height="17.5" fill="#1E3028" opacity="0.72"/>
+<rect x="145.0" y="107.6" width="815.0" height="4.0" fill="#D97706" opacity="0.88"/>
+<text x="136" y="113.6" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L2 GND1</text>
+<rect x="145.0" y="111.6" width="815.0" height="21.8" fill="#162620" opacity="0.72"/>
+<rect x="145.0" y="133.4" width="815.0" height="4.0" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="139.4" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L3 Mid2 (Sig)</text>
+<rect x="145.0" y="137.4" width="815.0" height="21.8" fill="#1E3028" opacity="0.72"/>
+<rect x="145.0" y="159.3" width="815.0" height="4.0" fill="#D97706" opacity="0.88"/>
+<text x="136" y="165.3" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L4 GND2</text>
+<rect x="145.0" y="163.3" width="815.0" height="52.4" fill="#162620" opacity="0.72"/>
+<rect x="145.0" y="215.7" width="815.0" height="4.0" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="221.7" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L5 Mid4 (Sig)</text>
+<rect x="145.0" y="219.7" width="815.0" height="26.2" fill="#1E3028" opacity="0.72"/>
+<rect x="145.0" y="245.9" width="815.0" height="4.0" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="251.9" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L6 Mid5 (Sig)</text>
+<rect x="145.0" y="249.9" width="815.0" height="52.4" fill="#162620" opacity="0.72"/>
+<rect x="145.0" y="302.3" width="815.0" height="4.0" fill="#D97706" opacity="0.88"/>
+<text x="136" y="308.3" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L7 PWR1</text>
+<rect x="145.0" y="306.3" width="815.0" height="21.8" fill="#1E3028" opacity="0.72"/>
+<rect x="145.0" y="328.1" width="815.0" height="4.0" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="334.1" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L8 Mid7 (Sig)</text>
+<rect x="145.0" y="332.1" width="815.0" height="21.8" fill="#162620" opacity="0.72"/>
+<rect x="145.0" y="354.0" width="815.0" height="4.0" fill="#D97706" opacity="0.88"/>
+<text x="136" y="360.0" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L9 GND3</text>
+<rect x="145.0" y="358.0" width="815.0" height="17.5" fill="#1E3028" opacity="0.72"/>
+<rect x="145.0" y="375.4" width="815.0" height="6.1" fill="#F59E0B" opacity="0.88"/>
+<text x="136" y="382.5" text-anchor="end" font-size="11" font-weight="600" fill="#F1F5F9">L10 Bottom</text>
+<line x1="180.0" y1="87.1" x2="245.0" y2="87.1" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<line x1="245.0" y1="135.4" x2="310.0" y2="135.4" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<rect x="236.0" y="83.1" width="18" height="299.4" rx="3" fill="#161D26" stroke="#F1F5F9" stroke-width="1.5"/>
+<rect x="238.0" y="87.1" width="14" height="48.4" fill="#10B981"/>
+<rect x="238.0" y="135.4" width="14" height="112.5" fill="#F87171"/>
+<rect x="234.0" y="247.9" width="22" height="135.6" fill="#60A5FA" fill-opacity="0.30" stroke="#60A5FA" stroke-dasharray="4 3" stroke-width="1.8"/>
+<rect x="151.0" y="392" width="188" height="68" rx="8" fill="#161D26" stroke="#2B3645"/>
+<text x="245.0" y="410" text-anchor="middle" font-size="11.5" font-weight="700" fill="#F1F5F9">TX0_P: Through Shallow</text>
+<text x="245.0" y="426" text-anchor="middle" font-size="10" fill="#94A3B8">L1 -&gt; L3 (BD to L6) | Z/via=1.75 ps</text>
+<text x="245.0" y="444" text-anchor="middle" font-size="10" font-weight="700" fill="#F87171">stub=0.638 mm (f_qtr=59.9 GHz)</text>
+<line x1="384.0" y1="87.1" x2="449.0" y2="87.1" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<line x1="449.0" y1="330.1" x2="514.0" y2="330.1" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<rect x="440.0" y="83.1" width="18" height="299.4" rx="3" fill="#161D26" stroke="#F1F5F9" stroke-width="1.5"/>
+<rect x="442.0" y="87.1" width="14" height="243.1" fill="#10B981"/>
+<rect x="442.0" y="330.1" width="14" height="48.4" fill="#F87171"/>
+<rect x="438.0" y="247.9" width="22" height="135.6" fill="#F87171" fill-opacity="0.30" stroke="#F87171" stroke-dasharray="4 3" stroke-width="1.8"/>
+<rect x="355.0" y="392" width="188" height="68" rx="8" fill="#161D26" stroke="#2B3645"/>
+<text x="449.0" y="410" text-anchor="middle" font-size="11.5" font-weight="700" fill="#F1F5F9">TX0_N: Through Deep</text>
+<text x="449.0" y="426" text-anchor="middle" font-size="10" fill="#94A3B8">L1 -&gt; L8 (BD conflict) | Z/via=9.01 ps</text>
+<text x="449.0" y="444" text-anchor="middle" font-size="10" font-weight="700" fill="#F87171">CUT CONFLICT (L8 hit!)</text>
+<line x1="588.0" y1="87.1" x2="653.0" y2="87.1" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<line x1="653.0" y1="135.4" x2="718.0" y2="135.4" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<rect x="644.0" y="83.1" width="18" height="56.4" rx="3" fill="#161D26" stroke="#F1F5F9" stroke-width="1.5"/>
+<rect x="646.0" y="87.1" width="14" height="48.4" fill="#10B981"/>
+<rect x="559.0" y="392" width="188" height="68" rx="8" fill="#161D26" stroke="#2B3645"/>
+<text x="653.0" y="410" text-anchor="middle" font-size="11.5" font-weight="700" fill="#F1F5F9">RX0_P: Blind Via</text>
+<text x="653.0" y="426" text-anchor="middle" font-size="10" fill="#94A3B8">L1 -&gt; L3 (Mid2) | Z/via=1.75 ps</text>
+<text x="653.0" y="444" text-anchor="middle" font-size="10" font-weight="700" fill="#34D399">stub=0.000 mm (f_qtr=none)</text>
+<line x1="792.0" y1="87.1" x2="857.0" y2="87.1" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<line x1="857.0" y1="217.7" x2="922.0" y2="217.7" stroke="#10B981" stroke-width="5" stroke-linecap="round"/>
+<rect x="848.0" y="83.1" width="18" height="299.4" rx="3" fill="#161D26" stroke="#F1F5F9" stroke-width="1.5"/>
+<rect x="850.0" y="87.1" width="14" height="130.6" fill="#10B981"/>
+<rect x="850.0" y="217.7" width="14" height="30.2" fill="#F87171"/>
+<rect x="846.0" y="247.9" width="22" height="135.6" fill="#60A5FA" fill-opacity="0.30" stroke="#60A5FA" stroke-dasharray="4 3" stroke-width="1.8"/>
+<rect x="763.0" y="392" width="188" height="68" rx="8" fill="#161D26" stroke="#2B3645"/>
+<text x="857.0" y="410" text-anchor="middle" font-size="11.5" font-weight="700" fill="#F1F5F9">RX0_N: Backdrilled Via</text>
+<text x="857.0" y="426" text-anchor="middle" font-size="10" fill="#94A3B8">L1 -&gt; L5 (BD to L6) | Z/via=4.84 ps</text>
+<text x="857.0" y="444" text-anchor="middle" font-size="10" font-weight="700" fill="#34D399">stub=0.170 mm (f_qtr=229.0 GHz)</text>
+</svg>

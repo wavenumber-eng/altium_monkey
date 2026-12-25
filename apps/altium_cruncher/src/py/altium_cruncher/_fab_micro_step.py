@@ -37,8 +37,6 @@ from altium_monkey.geom.generated import (
     GeomPathSegmentBezier,
     GeomPathSegmentCircularArc,
     GeomPathSegmentCircularArcByRadius,
-    GeomPathSegmentEllipticalArc,
-    GeomPathSegmentLine,
     GeomPlanarRegion,
     GeomRectangle2D,
     GeomRing2D,
@@ -234,6 +232,62 @@ def _arc_center_from_radius(
     return (mx + sign * h * nx, my + sign * h * ny)
 
 
+def _append_bezier_points(
+    p0: StepPoint2D,
+    p1: StepPoint2D,
+    seg: GeomPathSegmentBezier,
+    local_pts: list[StepPoint2D],
+    local_segs: list[StepArcSegment | None],
+) -> None:
+    cps = [(pt.x * _NM_TO_MM, pt.y * _NM_TO_MM) for pt in seg.control_points]
+    steps = 16
+    for k in range(steps):
+        t = k / steps
+        u = 1.0 - t
+        if len(cps) == 1:
+            bx = u * u * p0[0] + 2 * u * t * cps[0][0] + t * t * p1[0]
+            by = u * u * p0[1] + 2 * u * t * cps[0][1] + t * t * p1[1]
+        else:
+            bx = (
+                u**3 * p0[0]
+                + 3 * u * u * t * cps[0][0]
+                + 3 * u * t * t * cps[1][0]
+                + t**3 * p1[0]
+            )
+            by = (
+                u**3 * p0[1]
+                + 3 * u * u * t * cps[0][1]
+                + 3 * u * t * t * cps[1][1]
+                + t**3 * p1[1]
+            )
+        local_pts.append((bx, by))
+        local_segs.append(None)
+
+
+def _geom_seg_to_step_arc(
+    p0: StepPoint2D, p1: StepPoint2D, seg: object
+) -> StepArcSegment | None:
+    if isinstance(seg, GeomPathSegmentCircularArc):
+        c = (seg.center.x * _NM_TO_MM, seg.center.y * _NM_TO_MM)
+        return StepArcSegment(
+            center=c, clockwise=(seg.direction == "cw"), major_arc=seg.major_arc
+        )
+    if isinstance(seg, GeomPathSegmentCircularArcByRadius):
+        c = _arc_center_from_radius(
+            p0,
+            p1,
+            seg.radius * _NM_TO_MM,
+            clockwise=(seg.direction == "cw"),
+            major_arc=seg.major_arc,
+        )
+        if c is None:
+            return None
+        return StepArcSegment(
+            center=c, clockwise=(seg.direction == "cw"), major_arc=seg.major_arc
+        )
+    return None
+
+
 def _geom_ring_to_step_ring(
     ring: GeomRing2D,
     placement: GeomAffine2D | UnsetType,
@@ -252,68 +306,11 @@ def _geom_ring_to_step_ring(
         p0 = (raw_pts[i].x * _NM_TO_MM, raw_pts[i].y * _NM_TO_MM)
         p1 = (raw_pts[(i + 1) % n].x * _NM_TO_MM, raw_pts[(i + 1) % n].y * _NM_TO_MM)
         seg = raw_segs[i]
-        if isinstance(seg, GeomPathSegmentLine):
-            local_pts.append(p0)
-            local_segs.append(None)
-        elif isinstance(seg, GeomPathSegmentCircularArc):
-            c = (seg.center.x * _NM_TO_MM, seg.center.y * _NM_TO_MM)
-            local_pts.append(p0)
-            local_segs.append(
-                StepArcSegment(
-                    center=c,
-                    clockwise=(seg.direction == "cw"),
-                    major_arc=seg.major_arc,
-                )
-            )
-        elif isinstance(seg, GeomPathSegmentCircularArcByRadius):
-            c = _arc_center_from_radius(
-                p0,
-                p1,
-                seg.radius * _NM_TO_MM,
-                clockwise=(seg.direction == "cw"),
-                major_arc=seg.major_arc,
-            )
-            local_pts.append(p0)
-            if c is None:
-                local_segs.append(None)
-            else:
-                local_segs.append(
-                    StepArcSegment(
-                        center=c,
-                        clockwise=(seg.direction == "cw"),
-                        major_arc=seg.major_arc,
-                    )
-                )
-        elif isinstance(seg, GeomPathSegmentBezier):
-            cps = [(pt.x * _NM_TO_MM, pt.y * _NM_TO_MM) for pt in seg.control_points]
-            steps = 16
-            for k in range(steps):
-                t = k / steps
-                u = 1.0 - t
-                if len(cps) == 1:
-                    bx = u * u * p0[0] + 2 * u * t * cps[0][0] + t * t * p1[0]
-                    by = u * u * p0[1] + 2 * u * t * cps[0][1] + t * t * p1[1]
-                else:
-                    bx = (
-                        u**3 * p0[0]
-                        + 3 * u * u * t * cps[0][0]
-                        + 3 * u * t * t * cps[1][0]
-                        + t**3 * p1[0]
-                    )
-                    by = (
-                        u**3 * p0[1]
-                        + 3 * u * u * t * cps[0][1]
-                        + 3 * u * t * t * cps[1][1]
-                        + t**3 * p1[1]
-                    )
-                local_pts.append((bx, by))
-                local_segs.append(None)
-        elif isinstance(seg, GeomPathSegmentEllipticalArc):
-            local_pts.append(p0)
-            local_segs.append(None)
+        if isinstance(seg, GeomPathSegmentBezier):
+            _append_bezier_points(p0, p1, seg, local_pts, local_segs)
         else:
             local_pts.append(p0)
-            local_segs.append(None)
+            local_segs.append(_geom_seg_to_step_arc(p0, p1, seg))
 
     if len(local_pts) < 2:
         return None
@@ -435,6 +432,100 @@ def _rounded_rect_profile(
     return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
 
 
+def _chamfered_rect_to_step_shape(
+    shape: GeomChamferedRectangle2D,
+    placement: GeomAffine2D | UnsetType,
+    ox_mm: float,
+    oy_mm: float,
+) -> StepShape2D:
+    w = shape.width * _NM_TO_MM
+    h = shape.height * _NM_TO_MM
+    c = min(shape.chamfer * _NM_TO_MM, 0.5 * w - _EPS, 0.5 * h - _EPS)
+    cx, cy = shape.center.x_mm, shape.center.y_mm
+    hw, hh = 0.5 * w, 0.5 * h
+    corners = set(shape.corners)
+    corner_specs = (
+        ("lower_left", (cx - hw, cy - hh), ((cx - hw, cy - hh + c), (cx - hw + c, cy - hh))),
+        ("lower_right", (cx + hw, cy - hh), ((cx + hw - c, cy - hh), (cx + hw, cy - hh + c))),
+        ("upper_right", (cx + hw, cy + hh), ((cx + hw, cy + hh - c), (cx + hw - c, cy + hh))),
+        ("upper_left", (cx - hw, cy + hh), ((cx - hw + c, cy + hh), (cx - hw, cy + hh - c))),
+    )
+    pts: list[StepPoint2D] = []
+    for name, sharp, chamfered in corner_specs:
+        if name in corners and c > _EPS:
+            pts.extend(chamfered)
+        else:
+            pts.append(sharp)
+    ring = StepRing(tuple(pts), tuple(None for _ in pts))
+    return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
+
+
+def _basic_geom_area_to_step_shape(
+    shape: GeomArea2D,
+    placement: GeomAffine2D | UnsetType,
+    ox_mm: float,
+    oy_mm: float,
+) -> StepShape2D | None:
+    if isinstance(shape, GeomDisk2D):
+        r = shape.radius * _NM_TO_MM
+        if r <= _EPS:
+            return None
+        gx, gy = _apply_affine_xy(shape.center.x_mm, shape.center.y_mm, placement, ox_mm, oy_mm)
+        return StepDisk(gx, gy, r)
+    if isinstance(shape, GeomAnnulus2D):
+        ro, ri = shape.outer_radius * _NM_TO_MM, shape.inner_radius * _NM_TO_MM
+        if ro <= _EPS:
+            return None
+        gx, gy = _apply_affine_xy(shape.center.x_mm, shape.center.y_mm, placement, ox_mm, oy_mm)
+        return StepDisk(gx, gy, ro) if ri <= _EPS or ri >= ro - _EPS else StepAnnulus(gx, gy, ro, ri)
+    if isinstance(shape, GeomRectangle2D):
+        w, h = shape.width * _NM_TO_MM, shape.height * _NM_TO_MM
+        if w <= _EPS or h <= _EPS:
+            return None
+        cx, cy, hw, hh = shape.center.x_mm, shape.center.y_mm, 0.5 * w, 0.5 * h
+        ring = StepRing(
+            ((cx - hw, cy - hh), (cx + hw, cy - hh), (cx + hw, cy + hh), (cx - hw, cy + hh)),
+            (None, None, None, None),
+        )
+        return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
+    return None
+
+
+def _polygon_geom_area_to_step_shape(
+    shape: GeomArea2D,
+    placement: GeomAffine2D | UnsetType,
+    ox_mm: float,
+    oy_mm: float,
+) -> StepShape2D | None:
+    if isinstance(shape, GeomChamferedRectangle2D):
+        return _chamfered_rect_to_step_shape(shape, placement, ox_mm, oy_mm)
+    if isinstance(shape, GeomTrapezoid2D):
+        w, h = shape.width * _NM_TO_MM, shape.height * _NM_TO_MM
+        dx, dy = shape.delta_x * _NM_TO_MM, shape.delta_y * _NM_TO_MM
+        cx, cy, hw, hh = shape.center.x_mm, shape.center.y_mm, 0.5 * w, 0.5 * h
+        ring = StepRing(
+            (
+                (cx - hw - 0.5 * dx, cy - hh - 0.5 * dy),
+                (cx + hw + 0.5 * dx, cy - hh + 0.5 * dy),
+                (cx + hw - 0.5 * dx, cy + hh - 0.5 * dy),
+                (cx - hw + 0.5 * dx, cy + hh + 0.5 * dy),
+            ),
+            (None, None, None, None),
+        )
+        return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
+    if isinstance(shape, GeomPlanarRegion):
+        outer = _geom_ring_to_step_ring(shape.outer, placement, ox_mm, oy_mm)
+        if outer is None:
+            return None
+        holes = tuple(
+            sh
+            for hring in shape.holes
+            if (sh := _geom_ring_to_step_ring(hring, placement, ox_mm, oy_mm)) is not None
+        )
+        return StepExtrusionProfile(outer, holes)
+    return None
+
+
 def geom_area_to_step_shape(
     shape: GeomArea2D,
     placement: GeomAffine2D | UnsetType,
@@ -442,133 +533,23 @@ def geom_area_to_step_shape(
     oy_mm: float,
 ) -> StepShape2D | None:
     """Convert any ``GeomArea2D`` plus optional affine placement to ``StepShape2D``."""
-    if isinstance(shape, GeomDisk2D):
-        r = shape.radius * _NM_TO_MM
-        if r <= _EPS:
-            return None
-        gx, gy = _apply_affine_xy(
-            shape.center.x_mm, shape.center.y_mm, placement, ox_mm, oy_mm
-        )
-        return StepDisk(gx, gy, r)
-
-    if isinstance(shape, GeomAnnulus2D):
-        ro = shape.outer_radius * _NM_TO_MM
-        ri = shape.inner_radius * _NM_TO_MM
-        if ro <= _EPS:
-            return None
-        gx, gy = _apply_affine_xy(
-            shape.center.x_mm, shape.center.y_mm, placement, ox_mm, oy_mm
-        )
-        if ri <= _EPS or ri >= ro - _EPS:
-            return StepDisk(gx, gy, ro)
-        return StepAnnulus(gx, gy, ro, ri)
-
-    if isinstance(shape, GeomRectangle2D):
-        w = shape.width * _NM_TO_MM
-        h = shape.height * _NM_TO_MM
-        if w <= _EPS or h <= _EPS:
-            return None
-        cx, cy = shape.center.x_mm, shape.center.y_mm
-        hw, hh = 0.5 * w, 0.5 * h
-        ring = StepRing(
-            points=(
-                (cx - hw, cy - hh),
-                (cx + hw, cy - hh),
-                (cx + hw, cy + hh),
-                (cx - hw, cy + hh),
-            ),
-            segs=(None, None, None, None),
-        )
-        return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
-
+    if isinstance(shape, (GeomDisk2D, GeomAnnulus2D, GeomRectangle2D)):
+        return _basic_geom_area_to_step_shape(shape, placement, ox_mm, oy_mm)
     if isinstance(shape, GeomRoundedRectangle2D):
-        w = shape.width * _NM_TO_MM
-        h = shape.height * _NM_TO_MM
+        w, h = shape.width * _NM_TO_MM, shape.height * _NM_TO_MM
         if w <= _EPS or h <= _EPS:
             return None
         return _rounded_rect_profile(
-            shape.center.x_mm,
-            shape.center.y_mm,
-            w,
-            h,
-            shape.radius * _NM_TO_MM,
-            placement,
-            ox_mm,
-            oy_mm,
+            shape.center.x_mm, shape.center.y_mm, w, h, shape.radius * _NM_TO_MM, placement, ox_mm, oy_mm
         )
-
     if isinstance(shape, GeomCapsule2D):
-        length = shape.length * _NM_TO_MM
-        width = shape.width * _NM_TO_MM
+        length, width = shape.length * _NM_TO_MM, shape.width * _NM_TO_MM
         if length <= _EPS or width <= _EPS:
             return None
         return _capsule_profile(
-            shape.center.x_mm,
-            shape.center.y_mm,
-            length,
-            width,
-            placement,
-            ox_mm,
-            oy_mm,
+            shape.center.x_mm, shape.center.y_mm, length, width, placement, ox_mm, oy_mm
         )
-
-    if isinstance(shape, GeomChamferedRectangle2D):
-        w = shape.width * _NM_TO_MM
-        h = shape.height * _NM_TO_MM
-        c = min(shape.chamfer * _NM_TO_MM, 0.5 * w - _EPS, 0.5 * h - _EPS)
-        cx, cy = shape.center.x_mm, shape.center.y_mm
-        hw, hh = 0.5 * w, 0.5 * h
-        corners = set(shape.corners)
-        pts: list[StepPoint2D] = []
-        if "lower_left" in corners and c > _EPS:
-            pts.extend([(cx - hw, cy - hh + c), (cx - hw + c, cy - hh)])
-        else:
-            pts.append((cx - hw, cy - hh))
-        if "lower_right" in corners and c > _EPS:
-            pts.extend([(cx + hw - c, cy - hh), (cx + hw, cy - hh + c)])
-        else:
-            pts.append((cx + hw, cy - hh))
-        if "upper_right" in corners and c > _EPS:
-            pts.extend([(cx + hw, cy + hh - c), (cx + hw - c, cy + hh)])
-        else:
-            pts.append((cx + hw, cy + hh))
-        if "upper_left" in corners and c > _EPS:
-            pts.extend([(cx - hw + c, cy + hh), (cx - hw, cy + hh - c)])
-        else:
-            pts.append((cx - hw, cy + hh))
-        ring = StepRing(tuple(pts), tuple(None for _ in pts))
-        return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
-
-    if isinstance(shape, GeomTrapezoid2D):
-        w = shape.width * _NM_TO_MM
-        h = shape.height * _NM_TO_MM
-        dx = shape.delta_x * _NM_TO_MM
-        dy = shape.delta_y * _NM_TO_MM
-        cx, cy = shape.center.x_mm, shape.center.y_mm
-        hw, hh = 0.5 * w, 0.5 * h
-        ring = StepRing(
-            points=(
-                (cx - hw - 0.5 * dx, cy - hh - 0.5 * dy),
-                (cx + hw + 0.5 * dx, cy - hh + 0.5 * dy),
-                (cx + hw - 0.5 * dx, cy + hh - 0.5 * dy),
-                (cx - hw + 0.5 * dx, cy + hh + 0.5 * dy),
-            ),
-            segs=(None, None, None, None),
-        )
-        return StepExtrusionProfile(_transform_ring(ring, placement, ox_mm, oy_mm))
-
-    if isinstance(shape, GeomPlanarRegion):
-        outer = _geom_ring_to_step_ring(shape.outer, placement, ox_mm, oy_mm)
-        if outer is None:
-            return None
-        holes: list[StepRing] = []
-        for hring in shape.holes:
-            sh = _geom_ring_to_step_ring(hring, placement, ox_mm, oy_mm)
-            if sh is not None:
-                holes.append(sh)
-        return StepExtrusionProfile(outer, tuple(holes))
-
-    return None
+    return _polygon_geom_area_to_step_shape(shape, placement, ox_mm, oy_mm)
 
 
 def _line_stroke_shape(
@@ -630,6 +611,44 @@ def _line_stroke_shape(
     return StepExtrusionProfile(ring)
 
 
+def _full_arc_ring_shape(cx: float, cy: float, radius: float, half_w: float) -> StepShape2D:
+    r_out = radius + half_w
+    r_in = radius - half_w
+    return StepAnnulus(cx, cy, r_out, r_in) if r_in > _EPS else StepDisk(cx, cy, r_out)
+
+
+def _partial_arc_stroke_profile(
+    center: StepPoint2D,
+    start_p: StepPoint2D,
+    end_p: StepPoint2D,
+    a0: float,
+    a1: float,
+    r_out: float,
+    r_in: float,
+    cap: str,
+) -> StepExtrusionProfile:
+    cx, cy = center
+    points = (
+        (cx + r_out * math.cos(a0), cy + r_out * math.sin(a0)),
+        (cx + r_out * math.cos(a1), cy + r_out * math.sin(a1)),
+        (cx + r_in * math.cos(a1), cy + r_in * math.sin(a1)),
+        (cx + r_in * math.cos(a0), cy + r_in * math.sin(a0)),
+    )
+    end_cap = None if cap == "butt" else StepArcSegment(end_p, clockwise=False)
+    start_cap = None if cap == "butt" else StepArcSegment(start_p, clockwise=False)
+    return StepExtrusionProfile(
+        StepRing(
+            points=points,
+            segs=(
+                StepArcSegment(center, clockwise=False),
+                end_cap,
+                StepArcSegment(center, clockwise=True),
+                start_cap,
+            ),
+        )
+    )
+
+
 def _arc_stroke_shape(
     p0: StepPoint2D,
     p1: StepPoint2D,
@@ -643,68 +662,49 @@ def _arc_stroke_shape(
     if half_w <= _EPS:
         return None
     cx, cy = center
-    r0 = math.hypot(p0[0] - cx, p0[1] - cy)
-    r1 = math.hypot(p1[0] - cx, p1[1] - cy)
-    radius = 0.5 * (r0 + r1)
+    radius = 0.5 * (math.hypot(p0[0] - cx, p0[1] - cy) + math.hypot(p1[0] - cx, p1[1] - cy))
     if radius <= _EPS:
         return StepDisk(cx, cy, half_w)
-
     if full_turn or math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= _EPS:
-        r_out = radius + half_w
-        r_in = radius - half_w
-        if r_in > _EPS:
-            return StepAnnulus(cx, cy, r_out, r_in)
-        return StepDisk(cx, cy, r_out)
+        return _full_arc_ring_shape(cx, cy, radius, half_w)
 
-    if clockwise:
-        start_p, end_p = p1, p0
-    else:
-        start_p, end_p = p0, p1
-
+    start_p, end_p = (p1, p0) if clockwise else (p0, p1)
     a0 = math.atan2(start_p[1] - cy, start_p[0] - cx)
     a1 = math.atan2(end_p[1] - cy, end_p[0] - cx)
     sweep = (a1 - a0) % (2.0 * math.pi)
     if sweep <= _EPS or sweep >= 2.0 * math.pi - _EPS:
-        r_out = radius + half_w
-        r_in = radius - half_w
-        return (
-            StepAnnulus(cx, cy, r_out, r_in)
-            if r_in > _EPS
-            else StepDisk(cx, cy, r_out)
-        )
-
-    r_out = radius + half_w
-    r_in = radius - half_w
+        return _full_arc_ring_shape(cx, cy, radius, half_w)
+    r_out, r_in = radius + half_w, radius - half_w
     if r_in <= _EPS:
         return StepDisk(cx, cy, r_out)
+    return _partial_arc_stroke_profile(center, start_p, end_p, a0, a1, r_out, r_in, cap)
 
-    out_start = (cx + r_out * math.cos(a0), cy + r_out * math.sin(a0))
-    out_end = (cx + r_out * math.cos(a1), cy + r_out * math.sin(a1))
-    in_end = (cx + r_in * math.cos(a1), cy + r_in * math.sin(a1))
-    in_start = (cx + r_in * math.cos(a0), cy + r_in * math.sin(a0))
 
-    if cap == "butt":
-        ring = StepRing(
-            points=(out_start, out_end, in_end, in_start),
-            segs=(
-                StepArcSegment(center, clockwise=False),
-                None,
-                StepArcSegment(center, clockwise=True),
-                None,
-            ),
+def _stroke_segment_to_shape(
+    p0: StepPoint2D,
+    p1: StepPoint2D,
+    seg: object,
+    ox_mm: float,
+    oy_mm: float,
+    width_mm: float,
+    cap: str,
+    full_turn: bool,
+) -> StepShape2D | None:
+    if isinstance(seg, GeomPathSegmentCircularArc):
+        c = (seg.center.x * _NM_TO_MM - ox_mm, seg.center.y * _NM_TO_MM - oy_mm)
+        return _arc_stroke_shape(
+            p0, p1, c, clockwise=(seg.direction == "cw"), width_mm=width_mm, cap=cap, full_turn=full_turn
         )
-        return StepExtrusionProfile(ring)
-
-    ring = StepRing(
-        points=(out_start, out_end, in_end, in_start),
-        segs=(
-            StepArcSegment(center, clockwise=False),
-            StepArcSegment(end_p, clockwise=False),
-            StepArcSegment(center, clockwise=True),
-            StepArcSegment(start_p, clockwise=False),
-        ),
-    )
-    return StepExtrusionProfile(ring)
+    if isinstance(seg, GeomPathSegmentCircularArcByRadius):
+        c = _arc_center_from_radius(
+            p0, p1, seg.radius * _NM_TO_MM, clockwise=(seg.direction == "cw"), major_arc=seg.major_arc
+        )
+        if c is None:
+            return None
+        return _arc_stroke_shape(
+            p0, p1, c, clockwise=(seg.direction == "cw"), width_mm=width_mm, cap=cap, full_turn=False
+        )
+    return _line_stroke_shape(p0, p1, width_mm, cap)
 
 
 def fab_stroke_to_step_shapes(
@@ -721,53 +721,14 @@ def fab_stroke_to_step_shapes(
         (p.x * _NM_TO_MM - ox_mm, p.y * _NM_TO_MM - oy_mm) for p in swept.path.points
     ]
     segs = swept.path.segs
-    full_turn = stroke.full_turn is True
+    single_full_turn = (stroke.full_turn is True) and len(segs) == 1
     out: list[StepShape2D] = []
-
     for i, seg in enumerate(segs):
-        p0 = pts[i]
-        p1 = pts[i + 1]
-        if isinstance(seg, GeomPathSegmentLine):
-            sh = _line_stroke_shape(p0, p1, width_mm, swept.cap)
-            if sh is not None:
-                out.append(sh)
-        elif isinstance(seg, GeomPathSegmentCircularArc):
-            c = (seg.center.x * _NM_TO_MM - ox_mm, seg.center.y * _NM_TO_MM - oy_mm)
-            sh = _arc_stroke_shape(
-                p0,
-                p1,
-                c,
-                clockwise=(seg.direction == "cw"),
-                width_mm=width_mm,
-                cap=swept.cap,
-                full_turn=full_turn and len(segs) == 1,
-            )
-            if sh is not None:
-                out.append(sh)
-        elif isinstance(seg, GeomPathSegmentCircularArcByRadius):
-            c = _arc_center_from_radius(
-                p0,
-                p1,
-                seg.radius * _NM_TO_MM,
-                clockwise=(seg.direction == "cw"),
-                major_arc=seg.major_arc,
-            )
-            if c is not None:
-                sh = _arc_stroke_shape(
-                    p0,
-                    p1,
-                    c,
-                    clockwise=(seg.direction == "cw"),
-                    width_mm=width_mm,
-                    cap=swept.cap,
-                    full_turn=False,
-                )
-                if sh is not None:
-                    out.append(sh)
-        else:
-            sh = _line_stroke_shape(p0, p1, width_mm, swept.cap)
-            if sh is not None:
-                out.append(sh)
+        sh = _stroke_segment_to_shape(
+            pts[i], pts[i + 1], seg, ox_mm, oy_mm, width_mm, swept.cap, single_full_turn
+        )
+        if sh is not None:
+            out.append(sh)
     return out
 
 
@@ -926,6 +887,52 @@ def _clean_poly_ring_coords(
     return pts
 
 
+def _extract_shapely_polys(g: BaseGeometry) -> list[Polygon]:
+    if isinstance(g, Polygon):
+        return [g]
+    if isinstance(g, MultiPolygon):
+        return list(g.geoms)
+    if not hasattr(g, "geoms"):
+        return []
+    found: list[Polygon] = []
+    for sub in g.geoms:  # type: ignore[union-attr]
+        if isinstance(sub, Polygon):
+            found.append(sub)
+        elif isinstance(sub, MultiPolygon):
+            found.extend(sub.geoms)
+    return found
+
+
+def _polygon_has_pinch(poly: Polygon) -> bool:
+    if not poly.interiors:
+        return False
+    if any(poly.exterior.distance(hole) < 1e-3 for hole in poly.interiors):
+        return True
+    for i in range(len(poly.interiors)):
+        for j in range(i + 1, len(poly.interiors)):
+            if poly.interiors[i].distance(poly.interiors[j]) < 1e-3:
+                return True
+    return False
+
+
+def _polygon_to_step_profile(poly: Polygon) -> StepExtrusionProfile | None:
+    if poly.is_empty or poly.area < 1e-5:
+        return None
+    ext = _clean_poly_ring_coords(
+        [(float(c[0]), float(c[1])) for c in list(poly.exterior.coords)[:-1]]
+    )
+    if len(ext) < 3:
+        return None
+    holes: list[StepRing] = []
+    for interior in poly.interiors:
+        icoords = _clean_poly_ring_coords(
+            [(float(c[0]), float(c[1])) for c in list(interior.coords)[:-1]]
+        )
+        if len(icoords) >= 3 and Polygon(icoords).area >= 1e-5:
+            holes.append(StepRing(points=tuple(icoords), segs=tuple(None for _ in icoords)))
+    return StepExtrusionProfile(StepRing(tuple(ext), tuple(None for _ in ext)), tuple(holes))
+
+
 def _shapely_to_step_shapes(
     geom: BaseGeometry, *, simplify_tol_mm: float = 0.002
 ) -> list[StepShape2D]:
@@ -936,76 +943,21 @@ def _shapely_to_step_shapes(
     if not geom.is_valid:
         geom = make_valid(geom)
 
-    def _extract_polys(g: BaseGeometry) -> list[Polygon]:
-        found: list[Polygon] = []
-        if isinstance(g, Polygon):
-            found.append(g)
-        elif isinstance(g, MultiPolygon):
-            found.extend(g.geoms)
-        elif hasattr(g, "geoms"):
-            for sub in g.geoms:  # type: ignore[union-attr]
-                if isinstance(sub, Polygon):
-                    found.append(sub)
-                elif isinstance(sub, MultiPolygon):
-                    found.extend(sub.geoms)
-        return found
-
-    polys = _extract_polys(geom)
-    # Break OGC-valid single-vertex pinches between exterior/interior rings
-    # (OCCT B-Rep requires FACE_BOUND holes to be strictly disjoint from FACE_OUTER_BOUND).
     depinched: list[Polygon] = []
-    for poly in polys:
+    for poly in _extract_shapely_polys(geom):
         if poly.is_empty or poly.area < 1e-5:
             continue
-        if poly.interiors:
-            ext_line = poly.exterior
-            has_pinch = any(ext_line.distance(hole) < 1e-3 for hole in poly.interiors)
-            if not has_pinch and len(poly.interiors) > 1:
-                for i in range(len(poly.interiors)):
-                    for j in range(i + 1, len(poly.interiors)):
-                        if poly.interiors[i].distance(poly.interiors[j]) < 1e-3:
-                            has_pinch = True
-                            break
-                    if has_pinch:
-                        break
-            if has_pinch:
-                opened = poly.buffer(-1e-3, join_style="mitre").buffer(
-                    1e-3, join_style="mitre"
-                )
-                depinched.extend(_extract_polys(opened))
-                continue
-        depinched.append(poly)
+        if _polygon_has_pinch(poly):
+            opened = poly.buffer(-1e-3, join_style="mitre").buffer(1e-3, join_style="mitre")
+            depinched.extend(_extract_shapely_polys(opened))
+        else:
+            depinched.append(poly)
 
-    result: list[StepShape2D] = []
-    for poly in depinched:
-        if poly.is_empty or poly.area < 1e-5:
-            continue
-        ext = _clean_poly_ring_coords(
-            [(float(c[0]), float(c[1])) for c in list(poly.exterior.coords)[:-1]]
-        )
-        if len(ext) < 3:
-            continue
-        outer_ring = StepRing(
-            points=tuple(ext),
-            segs=tuple(None for _ in ext),
-        )
-        holes: list[StepRing] = []
-        for interior in poly.interiors:
-            icoords = _clean_poly_ring_coords(
-                [(float(c[0]), float(c[1])) for c in list(interior.coords)[:-1]]
-            )
-            if len(icoords) < 3:
-                continue
-            if Polygon(icoords).area < 1e-5:
-                continue
-            holes.append(
-                StepRing(
-                    points=tuple(icoords),
-                    segs=tuple(None for _ in icoords),
-                )
-            )
-        result.append(StepExtrusionProfile(outer_ring, tuple(holes)))
-    return result
+    return [
+        prof
+        for poly in depinched
+        if (prof := _polygon_to_step_profile(poly)) is not None
+    ]
 
 
 def _bbox_polygon(bbox: tuple[float, float, float, float]) -> Polygon:
@@ -1031,34 +983,203 @@ def _hole_shape_to_cw_ring(hole: StepShape2D) -> StepRing | None:
     return None
 
 
+def _concentric_disk_cut(
+    shape: StepShape2D, hole: StepShape2D
+) -> tuple[bool, StepShape2D | None]:
+    """Handle concentric disk/annulus minus circular drill. Returns ``(handled, result)``."""
+    if not isinstance(hole, StepDisk):
+        return False, None
+    if isinstance(shape, StepDisk):
+        if math.hypot(hole.cx - shape.cx, hole.cy - shape.cy) > _CONCENTRIC_TOL_MM:
+            return False, None
+        if hole.radius >= shape.radius - _EPS:
+            return True, None
+        return True, StepAnnulus(shape.cx, shape.cy, shape.radius, hole.radius)
+    if isinstance(shape, StepAnnulus):
+        if math.hypot(hole.cx - shape.cx, hole.cy - shape.cy) > _CONCENTRIC_TOL_MM:
+            return False, None
+        if hole.radius <= shape.inner_radius + _EPS:
+            return True, shape
+        if hole.radius >= shape.outer_radius - _EPS:
+            return True, None
+        return True, StepAnnulus(shape.cx, shape.cy, shape.outer_radius, hole.radius)
+    return False, None
+
+
+def _shape_as_profile(shape: StepShape2D) -> StepExtrusionProfile | None:
+    if isinstance(shape, StepExtrusionProfile):
+        return shape
+    if isinstance(shape, StepDisk) and shape.radius > _EPS:
+        return StepExtrusionProfile(
+            _disk_to_semicircle_ring(shape.cx, shape.cy, shape.radius, clockwise=False)
+        )
+    return None
+
+
+def _attach_matching_holes(
+    ss: StepShape2D, matched: list[StepRing]
+) -> StepShape2D:
+    if not isinstance(ss, StepExtrusionProfile) or not matched:
+        return ss
+    ssp = _step_shape_to_shapely(ss, circle_steps=16)
+    sm = [hr for hr in matched if ssp.contains(Polygon(_sample_ring_xy(hr, 12)))]
+    return StepExtrusionProfile(ss.outer, (*ss.holes, *sm))
+
+
+def _partition_isolated_holes_for_poly(
+    dsp: Polygon, isolated_analytic: list[StepRing]
+) -> tuple[list[StepRing], list[BaseGeometry]]:
+    matched: list[StepRing] = []
+    extra_cut: list[BaseGeometry] = []
+    dsp_bound = dsp.boundary
+    for hr in isolated_analytic:
+        hp = Polygon(_sample_ring_xy(hr, 16))
+        if not dsp.intersects(hp):
+            continue
+        if dsp.contains(hp) and dsp_bound.distance(hp) > 5e-3:
+            matched.append(hr)
+        else:
+            extra_cut.append(hp)
+    return matched, extra_cut
+
+
+def _reapply_isolated_holes_to_piece(
+    ds: StepShape2D,
+    isolated_analytic: list[StepRing],
+) -> list[StepShape2D]:
+    if not isinstance(ds, StepExtrusionProfile):
+        return [ds]
+    dsp = _step_shape_to_shapely(ds, circle_steps=16)
+    if not isinstance(dsp, Polygon) or dsp.is_empty:
+        return []
+    matched, extra_cut = _partition_isolated_holes_for_poly(dsp, isolated_analytic)
+    if not extra_cut:
+        return [StepExtrusionProfile(ds.outer, (*ds.holes, *matched))]
+    sub_cutter = extra_cut[0] if len(extra_cut) == 1 else unary_union(extra_cut)
+    return [_attach_matching_holes(ss, matched) for ss in _shapely_to_step_shapes(dsp.difference(sub_cutter))]
+
+
+def _is_isolated_analytic_hole(
+    local_i: int,
+    h_idx: int,
+    hit_idxs: list[int],
+    hit_boxes: list[Polygon],
+    local_tree: STRtree,
+    spoly: Polygon,
+    sbound: BaseGeometry,
+    hole_shapes: list[StepShape2D],
+    hole_polys_cache: dict[int, BaseGeometry],
+) -> StepRing | None:
+    ring = _hole_shape_to_cw_ring(hole_shapes[h_idx])
+    if ring is None:
+        return None
+    h_poly = hole_polys_cache[h_idx]
+    if not (spoly.contains(h_poly) and sbound.distance(h_poly) > 5e-3):
+        return None
+    neighbors = [
+        int(j)
+        for j in local_tree.query(hit_boxes[local_i], predicate="intersects")
+        if int(j) != local_i
+    ]
+    if any(h_poly.intersects(hole_polys_cache[hit_idxs[j]]) for j in neighbors):
+        return None
+    return ring
+
+
+def _subtract_holes_from_profile(
+    profile_shape: StepExtrusionProfile,
+    spoly: Polygon,
+    hit_idxs: list[int],
+    hole_shapes: list[StepShape2D],
+    hole_boxes: list[Polygon],
+    hole_polys_cache: dict[int, BaseGeometry],
+) -> list[StepShape2D]:
+    hit_boxes = [hole_boxes[idx] for idx in hit_idxs]
+    local_tree = STRtree(hit_boxes)
+    isolated_analytic: list[StepRing] = []
+    complex_holes: list[BaseGeometry] = []
+    sbound = spoly.boundary
+    for local_i, h_idx in enumerate(hit_idxs):
+        ring = _is_isolated_analytic_hole(
+            local_i, h_idx, hit_idxs, hit_boxes, local_tree, spoly, sbound, hole_shapes, hole_polys_cache
+        )
+        if ring is not None:
+            isolated_analytic.append(ring)
+        else:
+            complex_holes.append(hole_polys_cache[h_idx])
+
+    if not complex_holes:
+        return [StepExtrusionProfile(profile_shape.outer, (*profile_shape.holes, *isolated_analytic))]
+    cutter = complex_holes[0] if len(complex_holes) == 1 else unary_union(complex_holes)
+    diff_shapes = _shapely_to_step_shapes(spoly.difference(cutter))
+    if not isolated_analytic:
+        return diff_shapes
+    out: list[StepShape2D] = []
+    for ds in diff_shapes:
+        out.extend(_reapply_isolated_holes_to_piece(ds, isolated_analytic))
+    return out
+
+
+def _single_hole_fast_path(
+    shape: StepShape2D, hole_idxs: list[int], hole_shapes: list[StepShape2D]
+) -> tuple[bool, list[StepShape2D]]:
+    if len(hole_idxs) != 1:
+        return False, []
+    handled, result = _concentric_disk_cut(shape, hole_shapes[hole_idxs[0]])
+    if not handled:
+        return False, []
+    return True, ([] if result is None else [result])
+
+
+def _subtract_drills_from_single_shape(
+    shape: StepShape2D,
+    candidate_idxs: list[int],
+    hole_shapes: list[StepShape2D],
+    hole_boxes: list[Polygon],
+    hole_polys_cache: dict[int, BaseGeometry],
+) -> list[StepShape2D]:
+    if isinstance(shape, StepDisk):
+        handled, fast_res = _single_hole_fast_path(shape, candidate_idxs, hole_shapes)
+        if handled:
+            return fast_res
+
+    spoly = _step_shape_to_shapely(shape, circle_steps=24)
+    if spoly.is_empty:
+        return []
+    hit_idxs = [
+        idx
+        for idx in candidate_idxs
+        if spoly.intersects(
+            hole_polys_cache.setdefault(idx, _step_shape_to_shapely(hole_shapes[idx], circle_steps=20))
+        )
+    ]
+    if not hit_idxs:
+        return [shape]
+    handled, fast_res = _single_hole_fast_path(shape, hit_idxs, hole_shapes)
+    if handled:
+        return fast_res
+
+    profile_shape = _shape_as_profile(shape)
+    if profile_shape is not None and isinstance(spoly, Polygon):
+        return _subtract_holes_from_profile(
+            profile_shape, spoly, hit_idxs, hole_shapes, hole_boxes, hole_polys_cache
+        )
+    hit_polys = [hole_polys_cache[idx] for idx in hit_idxs]
+    cutter = hit_polys[0] if len(hit_polys) == 1 else unary_union(hit_polys)
+    return _shapely_to_step_shapes(spoly.difference(cutter))
+
+
 def _subtract_drills_from_shapes(
     shapes: list[StepShape2D],
     hole_shapes: list[StepShape2D],
 ) -> list[StepShape2D]:
-    """Subtract 2D drill/cutout regions from shapes with AABB + exact analytic fast paths.
-
-    Fast paths keep geometry exact & compact:
-    1. Untouched shapes stay 100% untouched (exact analytic + instanced).
-    2. Concentric ``StepDisk`` minus single circular drill -> exact ``StepAnnulus``.
-    3. Concentric ``StepAnnulus`` minus single circular drill -> exact ``StepAnnulus``.
-    4. Strictly-interior, mutually-disjoint holes inside a profile (or disk) ->
-       injected directly as exact analytic 2-arc circular / capsule hole rings
-       without polygonizing outer arcs or holes.
-    """
+    """Subtract 2D drill/cutout regions from shapes with AABB + exact analytic fast paths."""
     if not shapes or not hole_shapes:
         return shapes
 
     hole_boxes = [_bbox_polygon(_shape_bbox(h)) for h in hole_shapes]
     hole_tree = STRtree(hole_boxes)
     hole_polys_cache: dict[int, BaseGeometry] = {}
-
-    def _get_hole_poly(idx: int) -> BaseGeometry:
-        poly = hole_polys_cache.get(idx)
-        if poly is None:
-            poly = _step_shape_to_shapely(hole_shapes[idx], circle_steps=20)
-            hole_polys_cache[idx] = poly
-        return poly
-
     output: list[StepShape2D] = []
     for shape in shapes:
         sbox = _bbox_polygon(_shape_bbox(shape))
@@ -1066,154 +1187,11 @@ def _subtract_drills_from_shapes(
         if not candidate_idxs:
             output.append(shape)
             continue
-
-        # Pre-check fast-path 1: single AABB candidate concentric disk-minus-disk
-        if isinstance(shape, StepDisk) and len(candidate_idxs) == 1:
-            h = hole_shapes[candidate_idxs[0]]
-            if (
-                isinstance(h, StepDisk)
-                and math.hypot(h.cx - shape.cx, h.cy - shape.cy) <= _CONCENTRIC_TOL_MM
-            ):
-                if h.radius >= shape.radius - _EPS:
-                    continue
-                output.append(StepAnnulus(shape.cx, shape.cy, shape.radius, h.radius))
-                continue
-
-        spoly = _step_shape_to_shapely(shape, circle_steps=24)
-        if spoly.is_empty:
-            continue
-        hit_idxs = [
-            idx for idx in candidate_idxs if spoly.intersects(_get_hole_poly(idx))
-        ]
-        if not hit_idxs:
-            output.append(shape)
-            continue
-
-        # Post-filter fast-path 1: single actual-hit concentric disk/annulus-minus-disk
-        if len(hit_idxs) == 1:
-            h = hole_shapes[hit_idxs[0]]
-            if isinstance(shape, StepDisk) and isinstance(h, StepDisk):
-                if math.hypot(h.cx - shape.cx, h.cy - shape.cy) <= _CONCENTRIC_TOL_MM:
-                    if h.radius >= shape.radius - _EPS:
-                        continue
-                    output.append(
-                        StepAnnulus(shape.cx, shape.cy, shape.radius, h.radius)
-                    )
-                    continue
-            if isinstance(shape, StepAnnulus) and isinstance(h, StepDisk):
-                if math.hypot(h.cx - shape.cx, h.cy - shape.cy) <= _CONCENTRIC_TOL_MM:
-                    if h.radius <= shape.inner_radius + _EPS:
-                        output.append(shape)
-                        continue
-                    if h.radius >= shape.outer_radius - _EPS:
-                        continue
-                    output.append(
-                        StepAnnulus(shape.cx, shape.cy, shape.outer_radius, h.radius)
-                    )
-                    continue
-
-        # Fast-path 2: strictly interior, mutually-disjoint analytic holes inside a profile (or disk)
-        profile_shape: StepExtrusionProfile | None
-        if isinstance(shape, StepExtrusionProfile):
-            profile_shape = shape
-        elif isinstance(shape, StepDisk) and shape.radius > _EPS:
-            profile_shape = StepExtrusionProfile(
-                _disk_to_semicircle_ring(
-                    shape.cx, shape.cy, shape.radius, clockwise=False
-                )
+        output.extend(
+            _subtract_drills_from_single_shape(
+                shape, candidate_idxs, hole_shapes, hole_boxes, hole_polys_cache
             )
-        else:
-            profile_shape = None
-
-        if profile_shape is not None and isinstance(spoly, Polygon):
-            hit_boxes = [hole_boxes[idx] for idx in hit_idxs]
-            local_tree = STRtree(hit_boxes)
-            isolated_analytic: list[StepRing] = []
-            complex_holes: list[BaseGeometry] = []
-            sbound = spoly.boundary
-            for local_i, h_idx in enumerate(hit_idxs):
-                h_poly = _get_hole_poly(h_idx)
-                neighbors = [
-                    int(j)
-                    for j in local_tree.query(hit_boxes[local_i], predicate="intersects")
-                    if int(j) != local_i
-                ]
-                overlaps_peer = any(
-                    h_poly.intersects(_get_hole_poly(hit_idxs[j])) for j in neighbors
-                )
-                ring = _hole_shape_to_cw_ring(hole_shapes[h_idx])
-                if (
-                    ring is not None
-                    and not overlaps_peer
-                    and spoly.contains(h_poly)
-                    and sbound.distance(h_poly) > 5e-3
-                ):
-                    isolated_analytic.append(ring)
-                else:
-                    complex_holes.append(h_poly)
-
-            if not complex_holes:
-                output.append(
-                    StepExtrusionProfile(
-                        profile_shape.outer, (*profile_shape.holes, *isolated_analytic)
-                    )
-                )
-                continue
-
-            cutter = (
-                complex_holes[0]
-                if len(complex_holes) == 1
-                else unary_union(complex_holes)
-            )
-            diff_shapes = _shapely_to_step_shapes(spoly.difference(cutter))
-            if not isolated_analytic:
-                output.extend(diff_shapes)
-                continue
-            for ds in diff_shapes:
-                if not isinstance(ds, StepExtrusionProfile):
-                    output.append(ds)
-                    continue
-                dsp = _step_shape_to_shapely(ds, circle_steps=16)
-                if not isinstance(dsp, Polygon) or dsp.is_empty:
-                    continue
-                matched: list[StepRing] = []
-                extra_cut: list[BaseGeometry] = []
-                dsp_bound = dsp.boundary
-                for hr in isolated_analytic:
-                    hp = Polygon(_sample_ring_xy(hr, 16))
-                    if not dsp.intersects(hp):
-                        continue
-                    if dsp.contains(hp) and dsp_bound.distance(hp) > 5e-3:
-                        matched.append(hr)
-                    else:
-                        extra_cut.append(hp)
-                if extra_cut:
-                    sub_cutter = (
-                        extra_cut[0] if len(extra_cut) == 1 else unary_union(extra_cut)
-                    )
-                    sub_shapes = _shapely_to_step_shapes(dsp.difference(sub_cutter))
-                    for ss in sub_shapes:
-                        if isinstance(ss, StepExtrusionProfile) and matched:
-                            ssp = _step_shape_to_shapely(ss, circle_steps=16)
-                            sm = [
-                                hr
-                                for hr in matched
-                                if ssp.contains(Polygon(_sample_ring_xy(hr, 12)))
-                            ]
-                            output.append(
-                                StepExtrusionProfile(ss.outer, (*ss.holes, *sm))
-                            )
-                        else:
-                            output.append(ss)
-                else:
-                    output.append(StepExtrusionProfile(ds.outer, (*ds.holes, *matched)))
-            continue
-
-        # General path: Shapely 2D difference
-        hit_polys = [_get_hole_poly(idx) for idx in hit_idxs]
-        cutter = hit_polys[0] if len(hit_polys) == 1 else unary_union(hit_polys)
-        diff = spoly.difference(cutter)
-        output.extend(_shapely_to_step_shapes(diff))
+        )
     return output
 
 
@@ -1313,99 +1291,114 @@ def _as_float(value: object, default: float = 0.0) -> float:
     return default
 
 
+def _is_seq(value: object) -> bool:
+    return isinstance(value, Sequence) and not isinstance(value, str | bytes)
+
+
+def _parse_request_segment(seg: object) -> StepArcSegment | None:
+    if not isinstance(seg, Mapping) or str(seg.get("kind", "")).lower() != "arc":
+        return None
+    center = seg.get("center")
+    if not _is_seq(center):
+        return None
+    center_seq = center if isinstance(center, Sequence) else ()
+    if len(center_seq) < 2:
+        return None
+    clockwise = str(seg.get("sweep", "ccw")).strip().lower() == "cw"
+    return StepArcSegment(
+        center=(_as_float(center_seq[0]), _as_float(center_seq[1])),
+        clockwise=clockwise,
+    )
+
+
+def _parse_request_points(raw_points: object) -> list[StepPoint2D]:
+    if not _is_seq(raw_points):
+        return []
+    return [
+        (_as_float(pt[0]), _as_float(pt[1]))
+        for pt in (raw_points if isinstance(raw_points, Sequence) else ())
+        if _is_seq(pt) and len(pt) >= 2
+    ]
+
+
 def _request_ring_to_step_ring(raw_ring: object) -> StepRing | None:
     """Convert one ``geometry.planar_step.request.a0`` ring dict to ``StepRing``."""
     if not isinstance(raw_ring, Mapping):
         return None
-    raw_points = raw_ring.get("points")
-    if not isinstance(raw_points, Sequence) or isinstance(raw_points, str | bytes):
-        return None
-    points: list[StepPoint2D] = []
-    for pt in raw_points:
-        if (
-            isinstance(pt, Sequence)
-            and not isinstance(pt, str | bytes)
-            and len(pt) >= 2
-        ):
-            points.append((_as_float(pt[0]), _as_float(pt[1])))
+    points = _parse_request_points(raw_ring.get("points"))
     n = len(points)
     if n < 2:
         return None
-
     raw_segs = raw_ring.get("segments")
-    segs: list[StepArcSegment | None] = []
-    if (
-        isinstance(raw_segs, Sequence)
-        and not isinstance(raw_segs, str | bytes)
-        and len(raw_segs) == n
-    ):
-        for seg in raw_segs:
-            if isinstance(seg, Mapping) and str(seg.get("kind", "")).lower() == "arc":
-                center = seg.get("center")
-                if (
-                    isinstance(center, Sequence)
-                    and not isinstance(center, str | bytes)
-                    and len(center) >= 2
-                ):
-                    clockwise = str(seg.get("sweep", "ccw")).strip().lower() == "cw"
-                    segs.append(
-                        StepArcSegment(
-                            center=(_as_float(center[0]), _as_float(center[1])),
-                            clockwise=clockwise,
-                        )
-                    )
-                    continue
-            segs.append(None)
+    if _is_seq(raw_segs) and len(raw_segs) == n:  # type: ignore[arg-type]
+        segs = [_parse_request_segment(seg) for seg in raw_segs]  # type: ignore[union-attr]
     else:
         segs = [None] * n
-
     if n == 2 and segs[0] is None and segs[1] is None:
         return None
     return StepRing(tuple(points), tuple(segs))
 
 
+def _circle_ring_arc_sweep(
+    p0: StepPoint2D, p1: StepPoint2D, cx: float, cy: float, cw: bool
+) -> float:
+    a0 = math.atan2(p0[1] - cy, p0[0] - cx)
+    a1 = math.atan2(p1[1] - cy, p1[0] - cx)
+    delta = (a0 - a1) % (2.0 * math.pi) if cw else (a1 - a0) % (2.0 * math.pi)
+    return 2.0 * math.pi if delta < 1e-6 else delta
+
+
 def _detect_exact_circle(ring: StepRing) -> tuple[float, float, float] | None:
-    """Detect a closed full-circle ring (e.g. 2 semicircles or 4 quarter-arcs).
-
-    Returns ``(cx, cy, radius)`` if every segment is a circular arc with matching
-    center, winding, constant radius, and total sweep == 2*pi; else ``None``.
-    """
+    """Detect a closed full-circle ring (e.g. 2 semicircles or 4 quarter-arcs)."""
     n = len(ring.points)
-    if n < 2:
+    if n < 2 or ring.segs[0] is None:
         return None
-    first = ring.segs[0]
-    if first is None:
-        return None
-    cx, cy = first.center
-    cw = first.clockwise
-
+    cx, cy = ring.segs[0].center
+    cw = ring.segs[0].clockwise
     radii: list[float] = []
     total_sweep = 0.0
     for i in range(n):
         seg = ring.segs[i]
-        if seg is None or seg.clockwise != cw:
+        if (
+            seg is None
+            or seg.clockwise != cw
+            or math.hypot(seg.center[0] - cx, seg.center[1] - cy) > _CIRCLE_DETECT_TOL_MM
+        ):
             return None
-        if math.hypot(seg.center[0] - cx, seg.center[1] - cy) > _CIRCLE_DETECT_TOL_MM:
-            return None
-        p0 = ring.points[i]
-        p1 = ring.points[(i + 1) % n]
+        p0, p1 = ring.points[i], ring.points[(i + 1) % n]
         r0 = math.hypot(p0[0] - cx, p0[1] - cy)
         if r0 <= _EPS:
             return None
         radii.append(r0)
-        a0 = math.atan2(p0[1] - cy, p0[0] - cx)
-        a1 = math.atan2(p1[1] - cy, p1[0] - cx)
-        delta = (a0 - a1) % (2.0 * math.pi) if cw else (a1 - a0) % (2.0 * math.pi)
-        if delta < 1e-6:
-            delta = 2.0 * math.pi
-        total_sweep += delta
-
+        total_sweep += _circle_ring_arc_sweep(p0, p1, cx, cy, cw)
     avg_r = sum(radii) / len(radii)
     if any(abs(r - avg_r) > _CIRCLE_DETECT_TOL_MM for r in radii):
         return None
     if abs(total_sweep - 2.0 * math.pi) > 1e-3:
         return None
     return (cx, cy, avg_r)
+
+
+def _compact_hole_ring(hr: StepRing) -> StepRing:
+    hc = _detect_exact_circle(hr)
+    if hc is not None:
+        return _disk_to_semicircle_ring(hc[0], hc[1], hc[2], clockwise=True)
+    return hr
+
+
+def _concentric_annulus_from_circle(
+    cx: float, cy: float, r_out: float, hole_rings: list[StepRing]
+) -> StepAnnulus | None:
+    if len(hole_rings) != 1:
+        return None
+    ic = _detect_exact_circle(hole_rings[0])
+    if (
+        ic is not None
+        and math.hypot(ic[0] - cx, ic[1] - cy) <= _CONCENTRIC_TOL_MM
+        and _EPS < ic[2] < r_out - _EPS
+    ):
+        return StepAnnulus(cx, cy, r_out, ic[2])
+    return None
 
 
 def _request_region_to_step_shape(raw_region: object) -> StepShape2D | None:
@@ -1415,43 +1408,63 @@ def _request_region_to_step_shape(raw_region: object) -> StepShape2D | None:
     outer_ring = _request_ring_to_step_ring(raw_region.get("outer"))
     if outer_ring is None:
         return None
-
-    hole_rings: list[StepRing] = []
     raw_holes = raw_region.get("holes")
-    if isinstance(raw_holes, Sequence) and not isinstance(raw_holes, str | bytes):
-        for raw_hole in raw_holes:
-            hr = _request_ring_to_step_ring(raw_hole)
-            if hr is not None:
-                hole_rings.append(hr)
-
+    hole_rings = (
+        [
+            hr
+            for raw_hole in raw_holes  # type: ignore[union-attr]
+            if (hr := _request_ring_to_step_ring(raw_hole)) is not None
+        ]
+        if _is_seq(raw_holes)
+        else []
+    )
     outer_circle = _detect_exact_circle(outer_ring)
     if outer_circle is not None:
         cx, cy, r_out = outer_circle
         if not hole_rings:
             return StepDisk(cx, cy, r_out)
-        if len(hole_rings) == 1:
-            inner_circle = _detect_exact_circle(hole_rings[0])
-            if (
-                inner_circle is not None
-                and math.hypot(inner_circle[0] - cx, inner_circle[1] - cy)
-                <= _CONCENTRIC_TOL_MM
-                and _EPS < inner_circle[2] < r_out - _EPS
-            ):
-                return StepAnnulus(cx, cy, r_out, inner_circle[2])
-        # Non-concentric or multi-hole circular region: use compact 2-arc outer ring
+        annulus = _concentric_annulus_from_circle(cx, cy, r_out, hole_rings)
+        if annulus is not None:
+            return annulus
         outer_ring = _disk_to_semicircle_ring(cx, cy, r_out, clockwise=False)
+    return StepExtrusionProfile(outer_ring, tuple(_compact_hole_ring(hr) for hr in hole_rings))
 
-    # Simplify any 4-arc circular holes to compact 2-arc semicircular holes
-    compact_holes: list[StepRing] = []
-    for hr in hole_rings:
-        hc = _detect_exact_circle(hr)
-        if hc is not None:
-            compact_holes.append(
-                _disk_to_semicircle_ring(hc[0], hc[1], hc[2], clockwise=True)
-            )
-        else:
-            compact_holes.append(hr)
-    return StepExtrusionProfile(outer_ring, tuple(compact_holes))
+
+def _parse_request_shapes(raw_items: object) -> list[StepShape2D]:
+    if not _is_seq(raw_items):
+        return []
+    return [
+        sh
+        for raw in raw_items  # type: ignore[union-attr]
+        if (sh := _request_region_to_step_shape(raw)) is not None
+    ]
+
+
+def _request_body_to_step_body(idx: int, raw_body: object) -> StepBody | None:
+    if not isinstance(raw_body, Mapping):
+        return None
+    shapes = _parse_request_shapes(raw_body.get("regions"))
+    if not shapes:
+        return None
+    if bool(raw_body.get("fuse_regions", False)):
+        shapes = _fuse_touching_shapes(shapes)
+    raw_cutouts = raw_body.get("cutouts")
+    if raw_cutouts is None:
+        raw_cutouts = raw_body.get("cut_regions")
+    cutout_shapes = _parse_request_shapes(raw_cutouts)
+    if cutout_shapes:
+        shapes = _subtract_drills_from_shapes(shapes, cutout_shapes)
+    if not shapes:
+        return None
+    z0 = _as_float(raw_body.get("z_mm"), 0.0)
+    thickness = max(_as_float(raw_body.get("thickness_mm"), 0.035), 1e-4)
+    return StepBody(
+        name=str(raw_body.get("name") or raw_body.get("id") or f"body_{idx}"),
+        color_rgb=_parse_hex_color(raw_body.get("color"), default=COLOR_COPPER),
+        z0_mm=z0,
+        z1_mm=z0 + thickness,
+        shapes=tuple(shapes),
+    )
 
 
 def write_planar_step_micro(
@@ -1462,69 +1475,18 @@ def write_planar_step_micro(
     enable_instancing: bool = True,
     min_instance_count: int = 2,
 ) -> MicroStepStats:
-    """Convert a ``geometry.planar_step.request.a0`` payload to a Micro-STEP file.
-
-    Preserves exact analytic circles, annuli, capsules, rounded rectangles, and
-    circular arcs while handling 2D boolean cutouts and optional 2D fusion in
-    milliseconds (with automatic prototype deduplication and assembly instancing).
-    """
+    """Convert a ``geometry.planar_step.request.a0`` payload to a Micro-STEP file."""
     model_name = str(request.get("name") or "board")
     raw_bodies = request.get("bodies")
-    step_bodies: list[StepBody] = []
-
-    if isinstance(raw_bodies, Sequence) and not isinstance(raw_bodies, str | bytes):
-        for idx, raw_body in enumerate(raw_bodies):
-            if not isinstance(raw_body, Mapping):
-                continue
-            body_name = str(
-                raw_body.get("name") or raw_body.get("id") or f"body_{idx}"
-            )
-            color_rgb = _parse_hex_color(raw_body.get("color"), default=COLOR_COPPER)
-            z0 = _as_float(raw_body.get("z_mm"), 0.0)
-            thickness = max(_as_float(raw_body.get("thickness_mm"), 0.035), 1e-4)
-            z1 = z0 + thickness
-
-            shapes: list[StepShape2D] = []
-            raw_regions = raw_body.get("regions")
-            if isinstance(raw_regions, Sequence) and not isinstance(
-                raw_regions, str | bytes
-            ):
-                for raw_region in raw_regions:
-                    sh = _request_region_to_step_shape(raw_region)
-                    if sh is not None:
-                        shapes.append(sh)
-
-            if not shapes:
-                continue
-
-            if bool(raw_body.get("fuse_regions", False)):
-                shapes = _fuse_touching_shapes(shapes)
-
-            raw_cutouts = raw_body.get("cutouts")
-            if raw_cutouts is None:
-                raw_cutouts = raw_body.get("cut_regions")
-            if isinstance(raw_cutouts, Sequence) and not isinstance(
-                raw_cutouts, str | bytes
-            ):
-                cutout_shapes: list[StepShape2D] = []
-                for raw_cut in raw_cutouts:
-                    csh = _request_region_to_step_shape(raw_cut)
-                    if csh is not None:
-                        cutout_shapes.append(csh)
-                if cutout_shapes:
-                    shapes = _subtract_drills_from_shapes(shapes, cutout_shapes)
-
-            if shapes:
-                step_bodies.append(
-                    StepBody(
-                        name=body_name,
-                        color_rgb=color_rgb,
-                        z0_mm=z0,
-                        z1_mm=z1,
-                        shapes=tuple(shapes),
-                    )
-                )
-
+    step_bodies = (
+        [
+            body
+            for idx, raw_body in enumerate(raw_bodies)  # type: ignore[arg-type]
+            if (body := _request_body_to_step_body(idx, raw_body)) is not None
+        ]
+        if _is_seq(raw_bodies)
+        else []
+    )
     return write_micro_step(
         output_path,
         model_name=model_name,
@@ -1654,6 +1616,39 @@ def _layer_spans_drill_pair(view: FabView, layer_key: str) -> set[int]:
     return matching
 
 
+def _extract_land_shapes(
+    lands: Sequence[FabLand],
+    ox_mm: float,
+    oy_mm: float,
+    *,
+    include_vias: bool,
+    tp_owner_ids: frozenset[str],
+    tp_component_ids: frozenset[str],
+    layer_side: str,
+) -> tuple[list[StepShape2D], list[StepShape2D], list[StepShape2D]]:
+    highlights: list[StepShape2D] = []
+    pads: list[StepShape2D] = []
+    vias: list[StepShape2D] = []
+    for land in lands:
+        if land.kind == "via_land" and not include_vias:
+            continue
+        sh = geom_area_to_step_shape(land.shape, land.placement, ox_mm, oy_mm)
+        if sh is None:
+            continue
+        if _is_test_point_land(
+            land,
+            layer_side=layer_side,
+            tp_owner_ids=tp_owner_ids,
+            tp_component_ids=tp_component_ids,
+        ):
+            highlights.append(sh)
+        elif land.kind == "via_land":
+            vias.append(sh)
+        else:
+            pads.append(sh)
+    return highlights, pads, vias
+
+
 def _extract_layer_items_to_shapes(
     view: FabView,
     layer_key: str,
@@ -1676,42 +1671,242 @@ def _extract_layer_items_to_shapes(
 ]:
     """Return ``(highlight_pads, pads, vias, strokes, areas)`` for ``layer_key``."""
     items = view.layer(layer_key)
-    highlights: list[StepShape2D] = []
-    pads: list[StepShape2D] = []
-    vias: list[StepShape2D] = []
+    highlights, pads, vias = (
+        _extract_land_shapes(
+            items.lands,
+            ox_mm,
+            oy_mm,
+            include_vias=include_vias,
+            tp_owner_ids=tp_owner_ids,
+            tp_component_ids=tp_component_ids,
+            layer_side=layer_side,
+        )
+        if include_lands and not isinstance(items.lands, UnsetType)
+        else ([], [], [])
+    )
     strokes: list[StepShape2D] = []
-    areas: list[StepShape2D] = []
-
-    if include_lands and not isinstance(items.lands, UnsetType):
-        for land in items.lands:
-            if land.kind == "via_land" and not include_vias:
-                continue
-            sh = geom_area_to_step_shape(land.shape, land.placement, ox_mm, oy_mm)
-            if sh is None:
-                continue
-            if _is_test_point_land(
-                land,
-                layer_side=layer_side,
-                tp_owner_ids=tp_owner_ids,
-                tp_component_ids=tp_component_ids,
-            ):
-                highlights.append(sh)
-            elif land.kind == "via_land":
-                vias.append(sh)
-            else:
-                pads.append(sh)
-
     if include_strokes and not isinstance(items.strokes, UnsetType):
         for stroke in items.strokes:
             strokes.extend(fab_stroke_to_step_shapes(stroke, ox_mm, oy_mm))
-
-    if include_areas and not isinstance(items.areas, UnsetType):
-        for area in items.areas:
-            sh = geom_area_to_step_shape(area.shape, area.placement, ox_mm, oy_mm)
-            if sh is not None:
-                areas.append(sh)
-
+    areas = (
+        [
+            sh
+            for area in items.areas
+            if (sh := geom_area_to_step_shape(area.shape, area.placement, ox_mm, oy_mm))
+            is not None
+        ]
+        if include_areas and not isinstance(items.areas, UnsetType)
+        else []
+    )
     return highlights, pads, vias, strokes, areas
+
+
+def _resolve_board_and_copper_z(
+    view: FabView, opts: FabMicroStepOptions, *, is_top: bool
+) -> tuple[float, float, float]:
+    stack = view.stackup()
+    if opts.board_thickness_mm is not None:
+        board_thick = opts.board_thickness_mm
+    elif stack is not None and stack.thickness > 0:
+        board_thick = stack.thickness * _NM_TO_MM
+    else:
+        board_thick = 1.6
+    if opts.copper_z_mm is not None:
+        cu_z0 = opts.copper_z_mm
+    elif is_top:
+        cu_z0 = board_thick if opts.outline_mode == "solid" else 0.0
+    else:
+        cu_z0 = -opts.copper_thickness_mm if opts.outline_mode == "solid" else 0.0
+    return board_thick, cu_z0, cu_z0 + opts.copper_thickness_mm
+
+
+def _build_board_outline_body(
+    view: FabView,
+    opts: FabMicroStepOptions,
+    ox_mm: float,
+    oy_mm: float,
+    board_thick: float,
+    cu_z0: float,
+    cu_z1: float,
+) -> StepBody | None:
+    prof = view.profile()
+    if prof is None or opts.outline_mode == "none":
+        return None
+    outline_shapes = _profile_to_shapes(
+        prof, ox_mm, oy_mm, opts.outline_mode, opts.outline_frame_width_mm
+    )
+    if not outline_shapes:
+        return None
+    if opts.outline_mode == "solid":
+        b_z0, b_z1 = 0.0, board_thick
+        b_col = opts.board_color or COLOR_BOARD_SOLID
+        if opts.drill_mode == "cut":
+            all_holes = [
+                sh
+                for h in view.holes()
+                if (sh := geom_area_to_step_shape(h.shape, h.placement, ox_mm, oy_mm)) is not None
+            ]
+            outline_shapes = _subtract_drills_from_shapes(outline_shapes, all_holes)
+    else:
+        b_z0, b_z1 = cu_z0, cu_z1
+        b_col = opts.board_color or COLOR_BOARD_FRAME
+    return StepBody(
+        name="board_outline",
+        color_rgb=b_col,
+        z0_mm=b_z0,
+        z1_mm=b_z1,
+        shapes=tuple(outline_shapes),
+    )
+
+
+def _owner_is_test_point_on_side(owner: object, *, is_top: bool) -> bool:
+    tp = getattr(owner, "test_point", UNSET)
+    if isinstance(tp, UnsetType):
+        return False
+    return bool(tp.fabrication.top or tp.assembly.top) if is_top else bool(tp.fabrication.bottom or tp.assembly.bottom)
+
+
+def _collect_highlight_ids(
+    view: FabView, opts: FabMicroStepOptions, *, is_top: bool
+) -> tuple[frozenset[str], frozenset[str]]:
+    tp_owner_ids = (
+        frozenset(o.id for o in view.owners() if _owner_is_test_point_on_side(o, is_top=is_top))
+        if opts.highlight_test_points
+        else frozenset()
+    )
+    tp_comp_ids = (
+        frozenset(
+            c.id
+            for c in view.components()
+            if any(fnmatch.fnmatchcase(c.designator.upper(), pat.upper()) for pat in opts.highlight_designators)
+        )
+        if opts.highlight_designators
+        else frozenset()
+    )
+    return tp_owner_ids, tp_comp_ids
+
+
+def _build_copper_bodies(
+    opts: FabMicroStepOptions,
+    *,
+    is_top: bool,
+    cu_z0: float,
+    cu_z1: float,
+    highlights: list[StepShape2D],
+    pads: list[StepShape2D],
+    vias: list[StepShape2D],
+    strokes: list[StepShape2D],
+    areas: list[StepShape2D],
+) -> list[StepBody]:
+    out: list[StepBody] = []
+    layer_prefix = opts.layer_key.lower()
+    positive_bias = is_top or opts.outline_mode != "solid"
+    if opts.fuse:
+        merged_copper = _fuse_touching_shapes(pads + vias + strokes + areas)
+        if merged_copper:
+            out.append(StepBody(f"{layer_prefix}_copper_fused", opts.copper_color, cu_z0, cu_z1, tuple(merged_copper)))
+    else:
+        for suffix, shapes, color, bias in (
+            ("areas", areas, opts.copper_color, opts.area_thickness_bias_mm),
+            ("traces", strokes, opts.copper_color, 0.0),
+            ("vias", vias, opts.via_color, opts.via_thickness_bias_mm),
+            ("pads", pads, opts.pad_color, opts.pad_thickness_bias_mm),
+        ):
+            if not shapes:
+                continue
+            z0, z1 = (cu_z0, cu_z1 + bias) if positive_bias else (cu_z0 - bias, cu_z1)
+            out.append(StepBody(f"{layer_prefix}_{suffix}", color, z0, z1, tuple(shapes)))
+    if highlights:
+        hbias = opts.pad_thickness_bias_mm + 0.005
+        hz0, hz1 = (cu_z0, cu_z1 + hbias) if positive_bias else (cu_z0 - hbias, cu_z1)
+        out.append(StepBody("test_points", opts.highlight_color, hz0, hz1, tuple(highlights)))
+    return out
+
+
+def _build_drill_overlay_bodies(
+    layer_holes: list[FabHole],
+    opts: FabMicroStepOptions,
+    ox_mm: float,
+    oy_mm: float,
+    board_thick: float,
+    cu_z0: float,
+    cu_z1: float,
+) -> list[StepBody]:
+    if opts.drill_mode != "overlay" or not layer_holes:
+        return []
+    plated_shapes: list[StepShape2D] = []
+    npth_shapes: list[StepShape2D] = []
+    for hole in layer_holes:
+        sh = _hole_overlay_shape(
+            hole, ox_mm, oy_mm, opts.drill_overlay_shape, opts.drill_overlay_ring_width_mm
+        )
+        if sh is None:
+            continue
+        (plated_shapes if hole.plated else npth_shapes).append(sh)
+    if opts.outline_mode == "solid":
+        dz0, dz1 = min(cu_z0, 0.0) - 0.02, max(cu_z1, board_thick) + 0.02
+    else:
+        extra = max(0.01, 0.5 * (opts.drill_overlay_thickness_mm - opts.copper_thickness_mm))
+        dz0, dz1 = cu_z0 - extra, cu_z1 + extra
+    out: list[StepBody] = []
+    if plated_shapes:
+        out.append(StepBody("plated_drills", COLOR_DRILL_PLATED, dz0, dz1, tuple(plated_shapes)))
+    if npth_shapes:
+        out.append(StepBody("non_plated_drills", COLOR_DRILL_NPTH, dz0, dz1, tuple(npth_shapes)))
+    return out
+
+
+def _build_virtual_layer_bodies(
+    view: FabView,
+    opts: FabMicroStepOptions,
+    ox_mm: float,
+    oy_mm: float,
+    board_thick: float,
+    cu_z1: float,
+) -> list[StepBody]:
+    base_virt_z = (
+        max(board_thick, cu_z1) + opts.virtual_layer_z_offset_mm
+        if opts.outline_mode == "solid"
+        else cu_z1 + opts.virtual_layer_z_offset_mm
+    )
+    out: list[StepBody] = []
+    for vidx, vkey in enumerate(opts.virtual_layers):
+        _vh, vpads, vvias, vstrokes, vareas = _extract_layer_items_to_shapes(view, vkey, ox_mm, oy_mm)
+        vshapes = vpads + vvias + vstrokes + vareas
+        if not vshapes:
+            continue
+        vz0 = base_virt_z + vidx * (opts.virtual_layer_thickness_mm + 0.02)
+        out.append(
+            StepBody(
+                name=f"virtual_{vkey.lower()}",
+                color_rgb=VIRTUAL_LAYER_COLORS.get(vkey.upper(), COLOR_VIRTUAL_DEFAULT),
+                z0_mm=vz0,
+                z1_mm=vz0 + opts.virtual_layer_thickness_mm,
+                shapes=tuple(vshapes),
+            )
+        )
+    return out
+
+
+def _compute_bodies_bounds(
+    bodies: list[StepBody],
+) -> tuple[float, float, float, float, float, float]:
+    all_bboxes = [
+        (x0, y0, body.z0_mm, x1, y1, body.z1_mm)
+        for body in bodies
+        for sh in body.shapes
+        for x0, y0, x1, y1 in (_shape_bbox(sh),)
+    ]
+    if not all_bboxes:
+        return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    return (
+        min(b[0] for b in all_bboxes),
+        min(b[1] for b in all_bboxes),
+        min(b[2] for b in all_bboxes),
+        max(b[3] for b in all_bboxes),
+        max(b[4] for b in all_bboxes),
+        max(b[5] for b in all_bboxes),
+    )
 
 
 def fab_view_to_micro_step(
@@ -1724,90 +1919,15 @@ def fab_view_to_micro_step(
     opts = options or FabMicroStepOptions()
     name = model_name or f"{view.board().name}_{opts.layer_key.lower()}"
     ox_mm, oy_mm = _compute_origin_mm(view, opts.origin_mode)
-
-    stack = view.stackup()
-    board_thick = (
-        opts.board_thickness_mm
-        if opts.board_thickness_mm is not None
-        else (
-            stack.thickness * _NM_TO_MM
-            if stack is not None and stack.thickness > 0
-            else 1.6
-        )
-    )
     is_top = opts.layer_key.upper() == "TOP"
-    if opts.copper_z_mm is not None:
-        cu_z0 = opts.copper_z_mm
-    elif is_top:
-        cu_z0 = board_thick if opts.outline_mode == "solid" else 0.0
-    else:
-        cu_z0 = -opts.copper_thickness_mm if opts.outline_mode == "solid" else 0.0
-    cu_z1 = cu_z0 + opts.copper_thickness_mm
+    board_thick, cu_z0, cu_z1 = _resolve_board_and_copper_z(view, opts, is_top=is_top)
 
     bodies: list[StepBody] = []
-    all_bboxes: list[tuple[float, float, float, float, float, float]] = []
+    outline_body = _build_board_outline_body(view, opts, ox_mm, oy_mm, board_thick, cu_z0, cu_z1)
+    if outline_body is not None:
+        bodies.append(outline_body)
 
-    def _record_body(body: StepBody) -> None:
-        if not body.shapes and not body.instances and not body.children:
-            return
-        bodies.append(body)
-        for sh in body.shapes:
-            x0, y0, x1, y1 = _shape_bbox(sh)
-            all_bboxes.append((x0, y0, body.z0_mm, x1, y1, body.z1_mm))
-
-    prof = view.profile()
-    if prof is not None and opts.outline_mode != "none":
-        outline_shapes = _profile_to_shapes(
-            prof, ox_mm, oy_mm, opts.outline_mode, opts.outline_frame_width_mm
-        )
-        if outline_shapes:
-            if opts.outline_mode == "solid":
-                b_z0, b_z1 = 0.0, board_thick
-                b_col = opts.board_color or COLOR_BOARD_SOLID
-            else:
-                b_z0, b_z1 = cu_z0, cu_z1
-                b_col = opts.board_color or COLOR_BOARD_FRAME
-            if opts.outline_mode == "solid" and opts.drill_mode == "cut":
-                all_holes = [
-                    sh
-                    for h in view.holes()
-                    if (
-                        sh := geom_area_to_step_shape(
-                            h.shape, h.placement, ox_mm, oy_mm
-                        )
-                    )
-                    is not None
-                ]
-                outline_shapes = _subtract_drills_from_shapes(outline_shapes, all_holes)
-            _record_body(
-                StepBody(
-                    name="board_outline",
-                    color_rgb=b_col,
-                    z0_mm=b_z0,
-                    z1_mm=b_z1,
-                    shapes=tuple(outline_shapes),
-                )
-            )
-
-    tp_owner_ids: set[str] = set()
-    tp_comp_ids: set[str] = set()
-    side_str = "top" if is_top else "bottom"
-    if opts.highlight_test_points:
-        for owner in view.owners():
-            if not isinstance(owner.test_point, UnsetType):
-                tp = owner.test_point
-                if is_top and (tp.fabrication.top or tp.assembly.top):
-                    tp_owner_ids.add(owner.id)
-                elif not is_top and (tp.fabrication.bottom or tp.assembly.bottom):
-                    tp_owner_ids.add(owner.id)
-    if opts.highlight_designators:
-        for comp in view.components():
-            if any(
-                fnmatch.fnmatchcase(comp.designator.upper(), pat.upper())
-                for pat in opts.highlight_designators
-            ):
-                tp_comp_ids.add(comp.id)
-
+    tp_owner_ids, tp_comp_ids = _collect_highlight_ids(view, opts, is_top=is_top)
     highlights, pads, vias, strokes, areas = _extract_layer_items_to_shapes(
         view,
         opts.layer_key,
@@ -1817,20 +1937,18 @@ def fab_view_to_micro_step(
         include_strokes=opts.include_strokes,
         include_areas=opts.include_areas,
         include_vias=opts.include_vias,
-        tp_owner_ids=frozenset(tp_owner_ids),
-        tp_component_ids=frozenset(tp_comp_ids),
-        layer_side=side_str,
+        tp_owner_ids=tp_owner_ids,
+        tp_component_ids=tp_comp_ids,
+        layer_side="top" if is_top else "bottom",
     )
 
     span_pairs = _layer_spans_drill_pair(view, opts.layer_key)
     layer_holes = [h for h in view.holes() if h.drill_pair in span_pairs]
-
     if opts.drill_mode == "cut" and layer_holes:
         hole_cutters = [
             sh
             for h in layer_holes
-            if (sh := geom_area_to_step_shape(h.shape, h.placement, ox_mm, oy_mm))
-            is not None
+            if (sh := geom_area_to_step_shape(h.shape, h.placement, ox_mm, oy_mm)) is not None
         ]
         highlights = _subtract_drills_from_shapes(highlights, hole_cutters)
         pads = _subtract_drills_from_shapes(pads, hole_cutters)
@@ -1838,165 +1956,23 @@ def fab_view_to_micro_step(
         strokes = _subtract_drills_from_shapes(strokes, hole_cutters)
         areas = _subtract_drills_from_shapes(areas, hole_cutters)
 
-    if opts.fuse:
-        merged_copper = _fuse_touching_shapes(pads + vias + strokes + areas)
-        if merged_copper:
-            _record_body(
-                StepBody(
-                    name=f"{opts.layer_key.lower()}_copper_fused",
-                    color_rgb=opts.copper_color,
-                    z0_mm=cu_z0,
-                    z1_mm=cu_z1,
-                    shapes=tuple(merged_copper),
-                )
-            )
-    else:
-        bias_sign = 1.0 if is_top or opts.outline_mode != "solid" else -1.0
-
-        def _biased_z(bias: float) -> tuple[float, float]:
-            if bias_sign > 0:
-                return (cu_z0, cu_z1 + bias)
-            return (cu_z0 - bias, cu_z1)
-
-        if areas:
-            az0, az1 = _biased_z(opts.area_thickness_bias_mm)
-            _record_body(
-                StepBody(
-                    name=f"{opts.layer_key.lower()}_areas",
-                    color_rgb=opts.copper_color,
-                    z0_mm=az0,
-                    z1_mm=az1,
-                    shapes=tuple(areas),
-                )
-            )
-        if strokes:
-            _record_body(
-                StepBody(
-                    name=f"{opts.layer_key.lower()}_traces",
-                    color_rgb=opts.copper_color,
-                    z0_mm=cu_z0,
-                    z1_mm=cu_z1,
-                    shapes=tuple(strokes),
-                )
-            )
-        if vias:
-            vz0, vz1 = _biased_z(opts.via_thickness_bias_mm)
-            _record_body(
-                StepBody(
-                    name=f"{opts.layer_key.lower()}_vias",
-                    color_rgb=opts.via_color,
-                    z0_mm=vz0,
-                    z1_mm=vz1,
-                    shapes=tuple(vias),
-                )
-            )
-        if pads:
-            pz0, pz1 = _biased_z(opts.pad_thickness_bias_mm)
-            _record_body(
-                StepBody(
-                    name=f"{opts.layer_key.lower()}_pads",
-                    color_rgb=opts.pad_color,
-                    z0_mm=pz0,
-                    z1_mm=pz1,
-                    shapes=tuple(pads),
-                )
-            )
-
-    if highlights:
-        hz0 = (
-            cu_z0 - (opts.pad_thickness_bias_mm + 0.005)
-            if (not is_top and opts.outline_mode == "solid")
-            else cu_z0
+    bodies.extend(
+        _build_copper_bodies(
+            opts,
+            is_top=is_top,
+            cu_z0=cu_z0,
+            cu_z1=cu_z1,
+            highlights=highlights,
+            pads=pads,
+            vias=vias,
+            strokes=strokes,
+            areas=areas,
         )
-        hz1 = (
-            cu_z1 + (opts.pad_thickness_bias_mm + 0.005)
-            if (is_top or opts.outline_mode != "solid")
-            else cu_z1
-        )
-        _record_body(
-            StepBody(
-                name="test_points",
-                color_rgb=opts.highlight_color,
-                z0_mm=hz0,
-                z1_mm=hz1,
-                shapes=tuple(highlights),
-            )
-        )
-
-    if opts.drill_mode == "overlay" and layer_holes:
-        plated_shapes: list[StepShape2D] = []
-        npth_shapes: list[StepShape2D] = []
-        for hole in layer_holes:
-            sh = _hole_overlay_shape(
-                hole,
-                ox_mm,
-                oy_mm,
-                opts.drill_overlay_shape,
-                opts.drill_overlay_ring_width_mm,
-            )
-            if sh is None:
-                continue
-            if hole.plated:
-                plated_shapes.append(sh)
-            else:
-                npth_shapes.append(sh)
-
-        if opts.outline_mode == "solid":
-            dz0 = min(cu_z0, 0.0) - 0.02
-            dz1 = max(cu_z1, board_thick) + 0.02
-        else:
-            extra = max(
-                0.01,
-                0.5 * (opts.drill_overlay_thickness_mm - opts.copper_thickness_mm),
-            )
-            dz0 = cu_z0 - extra
-            dz1 = cu_z1 + extra
-
-        if plated_shapes:
-            _record_body(
-                StepBody(
-                    name="plated_drills",
-                    color_rgb=COLOR_DRILL_PLATED,
-                    z0_mm=dz0,
-                    z1_mm=dz1,
-                    shapes=tuple(plated_shapes),
-                )
-            )
-        if npth_shapes:
-            _record_body(
-                StepBody(
-                    name="non_plated_drills",
-                    color_rgb=COLOR_DRILL_NPTH,
-                    z0_mm=dz0,
-                    z1_mm=dz1,
-                    shapes=tuple(npth_shapes),
-                )
-            )
-
-    base_virt_z = (
-        max(board_thick, cu_z1) + opts.virtual_layer_z_offset_mm
-        if opts.outline_mode == "solid"
-        else cu_z1 + opts.virtual_layer_z_offset_mm
     )
-    for vidx, vkey in enumerate(opts.virtual_layers):
-        _vh, vpads, vvias, vstrokes, vareas = _extract_layer_items_to_shapes(
-            view, vkey, ox_mm, oy_mm
-        )
-        vshapes = vpads + vvias + vstrokes + vareas
-        if not vshapes:
-            continue
-        vz0 = base_virt_z + vidx * (opts.virtual_layer_thickness_mm + 0.02)
-        vz1 = vz0 + opts.virtual_layer_thickness_mm
-        vcol = VIRTUAL_LAYER_COLORS.get(vkey.upper(), COLOR_VIRTUAL_DEFAULT)
-        _record_body(
-            StepBody(
-                name=f"virtual_{vkey.lower()}",
-                color_rgb=vcol,
-                z0_mm=vz0,
-                z1_mm=vz1,
-                shapes=tuple(vshapes),
-            )
-        )
+    bodies.extend(
+        _build_drill_overlay_bodies(layer_holes, opts, ox_mm, oy_mm, board_thick, cu_z0, cu_z1)
+    )
+    bodies.extend(_build_virtual_layer_bodies(view, opts, ox_mm, oy_mm, board_thick, cu_z1))
 
     step_text, stats = build_micro_step(
         model_name=name,
@@ -2005,23 +1981,10 @@ def fab_view_to_micro_step(
         enable_instancing=opts.enable_instancing,
         min_instance_count=opts.min_instance_count,
     )
-
-    if all_bboxes:
-        expected_bounds = (
-            min(b[0] for b in all_bboxes),
-            min(b[1] for b in all_bboxes),
-            min(b[2] for b in all_bboxes),
-            max(b[3] for b in all_bboxes),
-            max(b[4] for b in all_bboxes),
-            max(b[5] for b in all_bboxes),
-        )
-    else:
-        expected_bounds = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-
     return FabMicroStepResult(
         step_text=step_text,
         stats=stats,
-        expected_bounds_mm=expected_bounds,
+        expected_bounds_mm=_compute_bodies_bounds(bodies),
         origin_offset_mm=(ox_mm, oy_mm),
         body_names=tuple(b.name for b in bodies),
     )

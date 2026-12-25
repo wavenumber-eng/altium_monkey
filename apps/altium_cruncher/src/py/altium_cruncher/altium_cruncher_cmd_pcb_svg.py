@@ -411,74 +411,69 @@ def render_pcb_views_from_inputs(
     )
 
 
-def cmd_pcb_svg(args: object) -> int:
-    """Handle pcb-svg subcommand."""
-    ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
-    input_files: list[Path]
-    auto_detected: str | None = None
-    raw_file = getattr(args, "file", None)
+def _resolve_pcb_svg_inputs(
+    raw_file: object, ui: CruncherUI
+) -> tuple[list[Path] | None, str | None]:
     if raw_file:
-        input_file = Path(raw_file).resolve()
+        input_file = Path(str(raw_file)).resolve()
         if not input_file.exists():
             ui.step_err("File not found:", str(input_file))
-            return 1
+            return None, None
         suffix = input_file.suffix.lower()
         if suffix not in {".pcbdoc", ".prjpcb"}:
             ui.step_err(f"Unsupported file type: {suffix}")
             ui.step_info("Supported PCB SVG types:", ".PcbDoc, .PrjPcb")
-            return 1
-        input_files = [input_file]
-    else:
-        prjpcbs = find_prjpcbs_in_cwd()
-        if prjpcbs:
-            input_files = prjpcbs
-            auto_detected = (
-                prjpcbs[0].name
-                if len(prjpcbs) == 1
-                else f"{len(prjpcbs)} project file(s)"
-            )
-        else:
-            pcbdocs = find_pcbdocs_in_cwd()
-            if not pcbdocs:
-                ui.step_err(
-                    "No file specified and no .PrjPcb/.PcbDoc found in current directory"
-                )
-                ui.step_info(
-                    "Usage:",
-                    "altium-cruncher pcb-svg [project.PrjPcb | board.PcbDoc]",
-                )
-                return 1
-            input_files = pcbdocs
-            auto_detected = (
-                pcbdocs[0].name
-                if len(pcbdocs) == 1
-                else f"{len(pcbdocs)} standalone PcbDoc file(s)"
-            )
+            return None, None
+        return [input_file], None
 
-    output_dir = _resolve_output_dir(getattr(args, "output", None), "pcb-svg")
+    prjpcbs = find_prjpcbs_in_cwd()
+    if prjpcbs:
+        label = prjpcbs[0].name if len(prjpcbs) == 1 else f"{len(prjpcbs)} project file(s)"
+        return prjpcbs, label
+    pcbdocs = find_pcbdocs_in_cwd()
+    if not pcbdocs:
+        ui.step_err("No file specified and no .PrjPcb/.PcbDoc found in current directory")
+        ui.step_info("Usage:", "altium-cruncher pcb-svg [project.PrjPcb | board.PcbDoc]")
+        return None, None
+    label = pcbdocs[0].name if len(pcbdocs) == 1 else f"{len(pcbdocs)} standalone PcbDoc file(s)"
+    return pcbdocs, label
+
+
+def _render_pcb_svg_header(
+    ui: CruncherUI,
+    args: object,
+    input_files: list[Path],
+    output_dir: Path,
+    auto_detected: str | None,
+) -> None:
     raw_config = getattr(args, "config", None)
+    single = len(input_files) == 1
     if raw_config:
         config_display = str(Path(raw_config).resolve())
-    elif len(input_files) == 1:
+    elif single:
         config_display = str(input_files[0].parent / PCB_SVG_CONFIG_FILENAME)
     else:
         config_display = f"{PCB_SVG_CONFIG_FILENAME} beside each input"
 
-    subject = (
-        input_files[0].name if len(input_files) == 1 else f"{len(input_files)} input(s)"
-    )
+    subject = input_files[0].name if single else f"{len(input_files)} input(s)"
     header_rows: list[tuple[str, str]] = []
     if not auto_detected:
         header_rows.append(
-            (
-                "Input" if len(input_files) == 1 else "Inputs",
-                str(input_files[0])
-                if len(input_files) == 1
-                else f"{len(input_files)} file(s)",
-            )
+            ("Input" if single else "Inputs", str(input_files[0]) if single else f"{len(input_files)} file(s)")
         )
     header_rows.extend([("Output", str(output_dir)), ("Config", config_display)])
     ui.header("PCB SVG", subject, rows=header_rows, auto_detected=auto_detected)
+
+
+def cmd_pcb_svg(args: object) -> int:
+    """Handle pcb-svg subcommand."""
+    ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
+    input_files, auto_detected = _resolve_pcb_svg_inputs(getattr(args, "file", None), ui)
+    if input_files is None:
+        return 1
+
+    output_dir = _resolve_output_dir(getattr(args, "output", None), "pcb-svg")
+    _render_pcb_svg_header(ui, args, input_files, output_dir, auto_detected)
 
     try:
         config_by_input, created_configs = resolve_pcb_svg_configs(args, input_files)
@@ -486,9 +481,8 @@ def cmd_pcb_svg(args: object) -> int:
         ui.step_err("Configuration error:", str(exc))
         return 1
 
-    if created_configs:
-        for config_path in created_configs:
-            ui.step_info("Created config template:", str(config_path))
+    for config_path in created_configs:
+        ui.step_info("Created config template:", str(config_path))
 
     seen_fab: set[Path] = set()
     for resolved_cfg in config_by_input.values():
@@ -627,6 +621,11 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
     )
     add_model_cache_arguments(pcb_svg_parser)
     add_svg_worker_arguments(pcb_svg_parser)
+    pcb_svg_parser.add_argument(
+        "--repour",
+        action="store_true",
+        help="recompute signal-layer polygon pours from semantic rules",
+    )
     pcb_svg_parser.add_argument(
         "--no-color",
         action="store_true",

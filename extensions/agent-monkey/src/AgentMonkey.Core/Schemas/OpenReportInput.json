@@ -1,0 +1,379 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:open_report_input:a0",
+    "type": "object",
+    "properties": {
+        "template": {
+            "type": "string",
+            "default": "design_review",
+            "maxLength": 32,
+            "description": "Report template preset: \"design_review\" (default), \"multiboard_system\", or \"custom\"."
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+        },
+        "subtitle": {
+            "type": "string",
+            "maxLength": 300
+        },
+        "summary": {
+            "type": "string",
+            "maxLength": 8000
+        },
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional open project path (.PrjPcb/.PrjMbd); defaults report storage to <project_dir>/.agent_monkey/reports/ (gitignored)."
+        },
+        "file_name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Optional report filename (e.g. drc-review.html) under .agent_monkey/reports/."
+        },
+        "save_to_project": {
+            "type": "boolean",
+            "default": true,
+            "description": "Persist the generated HTML (and copied screenshots) under <project_dir>/.agent_monkey/reports/ when project_path is provided (default true)."
+        },
+        "open_in_altium": {
+            "type": "boolean",
+            "default": true,
+            "description": "Open or focus the embedded Altium WebView tab immediately (default true)."
+        },
+        "style": {
+            "$ref": "#/$defs/ReportStyle"
+        },
+        "kpis": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReportKpi"
+            },
+            "maxItems": 16
+        },
+        "findings": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReportFinding"
+            },
+            "maxItems": 500
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReportSection"
+            },
+            "maxItems": 32
+        },
+        "multiboard": {
+            "$ref": "#/$defs/MultiboardReportData"
+        }
+    },
+    "required": [
+        "title"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Generates a canned interactive Monkey Kit HTML report with live CSRF-proof Altium cross-probing.",
+    "$defs": {
+        "ReportStyle": {
+            "type": "object",
+            "properties": {
+                "theme": {
+                    "type": "string",
+                    "default": "amber",
+                    "maxLength": 16,
+                    "description": "Base Monkey Kit theme: \"amber\" (default), \"light\", or \"auto\"."
+                },
+                "font": {
+                    "type": "string",
+                    "default": "sans",
+                    "maxLength": 16,
+                    "description": "Preferred typography family: \"sans\" (default), \"stroke\", or \"serif\"."
+                },
+                "accent_color": {
+                    "type": "string",
+                    "maxLength": 32,
+                    "description": "Optional CSS hex accent color override (e.g. \"#e89b2d\" or \"#2b7de9\")."
+                },
+                "custom_css": {
+                    "type": "string",
+                    "maxLength": 16384,
+                    "description": "Optional extra CSS appended inside the report's style block."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Visual style overrides for canned Agent Monkey HTML reports."
+        },
+        "ReportKpi": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                },
+                "value": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                },
+                "tone": {
+                    "type": "string",
+                    "default": "neutral",
+                    "maxLength": 16,
+                    "description": "Visual tone: \"neutral\" (default), \"ok\", \"warn\", \"error\", or \"info\"."
+                }
+            },
+            "required": [
+                "label",
+                "value"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Summary KPI metric chip shown at the top of a canned report."
+        },
+        "ReportFinding": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "maxLength": 64
+                },
+                "severity": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 16,
+                    "description": "Finding severity: \"error\", \"warning\", \"info\", or \"ok\"."
+                },
+                "category": {
+                    "type": "string",
+                    "maxLength": 80
+                },
+                "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                },
+                "notes": {
+                    "type": "string",
+                    "maxLength": 4000
+                },
+                "document_path": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Optional Altium document path for live cross-probe buttons (show_objects, show_net, open_document)."
+                },
+                "object_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 64,
+                    "description": "Optional object IDs on document_path to select and zoom in Altium when clicked."
+                },
+                "net_name": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "Optional net name to highlight/probe in Altium when clicked."
+                },
+                "image_path": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "description": "Optional local PNG/JPG/SVG screenshot path (for example from capture_view) to embed in the report."
+                },
+                "image_caption": {
+                    "type": "string",
+                    "maxLength": 240
+                }
+            },
+            "required": [
+                "severity",
+                "title"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One interactive finding row/card in a canned report with optional screenshot and live Altium cross-probe target."
+        },
+        "ReportSection": {
+            "type": "object",
+            "properties": {
+                "heading": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 160
+                },
+                "text": {
+                    "type": "string",
+                    "maxLength": 16384
+                },
+                "html": {
+                    "type": "string",
+                    "maxLength": 65536
+                },
+                "columns": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 24
+                },
+                "rows": {
+                    "type": "array",
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        }
+                    },
+                    "maxItems": 500
+                }
+            },
+            "required": [
+                "heading"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Additional structured section (prose, raw HTML block, or data table) in a canned report."
+        },
+        "MultiboardReportData": {
+            "type": "object",
+            "properties": {
+                "modules": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReportMultiboardModule"
+                    },
+                    "maxItems": 128
+                },
+                "connections": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReportMultiboardConnection"
+                    },
+                    "maxItems": 256
+                },
+                "system_nets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReportSystemNet"
+                    },
+                    "maxItems": 1000
+                },
+                "hazards": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 128
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Structured multi-board payload for template=\"multiboard_system\"."
+        },
+        "ReportMultiboardModule": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "project_path": {
+                    "type": "string"
+                },
+                "shared_source_group": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One board module node in a multiboard_system report."
+        },
+        "ReportMultiboardConnection": {
+            "type": "object",
+            "properties": {
+                "from_module": {
+                    "type": "string"
+                },
+                "from_connector": {
+                    "type": "string"
+                },
+                "to_module": {
+                    "type": "string"
+                },
+                "to_connector": {
+                    "type": "string"
+                },
+                "connection_kind": {
+                    "type": "string"
+                },
+                "label": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "from_module",
+                "to_module"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One physical inter-board connection edge in a multiboard_system report."
+        },
+        "ReportSystemNet": {
+            "type": "object",
+            "properties": {
+                "system_net": {
+                    "type": "string"
+                },
+                "board_aliases": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "has_alias_mismatch": {
+                    "type": "boolean"
+                },
+                "repeated_board_fanout": {
+                    "type": "boolean"
+                },
+                "document_path": {
+                    "type": "string"
+                },
+                "object_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "notes": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "system_net",
+                "board_aliases"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One system-level net entry in a multiboard_system report showing cross-board aliases."
+        }
+    }
+}

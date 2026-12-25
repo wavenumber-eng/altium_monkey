@@ -1,0 +1,278 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:harness_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.harness"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "document_kind": {
+            "type": "string"
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/HarnessComponentInfo"
+            }
+        },
+        "wires": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/HarnessWireInfo"
+            }
+        },
+        "cables": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/HarnessCableInfo"
+            }
+        },
+        "splices": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/HarnessSpliceInfo"
+            }
+        },
+        "bundles": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/HarnessBundleInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document_path",
+        "document_kind",
+        "units",
+        "components",
+        "wires",
+        "cables",
+        "splices",
+        "bundles",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_harness.",
+    "$defs": {
+        "HarnessComponentInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "lib_reference": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "comment",
+                "lib_reference",
+                "kind"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One harness connector / component inside a Harness document."
+        },
+        "HarnessWireInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "primary_color": {
+                    "type": "string"
+                },
+                "secondary_color": {
+                    "type": "string"
+                },
+                "tertiary_color": {
+                    "type": "string"
+                },
+                "end1_object_id": {
+                    "type": "string"
+                },
+                "end2_object_id": {
+                    "type": "string"
+                },
+                "connected_cables": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "connected_splices": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "connected_shields": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "comment",
+                "primary_color",
+                "secondary_color",
+                "tertiary_color",
+                "end1_object_id",
+                "end2_object_id",
+                "connected_cables",
+                "connected_splices",
+                "connected_shields"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One wire inside a Harness Wiring Diagram (.HarDoc)."
+        },
+        "HarnessCableInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "connected_wires": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "comment",
+                "connected_wires"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One cable inside a Harness Wiring Diagram (.HarDoc)."
+        },
+        "HarnessSpliceInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "connected_wires": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "connected_wires"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One splice inside a Harness Wiring Diagram (.HarDoc)."
+        },
+        "HarnessBundleInfo": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "designator": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "length": {
+                    "type": "number"
+                },
+                "drawn_length": {
+                    "type": "number"
+                },
+                "manual_length": {
+                    "type": "boolean"
+                },
+                "end1_connection_point_id": {
+                    "type": "string"
+                },
+                "end2_connection_point_id": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "designator",
+                "comment",
+                "length",
+                "drawn_length",
+                "manual_length",
+                "end1_connection_point_id",
+                "end2_connection_point_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One harness bundle inside a Harness Layout Drawing (.LdrDoc)."
+        }
+    }
+}

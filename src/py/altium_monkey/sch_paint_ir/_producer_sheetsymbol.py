@@ -18,7 +18,13 @@ from . import generated as dto
 from ._errors import SchPaintRenderError
 from ._producer import SceneBuilder
 from ._producer_images import ImagePainter, _image_rectangle
-from ._producer_label import LabelPainter, _justified_corner, _label_bounds, _rotate
+from ._producer_label import (
+    LabelPainter,
+    _justified_corner,
+    _label_bounds,
+    _readable_orientation,
+    _rotate,
+)
 from ._producer_shape_native import _realize
 from ._producer_wires import emit_native_line
 
@@ -205,13 +211,21 @@ def emit_sheet_field(
         return
     if source.text_horz_anchor or source.text_vert_anchor:
         raise SchPaintRenderError("render", "unsupported_direct_sheet_field_layout")
-    angle = int(source.orientation) * 90.0
+    orientation = int(source.orientation)
+    display_turn = _readable_orientation(
+        orientation, labels.display_strings_as_rotated
+    )
+    angle = display_turn * 90.0
     labels.check_output(
         builder, display_text, source.font_id, effective_color, rotation=angle
     )
     width, height = labels.measure(display_text, source.font_id)
     bounds = _label_bounds(source, round(width), round(height))
-    x, y = _justified_corner(bounds, int(source.orientation))
+    x, y = _justified_corner(
+        bounds,
+        orientation,
+        display_strings_as_rotated=labels.display_strings_as_rotated,
+    )
     labels.draw(
         builder,
         display_text,

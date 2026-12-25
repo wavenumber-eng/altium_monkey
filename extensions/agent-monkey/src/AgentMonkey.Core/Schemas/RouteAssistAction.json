@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:route_assist_action:a0",
+    "anyOf": [
+        {
+            "type": "string",
+            "const": "unroute"
+        },
+        {
+            "type": "string",
+            "const": "gloss"
+        },
+        {
+            "type": "string",
+            "const": "retrace"
+        }
+    ],
+    "description": "Non-modal, target-scoped PCB routing assist actions."
+}

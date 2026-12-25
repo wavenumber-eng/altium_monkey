@@ -541,6 +541,25 @@ def _clear_designator_center(
     )
 
 
+def _largest_valid_polygon(points: Sequence[tuple[float, float]]) -> BaseGeometry | None:
+    from shapely.geometry import Polygon
+
+    poly: BaseGeometry = Polygon(points)
+    if not poly.is_valid:
+        poly = poly.buffer(0.0)
+    if poly.is_empty:
+        return None
+    if isinstance(poly, Polygon):
+        return poly
+    geoms = [g for g in getattr(poly, "geoms", ()) if isinstance(g, Polygon)]
+    return max(geoms, key=lambda g: g.area) if geoms else None
+
+
+def _style_float(style: Mapping[str, object], key: str, default: float) -> float:
+    raw = style.get(key, default)
+    return float(raw) if isinstance(raw, (int, float, str)) else default
+
+
 def fit_cutout_label(
     points: Sequence[tuple[float, float]],
     label: str,
@@ -553,29 +572,15 @@ def fit_cutout_label(
     del session
     if len(points) < 3 or not label:
         return None
-    from shapely.geometry import Polygon
-
     from altium_monkey.fab.virtual import fit_cutout_label_polygon
 
-    poly = Polygon(points)
-    if not poly.is_valid:
-        poly = poly.buffer(0.0)
-    if poly.is_empty:
+    poly = _largest_valid_polygon(points)
+    if poly is None:
         return None
-    if not isinstance(poly, Polygon):
-        geoms = [g for g in getattr(poly, "geoms", ()) if isinstance(g, Polygon)]
-        if not geoms:
-            return None
-        poly = max(geoms, key=lambda g: g.area)
-
-    def _num(key: str, default: float) -> float:
-        raw = style.get(key, default)
-        return float(raw) if isinstance(raw, (int, float, str)) else default
-
     aspect = max(1.0, len(str(label)) * _TEXT_ADVANCE_PER_CHARACTER)
-    fill_ratio = min(1.0, max(0.05, _num("label_fill_ratio", 0.72)))
-    max_font = max(0.0, _num("label_max_font_size_mm", 3.0))
-    min_gain = max(0.0, _num("label_rotation_min_gain", 0.25))
+    fill_ratio = min(1.0, max(0.05, _style_float(style, "label_fill_ratio", 0.72)))
+    max_font = max(0.0, _style_float(style, "label_max_font_size_mm", 3.0))
+    min_gain = max(0.0, _style_float(style, "label_rotation_min_gain", 0.25))
     fitted = fit_cutout_label_polygon(
         poly,
         aspect,
@@ -588,7 +593,6 @@ def fit_cutout_label(
     if fitted is None:
         return None
     center, font_size_mm, angle_deg = fitted
-    # SVG Y is down; invert math CCW angle so vertical text reads cleanly (-90 deg).
     svg_rot = -angle_deg if abs(angle_deg) > 1e-9 else 0.0
     return CcaDesignatorFit(
         center_mm=center,

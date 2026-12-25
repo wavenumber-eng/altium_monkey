@@ -15,7 +15,7 @@ format, not a full replacement for the source Altium files.
 
 ## Schematic SVG
 
-Canonical SchDoc, SchLib and physical-page SVG methods draw directly through
+Standard SchDoc, SchLib, and physical-page SVG methods draw directly through
 schematic Paint IR A0. Source operands use mils; the SVG adapter performs output
 scaling and Y-axis conversion. `SchPaintSvgOptions` selects presentation size,
 viewport, text/path output, optional fallback-font embedding and metadata.
@@ -26,7 +26,7 @@ explicit symbol/part/display-mode source snapshot without a view keyword.
 These command comparisons are separate from SVG presentation.
 
 Persisted source UIDs may identify source groups. SchLib source-ordinal groups
-use the governed collision-resolved identifiers. The default A0 adapter does
+use collision-resolved identifiers. The default A0 adapter does
 not promise the old root `data-doc-id`/`data-doc-ver` attributes, physical page
 attributes or every generated legacy helper wrapper. `include_group_metadata`
 exposes occurrence, role and paint-pass attributes; `wrap_components` exposes
@@ -35,7 +35,7 @@ component wrappers. None converts opaque Paint IR source keys into graph IDs.
 Public SVG recovers only reviewed unsupported-appearance branches, retaining
 available content with exact logged diagnostics and an incomplete-preview
 marker. Strict Paint IR remains independent; partial SVG is not an Altium
-reference pass. Validation, limits, invariants and programming errors remain
+reference pass. Validation, limits, consistency checks, and programming errors remain
 strict.
 
 The authoritative relationship sidecar remains the
@@ -47,7 +47,7 @@ The authoritative relationship sidecar remains the
   designators when indexes are requested.
 - for repeated sheets and instantiated channels,
   `compiled_schematic_graph.graphical_artifact_links[]` disambiguates a
-  logical element id with its canonical `page_occurrence_ref` and semantic
+  logical element id with its `page_occurrence_ref` and semantic
   target.
 - `nets[].graphical` groups related schematic SVG ids by record type:
   `wires`, `junctions`, `labels`, `power_ports`, `ports`, `sheet_entries`, and
@@ -67,7 +67,7 @@ Physical rendering uses
 `AltiumDesign.to_physical_svg(page_occurrence_ref, options=...)` and the existing
 compiled physical designator selection. Strict JSON consumers use
 `to_physical_paint_ir(page_occurrence_ref)` independently. Consumers retain the
-canonical page occurrence and `sch.dwg_scene` graphical-link scope in the
+page occurrence and `sch.dwg_scene` graphical-link scope in the
 semantic sidecar; application enrichment is separate from the core SVG adapter.
 `get_physical_document_id_for_page(...)` transports the existing selected
 physical-document ID without a new semantic join or schema.

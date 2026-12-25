@@ -42,7 +42,7 @@ curated = fab.to_gerbers(
     drill_drawing=True,
     mechanical_layers=("used",),
     extensions={
-        "PROFILE": "GKO_OUTLINE",  # canonical FabView layer key
+        "PROFILE": "GKO_OUTLINE",  # FabView layer key
         "GTO": "GTO_SILK",         # Altium default extension key
         "CUTOUTS": "GCU",          # virtual layer key
     },
@@ -118,7 +118,7 @@ drill persistently in `fab.jsonc` (`fab_config.a0`):
     "drill_drawing": false,
     "mechanical_layers": [],         // [], ["used"], ["altium"], or explicit keys
     "extensions": {
-      // Accepts either canonical FabView keys ("PROFILE", "CUTOUTS")
+      // Accepts either FabView layer keys ("PROFILE", "CUTOUTS")
       // or Altium default extensions ("GTL", "GTO", "GM"):
       "PROFILE": "GKO"
     },
@@ -210,7 +210,7 @@ attribute table, aperture form mapping, and contour hygiene rules.
 | `drill_guide` | `True` | `bool` | Emit per-drill-pair drill guide films (`.GG<n>`) |
 | `drill_drawing` | `True` | `bool` | Emit per-drill-pair drill drawing films (`.GD<n>`) |
 | `mechanical_layers` | Altium OutJob set | `[]`, `["used"]`, selectors | Omitted reproduces Altium's Mechanical 1..32 plot set; `[]` emits none; `["used"]` emits every used mechanical layer; explicit tokens (`["MECHANICAL8", "GM13", "15"]`) emit only those layers |
-| `extensions` | `{}` | `dict[str, str]` | Dual-key extension overrides accepting either canonical `FabView` keys (`"TOP"`, `"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`, `"CUTOUTS"`) or Altium default extensions (`"GTL"`, `"GM"`, `"GKO"`, `"GM8"`, `"GCU"`); leading `.` is stripped |
+| `extensions` | `{}` | `dict[str, str]` | Dual-key extension overrides accepting either `FabView` layer keys (`"TOP"`, `"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`, `"CUTOUTS"`) or Altium default extensions (`"GTL"`, `"GM"`, `"GKO"`, `"GM8"`, `"GCU"`); leading `.` is stripped |
 | `virtual_layers` | `()` | sequence of keys | Any subset of the 17 [virtual fab layers](virtual_layers.md) (`CUTOUTS`, `PIN1_*`/`POLARITY_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*`) |
 | `profile_cutouts` | `False` | `bool` | Draw hatched `"CUTOUT"` callout labels directly onto the `.GM` profile film instead of solid-filling interior cutouts |
 | `virtual_options` | `None` | `VirtualLayerOptions` | Keyword-only styling, visibility, font, and DNP mode options shared with IPC-2581B, ODB++, and SVG |
@@ -230,7 +230,7 @@ geometry (`.FilePolarity=Positive`, `.FileFunction=OtherDrawing,<Display Name>`)
 with dedicated default extensions (`.GCU`, `.GP1T`/`.GP1B`, `.GDT`/`.GDB`,
 `.GCT`/`.GCB`, `.GLT`/`.GLB`, `.GRT`/`.GRB`, `.GAT`/`.GAB`, `.GADT`/`.GADB`,
 `.GPLT`/`.GPLB`). All default extensions can be remapped via `extensions={...}`.
-See [Virtual Fab Layers](virtual_layers.md) for the complete 17-layer taxonomy,
+See [Virtual Fab Layers](virtual_layers.md) for the complete 17-layer list,
 `ComponentVisibilityPolicy`, `dnp_mode`, and pure geometric `knockout=True`.
 
 ## Excellon NC Drill (`to_nc_drill`)
@@ -305,11 +305,12 @@ register for complete evidence.
 
 ## Related Guides
 
-- [Fab & FabView](fab.md) — unified `Fab` context, `FabOutput`, and `FabView` query API
+- [Fab & FabView](fab.md) — unified `Fab` context, `FabOutput`, and `FabView` query API (including opt-in experimental `.with_repour_polygons(True)` / `--repour`)
+- [DRC, Timing & Semantic Polygon Repour (Experimental)](drc_and_pour.md) — first-release 15-rule DRC, 3D Z-stack timing, and semantic signal-layer polygon repour
 - [IPC-2581B](ipc2581.md) — single-file XML fabrication & assembly export (`to_ipc2581`, `acr ipc2581`)
-- [ODB++ (v8.1u4)](odbpp.md) — Siemens ODB++Design v8.1 Update 4 export (`to_odbpp`, `acr odbpp`)
+- [ODB++](odbpp.md) — ODB++ export (`to_odbpp`, `acr odbpp`)
 - [Virtual Fab Layers](virtual_layers.md) — all 17 virtual layers and `VirtualLayerOptions`
 - [Gerber Format Contract](format_contracts/gerber.md) — Ucamco 2026.05 attribute and contour specification
 - [CLI: Fabrication & Outputs](cli/fab.md) — `acr gerbz`, `acr fab`, and `fab.jsonc` workflows
 - [`acr gerbz` Command Reference](cli/commands/gerbz.md) — complete CLI flags and examples
-- [Altium Output Differences (AOD)](altium_output_differences.md) — full `AOD-001`–`AOD-090` register
+- [Altium Output Differences (AOD)](altium_output_differences.md) — full `AOD-001`–`AOD-091` register

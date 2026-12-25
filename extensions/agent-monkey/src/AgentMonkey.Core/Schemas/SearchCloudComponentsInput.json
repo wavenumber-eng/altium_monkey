@@ -1,0 +1,99 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:search_cloud_components_input:a0",
+    "type": "object",
+    "properties": {
+        "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Query string searched against connected Altium 365 / Managed Vault items."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional specific vault GUID (defaults to the active connected Enterprise / A365 workspace)."
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0,
+            "description": "Zero-based result page index (default 0)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+        },
+        "folder_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional folder GUID filter (restricts returned hits to this folder)."
+        },
+        "object_class": {
+            "type": "string",
+            "default": "all",
+            "maxLength": 32,
+            "description": "Optional object-class filter: \"all\" (default), \"item\", \"item_revision\", or \"folder\"."
+        },
+        "lifecycle_state": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional case-insensitive lifecycle state name filter (e.g. \"Production\", \"Draft\")."
+        },
+        "parameter_filters": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudParameterFilter"
+            },
+            "maxItems": 16,
+            "description": "Optional parametric post-filters applied to returned vault items."
+        },
+        "max_parameters": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 64,
+            "description": "Maximum parameters returned per hit (default 64, max 200)."
+        }
+    },
+    "required": [
+        "query"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for search_cloud_components.",
+    "$defs": {
+        "CloudParameterFilter": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Case-insensitive parameter name (e.g. \"Manufacturer\", \"Package\", \"Resistance\")."
+                },
+                "equals": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Exact case-insensitive value match."
+                },
+                "contains": {
+                    "type": "string",
+                    "maxLength": 256,
+                    "description": "Case-insensitive substring match."
+                }
+            },
+            "required": [
+                "name"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Parametric filter predicate for search_cloud_components."
+        }
+    }
+}

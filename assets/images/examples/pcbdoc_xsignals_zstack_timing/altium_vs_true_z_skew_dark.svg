@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 410" width="980" height="410" font-family="Inter,Segoe UI,Arial,sans-serif">
+<rect width="980" height="410" rx="12" fill="#0F141A"/>
+<text x="28" y="34" font-size="18" font-weight="700" fill="#F1F5F9">SERDES_TX0_P vs. SERDES_TX0_N Intra-Pair Delay Skew (2.0 ps Limit)</text>
+<text x="28" y="54" font-size="12" fill="#94A3B8">Identical planar routing, shallow L1-&gt;L3 vs. deep L1-&gt;L8 through-vias -- back-annotation aligns Altium DRC with True-Z physics</text>
+<rect x="270.0" y="84" width="61.7" height="240" fill="#064E3B" opacity="0.55"/>
+<line x1="331.7" y1="78" x2="331.7" y2="332" stroke="#34D399" stroke-width="2" stroke-dasharray="5 4"/>
+<text x="337.7" y="94" font-size="11" font-weight="700" fill="#34D399">2.0 ps tolerance</text>
+<line x1="270.0" y1="84" x2="270.0" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="270.0" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">0 ps</text>
+<line x1="331.7" y1="84" x2="331.7" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="331.7" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">2 ps</text>
+<line x1="393.4" y1="84" x2="393.4" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="393.4" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">4 ps</text>
+<line x1="455.1" y1="84" x2="455.1" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="455.1" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">6 ps</text>
+<line x1="516.8" y1="84" x2="516.8" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="516.8" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">8 ps</text>
+<line x1="578.5" y1="84" x2="578.5" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="578.5" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">10 ps</text>
+<line x1="640.2" y1="84" x2="640.2" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="640.2" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">12 ps</text>
+<line x1="701.9" y1="84" x2="701.9" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="701.9" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">14 ps</text>
+<line x1="763.6" y1="84" x2="763.6" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="763.6" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">16 ps</text>
+<line x1="825.3" y1="84" x2="825.3" y2="324" stroke="#232E3C" stroke-width="1"/>
+<text x="825.3" y="346" text-anchor="middle" font-size="11" fill="#94A3B8">18 ps</text>
+<text x="256.0" y="136.0" text-anchor="end" font-size="12.5" font-weight="600" fill="#F1F5F9">Altium Mode (Before, Via = 0 ps)</text>
+<rect x="270.0" y="114.0" width="4.0" height="34" rx="6" fill="#64748B"/>
+<line x1="277.0" y1="131.0" x2="338.7" y2="131.0" stroke="#94A3B8" stroke-width="1" stroke-dasharray="2 2"/>
+<text x="343.7" y="129.0" font-size="12.5" font-weight="700" fill="#F1F5F9">0.00 ps</text>
+<text x="343.7" y="145.0" font-size="11" font-weight="700" fill="#34D399">PASS (false clean!)</text>
+<text x="256.0" y="210.0" text-anchor="end" font-size="12.5" font-weight="600" fill="#F1F5F9">True-Z Layer-to-Layer</text>
+<rect x="270.0" y="188.0" width="448.0" height="34" rx="6" fill="#14B8A6"/>
+<text x="728.0" y="203.0" font-size="12.5" font-weight="700" fill="#F1F5F9">14.52 ps</text>
+<text x="728.0" y="219.0" font-size="11" font-weight="700" fill="#F87171">FAIL (1 violation)</text>
+<text x="256.0" y="284.0" text-anchor="end" font-size="12.5" font-weight="600" fill="#F1F5F9">Altium Mode (After Back-Annotation)</text>
+<rect x="270.0" y="262.0" width="446.2" height="34" rx="6" fill="#F59E0B"/>
+<text x="726.2" y="277.0" font-size="12.5" font-weight="700" fill="#F1F5F9">14.47 ps</text>
+<text x="726.2" y="293.0" font-size="11" font-weight="700" fill="#F87171">FAIL (1 violation -- scaled)</text>
+<text x="28" y="384" font-size="11.5" fill="#94A3B8">TX0_P: True-Z=215.59 ps, Altium=212.08 ps  |  TX0_N: True-Z=230.11 ps, Altium=212.08 ps</text>
+</svg>

@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:document_action_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+        },
+        "action": {
+            "$ref": "#/$defs/DocumentAction"
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A schematic or a project, and what to do to it.",
+    "$defs": {
+        "DocumentAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "undo"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                }
+            ],
+            "description": "What host_test_document_action does:\n- undo: shows a schematic and runs Altium's Undo command (Sch:Undo), as\nCtrl+Z does;\n- save: saves a schematic or a project to its file."
+        }
+    }
+}

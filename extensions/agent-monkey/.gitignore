@@ -1,0 +1,13 @@
+# Build and test outputs
+artifacts/
+bin/
+obj/
+node_modules/
+.venv/
+__pycache__/
+*.user
+
+# Build scripts must survive a parent repository's
+# global build/ rules.
+!scripts/build/
+!scripts/build/**

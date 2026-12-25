@@ -3,7 +3,7 @@
 `Fab` and `FabView` are the unified PCB fabrication and board-rendering surface
 in `altium-monkey`. Call `board.fab(...)` (or `Fab(board, ...)`) to create a
 `Fab` context once, then emit **Gerber X2/X1**, **NC Drill**, **IPC-2581B**,
-**ODB++ (v8.1u4)**, **PCB SVG**, **Pick and Place CSV**, and **PCB BOM CSV** —
+**ODB++**, **PCB SVG**, **Pick and Place CSV**, and **PCB BOM CSV** —
 or query the normalized board geometry directly with `fab.view(...)`.
 
 ## Why FabView Exists
@@ -34,7 +34,7 @@ rules and sharing that draw stage across every output of a `Fab` instance:
       ┌──────────────┘  │   │   │   └──────────────┐
       ▼                 ▼   ▼   ▼                  ▼
 to_gerbers()      to_nc_drill() to_ipc2581()   to_odbpp()    to_svg() /
-(Gerber X2/X1)    (Excellon +   (IPC-2581B     (ODB++ v8.1u4 to_layer_svgs()
+(Gerber X2/X1)    (Excellon +   (IPC-2581B     (ODB++ to_layer_svgs()
                    board rout)   .cvg XML)      .tgz/.zip)   to_pnp() / to_bom()
 ```
 
@@ -53,7 +53,7 @@ Key design rules:
    files, or existing target files without `overwrite=True`) still raise.
 5. **Dedicated format guides**: Dive deeper into each manufacturing format in
    [Gerber & NC Drill](gerber.md), [IPC-2581B](ipc2581.md), and
-   [ODB++ (v8.1u4)](odbpp.md) — all sharing the same `FabView`,
+   [ODB++](odbpp.md) — all sharing the same `FabView`,
    [Virtual Fab Layers](virtual_layers.md), and `fab.jsonc` CLI pipeline.
 
 ## Quick Start
@@ -127,6 +127,27 @@ Inspect `fab.project` for the resolved `.PrjPcb` path, `fab.context` for the
 decoded context options, and `fab.diagnostics` for project-discovery warnings
 (`project_not_found`, `project_ambiguous`, `project_unreadable`).
 
+## Semantic Polygon Repour (`with_repour_polygons`, Experimental)
+
+> **Experimental — First Release:** Opt-in semantic polygon repour is new in
+> this release. Cached saved polygon copper remains the default unless you call
+> `.with_repour_polygons(True)`.
+
+Chain `Fab.with_repour_polygons(True)` to replace cached signal-layer polygon
+copper with semantically repoured solid, hatched, or outline-only pours before
+lowering Gerbers, IPC-2581B, ODB++, or SVGs:
+
+```python
+fab = board.fab(variant="A").with_repour_polygons(True)
+fab.to_gerbers().write("out/gerbers")
+fab.to_odbpp().write("out/odbpp")
+```
+
+For standalone repour inspection (`altium_monkey.pour.repour_board`) and
+headless 15-rule PCB DRC (`altium_monkey.drc.run_drc` with
+`use_repoured_copper=True`), see
+[PCB DRC & Semantic Polygon Repour](drc_and_pour.md).
+
 ## Working With `FabOutput` And `FabFile`
 
 Every `to_*` method returns a `FabOutput`, which is a read-only
@@ -189,8 +210,8 @@ Key options (`GerberOptions` from `altium_monkey.fab` / `FabGerberOptions` from 
 | `drill_guide` | `True` | Emit per-drill-pair drill guide films (`.GG<n>`) |
 | `drill_drawing` | `True` | Emit per-drill-pair drill drawing films (`.GD<n>`) |
 | `mechanical_layers` | Altium OutJob plot set | Absent reproduces Altium's Mechanical 1..32 plot set; `[]` writes none; `["used"]` writes every enabled/used mechanical layer; explicit selectors (`["MECHANICAL8", "GM13", "15"]`) write only those layers |
-| `extensions` | `{}` | Dual-key custom extension overrides (`dict[str, str]`): keys accept either canonical `FabView` layer keys (`"TOP"`, `"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`, `"MID1"`, `"PLANE1"`, `"DRILLGUIDE1"`, `"CUTOUTS"`) or Altium default extensions (`"GTL"`, `"GM"`, `"GKO"`, `"GM8"`, `"G1"`, `"GP1"`, `"GG1"`, `"GCU"`); leading `.` is stripped |
-| `virtual_layers` | `()` | Additional [virtual layers](virtual_layers.md) to lower as Gerber files (all 17 canonical keys: `"CUTOUTS"`, `"PIN1_TOP/BOTTOM"` or alias `"POLARITY_TOP/BOTTOM"`, `"DIODES_TOP/BOTTOM"`, `"CAPACITORS_TOP/BOTTOM"`, `"INDUCTORS_TOP/BOTTOM"`, `"RESISTORS_TOP/BOTTOM"`, `"ASSEMBLY_OUTLINES_TOP/BOTTOM"`, `"ASSEMBLY_DESIGNATORS_TOP/BOTTOM"`, `"PAD_LABELS_TOP/BOTTOM"`) |
+| `extensions` | `{}` | Dual-key custom extension overrides (`dict[str, str]`): keys accept either `FabView` layer keys (`"TOP"`, `"PROFILE"`, `"KEEPOUT"`, `"MECHANICAL8"`, `"MID1"`, `"PLANE1"`, `"DRILLGUIDE1"`, `"CUTOUTS"`) or Altium default extensions (`"GTL"`, `"GM"`, `"GKO"`, `"GM8"`, `"G1"`, `"GP1"`, `"GG1"`, `"GCU"`); leading `.` is stripped |
+| `virtual_layers` | `()` | Additional [virtual layers](virtual_layers.md) to lower as Gerber files (all 17 layer keys: `"CUTOUTS"`, `"PIN1_TOP/BOTTOM"` or alias `"POLARITY_TOP/BOTTOM"`, `"DIODES_TOP/BOTTOM"`, `"CAPACITORS_TOP/BOTTOM"`, `"INDUCTORS_TOP/BOTTOM"`, `"RESISTORS_TOP/BOTTOM"`, `"ASSEMBLY_OUTLINES_TOP/BOTTOM"`, `"ASSEMBLY_DESIGNATORS_TOP/BOTTOM"`, `"PAD_LABELS_TOP/BOTTOM"`) |
 | `profile_cutouts` | `False` | Draw hatched `"CUTOUT"` callout labels directly on the `.GM` profile film instead of solid-filling interior cutouts |
 | `virtual_options` | `None` | Optional `VirtualLayerOptions` configuring fonts (`font_mode`, `stroke_font`, `font_family`), visibility, cutouts, Pin 1 styles & knockout, diodes, capacitors, inductors, resistors, assembly outlines, assembly designators, and pad labels (see [Virtual Fab Layers](virtual_layers.md)) |
 
@@ -205,7 +226,7 @@ gerbers = fab.to_gerbers(
     drill_drawing=True,
     mechanical_layers=["used"],
     extensions={
-        "PROFILE": "GKO_OUTLINE",  # canonical FabLayerKey
+        "PROFILE": "GKO_OUTLINE",  # FabLayerKey name
         "GTO": "GTO_TOP_SILK",     # Altium default extension key
         "CUTOUTS": "GCU",          # virtual layer key
     },
@@ -303,9 +324,9 @@ See the dedicated [IPC-2581B Guide](ipc2581.md) for `<StackupGroup>`,
 `<PadStack>`/`<SlotCavity>`, `<Bom>`/`<Avl>`, `edge_cutouts`, CLI recipes, and
 Altium IPC-2581B defect fixes.
 
-### ODB++ v8.1u4 (`to_odbpp`)
+### ODB++ (`to_odbpp`)
 
-Writes a deterministic **Siemens ODB++Design v8.1 Update 4** package
+Writes a deterministic **ODB++** package
 (`<job_name>.tgz`, `<job_name>.zip`, or unpacked `<job_name>/` directory tree)
 directly from the board's plotted `FabView` (`copies="steps"`,
 `variant="fabrication"`, `edge_cutouts="fold"`), with byte-identical inner
@@ -327,7 +348,7 @@ Key options (`OdbppOptions` from `altium_monkey.fab` / `FabOdbppOptions` from
 | `virtual_options` | `None` | Optional `VirtualLayerOptions` configuring virtual layers (see [Virtual Fab Layers](virtual_layers.md)) |
 | `unconnected_inner_lands` | `"draw"` | `"draw"` keeps all physical stackup layers ([AOD-086](altium_output_differences.md#aod-086)); `"omit"` is reserved |
 
-See the dedicated [ODB++ (v8.1u4) Guide](odbpp.md) for unit domains,
+See the dedicated [ODB++ Guide](odbpp.md) for unit domains,
 positive vs. negative internal planes, virtual layers, rigid-flex `zones`,
 `STEP-REPEAT` panels, CLI usage, performance notes, and `AOD-077`–`AOD-090`.
 
@@ -403,7 +424,7 @@ layer ordering, and annotation markup.
 ## Panels And Embedded Board Arrays
 
 `Fab` and `FabView` compose Altium panel `.PcbDoc` files containing
-`EmbeddedBoards6` arrays across Gerber, NC drill, IPC-2581B, ODB++ v8.1u4, PCB
+`EmbeddedBoards6` arrays across Gerber, NC drill, IPC-2581B, ODB++, PCB
 SVG, Pick & Place, and PCB BOM.
 
 ### Child Board Resolution
@@ -448,13 +469,13 @@ two locations, in order:
   trees in Python with `view.repeats()`, `view.child(step)`, and
   `fab_step_model_bytes(view, step)` / `fab_model_bytes(view, step, model)` for
   child STEP payloads.
-- **ODB++ v8.1u4** uses `copies="steps"` and emits 1-level `STEP-REPEAT` panels
+- **ODB++** uses `copies="steps"` and emits 1-level `STEP-REPEAT` panels
   with exact floating-point clockwise `ANGLE`
   ([AOD-078](altium_output_differences.md#aod-078)) and buildup-symmetry
-  `FLIP=YES` gating (automatically emitting a dedicated flipped child step when
+  `FLIP=YES` checks (automatically emitting a dedicated flipped child step when
   a child buildup is asymmetric,
   [AOD-079](altium_output_differences.md#aod-079)). See
-  [ODB++ (v8.1u4)](odbpp.md).
+  [ODB++](odbpp.md).
 
 ### Panel Assembly Options (`panel={...}`)
 
@@ -543,7 +564,7 @@ Pass any key to `view.layer(key)` (a key the board lacks returns empty
 | `DRILLGUIDE<n>`, `DRILLDRAWING<n>` | `drill_guide`, `drill_drawing` | Virtual per-drill-pair guide and drawing films |
 | `PROFILE` | `profile` | Virtual board outline film |
 | `ROUT` | `rout` | Virtual board-edge rout toolpaths |
-| `CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*` | virtual | On-demand board-derived virtual layers (all 17 canonical keys, see [Virtual Fab Layers](virtual_layers.md)); also queryable via `view.layer(key)` with defaults or `view.virtual_layer(key, options)` |
+| `CUTOUTS`, `PIN1_*`, `DIODES_*`, `CAPACITORS_*`, `INDUCTORS_*`, `RESISTORS_*`, `ASSEMBLY_OUTLINES_*`, `ASSEMBLY_DESIGNATORS_*`, `PAD_LABELS_*` | virtual | On-demand board-derived virtual layers (all 17 virtual layer keys, see [Virtual Fab Layers](virtual_layers.md)); also queryable via `view.layer(key)` with defaults or `view.virtual_layer(key, options)` |
 
 ### Core Query Methods On `FabView`
 
@@ -552,7 +573,7 @@ Pass any key to `view.layer(key)` (a key the board lacks returns empty
 | `context()` | `FabViewContext` | Resolved switches, options, project, BOM/panel rules |
 | `board()` | `FabBoard` | Step ID (`"s0"`), file identity + SHA-256, user origin (nm) |
 | `layers()` / `layer(key)` | `tuple[FabLayer, ...]` / `FabLayerItems` | Layer matrix and per-key lands, strokes, areas, clears, texts, routs (computes on-demand virtual keys with defaults) |
-| `virtual_layer(key, options=None)` | `VirtualLayerResult` | Compute a [virtual layer](virtual_layers.md) with explicit `VirtualLayerOptions`; call `.to_fab_layer_items()` for canonical `FabLayerItems` |
+| `virtual_layer(key, options=None)` | `VirtualLayerResult` | Compute a [virtual layer](virtual_layers.md) with explicit `VirtualLayerOptions`; call `.to_fab_layer_items()` for standard `FabLayerItems` |
 | `holes()` / `counterholes()` / `drill_pairs()` | tuples | Drilled holes, counterbores/countersinks, drill-pair spans |
 | `profile()` | `FabProfile \| None` | Board outer ring and cutouts (each with optional record `source`) |
 | `components()` / `placements()` / `packages()` | tuples | Full component+package view, or fast record-only `placements()` without package synthesis |
@@ -584,15 +605,15 @@ Pass any key to `view.layer(key)` (a key the board lacks returns empty
   lands `AOD-014`, negative IPC-2581 standoffs `AOD-021`, keepout texts
   `AOD-042`, edge-touching cutouts `AOD-071`, and ODB++ defects
   `AOD-077`–`AOD-090`). See the full
-  [Altium output differences](altium_output_differences.md) register for all 90
-  documented entries and comparison options.
+  [Altium output differences](altium_output_differences.md) register for the full
+  list of documented entries and comparison options.
 
 ## Runnable Examples
 
 - [`fab_release_package`](../examples/fab_release_package/README.md): complete
   variant-aware Gerber X2/X1 (with layer selection, dual-key custom
   `extensions`, virtual layers, and `profile_cutouts`), NC Drill, IPC-2581B
-  (with `document_layers` and `virtual_layers`), ODB++ (v8.1u4 `.tgz` with
+  (with `document_layers` and `virtual_layers`), ODB++ (`.tgz` with
   virtual layers), Pick & Place, BOM, and clipped top/bottom + virtual overlay
   preview SVGs
 - [`fab_virtual_layers_to_mechanical`](../examples/fab_virtual_layers_to_mechanical/README.md):

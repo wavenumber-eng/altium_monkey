@@ -41,6 +41,71 @@ from .project_discovery import discover_project as _discover_project
 log = logging.getLogger(__name__)
 
 
+def _is_stdout_inventory_request(args: argparse.Namespace) -> bool:
+    if (
+        args.output is not None
+        or args.format != "csv"
+        or args.proposal is not None
+        or args.source_selection is not None
+    ):
+        return False
+    return bool(
+        args.list_projects
+        or args.list_nets
+        or args.list_system_endpoints
+        or args.list_system_nets
+    )
+
+
+def _is_inventory_request(args: argparse.Namespace) -> bool:
+    return any(
+        (
+            args.list_system_endpoints,
+            args.list_system_nets,
+            args.system_endpoint,
+            args.system_net,
+            args.list_projects,
+            args.list_nets,
+        )
+    )
+
+
+def _dispatch_refactor(args: argparse.Namespace) -> int:
+    if args.project is None:
+        args.project = _discover_project(Path.cwd())
+        log.info("Auto-detected project: %s", args.project.relative_to(Path.cwd()))
+    if getattr(args, "view", False):
+        from .inspection_view import write_system_view
+
+        write_system_view(args.project, args.output, open_browser=not args.no_open)
+        return 0
+    if getattr(args, "no_open", False):
+        raise ValueError("--no-open requires --view")
+    if _is_stdout_inventory_request(args):
+        with TemporaryDirectory(prefix="altium-cruncher-inspection-") as folder:
+            args.output = Path(folder) / "report"
+            return _list_inventory(args, export=False)
+    if args.output is None:
+        args.output = _default_output_dir("refactor")
+    return _dispatch_refactor_with_output(args)
+
+
+def _dispatch_refactor_with_output(args: argparse.Namespace) -> int:
+    if args.proposal is not None:
+        return _json_proposal(args)
+    if args.format == "json":
+        return _json_review(args)
+    if args.source_selection is not None:
+        raise ValueError("--source-selection requires --format json")
+    if _is_inventory_request(args):
+        return _list_inventory(args, export=True)
+    if args.rename_map is None:
+        raise ValueError("--rename-map is required for preview/apply")
+    if args.project.suffix.casefold() == ".prjmbd":
+        return _project_set(args)
+    return _single_project(args)
+
+
 def cmd_refactor(args: argparse.Namespace) -> int:
     cmd_name = "inspect" if getattr(args, "inspection", None) else "refactor"
     ui = CruncherUI(no_color=bool(getattr(args, "no_color", False)))
@@ -49,53 +114,7 @@ def cmd_refactor(args: argparse.Namespace) -> int:
         f"'acr {cmd_name}' is experimental and subject to change.",
     )
     try:
-        if args.project is None:
-            args.project = _discover_project(Path.cwd())
-            log.info("Auto-detected project: %s", args.project.relative_to(Path.cwd()))
-        if getattr(args, "view", False):
-            from .inspection_view import write_system_view
-
-            write_system_view(args.project, args.output, open_browser=not args.no_open)
-            return 0
-        if getattr(args, "no_open", False):
-            raise ValueError("--no-open requires --view")
-        if (
-            args.output is None
-            and args.format == "csv"
-            and args.proposal is None
-            and args.source_selection is None
-            and (
-                args.list_projects
-                or args.list_nets
-                or args.list_system_endpoints
-                or args.list_system_nets
-            )
-        ):
-            with TemporaryDirectory(prefix="altium-cruncher-inspection-") as folder:
-                args.output = Path(folder) / "report"
-                return _list_inventory(args, export=False)
-        if args.output is None:
-            args.output = _default_output_dir("refactor")
-        if args.proposal is not None:
-            return _json_proposal(args)
-        if args.format == "json":
-            return _json_review(args)
-        if args.source_selection is not None:
-            raise ValueError("--source-selection requires --format json")
-        if (
-            args.list_system_endpoints
-            or args.list_system_nets
-            or args.system_endpoint
-            or args.system_net
-            or args.list_projects
-            or args.list_nets
-        ):
-            return _list_inventory(args, export=True)
-        if args.rename_map is None:
-            raise ValueError("--rename-map is required for preview/apply")
-        if args.project.suffix.casefold() == ".prjmbd":
-            return _project_set(args)
-        return _single_project(args)
+        return _dispatch_refactor(args)
     except (ValueError, OSError, msgspec.DecodeError) as error:
         operation = (
             "Inspection" if getattr(args, "inspection", None) else "Schematic refactor"
@@ -138,17 +157,24 @@ def _print_inventory(
     Console(markup=False, highlight=False).print(table)
 
 
+def _has_any_flag(args: argparse.Namespace, names: tuple[str, ...]) -> bool:
+    return any(bool(getattr(args, name, None)) for name in names)
+
+
 def _json_review(args: argparse.Namespace) -> int:
-    if (
-        args.rename_map is not None
-        or args.field_map is not None
-        or args.apply
-        or args.rename_interfaces
-        or args.list_projects
-        or args.list_nets
-        or args.list_system_endpoints
-        or args.list_system_nets
-        or args.system_endpoint
+    if _has_any_flag(
+        args,
+        (
+            "rename_map",
+            "field_map",
+            "apply",
+            "rename_interfaces",
+            "list_projects",
+            "list_nets",
+            "list_system_endpoints",
+            "list_system_nets",
+            "system_endpoint",
+        ),
     ):
         raise ValueError(
             "JSON review accepts a root net or typed source selection, without CSV inventory or apply arguments"
@@ -167,18 +193,20 @@ def _json_review(args: argparse.Namespace) -> int:
 
 
 def _json_proposal(args: argparse.Namespace) -> int:
-    if (
-        args.format != "csv"
-        or args.rename_map is not None
-        or args.field_map is not None
-        or args.rename_interfaces
-        or args.list_projects
-        or args.list_nets
-        or args.list_system_endpoints
-        or args.list_system_nets
-        or args.system_endpoint
-        or args.system_net
-        or args.source_selection is not None
+    if args.format != "csv" or _has_any_flag(
+        args,
+        (
+            "rename_map",
+            "field_map",
+            "rename_interfaces",
+            "list_projects",
+            "list_nets",
+            "list_system_endpoints",
+            "list_system_nets",
+            "system_endpoint",
+            "system_net",
+            "source_selection",
+        ),
     ):
         raise ValueError(
             "JSON proposal execution cannot be combined with CSV intent or analysis options"
@@ -227,13 +255,16 @@ def _single_project(args: argparse.Namespace) -> int:
 
 
 def _system_analysis(args: argparse.Namespace, *, export: bool = True) -> int:
-    if (
-        args.list_projects
-        or args.list_nets
-        or args.rename_map is not None
-        or args.field_map is not None
-        or args.apply
-        or args.rename_interfaces
+    if _has_any_flag(
+        args,
+        (
+            "list_projects",
+            "list_nets",
+            "rename_map",
+            "field_map",
+            "apply",
+            "rename_interfaces",
+        ),
     ):
         raise ValueError(
             "System analysis does not take inventory or rename/apply arguments"

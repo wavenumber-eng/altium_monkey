@@ -11,6 +11,28 @@ def inventory_rows(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(stream))
 
 
+def _disambiguate_column_labels(columns: dict[str, str]) -> dict[str, str]:
+    ordered = dict(sorted(columns.items(), key=lambda pair: (pair[1], pair[0])))
+    used: set[str] = set()
+    for instance, label in ordered.items():
+        candidate, suffix = label, 2
+        while candidate in used:
+            candidate = f"{label} [{suffix}]"
+            suffix += 1
+        ordered[instance] = candidate
+        used.add(candidate)
+    return ordered
+
+
+def _read_aliases_map(inventory: Path) -> dict[str, list[str]]:
+    aliases: dict[str, list[str]] = {}
+    for row in inventory_rows(inventory / "aliases.csv"):
+        names = aliases.setdefault(row["system_net_id"], [])
+        if row["name"] and row["name"] not in names:
+            names.append(row["name"])
+    return aliases
+
+
 def read_system_net_matrix(
     inventory: Path,
 ) -> tuple[dict[str, str], dict[str, dict[str, list[str]]], dict[str, list[str]]]:
@@ -31,22 +53,7 @@ def read_system_net_matrix(
         )
         if row["net_name"] and row["net_name"] not in names:
             names.append(row["net_name"])
-    columns = dict(sorted(columns.items(), key=lambda pair: (pair[1], pair[0])))
-    # Equal display labels never collapse distinct module occurrences.
-    used: set[str] = set()
-    for instance, label in columns.items():
-        candidate, suffix = label, 2
-        while candidate in used:
-            candidate = f"{label} [{suffix}]"
-            suffix += 1
-        columns[instance] = candidate
-        used.add(candidate)
-    aliases: dict[str, list[str]] = {}
-    for row in inventory_rows(inventory / "aliases.csv"):
-        names = aliases.setdefault(row["system_net_id"], [])
-        if row["name"] and row["name"] not in names:
-            names.append(row["name"])
-    return columns, groups, aliases
+    return _disambiguate_column_labels(columns), groups, _read_aliases_map(inventory)
 
 
 def write_system_net_matrix(inventory: Path) -> Path:

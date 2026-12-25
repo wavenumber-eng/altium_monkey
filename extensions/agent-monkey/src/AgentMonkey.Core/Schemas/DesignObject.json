@@ -1,0 +1,633 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:design_object:a0",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "description": "What every object tool takes. Sheet objects: Altium's unique id. Board\nobjects: the GUID Altium gives every object, which lasts through edits,\nUndo, and save and reopen. Unions: union:N, until an Undo or a reopen\nrenumbers them; a union's name lasts.\nLayers: the layer token, for example TOP or MECHANICAL13."
+        },
+        "kind": {
+            "$ref": "urn:agent-monkey:schema:object_kind:a0"
+        },
+        "parent": {
+            "type": "string",
+            "description": "The id of the object this one belongs to, or empty."
+        },
+        "bounds": {
+            "$ref": "urn:agent-monkey:schema:rect:a0",
+            "description": "Where the object is, in the call's units."
+        },
+        "layer": {
+            "type": "string",
+            "description": "Board objects: the layer token."
+        },
+        "net": {
+            "type": "string",
+            "description": "The net name, or empty."
+        },
+        "union": {
+            "type": "string",
+            "description": "Board objects in a union: the union's id."
+        },
+        "unique_id": {
+            "type": "string",
+            "description": "Board components and pads: Altium's unique id on the board."
+        },
+        "source_unique_id": {
+            "type": "string",
+            "description": "Board components: schematic source unique id used by ECO and schematic cross-probing."
+        },
+        "source_hierarchical_path": {
+            "type": "string",
+            "description": "Board components: schematic source hierarchical path used by ECO in hierarchical and multi-channel designs."
+        },
+        "parameters": {
+            "$ref": "#/$defs/RecordString",
+            "description": "Board components and footprint library footprints: key-value parameter map (e.g. PIN1_PAD, INDUCTOR_SYMBOL, MPN)."
+        },
+        "location": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "hotspot": {
+            "$ref": "urn:agent-monkey:schema:point:a0",
+            "description": "Schematic pins: the electrical wire-connection endpoint (location + length along rotation), in the call's units."
+        },
+        "length": {
+            "type": "number",
+            "description": "Schematic pins: pin length, in the call's units."
+        },
+        "electrical_type": {
+            "type": "string",
+            "description": "Schematic pins: canonical electrical type (INPUT, IO, OUTPUT, OPEN_COLLECTOR, PASSIVE, HIZ, OPEN_EMITTER, POWER)."
+        },
+        "pins_moveable": {
+            "type": "boolean",
+            "description": "Schematic components: whether child pins are unlocked for direct movement on the sheet."
+        },
+        "start": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "end": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "center": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "radius": {
+            "type": "number"
+        },
+        "start_angle": {
+            "type": "number"
+        },
+        "end_angle": {
+            "type": "number"
+        },
+        "corner1": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "corner2": {
+            "$ref": "urn:agent-monkey:schema:point:a0"
+        },
+        "points": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:point:a0"
+            },
+            "description": "Wires, buses and polylines: the vertices in order. Regions: the outline."
+        },
+        "holes": {
+            "type": "array",
+            "items": {
+                "type": "array",
+                "items": {
+                    "$ref": "urn:agent-monkey:schema:point:a0"
+                }
+            },
+            "description": "Regions: each hole's vertices."
+        },
+        "line_width": {
+            "type": "number",
+            "description": "The stroke width of a track or arc."
+        },
+        "width": {
+            "type": "number",
+            "description": "Pads: the size on the top layer."
+        },
+        "height": {
+            "type": "number"
+        },
+        "rotation": {
+            "type": "number"
+        },
+        "mirrored": {
+            "type": "boolean"
+        },
+        "diameter": {
+            "type": "number"
+        },
+        "hole": {
+            "type": "number"
+        },
+        "text": {
+            "type": "string",
+            "description": "Display text: a note's, a net label's net, a port's name, a board text's text with special strings such as .Designator as entered."
+        },
+        "displayed": {
+            "type": "string",
+            "description": "Board text: the text as the board shows it, special strings replaced."
+        },
+        "name": {
+            "type": "string",
+            "description": "A pin's, sheet entry's, parameter's, union's or layer's name."
+        },
+        "value": {
+            "type": "string",
+            "description": "A parameter's value."
+        },
+        "hidden": {
+            "type": "boolean",
+            "description": "A parameter: hidden on the sheet."
+        },
+        "designator": {
+            "type": "string",
+            "description": "A component's designator, or a pin's or pad's number."
+        },
+        "comment": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "lib_reference": {
+            "type": "string"
+        },
+        "footprint": {
+            "type": "string"
+        },
+        "vault_guid": {
+            "type": "string",
+            "description": "Cloud-managed schematic and PCB components: Altium 365 vault/item/revision provenance."
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "revision_guid": {
+            "type": "string"
+        },
+        "revision_hrid": {
+            "type": "string"
+        },
+        "revision_state": {
+            "type": "string"
+        },
+        "revision_status": {
+            "type": "string"
+        },
+        "part": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Sheet components: the part (unit) shown, and how many parts the component has."
+        },
+        "part_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "top"
+                },
+                {
+                    "type": "string",
+                    "const": "bottom"
+                }
+            ]
+        },
+        "font": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "stroke"
+                },
+                {
+                    "type": "string",
+                    "const": "truetype"
+                }
+            ]
+        },
+        "font_name": {
+            "type": "string"
+        },
+        "font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "font_bold": {
+            "type": "boolean"
+        },
+        "font_italic": {
+            "type": "boolean"
+        },
+        "font_underline": {
+            "type": "boolean"
+        },
+        "stroke_width": {
+            "type": "number"
+        },
+        "autoposition": {
+            "type": "boolean"
+        },
+        "display_mode": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Schematic components: active display mode (0-based), designator font, and comment font."
+        },
+        "designator_font_name": {
+            "type": "string"
+        },
+        "designator_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "designator_font_bold": {
+            "type": "boolean"
+        },
+        "comment_font_name": {
+            "type": "string"
+        },
+        "comment_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "comment_font_bold": {
+            "type": "boolean"
+        },
+        "name_font_name": {
+            "type": "string",
+            "description": "Schematic pins: custom name/designator fonts, colors, and alternate pin functions (defined & selected)."
+        },
+        "name_font_size": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "name_font_bold": {
+            "type": "boolean"
+        },
+        "name_font_italic": {
+            "type": "boolean"
+        },
+        "name_color": {
+            "type": "string"
+        },
+        "designator_font_italic": {
+            "type": "boolean"
+        },
+        "designator_color": {
+            "type": "string"
+        },
+        "defined_functions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "selected_functions": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "shape": {
+            "type": "string",
+            "description": "Pads: canonical shape on the top layer (CIRCLE, RECTANGLE, OCTAGONAL, ROUNDED_RECTANGLE, CUSTOM)."
+        },
+        "region_kind": {
+            "type": "string",
+            "description": "Regions: canonical kind (COPPER, BOARD_CUTOUT, POLYGON_CUTOUT, DASHED_OUTLINE, CAVITY_DEFINITION), orthogonal to is_keepout."
+        },
+        "is_keepout": {
+            "type": "boolean",
+            "description": "Board regions: true when the region acts as a keepout."
+        },
+        "arrow": {
+            "type": "boolean",
+            "description": "Polylines: true when an end has an arrowhead."
+        },
+        "sheet_name": {
+            "type": "string"
+        },
+        "file_name": {
+            "type": "string"
+        },
+        "from_layer": {
+            "type": "string"
+        },
+        "to_layer": {
+            "type": "string"
+        },
+        "layer_kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "copper"
+                },
+                {
+                    "type": "string",
+                    "const": "mechanical"
+                },
+                {
+                    "type": "string",
+                    "const": "other"
+                }
+            ],
+            "description": "Layers: copper, mechanical or other."
+        },
+        "enabled": {
+            "type": "boolean",
+            "description": "Layers: whether the layer is enabled; every board has mechanical layers 1 to 1024."
+        },
+        "stack_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Copper layers: position in the stack from the top, 1-based."
+        },
+        "mechanical_kind": {
+            "type": "string",
+            "description": "Mechanical layers: canonical layer kind token, for example ASSEMBLY_TOP or BODY_3D_TOP."
+        },
+        "mechanical_pair": {
+            "type": "string",
+            "description": "Mechanical layers: canonical token of the paired opposite-side mechanical layer (e.g. MECHANICAL37), or empty when unpaired."
+        },
+        "object_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Layers: objects on the layer. Unions: members."
+        },
+        "union_type": {
+            "type": "string",
+            "description": "Unions: Altium's union type."
+        },
+        "component_kind": {
+            "type": "string",
+            "description": "Symbols and components: canonical component kind (STANDARD, MECHANICAL, GRAPHICAL, NET_TIE_BOM, NET_TIE_NO_BOM, STANDARD_NO_BOM, JUMPER)."
+        },
+        "display_mode_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Symbols: number of graphical display modes."
+        },
+        "hidden_net_name": {
+            "type": "string",
+            "description": "Schematic pins: net name connected when hidden is true."
+        },
+        "show_name": {
+            "type": "boolean",
+            "description": "Schematic pins: whether the pin name is displayed."
+        },
+        "show_designator": {
+            "type": "boolean",
+            "description": "Schematic pins: whether the pin designator is displayed."
+        },
+        "symbol_inner": {
+            "type": "string",
+            "description": "Schematic pins: canonical IEEE symbol tokens (NONE, DOT, CLOCK, ACTIVE_LOW_INPUT, ACTIVE_LOW_OUTPUT, etc.)."
+        },
+        "symbol_outer": {
+            "type": "string"
+        },
+        "symbol_inner_edge": {
+            "type": "string"
+        },
+        "symbol_outer_edge": {
+            "type": "string"
+        },
+        "color": {
+            "type": "string",
+            "description": "Schematic graphics and pins: #RRGGBB stroke/foreground colour."
+        },
+        "area_color": {
+            "type": "string",
+            "description": "Schematic filled graphics: #RRGGBB fill colour."
+        },
+        "line_width_size": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "SMALLEST"
+                },
+                {
+                    "type": "string",
+                    "const": "SMALL"
+                },
+                {
+                    "type": "string",
+                    "const": "MEDIUM"
+                },
+                {
+                    "type": "string",
+                    "const": "LARGE"
+                }
+            ],
+            "description": "Schematic graphics: line width preset (SMALLEST, SMALL, MEDIUM, LARGE)."
+        },
+        "filled": {
+            "type": "boolean",
+            "description": "Schematic closed graphics (rectangle, rounded_rectangle, polygon, ellipse): solid fill enabled."
+        },
+        "transparent": {
+            "type": "boolean",
+            "description": "Schematic closed graphics: transparent fill enabled."
+        },
+        "corner_x_radius": {
+            "type": "number",
+            "description": "Rounded rectangles: X and Y corner radii, in the call's units."
+        },
+        "corner_y_radius": {
+            "type": "number"
+        },
+        "secondary_radius": {
+            "type": "number",
+            "description": "Ellipses: Y radius, in the call's units."
+        },
+        "justification": {
+            "type": "string",
+            "description": "Schematic text: canonical justification token (BOTTOM_LEFT, CENTER, etc.)."
+        },
+        "model_name": {
+            "type": "string",
+            "description": "Footprint links (footprint_link): PCB footprint model name."
+        },
+        "library": {
+            "type": "string",
+            "description": "Footprint links: library path or empty for project/any library."
+        },
+        "is_current": {
+            "type": "boolean",
+            "description": "Footprint links: true when this footprint is the component's active/current footprint."
+        },
+        "plated": {
+            "type": "boolean",
+            "description": "Pads: plated through-hole flag."
+        },
+        "corner_radius": {
+            "type": "number",
+            "description": "Pads (ROUNDED_RECTANGLE): corner radius, in the call's units."
+        },
+        "solder_mask_expansion": {
+            "type": "number",
+            "description": "Pads: solder mask expansion, in the call's units."
+        },
+        "paste_mask_expansion": {
+            "type": "number",
+            "description": "Pads: paste mask expansion, in the call's units."
+        },
+        "tenting_top": {
+            "type": "boolean",
+            "description": "Pads: top/bottom solder mask tenting flags."
+        },
+        "tenting_bottom": {
+            "type": "boolean"
+        },
+        "standoff_height": {
+            "type": "number",
+            "description": "3D bodies (body_3d): standoff and overall height above the board, in the call's units."
+        },
+        "overall_height": {
+            "type": "number"
+        },
+        "step_file": {
+            "type": "string",
+            "description": "3D bodies: STEP model file path (when authored from STEP) or embedded model name."
+        },
+        "identifier": {
+            "type": "string",
+            "description": "3D bodies: model identifier."
+        },
+        "rotation_x": {
+            "type": "number",
+            "description": "3D bodies: X/Y/Z model rotations in degrees."
+        },
+        "rotation_y": {
+            "type": "number"
+        },
+        "rotation_z": {
+            "type": "number"
+        },
+        "source_library": {
+            "type": "string",
+            "description": "Schematic components: source library name (\"*\" for direct in-sheet synthesized symbols)."
+        },
+        "io_type": {
+            "type": "string",
+            "description": "Schematic ports and sheet entries: canonical I/O direction (UNSPECIFIED, INPUT, OUTPUT, BIDIRECTIONAL)."
+        },
+        "power_style": {
+            "type": "string",
+            "description": "Schematic power ports: canonical symbol style (CIRCLE, ARROW, BAR, WAVE, GND_POWER, GND_SIGNAL, GND_EARTH)."
+        },
+        "entry_side": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "LEFT"
+                },
+                {
+                    "type": "string",
+                    "const": "RIGHT"
+                },
+                {
+                    "type": "string",
+                    "const": "TOP"
+                },
+                {
+                    "type": "string",
+                    "const": "BOTTOM"
+                }
+            ],
+            "description": "Schematic sheet entries: side of the sheet symbol (LEFT, RIGHT, TOP, BOTTOM) and distance from top edge."
+        },
+        "distance_from_top": {
+            "type": "number"
+        },
+        "locked": {
+            "type": "boolean",
+            "description": "Board components and primitives, and schematic objects: true when locked against edits or movement."
+        },
+        "primitives_locked": {
+            "type": "boolean",
+            "description": "Board components: true when Altium's UI \"Lock Primitives\" flag is set on the component (does not block update_objects or delete_objects)."
+        },
+        "designator_visible": {
+            "type": "boolean",
+            "description": "Board components: true when the component's designator text is shown."
+        },
+        "comment_visible": {
+            "type": "boolean",
+            "description": "Board components: true when the component's comment text is shown."
+        },
+        "poured": {
+            "type": "boolean",
+            "description": "Board polygons: poured state and remove-dead-copper flag."
+        },
+        "remove_dead": {
+            "type": "boolean"
+        },
+        "copper_thickness": {
+            "type": "number",
+            "description": "Copper layers (physical stackup): copper thickness, adjacent dielectric thickness, material, and dielectric constant."
+        },
+        "dielectric_height": {
+            "type": "number"
+        },
+        "dielectric_material": {
+            "type": "string"
+        },
+        "dielectric_constant": {
+            "type": "number"
+        },
+        "z": {
+            "type": "number",
+            "description": "Multi-board assembly parts and mates (z in mm; rotation_x/y/z in degrees)."
+        },
+        "part_type": {
+            "type": "string"
+        },
+        "source_document": {
+            "type": "string"
+        },
+        "mate_type": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "id",
+        "kind",
+        "parent"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One object of a sheet or board. id, kind and parent are always given; the\nother fields appear for the kinds the query_objects description lists.",
+    "$defs": {
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        }
+    }
+}

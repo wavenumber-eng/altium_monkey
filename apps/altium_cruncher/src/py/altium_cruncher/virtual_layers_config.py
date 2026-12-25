@@ -439,9 +439,28 @@ def _opt_float(entry: Mapping[str, object], key: str) -> float | None:
     return float(cast(float, val)) if val is not None else None
 
 
+def _req_bool(entry: Mapping[str, object], key: str, default: bool) -> bool:
+    val = entry.get(key)
+    return bool(val) if val is not None else default
+
+
+def _req_str(entry: Mapping[str, object], key: str, default: str) -> str:
+    val = entry.get(key)
+    return str(val) if val is not None else default
+
+
+def _req_val(entry: Mapping[str, object], key: str, default: object) -> object:
+    val = entry.get(key)
+    return val if val is not None else default
+
+
 def _req_float(entry: Mapping[str, object], key: str, default: float) -> float:
     val = entry.get(key)
     return float(cast(float, val)) if val is not None else default
+
+
+def _compact_mapping(items: Mapping[str, object]) -> dict[str, object]:
+    return {k: v for k, v in items.items() if v is not None}
 
 
 def _basic_visibility_mode(
@@ -560,6 +579,353 @@ def _bool_overrides_mapping(section: Mapping[str, object]) -> dict[str, bool]:
     return {str(k): bool(v) for k, v in val.items() if v is not None}
 
 
+def _resolve_cutouts(
+    raw: Mapping[str, object], default: CutoutSettings
+) -> CutoutSettings:
+    return CutoutSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        on_profile=_req_bool(raw, "on_profile", default.on_profile),
+        scope=cast(VirtualCutoutScope, _req_val(raw, "scope", default.scope)),
+        hatch=_req_bool(raw, "hatch", default.hatch),
+        hatch_angle_deg=_req_float(raw, "hatch_angle_deg", default.hatch_angle_deg),
+        hatch_pitch_mm=_req_float(raw, "hatch_pitch_mm", default.hatch_pitch_mm),
+        label=_req_str(raw, "label", default.label),
+        outline_width_mm=_req_float(raw, "outline_width_mm", default.outline_width_mm),
+        hatch_line_width_mm=_req_float(
+            raw, "hatch_line_width_mm", default.hatch_line_width_mm
+        ),
+        label_max_font_size_mm=_req_float(
+            raw, "label_max_font_size_mm", default.label_max_font_size_mm
+        ),
+        label_fill_ratio=_req_float(raw, "label_fill_ratio", default.label_fill_ratio),
+        label_rotation_min_gain=_req_float(
+            raw, "label_rotation_min_gain", default.label_rotation_min_gain
+        ),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+    )
+
+
+def _resolve_pin1(raw: Mapping[str, object], default: Pin1Settings) -> Pin1Settings:
+    return Pin1Settings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        pad_parameter=_req_str(raw, "pad_parameter", default.pad_parameter),
+        positive_parameter=_req_str(
+            raw, "positive_parameter", default.positive_parameter
+        ),
+        negative_parameter=_req_str(
+            raw, "negative_parameter", default.negative_parameter
+        ),
+        exclude_designator_prefixes=_str_tuple(
+            raw, "exclude_designator_prefixes", default.exclude_designator_prefixes
+        ),
+        exclude_two_pin_prefixes=_str_tuple(
+            raw, "exclude_two_pin_prefixes", default.exclude_two_pin_prefixes
+        ),
+        diode_ak_labels=_req_bool(raw, "diode_ak_labels", default.diode_ak_labels),
+        style=cast(VirtualPin1Style, _req_val(raw, "style", default.style)),
+        knockout=_req_bool(raw, "knockout", default.knockout),
+        grid_pad_fill=_req_bool(raw, "grid_pad_fill", default.grid_pad_fill),
+        dot_diameter_mm=_opt_float(raw, "dot_diameter_mm"),
+        min_dot_diameter_mm=_req_float(
+            raw, "min_dot_diameter_mm", default.min_dot_diameter_mm
+        ),
+        max_dot_diameter_mm=_req_float(
+            raw, "max_dot_diameter_mm", default.max_dot_diameter_mm
+        ),
+        cap_polarity_labels=_req_bool(
+            raw, "cap_polarity_labels", default.cap_polarity_labels
+        ),
+        inductor_polarity_markers=_req_bool(
+            raw, "inductor_polarity_markers", default.inductor_polarity_markers
+        ),
+        label_orientation=cast(
+            VirtualPadLabelOrientation,
+            _req_val(raw, "label_orientation", default.label_orientation),
+        ),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        overrides={
+            ref: Pin1OverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                pad=_opt_str(entry, "pad"),
+                style=cast(VirtualPin1Style | None, _opt_str(entry, "style")),
+                knockout=_opt_bool(entry, "knockout"),
+                symbol=_opt_str(entry, "symbol"),
+                positive_pad=_opt_str(entry, "positive_pad"),
+                negative_pad=_opt_str(entry, "negative_pad"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_diodes(raw: Mapping[str, object], default: DiodeSettings) -> DiodeSettings:
+    return DiodeSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        cathode_parameter=_req_str(raw, "cathode_parameter", default.cathode_parameter),
+        anode_parameter=_req_str(raw, "anode_parameter", default.anode_parameter),
+        type_parameter=_req_str(raw, "type_parameter", default.type_parameter),
+        color_parameter=_req_str(raw, "color_parameter", default.color_parameter),
+        default_cathode_pad=_req_str(
+            raw, "default_cathode_pad", default.default_cathode_pad
+        ),
+        cathode_pad_names=_str_tuple(
+            raw, "cathode_pad_names", default.cathode_pad_names
+        ),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        designator_prefixes=_str_tuple(
+            raw, "designator_prefixes", default.designator_prefixes
+        ),
+        keywords=_str_tuple(raw, "keywords", default.keywords),
+        overrides={
+            ref: DiodeOverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                cathode_pad=_opt_str(entry, "cathode_pad"),
+                anode_pad=_opt_str(entry, "anode_pad"),
+                diode_type=_opt_str(entry, "diode_type"),
+                color=_opt_str(entry, "color"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_capacitors(
+    raw: Mapping[str, object], default: CapacitorSettings
+) -> CapacitorSettings:
+    vis_mode = _polarity_visibility_mode(raw, default.visibility_mode)
+    return CapacitorSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=vis_mode,
+        positive_parameter=_req_str(
+            raw, "positive_parameter", default.positive_parameter
+        ),
+        negative_parameter=_req_str(
+            raw, "negative_parameter", default.negative_parameter
+        ),
+        type_parameter=_req_str(raw, "type_parameter", default.type_parameter),
+        color_parameter=_req_str(raw, "color_parameter", default.color_parameter),
+        default_positive_pad=_req_str(
+            raw, "default_positive_pad", default.default_positive_pad
+        ),
+        include_non_polarized=(vis_mode == "all"),
+        show_plus_sign=_req_bool(raw, "show_plus_sign", default.show_plus_sign),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        designator_prefixes=_str_tuple(
+            raw, "designator_prefixes", default.designator_prefixes
+        ),
+        keywords=_str_tuple(raw, "keywords", default.keywords),
+        overrides={
+            ref: CapacitorOverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                positive_pad=_opt_str(entry, "positive_pad"),
+                negative_pad=_opt_str(entry, "negative_pad"),
+                polarized=_opt_bool(entry, "polarized"),
+                color=_opt_str(entry, "color"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_inductors(
+    raw: Mapping[str, object], default: InductorSettings
+) -> InductorSettings:
+    vis_mode = _polarity_visibility_mode(raw, default.visibility_mode)
+    return InductorSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=vis_mode,
+        polarity_parameter=_req_str(
+            raw, "polarity_parameter", default.polarity_parameter
+        ),
+        pin1_fallback_parameter=_req_str(
+            raw, "pin1_fallback_parameter", default.pin1_fallback_parameter
+        ),
+        type_parameter=_req_str(raw, "type_parameter", default.type_parameter),
+        color_parameter=_req_str(raw, "color_parameter", default.color_parameter),
+        include_non_polarized=(vis_mode == "all"),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        designator_prefixes=_str_tuple(
+            raw, "designator_prefixes", default.designator_prefixes
+        ),
+        keywords=_str_tuple(raw, "keywords", default.keywords),
+        overrides={
+            ref: InductorOverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                polarity_pad=_opt_str(entry, "polarity_pad"),
+                polarized=_opt_bool(entry, "polarized"),
+                color=_opt_str(entry, "color"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_resistors(
+    raw: Mapping[str, object], default: ResistorSettings
+) -> ResistorSettings:
+    return ResistorSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        style=cast(VirtualResistorStyle, _req_val(raw, "style", default.style)),
+        style_parameter=_req_str(raw, "style_parameter", default.style_parameter),
+        color_parameter=_req_str(raw, "color_parameter", default.color_parameter),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        designator_prefixes=_str_tuple(
+            raw, "designator_prefixes", default.designator_prefixes
+        ),
+        keywords=_str_tuple(raw, "keywords", default.keywords),
+        overrides={
+            ref: ResistorOverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                style=cast(VirtualResistorStyle | None, _opt_str(entry, "style")),
+                color=_opt_str(entry, "color"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_assembly_outlines(
+    raw: Mapping[str, object], default: AssemblyOutlineSettings
+) -> AssemblyOutlineSettings:
+    return AssemblyOutlineSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        detail=cast(
+            VirtualAssemblyOutlineDetail, _req_val(raw, "detail", default.detail)
+        ),
+        stroke_width_mm=_req_float(raw, "stroke_width_mm", default.stroke_width_mm),
+        detail_stroke_width_mm=_req_float(
+            raw, "detail_stroke_width_mm", default.detail_stroke_width_mm
+        ),
+        dnp_crossout_stroke_width_mm=_opt_float(raw, "dnp_crossout_stroke_width_mm"),
+        overrides={
+            ref: AssemblyOutlineOverrideSettings(
+                enabled=_opt_bool(entry, "enabled"),
+                detail=cast(
+                    VirtualAssemblyOutlineDetail | None, _opt_str(entry, "detail")
+                ),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
+def _resolve_assembly_designators(
+    raw: Mapping[str, object], default: AssemblyDesignatorSettings
+) -> AssemblyDesignatorSettings:
+    return AssemblyDesignatorSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        min_font_size_mm=_req_float(raw, "min_font_size_mm", default.min_font_size_mm),
+        max_font_size_mm=_req_float(raw, "max_font_size_mm", default.max_font_size_mm),
+        fill_ratio=_req_float(raw, "fill_ratio", default.fill_ratio),
+        oblique_min_aspect_ratio=_req_float(
+            raw, "oblique_min_aspect_ratio", default.oblique_min_aspect_ratio
+        ),
+        overrides=_bool_overrides_mapping(raw),
+    )
+
+
+def _resolve_pad_labels(
+    raw: Mapping[str, object], default: PadLabelSettings
+) -> PadLabelSettings:
+    return PadLabelSettings(
+        enabled=_req_bool(raw, "enabled", default.enabled),
+        visibility_mode=_basic_visibility_mode(
+            raw.get("visibility_mode"), default.visibility_mode
+        ),
+        font_mode=cast(VirtualFontMode | None, _opt_str(raw, "font_mode")),
+        stroke_font=cast(VirtualStrokeFont | None, _opt_str(raw, "stroke_font")),
+        font_family=_opt_str(raw, "font_family"),
+        font_bold=_opt_bool(raw, "font_bold"),
+        orientation=_pad_label_orientation(raw.get("orientation"), default.orientation),
+        knockout=_req_bool(raw, "knockout", default.knockout),
+        fill_ratio=_req_float(raw, "fill_ratio", default.fill_ratio),
+        min_height_mm=_req_float(raw, "min_height_mm", default.min_height_mm),
+        max_height_mm=_req_float(raw, "max_height_mm", default.max_height_mm),
+        skip_empty_designators=_req_bool(
+            raw, "skip_empty_designators", default.skip_empty_designators
+        ),
+        skip_mechanical_pads=_req_bool(
+            raw, "skip_mechanical_pads", default.skip_mechanical_pads
+        ),
+        include_through_hole=_req_bool(
+            raw, "include_through_hole", default.include_through_hole
+        ),
+        color_mode=cast(
+            VirtualColorMode, _req_val(raw, "color_mode", default.color_mode)
+        ),
+        overrides=_bool_overrides_mapping(raw),
+    )
+
+
+def _resolve_visibility(
+    raw: Mapping[str, object], default: VisibilitySettings
+) -> VisibilitySettings:
+    return VisibilitySettings(
+        exclude_kinds=_str_tuple(raw, "exclude_kinds", default.exclude_kinds),
+        exclude_designator_prefixes=_str_tuple(
+            raw, "exclude_designator_prefixes", default.exclude_designator_prefixes
+        ),
+        outline_parameter=_req_str(raw, "outline_parameter", default.outline_parameter),
+        designator_parameter=_req_str(
+            raw, "designator_parameter", default.designator_parameter
+        ),
+        pin1_parameter=_req_str(raw, "pin1_parameter", default.pin1_parameter),
+        pad_labels_parameter=_req_str(
+            raw, "pad_labels_parameter", default.pad_labels_parameter
+        ),
+        diode_parameter=_req_str(raw, "diode_parameter", default.diode_parameter),
+        capacitor_parameter=_req_str(
+            raw, "capacitor_parameter", default.capacitor_parameter
+        ),
+        inductor_parameter=_req_str(
+            raw, "inductor_parameter", default.inductor_parameter
+        ),
+        resistor_parameter=_req_str(
+            raw, "resistor_parameter", default.resistor_parameter
+        ),
+        overrides={
+            ref: VisibilityOverrideSettings(
+                assembly_outline=_opt_bool(entry, "assembly_outline"),
+                assembly_designator=_opt_bool(entry, "assembly_designator"),
+                pin1=_opt_bool(entry, "pin1"),
+                pad_labels=_opt_bool(entry, "pad_labels"),
+                diodes=_opt_bool(entry, "diodes"),
+                capacitors=_opt_bool(entry, "capacitors"),
+                inductors=_opt_bool(entry, "inductors"),
+                resistors=_opt_bool(entry, "resistors"),
+            )
+            for ref, entry in _overrides_mapping(raw).items()
+        },
+    )
+
+
 def resolve_virtual_layer_settings(
     raw: Mapping[str, object] | None,
     *,
@@ -579,482 +945,44 @@ def resolve_virtual_layer_settings(
         merged = normalized_raw
 
     root_def = VirtualLayerSettings()
-
-    c_def = root_def.cutouts
-    c_raw = _section_mapping(merged, "cutouts")
-    cutouts = CutoutSettings(
-        enabled=bool(c_raw.get("enabled", c_def.enabled))
-        if c_raw.get("enabled") is not None
-        else c_def.enabled,
-        on_profile=bool(c_raw.get("on_profile", c_def.on_profile))
-        if c_raw.get("on_profile") is not None
-        else c_def.on_profile,
-        scope=cast(
-            VirtualCutoutScope,
-            c_raw["scope"] if c_raw.get("scope") is not None else c_def.scope,
-        ),
-        hatch=bool(c_raw.get("hatch", c_def.hatch))
-        if c_raw.get("hatch") is not None
-        else c_def.hatch,
-        hatch_angle_deg=_req_float(c_raw, "hatch_angle_deg", c_def.hatch_angle_deg),
-        hatch_pitch_mm=_req_float(c_raw, "hatch_pitch_mm", c_def.hatch_pitch_mm),
-        label=str(c_raw["label"]) if c_raw.get("label") is not None else c_def.label,
-        outline_width_mm=_req_float(c_raw, "outline_width_mm", c_def.outline_width_mm),
-        hatch_line_width_mm=_req_float(
-            c_raw, "hatch_line_width_mm", c_def.hatch_line_width_mm
-        ),
-        label_max_font_size_mm=_req_float(
-            c_raw, "label_max_font_size_mm", c_def.label_max_font_size_mm
-        ),
-        label_fill_ratio=_req_float(c_raw, "label_fill_ratio", c_def.label_fill_ratio),
-        label_rotation_min_gain=_req_float(
-            c_raw, "label_rotation_min_gain", c_def.label_rotation_min_gain
-        ),
-        color_mode=cast(
-            VirtualColorMode,
-            c_raw["color_mode"]
-            if c_raw.get("color_mode") is not None
-            else c_def.color_mode,
-        ),
-    )
-
-    p_def = root_def.pin1
-    p_raw = _section_mapping(merged, "pin1")
-    pin1 = Pin1Settings(
-        enabled=bool(p_raw["enabled"])
-        if p_raw.get("enabled") is not None
-        else p_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            p_raw.get("visibility_mode"), p_def.visibility_mode
-        ),
-        pad_parameter=str(p_raw["pad_parameter"])
-        if p_raw.get("pad_parameter") is not None
-        else p_def.pad_parameter,
-        positive_parameter=str(p_raw["positive_parameter"])
-        if p_raw.get("positive_parameter") is not None
-        else p_def.positive_parameter,
-        negative_parameter=str(p_raw["negative_parameter"])
-        if p_raw.get("negative_parameter") is not None
-        else p_def.negative_parameter,
-        exclude_designator_prefixes=_str_tuple(
-            p_raw, "exclude_designator_prefixes", p_def.exclude_designator_prefixes
-        ),
-        exclude_two_pin_prefixes=_str_tuple(
-            p_raw, "exclude_two_pin_prefixes", p_def.exclude_two_pin_prefixes
-        ),
-        diode_ak_labels=bool(p_raw["diode_ak_labels"])
-        if p_raw.get("diode_ak_labels") is not None
-        else p_def.diode_ak_labels,
-        style=cast(
-            VirtualPin1Style,
-            p_raw["style"] if p_raw.get("style") is not None else p_def.style,
-        ),
-        knockout=bool(p_raw["knockout"])
-        if p_raw.get("knockout") is not None
-        else p_def.knockout,
-        grid_pad_fill=bool(p_raw["grid_pad_fill"])
-        if p_raw.get("grid_pad_fill") is not None
-        else p_def.grid_pad_fill,
-        dot_diameter_mm=_opt_float(p_raw, "dot_diameter_mm"),
-        min_dot_diameter_mm=_req_float(
-            p_raw, "min_dot_diameter_mm", p_def.min_dot_diameter_mm
-        ),
-        max_dot_diameter_mm=_req_float(
-            p_raw, "max_dot_diameter_mm", p_def.max_dot_diameter_mm
-        ),
-        cap_polarity_labels=bool(p_raw["cap_polarity_labels"])
-        if p_raw.get("cap_polarity_labels") is not None
-        else p_def.cap_polarity_labels,
-        inductor_polarity_markers=bool(p_raw["inductor_polarity_markers"])
-        if p_raw.get("inductor_polarity_markers") is not None
-        else p_def.inductor_polarity_markers,
-        label_orientation=cast(
-            VirtualPadLabelOrientation,
-            p_raw["label_orientation"]
-            if p_raw.get("label_orientation") is not None
-            else p_def.label_orientation,
-        ),
-        color_mode=cast(
-            VirtualColorMode,
-            p_raw["color_mode"]
-            if p_raw.get("color_mode") is not None
-            else p_def.color_mode,
-        ),
-        overrides={
-            ref: Pin1OverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                pad=_opt_str(entry, "pad"),
-                style=cast(VirtualPin1Style, entry["style"])
-                if entry.get("style") is not None
-                else None,
-                knockout=_opt_bool(entry, "knockout"),
-                symbol=_opt_str(entry, "symbol"),
-                positive_pad=_opt_str(entry, "positive_pad"),
-                negative_pad=_opt_str(entry, "negative_pad"),
-            )
-            for ref, entry in _overrides_mapping(p_raw).items()
-        },
-    )
-
-    d_def = root_def.diodes
-    d_raw = _section_mapping(merged, "diodes")
-    diodes = DiodeSettings(
-        enabled=bool(d_raw["enabled"])
-        if d_raw.get("enabled") is not None
-        else d_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            d_raw.get("visibility_mode"), d_def.visibility_mode
-        ),
-        cathode_parameter=str(d_raw["cathode_parameter"])
-        if d_raw.get("cathode_parameter") is not None
-        else d_def.cathode_parameter,
-        anode_parameter=str(d_raw["anode_parameter"])
-        if d_raw.get("anode_parameter") is not None
-        else d_def.anode_parameter,
-        type_parameter=str(d_raw["type_parameter"])
-        if d_raw.get("type_parameter") is not None
-        else d_def.type_parameter,
-        color_parameter=str(d_raw["color_parameter"])
-        if d_raw.get("color_parameter") is not None
-        else d_def.color_parameter,
-        default_cathode_pad=str(d_raw["default_cathode_pad"])
-        if d_raw.get("default_cathode_pad") is not None
-        else d_def.default_cathode_pad,
-        cathode_pad_names=_str_tuple(
-            d_raw, "cathode_pad_names", d_def.cathode_pad_names
-        ),
-        color_mode=cast(
-            VirtualColorMode,
-            d_raw["color_mode"]
-            if d_raw.get("color_mode") is not None
-            else d_def.color_mode,
-        ),
-        designator_prefixes=_str_tuple(
-            d_raw, "designator_prefixes", d_def.designator_prefixes
-        ),
-        keywords=_str_tuple(d_raw, "keywords", d_def.keywords),
-        overrides={
-            ref: DiodeOverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                cathode_pad=_opt_str(entry, "cathode_pad"),
-                anode_pad=_opt_str(entry, "anode_pad"),
-                diode_type=_opt_str(entry, "diode_type"),
-                color=_opt_str(entry, "color"),
-            )
-            for ref, entry in _overrides_mapping(d_raw).items()
-        },
-    )
-
-    cap_def = root_def.capacitors
-    cap_raw = _section_mapping(merged, "capacitors")
-    cap_vis_mode = _polarity_visibility_mode(cap_raw, cap_def.visibility_mode)
-    capacitors = CapacitorSettings(
-        enabled=bool(cap_raw["enabled"])
-        if cap_raw.get("enabled") is not None
-        else cap_def.enabled,
-        visibility_mode=cap_vis_mode,
-        positive_parameter=str(cap_raw["positive_parameter"])
-        if cap_raw.get("positive_parameter") is not None
-        else cap_def.positive_parameter,
-        negative_parameter=str(cap_raw["negative_parameter"])
-        if cap_raw.get("negative_parameter") is not None
-        else cap_def.negative_parameter,
-        type_parameter=str(cap_raw["type_parameter"])
-        if cap_raw.get("type_parameter") is not None
-        else cap_def.type_parameter,
-        color_parameter=str(cap_raw["color_parameter"])
-        if cap_raw.get("color_parameter") is not None
-        else cap_def.color_parameter,
-        default_positive_pad=str(cap_raw["default_positive_pad"])
-        if cap_raw.get("default_positive_pad") is not None
-        else cap_def.default_positive_pad,
-        include_non_polarized=(cap_vis_mode == "all"),
-        show_plus_sign=bool(cap_raw["show_plus_sign"])
-        if cap_raw.get("show_plus_sign") is not None
-        else cap_def.show_plus_sign,
-        color_mode=cast(
-            VirtualColorMode,
-            cap_raw["color_mode"]
-            if cap_raw.get("color_mode") is not None
-            else cap_def.color_mode,
-        ),
-        designator_prefixes=_str_tuple(
-            cap_raw, "designator_prefixes", cap_def.designator_prefixes
-        ),
-        keywords=_str_tuple(cap_raw, "keywords", cap_def.keywords),
-        overrides={
-            ref: CapacitorOverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                positive_pad=_opt_str(entry, "positive_pad"),
-                negative_pad=_opt_str(entry, "negative_pad"),
-                polarized=_opt_bool(entry, "polarized"),
-                color=_opt_str(entry, "color"),
-            )
-            for ref, entry in _overrides_mapping(cap_raw).items()
-        },
-    )
-
-    ind_def = root_def.inductors
-    ind_raw = _section_mapping(merged, "inductors")
-    ind_vis_mode = _polarity_visibility_mode(ind_raw, ind_def.visibility_mode)
-    inductors = InductorSettings(
-        enabled=bool(ind_raw["enabled"])
-        if ind_raw.get("enabled") is not None
-        else ind_def.enabled,
-        visibility_mode=ind_vis_mode,
-        polarity_parameter=str(ind_raw["polarity_parameter"])
-        if ind_raw.get("polarity_parameter") is not None
-        else ind_def.polarity_parameter,
-        pin1_fallback_parameter=str(ind_raw["pin1_fallback_parameter"])
-        if ind_raw.get("pin1_fallback_parameter") is not None
-        else ind_def.pin1_fallback_parameter,
-        type_parameter=str(ind_raw["type_parameter"])
-        if ind_raw.get("type_parameter") is not None
-        else ind_def.type_parameter,
-        color_parameter=str(ind_raw["color_parameter"])
-        if ind_raw.get("color_parameter") is not None
-        else ind_def.color_parameter,
-        include_non_polarized=(ind_vis_mode == "all"),
-        color_mode=cast(
-            VirtualColorMode,
-            ind_raw["color_mode"]
-            if ind_raw.get("color_mode") is not None
-            else ind_def.color_mode,
-        ),
-        designator_prefixes=_str_tuple(
-            ind_raw, "designator_prefixes", ind_def.designator_prefixes
-        ),
-        keywords=_str_tuple(ind_raw, "keywords", ind_def.keywords),
-        overrides={
-            ref: InductorOverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                polarity_pad=_opt_str(entry, "polarity_pad"),
-                polarized=_opt_bool(entry, "polarized"),
-                color=_opt_str(entry, "color"),
-            )
-            for ref, entry in _overrides_mapping(ind_raw).items()
-        },
-    )
-
-    res_def = root_def.resistors
-    res_raw = _section_mapping(merged, "resistors")
-    resistors = ResistorSettings(
-        enabled=bool(res_raw["enabled"])
-        if res_raw.get("enabled") is not None
-        else res_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            res_raw.get("visibility_mode"), res_def.visibility_mode
-        ),
-        style=cast(
-            VirtualResistorStyle,
-            res_raw["style"] if res_raw.get("style") is not None else res_def.style,
-        ),
-        style_parameter=str(res_raw["style_parameter"])
-        if res_raw.get("style_parameter") is not None
-        else res_def.style_parameter,
-        color_parameter=str(res_raw["color_parameter"])
-        if res_raw.get("color_parameter") is not None
-        else res_def.color_parameter,
-        color_mode=cast(
-            VirtualColorMode,
-            res_raw["color_mode"]
-            if res_raw.get("color_mode") is not None
-            else res_def.color_mode,
-        ),
-        designator_prefixes=_str_tuple(
-            res_raw, "designator_prefixes", res_def.designator_prefixes
-        ),
-        keywords=_str_tuple(res_raw, "keywords", res_def.keywords),
-        overrides={
-            ref: ResistorOverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                style=cast(VirtualResistorStyle, entry["style"])
-                if entry.get("style") is not None
-                else None,
-                color=_opt_str(entry, "color"),
-            )
-            for ref, entry in _overrides_mapping(res_raw).items()
-        },
-    )
-
-    ao_def = root_def.assembly_outlines
-    ao_raw = _section_mapping(merged, "assembly_outlines")
-    assembly_outlines = AssemblyOutlineSettings(
-        enabled=bool(ao_raw["enabled"])
-        if ao_raw.get("enabled") is not None
-        else ao_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            ao_raw.get("visibility_mode"), ao_def.visibility_mode
-        ),
-        detail=cast(
-            VirtualAssemblyOutlineDetail,
-            ao_raw["detail"] if ao_raw.get("detail") is not None else ao_def.detail,
-        ),
-        stroke_width_mm=_req_float(ao_raw, "stroke_width_mm", ao_def.stroke_width_mm),
-        detail_stroke_width_mm=_req_float(
-            ao_raw, "detail_stroke_width_mm", ao_def.detail_stroke_width_mm
-        ),
-        dnp_crossout_stroke_width_mm=_opt_float(ao_raw, "dnp_crossout_stroke_width_mm"),
-        overrides={
-            ref: AssemblyOutlineOverrideSettings(
-                enabled=_opt_bool(entry, "enabled"),
-                detail=cast(VirtualAssemblyOutlineDetail, entry["detail"])
-                if entry.get("detail") is not None
-                else None,
-            )
-            for ref, entry in _overrides_mapping(ao_raw).items()
-        },
-    )
-
-    ad_def = root_def.assembly_designators
-    ad_raw = _section_mapping(merged, "assembly_designators")
-    assembly_designators = AssemblyDesignatorSettings(
-        enabled=bool(ad_raw["enabled"])
-        if ad_raw.get("enabled") is not None
-        else ad_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            ad_raw.get("visibility_mode"), ad_def.visibility_mode
-        ),
-        min_font_size_mm=_req_float(
-            ad_raw, "min_font_size_mm", ad_def.min_font_size_mm
-        ),
-        max_font_size_mm=_req_float(
-            ad_raw, "max_font_size_mm", ad_def.max_font_size_mm
-        ),
-        fill_ratio=_req_float(ad_raw, "fill_ratio", ad_def.fill_ratio),
-        oblique_min_aspect_ratio=_req_float(
-            ad_raw, "oblique_min_aspect_ratio", ad_def.oblique_min_aspect_ratio
-        ),
-        overrides=_bool_overrides_mapping(ad_raw),
-    )
-
-    pl_def = root_def.pad_labels
-    pl_raw = _section_mapping(merged, "pad_labels")
-    pad_labels = PadLabelSettings(
-        enabled=bool(pl_raw["enabled"])
-        if pl_raw.get("enabled") is not None
-        else pl_def.enabled,
-        visibility_mode=_basic_visibility_mode(
-            pl_raw.get("visibility_mode"), pl_def.visibility_mode
-        ),
-        font_mode=(
-            cast(VirtualFontMode, pl_raw["font_mode"])
-            if pl_raw.get("font_mode") is not None
-            else None
-        ),
-        stroke_font=(
-            cast(VirtualStrokeFont, pl_raw["stroke_font"])
-            if pl_raw.get("stroke_font") is not None
-            else None
-        ),
-        font_family=_opt_str(pl_raw, "font_family"),
-        font_bold=_opt_bool(pl_raw, "font_bold"),
-        orientation=_pad_label_orientation(
-            pl_raw.get("orientation"), pl_def.orientation
-        ),
-        knockout=bool(pl_raw["knockout"])
-        if pl_raw.get("knockout") is not None
-        else pl_def.knockout,
-        fill_ratio=_req_float(pl_raw, "fill_ratio", pl_def.fill_ratio),
-        min_height_mm=_req_float(pl_raw, "min_height_mm", pl_def.min_height_mm),
-        max_height_mm=_req_float(pl_raw, "max_height_mm", pl_def.max_height_mm),
-        skip_empty_designators=bool(pl_raw["skip_empty_designators"])
-        if pl_raw.get("skip_empty_designators") is not None
-        else pl_def.skip_empty_designators,
-        skip_mechanical_pads=bool(pl_raw["skip_mechanical_pads"])
-        if pl_raw.get("skip_mechanical_pads") is not None
-        else pl_def.skip_mechanical_pads,
-        include_through_hole=bool(pl_raw["include_through_hole"])
-        if pl_raw.get("include_through_hole") is not None
-        else pl_def.include_through_hole,
-        color_mode=cast(
-            VirtualColorMode,
-            pl_raw["color_mode"]
-            if pl_raw.get("color_mode") is not None
-            else pl_def.color_mode,
-        ),
-        overrides=_bool_overrides_mapping(pl_raw),
-    )
-
-    vis_def = root_def.visibility
-    vis_raw = _section_mapping(merged, "visibility")
-    visibility = VisibilitySettings(
-        exclude_kinds=_str_tuple(vis_raw, "exclude_kinds", vis_def.exclude_kinds),
-        exclude_designator_prefixes=_str_tuple(
-            vis_raw, "exclude_designator_prefixes", vis_def.exclude_designator_prefixes
-        ),
-        outline_parameter=str(vis_raw["outline_parameter"])
-        if vis_raw.get("outline_parameter") is not None
-        else vis_def.outline_parameter,
-        designator_parameter=str(vis_raw["designator_parameter"])
-        if vis_raw.get("designator_parameter") is not None
-        else vis_def.designator_parameter,
-        pin1_parameter=str(vis_raw["pin1_parameter"])
-        if vis_raw.get("pin1_parameter") is not None
-        else vis_def.pin1_parameter,
-        pad_labels_parameter=str(vis_raw["pad_labels_parameter"])
-        if vis_raw.get("pad_labels_parameter") is not None
-        else vis_def.pad_labels_parameter,
-        diode_parameter=str(vis_raw["diode_parameter"])
-        if vis_raw.get("diode_parameter") is not None
-        else vis_def.diode_parameter,
-        capacitor_parameter=str(vis_raw["capacitor_parameter"])
-        if vis_raw.get("capacitor_parameter") is not None
-        else vis_def.capacitor_parameter,
-        inductor_parameter=str(vis_raw["inductor_parameter"])
-        if vis_raw.get("inductor_parameter") is not None
-        else vis_def.inductor_parameter,
-        resistor_parameter=str(vis_raw["resistor_parameter"])
-        if vis_raw.get("resistor_parameter") is not None
-        else vis_def.resistor_parameter,
-        overrides={
-            ref: VisibilityOverrideSettings(
-                assembly_outline=_opt_bool(entry, "assembly_outline"),
-                assembly_designator=_opt_bool(entry, "assembly_designator"),
-                pin1=_opt_bool(entry, "pin1"),
-                pad_labels=_opt_bool(entry, "pad_labels"),
-                diodes=_opt_bool(entry, "diodes"),
-                capacitors=_opt_bool(entry, "capacitors"),
-                inductors=_opt_bool(entry, "inductors"),
-                resistors=_opt_bool(entry, "resistors"),
-            )
-            for ref, entry in _overrides_mapping(vis_raw).items()
-        },
-    )
-
     return VirtualLayerSettings(
         font_mode=cast(
-            VirtualFontMode,
-            merged["font_mode"]
-            if merged.get("font_mode") is not None
-            else root_def.font_mode,
+            VirtualFontMode, _req_val(merged, "font_mode", root_def.font_mode)
         ),
         stroke_font=cast(
-            VirtualStrokeFont,
-            merged["stroke_font"]
-            if merged.get("stroke_font") is not None
-            else root_def.stroke_font,
+            VirtualStrokeFont, _req_val(merged, "stroke_font", root_def.stroke_font)
         ),
-        font_family=str(merged["font_family"])
-        if merged.get("font_family") is not None
-        else root_def.font_family,
-        font_bold=bool(merged["font_bold"])
-        if merged.get("font_bold") is not None
-        else root_def.font_bold,
+        font_family=_req_str(merged, "font_family", root_def.font_family),
+        font_bold=_req_bool(merged, "font_bold", root_def.font_bold),
         dnp_mode=_dnp_mode(merged.get("dnp_mode"), root_def.dnp_mode),
         parameter_source=_parameter_source(
             merged.get("parameter_source"), root_def.parameter_source
         ),
-        visibility=visibility,
-        cutouts=cutouts,
-        pin1=pin1,
-        diodes=diodes,
-        capacitors=capacitors,
-        inductors=inductors,
-        resistors=resistors,
-        assembly_outlines=assembly_outlines,
-        assembly_designators=assembly_designators,
-        pad_labels=pad_labels,
+        visibility=_resolve_visibility(
+            _section_mapping(merged, "visibility"), root_def.visibility
+        ),
+        cutouts=_resolve_cutouts(_section_mapping(merged, "cutouts"), root_def.cutouts),
+        pin1=_resolve_pin1(_section_mapping(merged, "pin1"), root_def.pin1),
+        diodes=_resolve_diodes(_section_mapping(merged, "diodes"), root_def.diodes),
+        capacitors=_resolve_capacitors(
+            _section_mapping(merged, "capacitors"), root_def.capacitors
+        ),
+        inductors=_resolve_inductors(
+            _section_mapping(merged, "inductors"), root_def.inductors
+        ),
+        resistors=_resolve_resistors(
+            _section_mapping(merged, "resistors"), root_def.resistors
+        ),
+        assembly_outlines=_resolve_assembly_outlines(
+            _section_mapping(merged, "assembly_outlines"), root_def.assembly_outlines
+        ),
+        assembly_designators=_resolve_assembly_designators(
+            _section_mapping(merged, "assembly_designators"),
+            root_def.assembly_designators,
+        ),
+        pad_labels=_resolve_pad_labels(
+            _section_mapping(merged, "pad_labels"), root_def.pad_labels
+        ),
     )
 
 
@@ -1305,108 +1233,215 @@ def build_virtual_layer_options(
     )
 
 
+def _serialize_dataclass_overrides(
+    overrides: Mapping[str, object],
+    fields: tuple[str, ...],
+    *,
+    drop_empty: bool = False,
+) -> dict[str, dict[str, object]]:
+    out: dict[str, dict[str, object]] = {}
+    for key, obj in overrides.items():
+        entry = _compact_mapping({name: getattr(obj, name) for name in fields})
+        if entry or not drop_empty:
+            out[key] = entry
+    return out
+
+
+def _with_optional_overrides(
+    section: dict[str, object], overrides: Mapping[str, object]
+) -> dict[str, object]:
+    if overrides:
+        section["overrides"] = dict(overrides)
+    return section
+
+
+def _serialize_pin1(pin1: Pin1Settings) -> dict[str, object]:
+    out = _compact_mapping(
+        {
+            "enabled": pin1.enabled,
+            "visibility_mode": pin1.visibility_mode,
+            "pad_parameter": pin1.pad_parameter,
+            "positive_parameter": pin1.positive_parameter,
+            "negative_parameter": pin1.negative_parameter,
+            "exclude_designator_prefixes": list(pin1.exclude_designator_prefixes),
+            "exclude_two_pin_prefixes": list(pin1.exclude_two_pin_prefixes),
+            "diode_ak_labels": pin1.diode_ak_labels,
+            "style": pin1.style,
+            "knockout": pin1.knockout,
+            "grid_pad_fill": pin1.grid_pad_fill,
+            "min_dot_diameter_mm": pin1.min_dot_diameter_mm,
+            "max_dot_diameter_mm": pin1.max_dot_diameter_mm,
+            "cap_polarity_labels": pin1.cap_polarity_labels,
+            "inductor_polarity_markers": pin1.inductor_polarity_markers,
+            "label_orientation": pin1.label_orientation,
+            "color_mode": pin1.color_mode,
+            "dot_diameter_mm": pin1.dot_diameter_mm,
+        }
+    )
+    ov = _serialize_dataclass_overrides(
+        pin1.overrides,
+        (
+            "enabled",
+            "pad",
+            "style",
+            "knockout",
+            "symbol",
+            "positive_pad",
+            "negative_pad",
+        ),
+    )
+    return _with_optional_overrides(out, ov)
+
+
+def _serialize_pad_labels(pad_labels: PadLabelSettings) -> dict[str, object]:
+    out = _compact_mapping(
+        {
+            "enabled": pad_labels.enabled,
+            "visibility_mode": pad_labels.visibility_mode,
+            "orientation": pad_labels.orientation,
+            "knockout": pad_labels.knockout,
+            "fill_ratio": pad_labels.fill_ratio,
+            "min_height_mm": pad_labels.min_height_mm,
+            "max_height_mm": pad_labels.max_height_mm,
+            "skip_empty_designators": pad_labels.skip_empty_designators,
+            "skip_mechanical_pads": pad_labels.skip_mechanical_pads,
+            "include_through_hole": pad_labels.include_through_hole,
+            "color_mode": pad_labels.color_mode,
+            "font_mode": pad_labels.font_mode,
+            "stroke_font": pad_labels.stroke_font,
+            "font_family": pad_labels.font_family,
+            "font_bold": pad_labels.font_bold,
+        }
+    )
+    return _with_optional_overrides(out, pad_labels.overrides)
+
+
+def _serialize_visibility(vis: VisibilitySettings) -> dict[str, object]:
+    vis_overrides = _serialize_dataclass_overrides(
+        vis.overrides,
+        (
+            "assembly_outline",
+            "assembly_designator",
+            "pin1",
+            "pad_labels",
+            "diodes",
+            "capacitors",
+            "inductors",
+            "resistors",
+        ),
+        drop_empty=True,
+    )
+    out: dict[str, object] = {
+        "exclude_kinds": list(vis.exclude_kinds),
+        "exclude_designator_prefixes": list(vis.exclude_designator_prefixes),
+        "outline_parameter": vis.outline_parameter,
+        "designator_parameter": vis.designator_parameter,
+        "pin1_parameter": vis.pin1_parameter,
+        "pad_labels_parameter": vis.pad_labels_parameter,
+        "diode_parameter": vis.diode_parameter,
+        "capacitor_parameter": vis.capacitor_parameter,
+        "inductor_parameter": vis.inductor_parameter,
+        "resistor_parameter": vis.resistor_parameter,
+    }
+    return _with_optional_overrides(out, vis_overrides)
+
+
+def _serialize_diodes(diodes: DiodeSettings) -> dict[str, object]:
+    out: dict[str, object] = {
+        "enabled": diodes.enabled,
+        "visibility_mode": diodes.visibility_mode,
+        "cathode_parameter": diodes.cathode_parameter,
+        "anode_parameter": diodes.anode_parameter,
+        "type_parameter": diodes.type_parameter,
+        "color_parameter": diodes.color_parameter,
+        "default_cathode_pad": diodes.default_cathode_pad,
+        "cathode_pad_names": list(diodes.cathode_pad_names),
+        "color_mode": diodes.color_mode,
+        "designator_prefixes": list(diodes.designator_prefixes),
+        "keywords": list(diodes.keywords),
+    }
+    ov = _serialize_dataclass_overrides(
+        diodes.overrides, ("enabled", "cathode_pad", "anode_pad", "diode_type", "color")
+    )
+    return _with_optional_overrides(out, ov)
+
+
+def _serialize_capacitors(caps: CapacitorSettings) -> dict[str, object]:
+    out: dict[str, object] = {
+        "enabled": caps.enabled,
+        "visibility_mode": caps.effective_visibility_mode,
+        "positive_parameter": caps.positive_parameter,
+        "negative_parameter": caps.negative_parameter,
+        "type_parameter": caps.type_parameter,
+        "color_parameter": caps.color_parameter,
+        "default_positive_pad": caps.default_positive_pad,
+        "show_plus_sign": caps.show_plus_sign,
+        "color_mode": caps.color_mode,
+        "designator_prefixes": list(caps.designator_prefixes),
+        "keywords": list(caps.keywords),
+    }
+    ov = _serialize_dataclass_overrides(
+        caps.overrides,
+        ("enabled", "positive_pad", "negative_pad", "polarized", "color"),
+    )
+    return _with_optional_overrides(out, ov)
+
+
+def _serialize_inductors(inds: InductorSettings) -> dict[str, object]:
+    out: dict[str, object] = {
+        "enabled": inds.enabled,
+        "visibility_mode": inds.effective_visibility_mode,
+        "polarity_parameter": inds.polarity_parameter,
+        "pin1_fallback_parameter": inds.pin1_fallback_parameter,
+        "type_parameter": inds.type_parameter,
+        "color_parameter": inds.color_parameter,
+        "color_mode": inds.color_mode,
+        "designator_prefixes": list(inds.designator_prefixes),
+        "keywords": list(inds.keywords),
+    }
+    ov = _serialize_dataclass_overrides(
+        inds.overrides, ("enabled", "polarity_pad", "polarized", "color")
+    )
+    return _with_optional_overrides(out, ov)
+
+
+def _serialize_resistors(res: ResistorSettings) -> dict[str, object]:
+    out: dict[str, object] = {
+        "enabled": res.enabled,
+        "visibility_mode": res.visibility_mode,
+        "style": res.style,
+        "style_parameter": res.style_parameter,
+        "color_parameter": res.color_parameter,
+        "color_mode": res.color_mode,
+        "designator_prefixes": list(res.designator_prefixes),
+        "keywords": list(res.keywords),
+    }
+    ov = _serialize_dataclass_overrides(res.overrides, ("enabled", "style", "color"))
+    return _with_optional_overrides(out, ov)
+
+
+def _serialize_assembly_outlines(
+    outlines: AssemblyOutlineSettings,
+) -> dict[str, object]:
+    out = _compact_mapping(
+        {
+            "enabled": outlines.enabled,
+            "visibility_mode": outlines.visibility_mode,
+            "detail": outlines.detail,
+            "stroke_width_mm": outlines.stroke_width_mm,
+            "detail_stroke_width_mm": outlines.detail_stroke_width_mm,
+            "dnp_crossout_stroke_width_mm": outlines.dnp_crossout_stroke_width_mm,
+        }
+    )
+    ov = _serialize_dataclass_overrides(outlines.overrides, ("enabled", "detail"))
+    return _with_optional_overrides(out, ov)
+
+
 def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, object]:
     """Serialize resolved ``VirtualLayerSettings`` to the canonical ``VirtualLayersConfig``
     dict shape, omitting ``None`` optional fields so sealed MCO schemas validate cleanly."""
-    vis = settings.visibility
-    pin1 = settings.pin1
-    diodes = settings.diodes
-    caps = settings.capacitors
-    inds = settings.inductors
-    res = settings.resistors
-    outlines = settings.assembly_outlines
+    cutouts = settings.cutouts
     desigs = settings.assembly_designators
-    pad_labels = settings.pad_labels
-
-    pin1_dict: dict[str, object] = {
-        "enabled": pin1.enabled,
-        "visibility_mode": pin1.visibility_mode,
-        "pad_parameter": pin1.pad_parameter,
-        "positive_parameter": pin1.positive_parameter,
-        "negative_parameter": pin1.negative_parameter,
-        "exclude_designator_prefixes": list(pin1.exclude_designator_prefixes),
-        "exclude_two_pin_prefixes": list(pin1.exclude_two_pin_prefixes),
-        "diode_ak_labels": pin1.diode_ak_labels,
-        "style": pin1.style,
-        "knockout": pin1.knockout,
-        "grid_pad_fill": pin1.grid_pad_fill,
-        "min_dot_diameter_mm": pin1.min_dot_diameter_mm,
-        "max_dot_diameter_mm": pin1.max_dot_diameter_mm,
-        "cap_polarity_labels": pin1.cap_polarity_labels,
-        "inductor_polarity_markers": pin1.inductor_polarity_markers,
-        "label_orientation": pin1.label_orientation,
-        "color_mode": pin1.color_mode,
-    }
-    if pin1.dot_diameter_mm is not None:
-        pin1_dict["dot_diameter_mm"] = pin1.dot_diameter_mm
-    if pin1.overrides:
-        pin1_dict["overrides"] = {
-            k: {
-                **({"enabled": v.enabled} if v.enabled is not None else {}),
-                **({"pad": v.pad} if v.pad is not None else {}),
-                **({"style": v.style} if v.style is not None else {}),
-                **({"knockout": v.knockout} if v.knockout is not None else {}),
-                **({"symbol": v.symbol} if v.symbol is not None else {}),
-                **(
-                    {"positive_pad": v.positive_pad}
-                    if v.positive_pad is not None
-                    else {}
-                ),
-                **(
-                    {"negative_pad": v.negative_pad}
-                    if v.negative_pad is not None
-                    else {}
-                ),
-            }
-            for k, v in pin1.overrides.items()
-        }
-
-    pad_labels_dict: dict[str, object] = {
-        "enabled": pad_labels.enabled,
-        "visibility_mode": pad_labels.visibility_mode,
-        "orientation": pad_labels.orientation,
-        "knockout": pad_labels.knockout,
-        "fill_ratio": pad_labels.fill_ratio,
-        "min_height_mm": pad_labels.min_height_mm,
-        "max_height_mm": pad_labels.max_height_mm,
-        "skip_empty_designators": pad_labels.skip_empty_designators,
-        "skip_mechanical_pads": pad_labels.skip_mechanical_pads,
-        "include_through_hole": pad_labels.include_through_hole,
-        "color_mode": pad_labels.color_mode,
-    }
-    if pad_labels.font_mode is not None:
-        pad_labels_dict["font_mode"] = pad_labels.font_mode
-    if pad_labels.stroke_font is not None:
-        pad_labels_dict["stroke_font"] = pad_labels.stroke_font
-    if pad_labels.font_family is not None:
-        pad_labels_dict["font_family"] = pad_labels.font_family
-    if pad_labels.font_bold is not None:
-        pad_labels_dict["font_bold"] = pad_labels.font_bold
-    if pad_labels.overrides:
-        pad_labels_dict["overrides"] = dict(pad_labels.overrides)
-
-    vis_overrides: dict[str, object] = {}
-    for key, ov in vis.overrides.items():
-        entry: dict[str, object] = {}
-        if ov.assembly_outline is not None:
-            entry["assembly_outline"] = ov.assembly_outline
-        if ov.assembly_designator is not None:
-            entry["assembly_designator"] = ov.assembly_designator
-        if ov.pin1 is not None:
-            entry["pin1"] = ov.pin1
-        if ov.pad_labels is not None:
-            entry["pad_labels"] = ov.pad_labels
-        if ov.diodes is not None:
-            entry["diodes"] = ov.diodes
-        if ov.capacitors is not None:
-            entry["capacitors"] = ov.capacitors
-        if ov.inductors is not None:
-            entry["inductors"] = ov.inductors
-        if ov.resistors is not None:
-            entry["resistors"] = ov.resistors
-        if entry:
-            vis_overrides[key] = entry
-
     return {
         "font_mode": settings.font_mode,
         "stroke_font": settings.stroke_font,
@@ -1414,210 +1449,40 @@ def virtual_settings_to_raw_dict(settings: VirtualLayerSettings) -> dict[str, ob
         "font_bold": settings.font_bold,
         "dnp_mode": settings.dnp_mode,
         "parameter_source": settings.parameter_source,
-        "visibility": {
-            "exclude_kinds": list(vis.exclude_kinds),
-            "exclude_designator_prefixes": list(vis.exclude_designator_prefixes),
-            "outline_parameter": vis.outline_parameter,
-            "designator_parameter": vis.designator_parameter,
-            "pin1_parameter": vis.pin1_parameter,
-            "pad_labels_parameter": vis.pad_labels_parameter,
-            "diode_parameter": vis.diode_parameter,
-            "capacitor_parameter": vis.capacitor_parameter,
-            "inductor_parameter": vis.inductor_parameter,
-            "resistor_parameter": vis.resistor_parameter,
-            **({"overrides": vis_overrides} if vis_overrides else {}),
-        },
+        "visibility": _serialize_visibility(settings.visibility),
         "cutouts": {
-            "enabled": settings.cutouts.enabled,
-            "on_profile": settings.cutouts.on_profile,
-            "scope": settings.cutouts.scope,
-            "hatch": settings.cutouts.hatch,
-            "hatch_angle_deg": settings.cutouts.hatch_angle_deg,
-            "hatch_pitch_mm": settings.cutouts.hatch_pitch_mm,
-            "label": settings.cutouts.label,
-            "outline_width_mm": settings.cutouts.outline_width_mm,
-            "hatch_line_width_mm": settings.cutouts.hatch_line_width_mm,
-            "label_max_font_size_mm": settings.cutouts.label_max_font_size_mm,
-            "label_fill_ratio": settings.cutouts.label_fill_ratio,
-            "label_rotation_min_gain": settings.cutouts.label_rotation_min_gain,
-            "color_mode": settings.cutouts.color_mode,
+            "enabled": cutouts.enabled,
+            "on_profile": cutouts.on_profile,
+            "scope": cutouts.scope,
+            "hatch": cutouts.hatch,
+            "hatch_angle_deg": cutouts.hatch_angle_deg,
+            "hatch_pitch_mm": cutouts.hatch_pitch_mm,
+            "label": cutouts.label,
+            "outline_width_mm": cutouts.outline_width_mm,
+            "hatch_line_width_mm": cutouts.hatch_line_width_mm,
+            "label_max_font_size_mm": cutouts.label_max_font_size_mm,
+            "label_fill_ratio": cutouts.label_fill_ratio,
+            "label_rotation_min_gain": cutouts.label_rotation_min_gain,
+            "color_mode": cutouts.color_mode,
         },
-        "pin1": pin1_dict,
-        "diodes": {
-            "enabled": diodes.enabled,
-            "visibility_mode": diodes.visibility_mode,
-            "cathode_parameter": diodes.cathode_parameter,
-            "anode_parameter": diodes.anode_parameter,
-            "type_parameter": diodes.type_parameter,
-            "color_parameter": diodes.color_parameter,
-            "default_cathode_pad": diodes.default_cathode_pad,
-            "cathode_pad_names": list(diodes.cathode_pad_names),
-            "color_mode": diodes.color_mode,
-            "designator_prefixes": list(diodes.designator_prefixes),
-            "keywords": list(diodes.keywords),
-            **(
-                {
-                    "overrides": {
-                        k: {
-                            **({"enabled": v.enabled} if v.enabled is not None else {}),
-                            **(
-                                {"cathode_pad": v.cathode_pad}
-                                if v.cathode_pad is not None
-                                else {}
-                            ),
-                            **(
-                                {"anode_pad": v.anode_pad}
-                                if v.anode_pad is not None
-                                else {}
-                            ),
-                            **(
-                                {"diode_type": v.diode_type}
-                                if v.diode_type is not None
-                                else {}
-                            ),
-                            **({"color": v.color} if v.color is not None else {}),
-                        }
-                        for k, v in diodes.overrides.items()
-                    }
-                }
-                if diodes.overrides
-                else {}
-            ),
-        },
-        "capacitors": {
-            "enabled": caps.enabled,
-            "visibility_mode": caps.effective_visibility_mode,
-            "positive_parameter": caps.positive_parameter,
-            "negative_parameter": caps.negative_parameter,
-            "type_parameter": caps.type_parameter,
-            "color_parameter": caps.color_parameter,
-            "default_positive_pad": caps.default_positive_pad,
-            "show_plus_sign": caps.show_plus_sign,
-            "color_mode": caps.color_mode,
-            "designator_prefixes": list(caps.designator_prefixes),
-            "keywords": list(caps.keywords),
-            **(
-                {
-                    "overrides": {
-                        k: {
-                            **({"enabled": v.enabled} if v.enabled is not None else {}),
-                            **(
-                                {"positive_pad": v.positive_pad}
-                                if v.positive_pad is not None
-                                else {}
-                            ),
-                            **(
-                                {"negative_pad": v.negative_pad}
-                                if v.negative_pad is not None
-                                else {}
-                            ),
-                            **(
-                                {"polarized": v.polarized}
-                                if v.polarized is not None
-                                else {}
-                            ),
-                            **({"color": v.color} if v.color is not None else {}),
-                        }
-                        for k, v in caps.overrides.items()
-                    }
-                }
-                if caps.overrides
-                else {}
-            ),
-        },
-        "inductors": {
-            "enabled": inds.enabled,
-            "visibility_mode": inds.effective_visibility_mode,
-            "polarity_parameter": inds.polarity_parameter,
-            "pin1_fallback_parameter": inds.pin1_fallback_parameter,
-            "type_parameter": inds.type_parameter,
-            "color_parameter": inds.color_parameter,
-            "color_mode": inds.color_mode,
-            "designator_prefixes": list(inds.designator_prefixes),
-            "keywords": list(inds.keywords),
-            **(
-                {
-                    "overrides": {
-                        k: {
-                            **({"enabled": v.enabled} if v.enabled is not None else {}),
-                            **(
-                                {"polarity_pad": v.polarity_pad}
-                                if v.polarity_pad is not None
-                                else {}
-                            ),
-                            **(
-                                {"polarized": v.polarized}
-                                if v.polarized is not None
-                                else {}
-                            ),
-                            **({"color": v.color} if v.color is not None else {}),
-                        }
-                        for k, v in inds.overrides.items()
-                    }
-                }
-                if inds.overrides
-                else {}
-            ),
-        },
-        "resistors": {
-            "enabled": res.enabled,
-            "visibility_mode": res.visibility_mode,
-            "style": res.style,
-            "style_parameter": res.style_parameter,
-            "color_parameter": res.color_parameter,
-            "color_mode": res.color_mode,
-            "designator_prefixes": list(res.designator_prefixes),
-            "keywords": list(res.keywords),
-            **(
-                {
-                    "overrides": {
-                        k: {
-                            **({"enabled": v.enabled} if v.enabled is not None else {}),
-                            **({"style": v.style} if v.style is not None else {}),
-                            **({"color": v.color} if v.color is not None else {}),
-                        }
-                        for k, v in res.overrides.items()
-                    }
-                }
-                if res.overrides
-                else {}
-            ),
-        },
-        "assembly_outlines": {
-            "enabled": outlines.enabled,
-            "visibility_mode": outlines.visibility_mode,
-            "detail": outlines.detail,
-            "stroke_width_mm": outlines.stroke_width_mm,
-            "detail_stroke_width_mm": outlines.detail_stroke_width_mm,
-            **(
-                {"dnp_crossout_stroke_width_mm": outlines.dnp_crossout_stroke_width_mm}
-                if outlines.dnp_crossout_stroke_width_mm is not None
-                else {}
-            ),
-            **(
-                {
-                    "overrides": {
-                        k: {
-                            **({"enabled": v.enabled} if v.enabled is not None else {}),
-                            **({"detail": v.detail} if v.detail is not None else {}),
-                        }
-                        for k, v in outlines.overrides.items()
-                    }
-                }
-                if outlines.overrides
-                else {}
-            ),
-        },
-        "assembly_designators": {
-            "enabled": desigs.enabled,
-            "visibility_mode": desigs.visibility_mode,
-            "min_font_size_mm": desigs.min_font_size_mm,
-            "max_font_size_mm": desigs.max_font_size_mm,
-            "fill_ratio": desigs.fill_ratio,
-            "oblique_min_aspect_ratio": desigs.oblique_min_aspect_ratio,
-            **({"overrides": dict(desigs.overrides)} if desigs.overrides else {}),
-        },
-        "pad_labels": pad_labels_dict,
+        "pin1": _serialize_pin1(settings.pin1),
+        "diodes": _serialize_diodes(settings.diodes),
+        "capacitors": _serialize_capacitors(settings.capacitors),
+        "inductors": _serialize_inductors(settings.inductors),
+        "resistors": _serialize_resistors(settings.resistors),
+        "assembly_outlines": _serialize_assembly_outlines(settings.assembly_outlines),
+        "assembly_designators": _with_optional_overrides(
+            {
+                "enabled": desigs.enabled,
+                "visibility_mode": desigs.visibility_mode,
+                "min_font_size_mm": desigs.min_font_size_mm,
+                "max_font_size_mm": desigs.max_font_size_mm,
+                "fill_ratio": desigs.fill_ratio,
+                "oblique_min_aspect_ratio": desigs.oblique_min_aspect_ratio,
+            },
+            desigs.overrides,
+        ),
+        "pad_labels": _serialize_pad_labels(settings.pad_labels),
     }
 
 

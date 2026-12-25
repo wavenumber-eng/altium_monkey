@@ -1,0 +1,193 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_a365_releases_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.a365_releases"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/A365ReleaseAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "is_managed_project": {
+            "type": "boolean"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "project_guid": {
+            "type": "string"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "release_running": {
+            "type": "boolean"
+        },
+        "releases_base_path": {
+            "type": "string"
+        },
+        "supports_source": {
+            "type": "boolean"
+        },
+        "supports_fabrication": {
+            "type": "boolean"
+        },
+        "supports_assembly": {
+            "type": "boolean"
+        },
+        "next_revision": {
+            "type": "string"
+        },
+        "dirty_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "configurations": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365ReleaseConfigInfo"
+            }
+        },
+        "releases": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/A365ReleaseRevisionInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "is_managed_project",
+        "project_path",
+        "project_guid",
+        "vault_guid",
+        "dirty_documents",
+        "configurations",
+        "releases",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_a365_releases.",
+    "$defs": {
+        "A365ReleaseAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_releases"
+                },
+                {
+                    "type": "string",
+                    "const": "get_release_readiness"
+                }
+            ],
+            "description": "Allowed read-only actions for manage_a365_releases."
+        },
+        "A365ReleaseConfigInfo": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "category",
+                "name"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One release configuration group reported by IProjectReleaserSource."
+        },
+        "A365ReleaseRevisionInfo": {
+            "type": "object",
+            "properties": {
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "revision_id": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "release_date": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "data_file_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "item_guid",
+                "revision_guid",
+                "hrid",
+                "revision_id",
+                "description",
+                "comment",
+                "lifecycle_state",
+                "release_date",
+                "created_by",
+                "data_file_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One released project output item revision in A365."
+        }
+    }
+}

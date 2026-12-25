@@ -1,0 +1,81 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:download_cloud_item_input:a0",
+    "type": "object",
+    "properties": {
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional vault GUID (defaults to active connected Enterprise / A365 workspace)."
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Item GUID (supply at least one of item_guid, revision_guid, or hrid)."
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Specific item revision GUID."
+        },
+        "hrid": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Item or item-revision HRID."
+        },
+        "destination_dir": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute local drive directory to write extracted files into (no UNC/device/traversal paths)."
+        },
+        "file_types": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudReleasedFileType"
+            },
+            "maxItems": 4,
+            "description": "Released file buckets to download: \"design\", \"released\", \"bom\", \"images\" (default [\"released\", \"design\"])."
+        },
+        "include_linked_models": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true (default), also downloads linked child models (symbol .SchLib, footprint .PcbLib, 3D STEP, simulation, datasheets)."
+        },
+        "prefer_cache": {
+            "type": "boolean",
+            "default": true,
+            "description": "When true (default), copies already-cached files from Altium's local vault cache before downloading from cloud."
+        }
+    },
+    "required": [
+        "destination_dir"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for download_cloud_item.",
+    "$defs": {
+        "CloudReleasedFileType": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "design"
+                },
+                {
+                    "type": "string",
+                    "const": "released"
+                },
+                {
+                    "type": "string",
+                    "const": "bom"
+                },
+                {
+                    "type": "string",
+                    "const": "images"
+                }
+            ],
+            "description": "Allowed released file buckets for download_cloud_item."
+        }
+    }
+}

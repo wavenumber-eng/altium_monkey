@@ -129,6 +129,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         self.model_source: str = ""
         self.model_extruded_min_z: int = 0
         self.model_extruded_max_z: int = 0
+        self._emit_extruded_z: bool = False
         self.model_cylinder_radius: int = 0
         self.model_cylinder_height: int = 0
         self.model_sphere_radius: int = 0
@@ -853,6 +854,24 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         mantissa, exponent = text.split("E", 1)
         return f"{mantissa}E{int(exponent):+05d}"
 
+    def _append_extruded_z_properties(self, props: dict[str, str]) -> None:
+        if (
+            "MODEL.EXTRUDED.MINZ" in props
+            or self.model_extruded_min_z
+            or self._emit_extruded_z
+        ):
+            props["MODEL.EXTRUDED.MINZ"] = self._format_mil_value(
+                int(self.model_extruded_min_z)
+            )
+        if (
+            "MODEL.EXTRUDED.MAXZ" in props
+            or self.model_extruded_max_z
+            or self._emit_extruded_z
+        ):
+            props["MODEL.EXTRUDED.MAXZ"] = self._format_mil_value(
+                int(self.model_extruded_max_z)
+            )
+
     def _properties_string(self) -> str:
         """
         Build pipe-separated component-body properties from object state.
@@ -902,14 +921,7 @@ class AltiumPcbComponentBody(PcbGraphicalObject):
         props["MODEL.MODELTYPE"] = str(int(self.model_type))
         if "MODEL.MODELSOURCE" in props or self.model_source:
             props["MODEL.MODELSOURCE"] = str(self.model_source)
-        if "MODEL.EXTRUDED.MINZ" in props or self.model_extruded_min_z:
-            props["MODEL.EXTRUDED.MINZ"] = self._format_mil_value(
-                int(self.model_extruded_min_z)
-            )
-        if "MODEL.EXTRUDED.MAXZ" in props or self.model_extruded_max_z:
-            props["MODEL.EXTRUDED.MAXZ"] = self._format_mil_value(
-                int(self.model_extruded_max_z)
-            )
+        self._append_extruded_z_properties(props)
         if "MODEL.CYLINDER.RADIUS" in props or self.model_cylinder_radius:
             props["MODEL.CYLINDER.RADIUS"] = self._format_mil_value(
                 int(self.model_cylinder_radius)

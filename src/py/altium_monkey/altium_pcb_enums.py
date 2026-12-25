@@ -401,6 +401,9 @@ class PcbNetClassKind(IntEnum):
     LAYER = 4
     DIFF_PAIR = 6
     POLYGON = 7
+    SIGNAL = 10
+    XNET = 11
+    XNET_CLASS = 12
 
 
 class PcbRegionKind(IntEnum):
@@ -491,3 +494,24 @@ class PcbBodyProjection(IntEnum):
     BOTTOM = 1
     BOTH = 2
     NONE = 3
+
+
+class ViaTimingMode(str, Enum):
+    """
+    How vertical Z-axis via propagation delay is counted during timing analysis
+    and timing-based DRC.
+    """
+
+    TRUE_Z = "true_z"
+    ALTIUM = "altium"
+    COMPARE = "compare"
+
+
+class VelocitySource(str, Enum):
+    """
+    Preferred propagation slowness source for planar PCB trace delay.
+    """
+
+    AUTO = "auto"
+    PROFILE = "profile"
+    ANALYTIC = "analytic"

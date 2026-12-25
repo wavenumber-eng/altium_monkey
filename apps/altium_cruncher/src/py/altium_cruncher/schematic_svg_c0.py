@@ -109,62 +109,13 @@ def write_schematic_svg_c0_bundle(
     return 0
 
 
-def _write_pages(
-    compilation: AltiumCompilation,
+def _print_pages_summary(
     root: Path,
-    manifest: dict[str, object],
+    outcomes: list[_PageOutcome],
     *,
     console: CruncherUI,
-    compile_s: float,
     started: float,
 ) -> None:
-    value = compilation.to_dto()
-    definition = next(
-        row for row in value.definitions if row.id == value.root_definition_ref
-    )
-    if (
-        isinstance(definition.source, dto.CompilationDesignSource)
-        and definition.source.entry_path
-    ):
-        manifest["input"] = definition.source.entry_path
-    _replace(root, COMPILATION, compilation.to_json())
-    plans = _plan(definition)
-    if not plans:
-        manifest["issues"] = ["The input has no compiled schematic pages."]
-    console.step_ok(
-        "Compiled schematics",
-        f"{len(plans)} page(s)",
-        elapsed_s=compile_s,
-    )
-    if plans:
-        console.section("Schematics", f"({len(plans)} page(s))")
-    name_width = min(
-        max((len(Path(plan.document_path).name) for plan in plans), default=12),
-        34,
-    )
-    outcomes = [
-        _publish_page(
-            compilation,
-            root,
-            plan,
-            index=index,
-            total=len(plans),
-            name_width=name_width,
-            console=console,
-        )
-        for index, plan in enumerate(plans, start=1)
-    ]
-    _replace(root, REPORT, _report(str(manifest["input"]), outcomes))
-    complete = {
-        "schema": MANIFEST_SCHEMA,
-        "status": "complete",
-        "input": manifest["input"],
-        "compilation": COMPILATION,
-        "report": REPORT,
-        "artifacts": [_artifact(outcome) for outcome in outcomes],
-        "issues": manifest["issues"],
-    }
-    _replace(root, MANIFEST, json_bytes(complete))
     written = sum(outcome.status == "written" for outcome in outcomes)
     total_errors = sum(outcome.severities[0] for outcome in outcomes)
     total_warnings = sum(outcome.severities[1] for outcome in outcomes)
@@ -198,6 +149,61 @@ def _write_pages(
             "Schematic pages unavailable:",
             f"{len(outcomes) - written}; see {root / REPORT}",
         )
+
+
+def _write_pages(
+    compilation: AltiumCompilation,
+    root: Path,
+    manifest: dict[str, object],
+    *,
+    console: CruncherUI,
+    compile_s: float,
+    started: float,
+) -> None:
+    value = compilation.to_dto()
+    definition = next(
+        row for row in value.definitions if row.id == value.root_definition_ref
+    )
+    if (
+        isinstance(definition.source, dto.CompilationDesignSource)
+        and definition.source.entry_path
+    ):
+        manifest["input"] = definition.source.entry_path
+    _replace(root, COMPILATION, compilation.to_json())
+    plans = _plan(definition)
+    if not plans:
+        manifest["issues"] = ["The input has no compiled schematic pages."]
+    console.step_ok("Compiled schematics", f"{len(plans)} page(s)", elapsed_s=compile_s)
+    if plans:
+        console.section("Schematics", f"({len(plans)} page(s))")
+    name_width = min(
+        max((len(Path(plan.document_path).name) for plan in plans), default=12),
+        34,
+    )
+    outcomes = [
+        _publish_page(
+            compilation,
+            root,
+            plan,
+            index=index,
+            total=len(plans),
+            name_width=name_width,
+            console=console,
+        )
+        for index, plan in enumerate(plans, start=1)
+    ]
+    _replace(root, REPORT, _report(str(manifest["input"]), outcomes))
+    complete = {
+        "schema": MANIFEST_SCHEMA,
+        "status": "complete",
+        "input": manifest["input"],
+        "compilation": COMPILATION,
+        "report": REPORT,
+        "artifacts": [_artifact(outcome) for outcome in outcomes],
+        "issues": manifest["issues"],
+    }
+    _replace(root, MANIFEST, json_bytes(complete))
+    _print_pages_summary(root, outcomes, console=console, started=started)
 
 
 def _plan(definition: dto.CompilationDefinition) -> list[_PagePlan]:

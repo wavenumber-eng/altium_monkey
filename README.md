@@ -20,8 +20,12 @@
 
 `altium-monkey` is a Python toolkit for reading, authoring, compiling,
 manufacturing, and rendering Altium Designer files directly from automation —
-shipped alongside its companion CLI **`altium-cruncher`** (`acr`) from this
-repository.
+shipped alongside its companion CLI **`altium-cruncher`** (`acr`) and the live
+in-Altium Designer (`24.10.1+`) MCP extension
+**[Agent Monkey](https://wavenumber-eng.github.io/altium_monkey/agent-monkey/)**
+(whose Windows release `.zip` also bundles the standalone zero-Python `x3.exe`
+and `geometer.exe` companion CLI for offline DRC, Z-stack timing, impedance, 3D,
+and Multi-Board workflows).
 
 > **Documentation:** Browse the full guides, CLI reference, runnable examples,
 > JSON schemas, AOD register, and Python API reference at
@@ -63,17 +67,23 @@ See [Installation & Packages](https://wavenumber-eng.github.io/altium_monkey/gui
   `.MbaDoc` physical assembly inspection and targeted pose editing).
 - **Unified Fabrication (`Fab` / `FabView`) & 17 Virtual Fab Layers:**
   Headless, Altium-free Gerber X2/X1, NC Drill, IPC-2581B (including `<Bom>` /
-  `<Avl>` and documentation layers), ODB++ (v8.1u4), PCB/footprint SVGs,
+  `<Avl>` and documentation layers), ODB++, PCB/footprint SVGs,
   Pick & Place, PCB BOM, and mechanical-layer baking (`acr vdoc`) with cutouts,
   Pin 1/polarity, diodes/LEDs, passives, 3D STEP HLR outlines, designators, and
-  pad labels.
+  pad labels, plus **experimental (first release)** headless 15-rule PCB DRC
+  (`altium_monkey.drc`), 3D Z-stack xSignal timing & via-stub analysis
+  (`altium_monkey.timing`), and opt-in semantic signal-layer polygon repour
+  (`altium_monkey.pour`, `Fab.with_repour_polygons(True)`).
 - **Schematic Paint IR A0 & Compilation:** Deterministic schematic SVG and PNG
   rendering (`to_svg`, `to_paint_png`), `AltiumDesign` (`design.b0`) and checked
   C0 compilation (`AltiumCompilation`), plus pure-Python **Micro-STEP** export.
-- **Turnkey CLI (`altium-cruncher` / `acr`):** Ready-to-run commands for
+- **Companion CLI (`altium-cruncher` / `acr` & Native `x3`):** Ready-to-run commands for
   fabrication (`acr fab`, `gerbz`, `ipc2581`, `odbpp`, `vdoc`, `bom`, `pnp`,
-  `jlc`), visuals (`acr pcb-svg`, `toon`, `sch-svg`, `dr`), and declarative CAD
-  automation (`acr mco`).
+  `jlc`), experimental PCB DRC and 3D Z-stack timing (`acr drc`, `acr timing`,
+  `x3 drc`, `x3 timing`, plus opt-in `--repour`), experimental 2D quasi-TEM
+  controlled-impedance solving & along-trace slicing (`x3 impedance`), visuals
+  (`acr pcb-svg`, `toon`, `sch-svg`, `dr`), and declarative CAD automation
+  (`acr mco`).
 
 ## Quick Start
 
@@ -93,7 +103,9 @@ board.fab().to_gerbers().write("output/gerbers")
 
 ```sh
 acr fab example.PrjPcb        # Gerber X2, NC drill, IPC-2581B, and ODB++
-acr odbpp example.PcbDoc      # Standalone ODB++ (v8.1u4) package
+acr odbpp example.PcbDoc      # Standalone ODB++ package
+acr drc example.PcbDoc        # Experimental 15-rule PCB DRC (add --repour or --via-mode true-z)
+acr timing example.PcbDoc     # Experimental 3D Z-stack timing, via stubs & --back-annotate-vias
 acr toon example.PcbDoc       # Opaque top/bottom PCB illustration SVGs
 acr vdoc example.PcbDoc       # Bake virtual assembly layers onto mechanical layers
 acr bom example.PrjPcb        # Grouped BOM (CSV / JSON / XLSX)
@@ -108,8 +120,9 @@ Full searchable HTML docs live at
 | Area | Online Docs | Local Markdown |
 | --- | --- | --- |
 | Overview & Getting Started | [Guides](https://wavenumber-eng.github.io/altium_monkey/guides/index.html) | [docs/index.md](docs/index.md) |
+| Live Altium Extension (Agent Monkey) | [Agent Monkey Docs](https://wavenumber-eng.github.io/altium_monkey/agent-monkey/) | [extensions/agent-monkey/README.md](https://github.com/wavenumber-eng/altium_monkey/blob/main/extensions/agent-monkey/README.md) |
 | CLI (`altium-cruncher` / `acr`) | [CLI Docs](https://wavenumber-eng.github.io/altium_monkey/cli/index.html) | [docs/cli/index.md](docs/cli/index.md) |
-| Fab, FabView & Outputs | [Fab](https://wavenumber-eng.github.io/altium_monkey/guides/fab.html) · [Gerber](https://wavenumber-eng.github.io/altium_monkey/guides/gerber.html) · [IPC-2581B](https://wavenumber-eng.github.io/altium_monkey/guides/ipc2581.html) · [ODB++](https://wavenumber-eng.github.io/altium_monkey/guides/odbpp.html) · [Virtual Layers](https://wavenumber-eng.github.io/altium_monkey/guides/virtual_layers.html) | [docs/fab.md](docs/fab.md) · [docs/gerber.md](docs/gerber.md) · [docs/ipc2581.md](docs/ipc2581.md) · [docs/odbpp.md](docs/odbpp.md) · [docs/virtual_layers.md](docs/virtual_layers.md) |
+| Fab, FabView & Outputs | [Fab](https://wavenumber-eng.github.io/altium_monkey/guides/fab.html) · [DRC & Repour (Experimental)](https://wavenumber-eng.github.io/altium_monkey/guides/drc_and_pour.html) · [Impedance Solver](https://wavenumber-eng.github.io/altium_monkey/guides/impedance_solver.html) · [3D Z-Stack Timing](https://wavenumber-eng.github.io/altium_monkey/guides/zstack_timing.html) · [Gerber](https://wavenumber-eng.github.io/altium_monkey/guides/gerber.html) · [IPC-2581B](https://wavenumber-eng.github.io/altium_monkey/guides/ipc2581.html) · [ODB++](https://wavenumber-eng.github.io/altium_monkey/guides/odbpp.html) · [Virtual Layers](https://wavenumber-eng.github.io/altium_monkey/guides/virtual_layers.html) | [docs/fab.md](docs/fab.md) · [docs/drc_and_pour.md](docs/drc_and_pour.md) · [docs/impedance_solver.md](docs/impedance_solver.md) · [docs/zstack_timing.md](docs/zstack_timing.md) · [docs/gerber.md](docs/gerber.md) · [docs/ipc2581.md](docs/ipc2581.md) · [docs/odbpp.md](docs/odbpp.md) · [docs/virtual_layers.md](docs/virtual_layers.md) |
 | Examples & Python API Reference | [Examples](https://wavenumber-eng.github.io/altium_monkey/examples/index.html) · [API](https://wavenumber-eng.github.io/altium_monkey/api/index.html) | [docs/examples/index.md](docs/examples/index.md) |
 | Format Contracts & JSON Schemas | [Contracts](https://wavenumber-eng.github.io/altium_monkey/contracts/index.html) · [Schemas](https://wavenumber-eng.github.io/altium_monkey/schemas/index.html) | [docs/format_contracts/index.md](docs/format_contracts/index.md) · [docs/schemas/index.md](docs/schemas/index.md) |
 | Known Limitations & Boundaries | [Known Limitations](https://wavenumber-eng.github.io/altium_monkey/guides/known_limitations.html) | [docs/known_limitations.md](docs/known_limitations.md) |

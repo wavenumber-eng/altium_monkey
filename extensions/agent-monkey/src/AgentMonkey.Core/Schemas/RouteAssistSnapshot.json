@@ -1,0 +1,41 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:route_assist_snapshot:a0",
+    "type": "object",
+    "properties": {
+        "track_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "arc_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "via_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "unrouted_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_routed_length": {
+            "type": "number"
+        }
+    },
+    "required": [
+        "track_count",
+        "arc_count",
+        "via_count",
+        "unrouted_count",
+        "total_routed_length"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Routing metrics snapshot scoped to resolved_nets before or after route_assist."
+}

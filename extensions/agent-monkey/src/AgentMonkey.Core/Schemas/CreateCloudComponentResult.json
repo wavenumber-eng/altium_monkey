@@ -1,0 +1,142 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_cloud_component_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_component_author"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "$ref": "#/$defs/CloudComponentAuthorAction"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "mutated": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "target_folder_guid": {
+            "type": "string"
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "revision_guid": {
+            "type": "string"
+        },
+        "hrid": {
+            "type": "string"
+        },
+        "released_items": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudReleasedItemInfo"
+            }
+        },
+        "part_choices_upserted": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Total part choices added and/or removed in this call."
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "dry_run",
+        "mutated",
+        "vault_guid",
+        "target_folder_guid",
+        "item_guid",
+        "revision_guid",
+        "hrid",
+        "released_items",
+        "part_choices_upserted",
+        "notes",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of create_cloud_component.",
+    "$defs": {
+        "CloudComponentAuthorAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "release_library_silent"
+                },
+                {
+                    "type": "string",
+                    "const": "create_component"
+                },
+                {
+                    "type": "string",
+                    "const": "upsert_part_choices"
+                }
+            ],
+            "description": "Allowed actions for create_cloud_component."
+        },
+        "CloudReleasedItemInfo": {
+            "type": "object",
+            "properties": {
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "item_guid",
+                "revision_guid",
+                "hrid",
+                "description"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One released item/revision record returned by create_cloud_component."
+        }
+    }
+}

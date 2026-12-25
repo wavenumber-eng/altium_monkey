@@ -4,8 +4,6 @@
 
 Examples are indexed from `examples/manifest.toml`.
 
-Total examples: `121`
-
 ## Generate
 
 From the repository root:
@@ -119,6 +117,7 @@ uv run python tools\generate_docs.py
 | [`pcbdoc_svg`](../../examples/pcbdoc_svg/README.md)<br>Render PcbDoc layers to SVG | pcbdoc, svg, design | Load the RT Super C1 project with AltiumDesign, open its PcbDoc, and write one SVG per visible PCB layer plus a separate board-outline SVG. | pcbdoc, svg, rendering, project, layers, board-outline |
 | [`pcbdoc_user_union`](../../examples/pcbdoc_user_union/README.md)<br>Create a PCB user union | pcbdoc, mutation | Load a blank PcbDoc, place two PcbLib footprints plus board primitives and a STEP body, group them in a named user-defined union, save the board, and write a JSON summary. | pcbdoc, mutation, pcblib, component, 3d, user-union |
 | [`pcbdoc_vgroove_panel`](../../examples/pcbdoc_vgroove_panel/README.md)<br>Author a 1x4 HydroScope V-groove (V-score) panel | pcbdoc, fab, svg | Build a 0-gap 1x4 HydroScope Mainboard V-groove panel with top and bottom breakaway rails, full-width V-score lines, copper-free NPTH corner tooling holes, IPC-7351 circular fiducials, panel PnP, and top/bottom SVGs. | pcbdoc, panel, v-groove, v-score, embedded-board-array, fiducials |
+| [`pcbdoc_xsignals_zstack_timing`](../../examples/pcbdoc_xsignals_zstack_timing/README.md)<br>3D Z-stack timing, xSignals, via stubs, and back-annotation | pcbdoc, timing, drc, svg | Author a 10-layer Megtron-6/FR-408HR SerDes board with xSignals, pad package delays, blind and backdrilled vias, compare Altium whole-via vs Allegro-style true-Z timing and DRC, and back-annotate true-Z via delays into the PcbDoc. | pcbdoc, xsignals, timing, z-stack, via-stubs, backdrill |
 
 ### `pcblib`
 
@@ -322,3 +321,4 @@ uv run python tools\generate_docs.py
 | [`multiboard_system_netlist_and_c0`](../../examples/multiboard_system_netlist_and_c0/README.md)<br>Inspect a multi-board system netlist and C0 system compilation | multiboard, design, svg | Synthesize a two-board, three-module system with a repeated sensor board, inspect AltiumPrjMbd and AltiumMbsDoc, build a V1 cross-board system netlist, render Paper and Dark system topology SVGs, and trace repeated-instance impacts and graphics via AltiumSystem. | multiboard, prjmbd, mbsdoc, system-netlist, altium-system, c0 |
 | [`pcbdoc_inspect_layer_heights`](../../examples/pcbdoc_inspect_layer_heights/README.md)<br>Query PCB layer Z-heights, drill pairs, and rigid-flex regions | pcbdoc | Query pcbdoc.layers() for substack thicknesses, outer surface layers, board regions, and drill pairs alongside board_stack_declaration_evidence() on rigid-flex and rigid boards. | pcbdoc, layer-context, layer-stack, rigid-flex, z-height |
 | [`prjpcb_variants_and_class_generation`](../../examples/prjpcb_variants_and_class_generation/README.md)<br>Inspect PrjPcb variants, class generation options, and variant BOMs | prjpcb, fab | Read admitted assembly variants and DNP lists from RT_SUPER_C1.PrjPcb, mutate and round-trip AltiumPrjPcbClassGenerationOptions, compare variant-scoped Fab BOMs, and render a variant preview SVG. | prjpcb, variants, dnp, class-generation, bom, fab |
+| [`pcbdoc_xsignals_zstack_timing`](../../examples/pcbdoc_xsignals_zstack_timing/README.md)<br>3D Z-stack timing, xSignals, via stubs, and back-annotation | pcbdoc, timing, drc, svg | Author a 10-layer Megtron-6/FR-408HR SerDes board with xSignals, pad package delays, blind and backdrilled vias, compare Altium whole-via vs Allegro-style true-Z timing and DRC, and back-annotate true-Z via delays into the PcbDoc. | pcbdoc, xsignals, timing, z-stack, via-stubs, backdrill |

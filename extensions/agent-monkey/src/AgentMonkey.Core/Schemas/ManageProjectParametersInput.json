@@ -1,0 +1,58 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_project_parameters_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file (.PrjPcb)."
+        },
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list"
+                },
+                {
+                    "type": "string",
+                    "const": "set"
+                },
+                {
+                    "type": "string",
+                    "const": "remove"
+                }
+            ]
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 200,
+            "description": "Parameters to add or update when action=set."
+        },
+        "names": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Parameter names to delete when action=remove."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without modifying the project."
+        }
+    },
+    "required": [
+        "project_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_project_parameters."
+}

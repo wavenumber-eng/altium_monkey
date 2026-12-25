@@ -103,7 +103,7 @@ Component source metadata is also exposed for boards produced from schematic
 compile/ECO flows. Use fields such as `channel_offset`, `source_designator`,
 `source_unique_id_segments`, `source_hierarchy_segments`,
 `source_component_library`, `source_lib_reference`, and
-`footprint_description` when repeated-sheet, channel, or library provenance is
+`footprint_description` when repeated-sheet, channel, or source-library info is
 needed. Designator/comment autoposition uses the `PcbTextAutoposition` enum
 through `name_auto_position` and `comment_auto_position`; absent fields remain
 `None` rather than being invented by the writer.
@@ -175,7 +175,7 @@ enabled layer stack has been attached with `set_layer_stack_document(...)`,
 normally from `.stackupx`.
 
 See [PCB Layers & Layer Stacks](pcb_layer_stacks.md) for the complete layer ID
-systems, stackup models, and authoring matrix (including the still-gated
+systems, stackup models, and authoring matrix (including the unsupported
 pad/via and PcbLib signal-layer cases).
 
 ## Pads
@@ -415,7 +415,7 @@ contract, see [Asset & Library Extraction](api_patterns/assets.md).
 
 Use `board.fab(...)` to normalize a `.PcbDoc` once through Altium's rules and
 emit **Gerber X2/X1** (`to_gerbers`), **NC Drill** (`to_nc_drill`),
-**IPC-2581B** (`to_ipc2581`), **ODB++ (v8.1u4)** (`to_odbpp`), **PCB SVG**
+**IPC-2581B** (`to_ipc2581`), **ODB++** (`to_odbpp`), **PCB SVG**
 (`to_svg`, `to_layer_svgs`), **Pick and Place CSV** (`to_pnp`), and **PCB BOM
 CSV** (`to_bom`), or query the resolved geometry directly via `fab.view()`.
 Every `to_*` method is also available as a one-call shortcut directly on
@@ -431,9 +431,21 @@ fab.to_odbpp().write("out/odbpp")
 ```
 
 See the dedicated [Fab & FabView](fab.md), [Gerber & NC Drill](gerber.md),
-[IPC-2581B](ipc2581.md), and [ODB++ (v8.1u4)](odbpp.md) guides for the full
+[IPC-2581B](ipc2581.md), and [ODB++](odbpp.md) guides for the full
 workflow, options, layer keys, custom `FabView` queries, and
 [Altium output differences](altium_output_differences.md).
+
+## PCB DRC & Semantic Polygon Repour (Experimental)
+
+> **Experimental — First Release:** Headless 15-rule PCB DRC (`altium_monkey.drc.run_drc`),
+> 3D Z-stack timing (`altium_monkey.timing.analyze_timing`),
+> and opt-in semantic signal-layer polygon repour (`board.fab().with_repour_polygons(True)`,
+> `altium_monkey.pour.repour_board`) are new in this release; cached saved copper
+> remains the default unless opted in.
+
+See [PCB DRC, Timing & Semantic Polygon Repour](drc_and_pour.md) for Python and CLI
+(`acr drc`, `acr timing`, `--repour`) recipes, the 15 built-in evaluators, waiver handling,
+and current release boundaries.
 
 ## SVG Rendering
 
@@ -619,7 +631,7 @@ across sources, so helpers such as `substack_by_source_ref(...)`,
 with or without braces. Treat substack and region names as display labels that
 may collide or be renamed.
 
-Use `pcbdoc.layers()` (`PcbLayerContext`) as the canonical read-only view for
+Use `pcbdoc.layers()` (`PcbLayerContext`) as the primary read-only view for
 layer names, enabled-layer checks, regions, faces, mounts, drill pairs, and
 nanometre Z envelopes (the older `ResolvedLayerStack` helper is deprecated).
 Use `AltiumLayerStackDocument` whenever you need to write stack data for a new
@@ -900,6 +912,7 @@ Start with:
 46. [`pcbdoc_barcodes_1d_and_2d`](../examples/pcbdoc_barcodes_1d_and_2d/README.md)
 47. [`pcbdoc_embedded_board_panel`](../examples/pcbdoc_embedded_board_panel/README.md)
 48. [`pcbdoc_vgroove_panel`](../examples/pcbdoc_vgroove_panel/README.md)
+49. [`pcbdoc_xsignals_zstack_timing`](../examples/pcbdoc_xsignals_zstack_timing/README.md)
 
 See [API patterns](api_patterns/index.md) for public vs careful mutation
 guidance.

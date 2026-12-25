@@ -1,0 +1,51 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:open_webview_input:a0",
+    "type": "object",
+    "properties": {
+        "file_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path to a local .html file on disk (sibling assets in its folder are served automatically)."
+        },
+        "html": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 524288,
+            "description": "Inline HTML document string to serve directly when file_path is omitted."
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Optional Altium document tab title (defaults to \"Agent Monkey Report\")."
+        },
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Optional project file path (.PrjPcb/.PrjMbd); when provided with html and save_to_project=true, persists the report under <project_dir>/.agent_monkey/reports/ (with .gitignore)."
+        },
+        "file_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120,
+            "description": "Optional filename (e.g. power-review.html) under .agent_monkey/reports/ when saving inline html."
+        },
+        "save_to_project": {
+            "type": "boolean",
+            "default": true,
+            "description": "Persist inline html under <project_dir>/.agent_monkey/reports/ when project_path is provided (default true)."
+        },
+        "open_in_altium": {
+            "type": "boolean",
+            "default": true,
+            "description": "Open or focus the embedded Altium WebView tab immediately (default true)."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Opens an HTML report or custom page inside Altium's embedded WebView tab."
+}

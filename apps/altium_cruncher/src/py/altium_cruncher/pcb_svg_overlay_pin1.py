@@ -62,6 +62,11 @@ _KNOWN_TAGS = frozenset(
 )
 
 
+def _match_longest_comp_id(rest: str, comp_ids: set[str]) -> str | None:
+    matches = [cid for cid in comp_ids if rest.startswith(cid + ".")]
+    return max(matches, key=len) if matches else None
+
+
 def _parse_pin1_item_id(
     item_id: str,
     comp_ids: set[str],
@@ -70,25 +75,18 @@ def _parse_pin1_item_id(
     if not item_id.startswith("pin1."):
         return None
     rest = item_id[5:]
-    # comp_id itself may contain dots (e.g. ``component.1``); match longest known comp_id.
-    matched_comp: str | None = None
-    for cid in comp_ids:
-        if rest.startswith(cid + "."):
-            if matched_comp is None or len(cid) > len(matched_comp):
-                matched_comp = cid
+    matched_comp = _match_longest_comp_id(rest, comp_ids)
     if matched_comp is None:
         m = _TAG_PREFIX_RE.match(item_id)
         if m and m.group(2) in _KNOWN_TAGS:
             return m.group(1), m.group(2), m.group(3)
         m2 = _DIRECT_ID_RE.match(item_id)
         return (m2.group(1), None, m2.group(2)) if m2 else None
-
     tail = rest[len(matched_comp) + 1 :]
     if "." in tail:
         head, after = tail.split(".", 1)
         if head in _KNOWN_TAGS:
-            pin = _strip_stroke_suffix(after)
-            return matched_comp, head, pin
+            return matched_comp, head, _strip_stroke_suffix(after)
     return matched_comp, None, _strip_stroke_suffix(tail)
 
 
@@ -130,6 +128,84 @@ def _inject_circle_attrs(element: str, extra_attrs: str) -> str:
     return element
 
 
+_PIN1_TAG_ROLES: dict[str, tuple[str, str, str]] = {
+    "diode_A": ("A-", "pin1-diode-label", ' data-diode-terminal="A"'),
+    "diode_K": ("K-", "pin1-diode-label", ' data-diode-terminal="K"'),
+    "cap_pos": ("pos-", "pin1-polarity-label", ' data-polarity="+"'),
+    "pol_pos": ("pos-", "pin1-polarity-label", ' data-polarity="+"'),
+    "cap_neg": ("neg-", "pin1-polarity-label", ' data-polarity="-"'),
+    "pol_neg": ("neg-", "pin1-polarity-label", ' data-polarity="-"'),
+}
+
+
+def _group_pin1_elements(
+    elements: list[str], comp_ids: set[str]
+) -> list[tuple[tuple[str, str | None, str] | None, str, list[str]]]:
+    groups: list[tuple[tuple[str, str | None, str] | None, str, list[str]]] = []
+    group_index: dict[tuple[str, str | None, str], int] = {}
+    for elem in elements:
+        id_match = _DATA_ID_RE.search(elem)
+        kind_match = _DATA_KIND_RE.search(elem)
+        kind = kind_match.group(1) if kind_match else "pin1_marker"
+        parsed = (
+            _parse_pin1_item_id(html.unescape(id_match.group(1)), comp_ids)
+            if id_match
+            else None
+        )
+        if parsed is None:
+            groups.append((None, kind, [elem]))
+            continue
+        idx = group_index.get(parsed)
+        if idx is None:
+            group_index[parsed] = len(groups)
+            groups.append((parsed, kind, [elem]))
+        else:
+            groups[idx][2].append(elem)
+    return groups
+
+
+def _format_pin1_group(
+    key: tuple[str, str | None, str],
+    kind: str,
+    group_elems: list[str],
+    comp_by_id: Mapping[str, object],
+    used_ids: set[str],
+) -> str:
+    comp_id, tag, pin_name = key
+    comp = comp_by_id.get(comp_id)
+    designator = str(getattr(comp, "designator", comp_id)).strip()
+    role = _PIN1_TAG_ROLES.get(tag or "")
+    if role is not None:
+        pin_token, feature, extra_role = f"{role[0]}{pin_name}", role[1], role[2]
+    else:
+        pin_token, feature, extra_role = pin_name, "pin1-marker", ""
+    dom_id = _unique_id(_pin1_namespace(designator, pin_token), used_ids)
+    meta_attrs = (
+        f'id="{html.escape(dom_id, quote=True)}" '
+        f'data-feature="{feature}" '
+        f'data-component-designator="{html.escape(designator, quote=True)}" '
+        f'data-pad-designator="{html.escape(pin_name, quote=True)}"'
+        f"{extra_role}"
+    )
+    if (
+        len(group_elems) == 1
+        and group_elems[0].startswith("<circle ")
+        and kind == "pin1_marker"
+        and tag is None
+        and not is_grid_pad_designator(pin_name)
+    ):
+        return _inject_circle_attrs(group_elems[0], meta_attrs)
+    return f"<g {meta_attrs}>\n" + "\n".join(group_elems) + "\n</g>"
+
+
+def _pin1_enabled(request: OverlayRequest) -> bool:
+    return (
+        pcb_svg_virtual_family_enabled(request.session.config, "pin1")
+        and style_enabled(request.styles, "pin1_marker")
+        and style_enabled(request.styles, "pin1")
+    )
+
+
 def render_pin1_fragments(
     request: OverlayRequest,
     *,
@@ -137,14 +213,10 @@ def render_pin1_fragments(
 ) -> OverlayResult:
     """Render ``PIN1_TOP`` / ``PIN1_BOTTOM`` (and ``POLARITY_*`` aliases) via
     ``FabView`` / ``svg_virtual_layer_elements``."""
-    styles = request.styles
-    if (
-        not pcb_svg_virtual_family_enabled(request.session.config, "pin1")
-        or not style_enabled(styles, "pin1_marker")
-        or not style_enabled(styles, "pin1")
-    ):
+    if not _pin1_enabled(request):
         return OverlayResult()
 
+    styles = request.styles
     session = request.session
     canonical = canonical_virtual_layer_key(request.token) or "PIN1_TOP"
     pin1_style_sec = styles.get("pin1") or styles.get("pin1_marker") or {}
@@ -181,83 +253,15 @@ def render_pin1_fragments(
     if not elements:
         return OverlayResult(diagnostics=wire_diagnostics)
 
-    placements = session.query_view.placements()
-    comp_by_id = {c.id: c for c in placements}
-    comp_ids = set(comp_by_id)
-
-    # Group elements belonging to the same (comp_id, tag, pin) marker in order.
-    groups: list[tuple[tuple[str, str | None, str] | None, str, list[str]]] = []
-    group_index: dict[tuple[str, str | None, str], int] = {}
-    for elem in elements:
-        id_match = _DATA_ID_RE.search(elem)
-        kind_match = _DATA_KIND_RE.search(elem)
-        kind = kind_match.group(1) if kind_match else "pin1_marker"
-        parsed = (
-            _parse_pin1_item_id(html.unescape(id_match.group(1)), comp_ids)
-            if id_match
-            else None
-        )
-        if parsed is None:
-            groups.append((None, kind, [elem]))
-            continue
-        idx = group_index.get(parsed)
-        if idx is None:
-            group_index[parsed] = len(groups)
-            groups.append((parsed, kind, [elem]))
-        else:
-            groups[idx][2].append(elem)
-
+    comp_by_id = {c.id: c for c in session.query_view.placements()}
+    groups = _group_pin1_elements(elements, set(comp_by_id))
     used_ids: set[str] = set()
     fragments: list[str] = []
     for key, kind, group_elems in groups:
         if key is None:
             fragments.extend(group_elems)
-            continue
-        comp_id, tag, pin_name = key
-        comp = comp_by_id.get(comp_id)
-        designator = comp.designator.strip() if comp is not None else comp_id
-        if tag == "diode_A":
-            pin_token = f"A-{pin_name}"
-            feature = "pin1-diode-label"
-            extra_role = ' data-diode-terminal="A"'
-        elif tag == "diode_K":
-            pin_token = f"K-{pin_name}"
-            feature = "pin1-diode-label"
-            extra_role = ' data-diode-terminal="K"'
-        elif tag in {"cap_pos", "pol_pos"}:
-            pin_token = f"pos-{pin_name}"
-            feature = "pin1-polarity-label"
-            extra_role = ' data-polarity="+"'
-        elif tag in {"cap_neg", "pol_neg"}:
-            pin_token = f"neg-{pin_name}"
-            feature = "pin1-polarity-label"
-            extra_role = ' data-polarity="-"'
         else:
-            pin_token = pin_name
-            feature = "pin1-marker"
-            extra_role = ""
-
-        dom_id = _unique_id(_pin1_namespace(designator, pin_token), used_ids)
-        meta_attrs = (
-            f'id="{html.escape(dom_id, quote=True)}" '
-            f'data-feature="{feature}" '
-            f'data-component-designator="{html.escape(designator, quote=True)}" '
-            f'data-pad-designator="{html.escape(pin_name, quote=True)}"'
-            f"{extra_role}"
-        )
-        is_simple_dot = (
-            len(group_elems) == 1
-            and group_elems[0].startswith("<circle ")
-            and kind == "pin1_marker"
-            and tag is None
-            and not is_grid_pad_designator(pin_name)
-        )
-        if is_simple_dot:
-            fragments.append(_inject_circle_attrs(group_elems[0], meta_attrs))
-        else:
-            body = "\n".join(group_elems)
-            fragments.append(f"<g {meta_attrs}>\n{body}\n</g>")
-
+            fragments.append(_format_pin1_group(key, kind, group_elems, comp_by_id, used_ids))
     return OverlayResult(fragments=tuple(fragments), diagnostics=wire_diagnostics)
 
 

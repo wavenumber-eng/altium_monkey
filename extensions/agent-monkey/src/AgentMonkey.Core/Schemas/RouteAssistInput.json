@@ -1,0 +1,84 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:route_assist_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a .PcbDoc of an open project or open editor."
+        },
+        "action": {
+            "$ref": "urn:agent-monkey:schema:route_assist_action:a0",
+            "description": "Action to run on the resolved target scope:\n- \"unroute\": removes unlocked free tracks, arcs, and (when include_vias is true) vias in one Ctrl+Z Undo step.\n- \"gloss\": runs Altium's native PCB:Gloss (Track=True) on unlocked free tracks/arcs to hug obstacles and smooth corners.\n- \"retrace\": runs Altium's native PCB:Retrace (Track=True) on unlocked free tracks/arcs to re-apply width/diff-pair gap rules and shove neighbors."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Net names to target (case-insensitive). At least one target scope is required."
+        },
+        "diff_pairs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 100,
+            "description": "Differential pair names to target (expanded to both positive and negative nets)."
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Component designators whose connected nets/tracks should be targeted."
+        },
+        "object_ids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 500,
+            "description": "Explicit free track, arc, or via IDs (from query_objects) to target."
+        },
+        "layers": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Optional layer filter (e.g. [\"TOP\", \"MID1\"]). Only matching layers are targeted."
+        },
+        "use_current_selection": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, targets the board's current selection (mutually exclusive with nets/diff_pairs/components/object_ids)."
+        },
+        "include_vias": {
+            "type": "boolean",
+            "default": true,
+            "description": "Applies to action=\"unroute\": when true (default), removes unlocked free vias alongside tracks and arcs."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, resolves targets and returns before metrics without modifying the board."
+        }
+    },
+    "required": [
+        "document_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for route_assist."
+}

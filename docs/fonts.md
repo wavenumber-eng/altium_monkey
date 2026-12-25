@@ -238,7 +238,7 @@ view_report = board.fab().view().fonts()
 for entry in view_report.entries:
     print(entry.family, entry.texts, entry.altium, entry.altium_face)
 
-# Concise one-line summaries with actionable advice:
+# Concise one-line summaries with suggested fixes:
 for entry in view_report.entries:
     line = (
         f"{entry.message} {entry.advice}"

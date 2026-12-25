@@ -346,6 +346,32 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                 detail={"upstream_message": warning},
             )
 
+    def _schedule_prefetch_body(
+        self,
+        body: IllustrationBodyInput,
+        side: Side,
+        excluded: frozenset[str],
+        workers: PcbSvgNativeWorkers,
+        include_opposite: bool,
+    ) -> tuple[Future[g.ModelTessellation], tuple[str, str | None, int]] | None:
+        model = self._prefetch_entry(body, side, excluded, include_opposite)
+        if model is None:
+            return None
+        key = model.sha256
+        if (
+            key in self._tessellations
+            or key in self._tessellation_failures
+            or key in self._prepared_tessellations
+        ):
+            return None
+        try:
+            scheduled = self._prepare_tessellation(key, model.step_bytes, workers)
+        except ModelGeometryError:
+            return None
+        if scheduled is None:
+            return None
+        return scheduled, (model.name, body.designator, body.index)
+
     def _prefetch_steps(
         self,
         bodies: Sequence[IllustrationBodyInput],
@@ -356,28 +382,15 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
         direct_indices: frozenset[int] = frozenset(),
         include_opposite: bool = False,
     ) -> None:
-        futures = {}
+        futures: dict[Future[g.ModelTessellation], tuple[str, str | None, int]] = {}
         for body in bodies:
-            index = body.index
-            if index in cached_bodies or index in direct_indices:
+            if body.index in cached_bodies or body.index in direct_indices:
                 continue
-            model = self._prefetch_entry(body, side, excluded, include_opposite)
-            if model is None:
-                continue
-            key = model.sha256
-            if (
-                key in self._tessellations
-                or key in self._tessellation_failures
-                or key in self._prepared_tessellations
-            ):
-                continue
-            try:
-                scheduled = self._prepare_tessellation(key, model.step_bytes, workers)
-            except ModelGeometryError:
-                # The body-order collection below reports the unread model.
-                continue
-            if scheduled is not None:
-                futures[scheduled] = (model.name, body.designator, index)
+            item = self._schedule_prefetch_body(
+                body, side, excluded, workers, include_opposite
+            )
+            if item is not None:
+                futures[item[0]] = item[1]
         if futures:
             log.info("Preparing %s STEP models: %d unique models", side, len(futures))
             log.debug(
@@ -386,8 +399,6 @@ class IllustrationJob(IllustrationDiagnosticsMixin):
                 side,
                 workers.count,
             )
-            # Finish the batch before serial extrusions use the collection
-            # client: do not run a fifth native operation beside four workers.
             _report_step_completions(futures, side)
 
     def _prepare_tessellation(

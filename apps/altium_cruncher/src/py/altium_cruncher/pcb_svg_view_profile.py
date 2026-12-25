@@ -89,6 +89,54 @@ def _polygon_to_geom_ring(poly: object) -> GeomRing2D | None:
     )
 
 
+def _merged_cutout_descriptor(
+    ordinal: int,
+    idx: int,
+    shape: object,
+    poly: object,
+    profile_cutouts: tuple[object, ...],
+    page: _Page,
+) -> _Cutout:
+    raw_idx = idx // 1000 if idx >= len(profile_cutouts) else idx
+    raw_cutout = (
+        profile_cutouts[raw_idx] if 0 <= raw_idx < len(profile_cutouts) else None
+    )
+    raw_source = getattr(raw_cutout, "source", "") if raw_cutout is not None else ""
+    fallback_ring = (
+        getattr(raw_cutout, "ring")
+        if raw_cutout is not None
+        else GeomRing2D(points=(), segs=())
+    )
+    return _Cutout(
+        ordinal,
+        raw_source if isinstance(raw_source, str) else "",
+        _shape_path(shape, page),  # type: ignore[arg-type]
+        _polygon_to_geom_ring(poly) or fallback_ring,
+    )
+
+
+def _build_cutout_descriptor(
+    ordinal: int,
+    idx: int,
+    shape: object,
+    poly: object,
+    profile_cutouts: tuple[object, ...],
+    cutout_paths: tuple[str, ...],
+    raw_by_idx: Mapping[int, tuple[object, object]],
+    page: _Page,
+) -> _Cutout:
+    if idx in raw_by_idx and raw_by_idx[idx][0] is shape and idx < len(cutout_paths):
+        raw_cutout = profile_cutouts[idx]
+        raw_source = getattr(raw_cutout, "source", "")
+        return _Cutout(
+            ordinal,
+            raw_source if isinstance(raw_source, str) else "",
+            cutout_paths[idx],
+            getattr(raw_cutout, "ring"),
+        )
+    return _merged_cutout_descriptor(ordinal, idx, shape, poly, profile_cutouts, page)
+
+
 def cutouts_from_view(
     art: ViewArtwork, ctx: SvgFrame, styles: dict[str, dict[str, object]]
 ) -> str | None:
@@ -102,8 +150,7 @@ def cutouts_from_view(
     paths = svg_profile_paths(art.query, page_opts)
     if profile is None or paths is None:
         return None
-    scope = cutout_scope(styles)
-    chosen = interior_cutouts(art.query, scope=scope)
+    chosen = interior_cutouts(art.query, scope=cutout_scope(styles))
     if not chosen:
         return '<g id="board-cutouts">\n\n</g>'
 
@@ -111,39 +158,20 @@ def cutouts_from_view(
     raw_by_idx = {idx: (shape, poly) for idx, shape, poly in chosen}
     page = _Page(page_opts)
     color = style_color(styles, "board_cutouts", "#FF0000")
-    elements: list[str] = []
-    for ordinal, (idx, shape, poly) in enumerate(merged, 1):
-        # Preserve exact original path/ring/source for disjoint (un-merged) cutouts.
-        if idx in raw_by_idx and raw_by_idx[idx][0] is shape and idx < len(paths[1]):
-            raw_cutout = profile.cutouts[idx]
-            data = paths[1][idx]
-            ring = raw_cutout.ring
-            source = raw_cutout.source if isinstance(raw_cutout.source, str) else ""
-        else:
-            raw_idx = idx // 1000 if idx >= len(profile.cutouts) else idx
-            raw_cutout = (
-                profile.cutouts[raw_idx]
-                if 0 <= raw_idx < len(profile.cutouts)
-                else None
-            )
-            data = _shape_path(shape, page)
-            ring = _polygon_to_geom_ring(poly) or (
-                raw_cutout.ring if raw_cutout is not None else GeomRing2D(points=(), segs=())
-            )
-            source = (
-                raw_cutout.source
-                if raw_cutout is not None and isinstance(raw_cutout.source, str)
-                else ""
-            )
-        elements.append(
-            _cutout(
-                art,
-                ctx,
-                styles,
-                _Cutout(ordinal, source, data, ring),
-                color,
-            )
+    cutouts_tuple = tuple(profile.cutouts)
+    paths_tuple = tuple(paths[1])
+    elements = [
+        _cutout(
+            art,
+            ctx,
+            styles,
+            _build_cutout_descriptor(
+                ordinal, idx, shape, poly, cutouts_tuple, paths_tuple, raw_by_idx, page
+            ),
+            color,
         )
+        for ordinal, (idx, shape, poly) in enumerate(merged, 1)
+    ]
     return '<g id="board-cutouts">\n' + "\n".join(elements) + "\n</g>"
 
 

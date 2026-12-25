@@ -1,0 +1,258 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:managed_projects_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.managed_projects"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "total_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of projects matching the query before pagination."
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "projects": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ManagedProjectInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "page_index",
+        "total_count",
+        "returned",
+        "truncated",
+        "projects",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of list_managed_projects.",
+    "$defs": {
+        "ManagedProjectInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "project_type": {
+                    "type": "string"
+                },
+                "access_type": {
+                    "type": "string"
+                },
+                "can_download": {
+                    "type": "boolean"
+                },
+                "repository_guid": {
+                    "type": "string"
+                },
+                "repository_path": {
+                    "type": "string"
+                },
+                "source_project_guid": {
+                    "type": "string"
+                },
+                "project_url": {
+                    "type": "string"
+                },
+                "local_path": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_by_guid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "modified_by": {
+                    "type": "string"
+                },
+                "modified_by_guid": {
+                    "type": "string"
+                },
+                "modified_at": {
+                    "type": "string"
+                },
+                "permissions": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ManagedProjectItemInfo"
+                    }
+                },
+                "sharing": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ManagedProjectSharingInfo"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "name",
+                "description",
+                "project_type",
+                "access_type",
+                "can_download",
+                "repository_guid",
+                "repository_path",
+                "source_project_guid",
+                "project_url",
+                "local_path",
+                "created_by",
+                "created_by_guid",
+                "created_at",
+                "modified_by",
+                "modified_by_guid",
+                "modified_at",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One Altium 365 managed project record."
+        },
+        "ManagedProjectItemInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "relative_path": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "modified_at": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "relative_path",
+                "status",
+                "revision",
+                "modified_at"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One tracked item/file inside an Altium 365 managed project."
+        },
+        "ManagedProjectSharingInfo": {
+            "type": "object",
+            "properties": {
+                "trustee_guid": {
+                    "type": "string"
+                },
+                "trustee_name": {
+                    "type": "string"
+                },
+                "trustee_type": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "access_rights": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_at": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "trustee_guid",
+                "trustee_name",
+                "trustee_type",
+                "access_rights",
+                "modified_at"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One sharing / collaborator access entry on a managed project."
+        }
+    }
+}

@@ -1,0 +1,74 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:edit_receipt:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.edit_receipt"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "document": {
+            "$ref": "urn:agent-monkey:schema:document_frame:a0"
+        },
+        "dry_run": {
+            "type": "boolean",
+            "description": "True when nothing changed because the call was a dry run."
+        },
+        "created": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:design_object:a0"
+            },
+            "description": "The objects created, with their new ids. In a dry run, as asked for, with empty ids."
+        },
+        "updated": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:design_object:a0"
+            },
+            "description": "The objects changed, as they are now. In a dry run, as they are before the change."
+        },
+        "deleted": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:design_object:a0"
+            },
+            "description": "The objects deleted, as they were."
+        },
+        "document_modified": {
+            "type": "boolean",
+            "description": "True when the document has unsaved edits after the call."
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "What else the call did, such as enabling a layer to draw on it."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "document",
+        "dry_run",
+        "created",
+        "updated",
+        "deleted",
+        "document_modified",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "What an object edit did, read back from Altium."
+}

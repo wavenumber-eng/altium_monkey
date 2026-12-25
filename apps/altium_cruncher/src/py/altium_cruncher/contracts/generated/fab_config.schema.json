@@ -742,7 +742,7 @@
         },
         "type_parameter": {
           "type": "string",
-          "description": "Component/footprint parameter naming the diode render style (`normal`, `led`, `schottky`, `zener`, `tvs`).",
+          "description": "Component/footprint parameter naming the diode render style (`normal`, `led`, `schottky`, `zener`, `tvs`, `bidirectional_tvs` / `tvs_bi` — back-to-back anodes `─|◁──▷|─` with dual angled cathode bars).",
           "default": "DIODE_TYPE"
         },
         "color_parameter": {
@@ -1329,7 +1329,7 @@
         },
         "diode_type": {
           "type": "string",
-          "description": "Explicit diode render style (`\"normal\"`, `\"led\"`, `\"schottky\"`, `\"zener\"`, `\"tvs\"`, or `\"none\"` to negate)."
+          "description": "Explicit diode render style (`\"normal\"`, `\"led\"`, `\"schottky\"`, `\"zener\"`, `\"tvs\"`, `\"bidirectional_tvs\"` / `\"tvs_bi\"` — back-to-back anodes `─|◁──▷|─` with dual angled cathode bars, or `\"none\"` to negate)."
         },
         "color": {
           "type": "string",

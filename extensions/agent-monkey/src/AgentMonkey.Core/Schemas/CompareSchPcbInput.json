@@ -1,0 +1,45 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compare_sch_pcb_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+        },
+        "pcb_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document)."
+        },
+        "variant": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Optional assembly variant name (defaults to base design / active variant)."
+        },
+        "check_pins": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to check pin-to-pad net assignments in addition to component/footprint/net presence (default true)."
+        },
+        "check_comments": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to also check component comment/value text mismatches (default true)."
+        },
+        "open_report": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to render and open an interactive HTML diff report inside Altium's WebView tab (default false)."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for compare_sch_pcb."
+}

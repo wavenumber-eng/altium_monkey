@@ -1,0 +1,111 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_comments_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open Altium project managed in an Altium 365 workspace."
+        },
+        "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Action: \"list\", \"create_thread\", \"add_reply\", \"edit_comment\", \"delete_comment\", \"resolve\", \"reopen\", or \"delete_thread\"."
+        },
+        "thread_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Thread ID (required for add_reply, resolve, reopen, delete_thread)."
+        },
+        "comment_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Comment ID (required for edit_comment and delete_comment)."
+        },
+        "text": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Comment text (required for create_thread, add_reply, edit_comment)."
+        },
+        "thread_data": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Optional thread metadata / target payload string (used by create_thread)."
+        },
+        "anchor": {
+            "$ref": "#/$defs/CommentAnchor",
+            "description": "Optional structured document/object/coordinate anchor (encoded into thread_data on create_thread)."
+        },
+        "status_filter": {
+            "type": "string",
+            "default": "all",
+            "maxLength": 16,
+            "description": "Optional status filter for action=\"list\": \"all\" (default), \"open\", or \"resolved\"."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate without posting or modifying comments (default false)."
+        }
+    },
+    "required": [
+        "project_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_comments.",
+    "$defs": {
+        "CommentAnchor": {
+            "type": "object",
+            "properties": {
+                "document_path": {
+                    "type": "string",
+                    "maxLength": 1024
+                },
+                "document_name": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "object_id": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "designator": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
+                },
+                "area_x1": {
+                    "type": "number"
+                },
+                "area_y1": {
+                    "type": "number"
+                },
+                "area_x2": {
+                    "type": "number"
+                },
+                "area_y2": {
+                    "type": "number"
+                },
+                "units": {
+                    "type": "string",
+                    "maxLength": 16
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Structured document/object/coordinate anchor for an A365 comment thread."
+        }
+    }
+}

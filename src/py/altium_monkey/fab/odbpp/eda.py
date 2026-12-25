@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 from msgspec import UnsetType
 
+from altium_monkey.fab.view.package_parts import _rounded_isqrt
 from altium_monkey.fab.view.queries import FabView
 from altium_monkey.fab_view_contracts.generated import (
     FabComponent,
@@ -34,7 +35,11 @@ from altium_monkey.geom.generated import (
     GeomTrapezoid2D,
 )
 
-from .geometry import decompose_affine, lower_ring_contour
+from .geometry import (
+    _custom_local_origin as _shape_local_center,
+    decompose_affine,
+    lower_ring_contour,
+)
 from .host_adapter import resolve_component_height_nm
 from .matrix import PlannedLayer
 from .model import (
@@ -87,11 +92,6 @@ class LoweredEda:
     eda: OdbEdaData | None
     cadnet: OdbCadnet
     shortf: OdbShortf | None = None
-
-
-def _rounded_isqrt(value: int) -> int:
-    root = math.isqrt(value)
-    return root + 1 if value > root * root + root else root
 
 
 def _centered_box(cx: int, cy: int, w: int, h: int) -> tuple[int, int, int, int]:
@@ -905,17 +905,6 @@ def _hole_net_num(
         if owner is not None and isinstance(owner.net, str) and owner.net in net_to_idx:
             return net_to_idx[owner.net]
     return 0
-
-
-def _shape_local_center(shape: GeomArea2D) -> tuple[int, int]:
-    if isinstance(shape, GeomPlanarRegion) and shape.outer.points:
-        xs = [p.x for p in shape.outer.points]
-        ys = [p.y for p in shape.outer.points]
-        return (min(xs) + max(xs)) // 2, (min(ys) + max(ys)) // 2
-    center = getattr(shape, "center", None)
-    if center is not None:
-        return int(center.x), int(center.y)
-    return 0, 0
 
 
 def _append_layer_smd_cadnet_points(

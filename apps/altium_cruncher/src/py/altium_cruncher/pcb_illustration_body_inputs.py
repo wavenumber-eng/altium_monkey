@@ -172,6 +172,36 @@ def view_body_inputs(
     return tuple(_stated_body(each, models, model_bytes) for each in stated)
 
 
+def _stated_model_info(
+    body: object,
+    models: Mapping[str, FabModel],
+    model_bytes: Callable[[str], bytes],
+) -> tuple[str, IllustrationBodyModel | None]:
+    raw_model = getattr(body, "model", None)
+    model = models.get(raw_model) if isinstance(raw_model, str) else None
+    if model is not None:
+        return (
+            model.name,
+            IllustrationBodyModel(
+                model.sha256,
+                model.name,
+                partial(_stated_bytes, model_bytes, model.id),
+            ),
+        )
+    raw_name = getattr(body, "model_name", None)
+    return (raw_name if isinstance(raw_name, str) else ""), None
+
+
+def _stated_outline_and_holes(
+    outline: object,
+) -> tuple[BodyRing | None, tuple[BodyRing | None, ...]]:
+    if isinstance(outline, UnsetType):
+        return None, ()
+    outer = _stated_ring(getattr(outline, "outer"))
+    holes = tuple(_stated_ring(hole) for hole in getattr(outline, "holes", None) or ())
+    return outer, holes
+
+
 def _stated_body(
     stated: StatedBody,
     models: Mapping[str, FabModel],
@@ -188,8 +218,8 @@ def _stated_body(
     kind = _KINDS[body.kind]
     pose = body.pose
     origin = (_mils(pose.origin.x), _mils(pose.origin.y))
-    model = models.get(body.model) if isinstance(body.model, str) else None
-    outline = body.outline
+    model_name, model_input = _stated_model_info(body, models, model_bytes)
+    outline_ring, hole_rings = _stated_outline_and_holes(body.outline)
     if component is None or owner is None:
         anchor, rotation = origin, 0.0
     else:
@@ -207,34 +237,16 @@ def _stated_body(
         override=kind == 1 and body.override_colour,
         anchor_mils=anchor,
         component_rotation=rotation,
-        model_name=(
-            model.name
-            if model is not None
-            else body.model_name
-            if isinstance(body.model_name, str)
-            else ""
-        ),
-        model=(
-            None
-            if model is None
-            else IllustrationBodyModel(
-                model.sha256,
-                model.name,
-                partial(_stated_bytes, model_bytes, model.id),
-            )
-        ),
+        model_name=model_name,
+        model=model_input,
         model_origin_mils=origin,
         rotation=pose.rotation / 1000.0,
         rotation_x=pose.rotation_x / 1000.0,
         rotation_y=pose.rotation_y / 1000.0,
         rotation_z=pose.rotation_z / 1000.0,
         dz_mm=_units(pose.dz) * _IU_MM,
-        outline=None if isinstance(outline, UnsetType) else _stated_ring(outline.outer),
-        holes=(
-            ()
-            if isinstance(outline, UnsetType)
-            else tuple(_stated_ring(hole) for hole in outline.holes or ())
-        ),
+        outline=outline_ring,
+        holes=hole_rings,
         lower_z_mm=_length_mm(body.min_z),
         upper_z_mm=_length_mm(body.max_z),
         radius_mm=_length_mm(body.radius),

@@ -1,0 +1,98 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:routing_rule_summary:a0",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "name": {
+            "type": "string"
+        },
+        "rule_kind": {
+            "type": "string"
+        },
+        "priority": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "scope1": {
+            "type": "string"
+        },
+        "scope2": {
+            "type": "string"
+        },
+        "net_scope": {
+            "type": "string"
+        },
+        "summary": {
+            "type": "string"
+        },
+        "clearance": {
+            "type": "number"
+        },
+        "min_width": {
+            "type": "number"
+        },
+        "preferred_width": {
+            "type": "number"
+        },
+        "max_width": {
+            "type": "number"
+        },
+        "min_gap": {
+            "type": "number"
+        },
+        "preferred_gap": {
+            "type": "number"
+        },
+        "max_gap": {
+            "type": "number"
+        },
+        "max_uncoupled_length": {
+            "type": "number"
+        },
+        "min_hole": {
+            "type": "number"
+        },
+        "preferred_hole": {
+            "type": "number"
+        },
+        "max_hole": {
+            "type": "number"
+        },
+        "min_diameter": {
+            "type": "number"
+        },
+        "preferred_diameter": {
+            "type": "number"
+        },
+        "max_diameter": {
+            "type": "number"
+        },
+        "tolerance": {
+            "type": "number"
+        },
+        "min_length": {
+            "type": "number"
+        },
+        "max_length": {
+            "type": "number"
+        }
+    },
+    "required": [
+        "id",
+        "name",
+        "rule_kind",
+        "priority",
+        "scope1",
+        "scope2",
+        "net_scope",
+        "summary"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Compact summary of an enabled PCB routing rule (rule_kind uses uppercase tokens\nsuch as CLEARANCE, WIDTH, ROUTING_VIA_STYLE, DIFFERENTIAL_PAIRS_ROUTING,\nMATCHED_LENGTHS, MAX_MIN_LENGTH). Per-layer width/gap bounds read from the TOP\nlayer; delay-unit matched/min-max length rules omit length-unit tolerance/min/max fields."
+}

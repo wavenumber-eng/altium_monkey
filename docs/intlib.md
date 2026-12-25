@@ -30,7 +30,7 @@ reports unused footprints as warnings. Existing destinations require
 
 Compiler-owned component fields are derived by the writer. A redundant source
 `Comment` of `=Value` or `Description` equal to the symbol description is
-canonicalized; conflicting reserved source parameters are rejected.
+normalized; conflicting reserved source parameters are rejected.
 
 The writer requires at least one SchLib and permits a model-free build with no
 PcbLib. Input order controls `SchLib/<n>.schlib` and `PCBLib/<n>.pcblib`

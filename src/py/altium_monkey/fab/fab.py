@@ -423,6 +423,18 @@ class Fab:
         )
         return fab
 
+    def with_repour_polygons(self, repour: bool = True) -> Fab:
+        """Return a ``Fab`` whose ``FabView`` and all downstream outputs
+        (Gerber, ODB++, IPC-2581, PCB SVG, Toon) lower signal-layer polygons
+        directly from semantic repour geometry rather than cached Regions6."""
+
+        fab = copy.copy(self)
+        inputs = self._inputs
+        fab._inputs = replace(
+            inputs, options=replace(inputs.options, repour_polygons=bool(repour))
+        )
+        return fab
+
     def _with(self, **view_options: object) -> BoardInputs:
         """The board's inputs with an output's view options."""
 

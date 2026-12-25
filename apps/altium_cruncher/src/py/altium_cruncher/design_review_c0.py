@@ -70,6 +70,48 @@ def prepare_compilation(
     return AltiumCompilation.from_file(input_file, limits=active)
 
 
+def _log_c0_review_summary(
+    root: Path,
+    data: dto.CompilationC0,
+    complete: DesignReviewManifestC2,
+    receipts: list[GraphicsReceipt],
+    pcb_receipts: tuple[PcbGraphicsReceipt, ...],
+) -> None:
+    written_graphics = sum(receipt.status == "written" for receipt in receipts)
+    unavailable_graphics = len(receipts) - written_graphics
+    root_definition = next(row for row in data.definitions if row.id == data.root_definition_ref)
+    log.info("Data-first review: %s root; %d definitions", root_definition.kind, len(data.definitions))
+    log.info("Review manifest: %s", root / "design_review_manifest.json")
+    log.info("Review report: %s", root / REPORT)
+    log.info("Compilation: %s", root / "compilation.json")
+    log.info("Review README: %s", root / "README.md")
+    log.info("Schematic graphics: %d of %d page(s) written", written_graphics, len(receipts))
+    if unavailable_graphics:
+        log.warning("Schematic pages unavailable: %d; see %s", unavailable_graphics, root / REPORT)
+    labels = {
+        "pcb_graphics": "PCB graphics",
+        "pcb_rules_and_classes": "PCB routing context",
+        "system_schematic": "System schematic",
+        "system_assembly": "System assembly",
+        "source_document_json": "Source document JSON",
+        "notes": "Notes",
+    }
+    for artifact in complete["artifacts"]:
+        if artifact["status"] in {"unavailable", "failed"} and artifact["kind"] != "schematic_graphics":
+            log.warning(
+                "%s %s: %s: %s",
+                labels[artifact["kind"]],
+                artifact["status"],
+                artifact.get("document_path", "(no source document)"),
+                artifact["reason"],
+            )
+            if artifact["status"] == "unavailable" and "diagnostics" in artifact:
+                log.info("  Report: %s", root / artifact["diagnostics"])
+    for issue in complete["issues"]:
+        log.warning("Review notice: %s", issue)
+    _print_pcb_diagnostics(root, pcb_receipts)
+
+
 def write_design_review_c0_bundle(
     input_file: Path,
     output_dir: Path,
@@ -103,40 +145,26 @@ def write_design_review_c0_bundle(
     allowed_paths = _planned_paths(plan, pcb_receipts)
     preflight_bundle_destinations(root, allowed_paths)
     _protect_inputs(root, input_file, owner, pcb_receipts, allowed_paths, pcb_options)
-    replace_bundle_file(
-        root, "design_review_manifest.json", encode_manifest(incomplete)
-    )
+    replace_bundle_file(root, "design_review_manifest.json", encode_manifest(incomplete))
     try:
         incomplete["issues"] = list(plan.issues)
         published: set[str] = set()
-        replace_bundle_file(
-            root, "compilation.json", compilation.to_json(limits=active) + b"\n"
-        )
+        replace_bundle_file(root, "compilation.json", compilation.to_json(limits=active) + b"\n")
         published.add("compilation.json")
         incomplete["compilation"] = "compilation.json"
         receipts: list[GraphicsReceipt] = []
         _publish_outcomes(
-            root,
-            owner,
-            plan,
-            incomplete["artifacts"],
-            published,
-            receipts,
-            pcb_receipts,
-            active,
+            root, owner, plan, incomplete["artifacts"], published, receipts, pcb_receipts, active
         )
         replace_bundle_file(root, REPORT, encode_report(incomplete["input"], receipts))
         published.add(REPORT)
         incomplete["report"] = REPORT
-        unavailable = sum(
-            row["status"] == "unavailable" for row in incomplete["artifacts"]
-        )
+        unavailable = sum(row["status"] == "unavailable" for row in incomplete["artifacts"])
         written_graphics = sum(receipt.status == "written" for receipt in receipts)
-        unavailable_graphics = len(receipts) - written_graphics
         replace_bundle_file(
             root,
             "README.md",
-            _readme(data, unavailable, written_graphics, unavailable_graphics),
+            _readme(data, unavailable, written_graphics, len(receipts) - written_graphics),
         )
         published.add("README.md")
         incomplete["readme"] = "README.md"
@@ -163,64 +191,15 @@ def write_design_review_c0_bundle(
             owner=owner,
             limits=active,
         )
-        replace_bundle_file(
-            root, "design_review_manifest.json", encode_manifest(complete)
-        )
+        replace_bundle_file(root, "design_review_manifest.json", encode_manifest(complete))
     except Exception as error:
         incomplete["issues"].append(str(error) or type(error).__name__)
         try:
-            replace_bundle_file(
-                root, "design_review_manifest.json", encode_manifest(incomplete)
-            )
+            replace_bundle_file(root, "design_review_manifest.json", encode_manifest(incomplete))
         except Exception:
-            # Failure-detail publication is best effort; retain the original error.
             log.debug("Could not publish review failure detail", exc_info=True)
         raise
-    root_definition = next(
-        row for row in data.definitions if row.id == data.root_definition_ref
-    )
-    log.info(
-        "Data-first review: %s root; %d definitions",
-        root_definition.kind,
-        len(data.definitions),
-    )
-    log.info("Review manifest: %s", root / "design_review_manifest.json")
-    log.info("Review report: %s", root / REPORT)
-    log.info("Compilation: %s", root / "compilation.json")
-    log.info("Review README: %s", root / "README.md")
-    log.info(
-        "Schematic graphics: %d of %d page(s) written", written_graphics, len(receipts)
-    )
-    if unavailable_graphics:
-        log.warning(
-            "Schematic pages unavailable: %d; see %s",
-            unavailable_graphics,
-            root / REPORT,
-        )
-    labels = {
-        "pcb_graphics": "PCB graphics",
-        "pcb_rules_and_classes": "PCB routing context",
-        "system_schematic": "System schematic",
-        "system_assembly": "System assembly",
-        "source_document_json": "Source document JSON",
-        "notes": "Notes",
-    }
-    for artifact in complete["artifacts"]:
-        if (
-            artifact["status"] == "unavailable" or artifact["status"] == "failed"
-        ) and artifact["kind"] != "schematic_graphics":
-            log.warning(
-                "%s %s: %s: %s",
-                labels[artifact["kind"]],
-                artifact["status"],
-                artifact.get("document_path", "(no source document)"),
-                artifact["reason"],
-            )
-            if artifact["status"] == "unavailable" and "diagnostics" in artifact:
-                log.info("  Report: %s", root / artifact["diagnostics"])
-    for issue in complete["issues"]:
-        log.warning("Review notice: %s", issue)
-    _print_pcb_diagnostics(root, pcb_receipts)
+    _log_c0_review_summary(root, data, complete, receipts, pcb_receipts)
     return complete
 
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import html
 import re
-from collections import Counter
 from dataclasses import dataclass
 
 from ._markdown import CodeLinkResolver, LinkRewriter, TocEntry, render_markdown
@@ -274,20 +273,6 @@ def render_aod_page(
         rewrite_link=rewrite_link,
         resolve_code_link=resolve_code_link,
     ).html
-    kind_counts = Counter(entry.kind_slug for entry in doc.entries)
-
-    summary_cards = (
-        '<div class="mk-card-grid">'
-        f'<div class="mk-card"><h3>{len(doc.entries)} Total AOD Entries</h3>'
-        "<p>Tracked fabrication output differences with Altium captures and matching options.</p></div>"
-        f'<div class="mk-card"><h3>{kind_counts["fixed"]} Bugs Fixed</h3>'
-        "<p>Cases where Altium output breaks the spec or omits valid board artwork.</p></div>"
-        f'<div class="mk-card"><h3>{kind_counts["heal"]} Source Heals</h3>'
-        "<p>Malformed source geometry repaired cleanly before fabrication output.</p></div>"
-        f'<div class="mk-card"><h3>{kind_counts["divergence"] + kind_counts["matched"]} Decisions &amp; Matched</h3>'
-        "<p>Deliberate drawing divergences and matched Altium manufacturing rules.</p></div>"
-        "</div>"
-    )
 
     section_options = "".join(
         f'<option value="{html.escape(sec, quote=True)}">{html.escape(sec)}</option>'
@@ -345,5 +330,5 @@ def render_aod_page(
             f"{cards}</section>"
         )
 
-    full_html = "\n".join([intro_html, summary_cards, filter_bar, *sections_html])
+    full_html = "\n".join([intro_html, filter_bar, *sections_html])
     return full_html, tuple(toc)

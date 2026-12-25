@@ -1,0 +1,79 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_outjob_input:a0",
+    "type": "object",
+    "properties": {
+        "file_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of the .OutJob file to create (must end in .OutJob)."
+        },
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional open project path (.PrjPcb) used to auto-discover .PcbDoc/.SchDoc documents and optionally attach the .OutJob."
+        },
+        "preset": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Optional preset: \"fab_pack\" (gerber + nc_drill + pick_place + bom + step + schematic_pdf), \"fabrication\", \"assembly\", or \"documentation\"."
+        },
+        "outputs": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 24,
+            "description": "Explicit output kinds to include: \"gerber\", \"gerber_x2\", \"nc_drill\", \"odb\", \"ipc2581\", \"pick_place\", \"bom\", \"step\", \"schematic_pdf\", \"pcb_pdf\"."
+        },
+        "pcb_document": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional PCB document path (relative or filename; auto-discovered from project_path when omitted)."
+        },
+        "schematic_document": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional schematic document path (defaults to \"[Project Physical Documents]\")."
+        },
+        "output_dir": {
+            "type": "string",
+            "default": "Outputs",
+            "maxLength": 512,
+            "description": "Output folder configured inside the .OutJob (relative or absolute; defaults to \"Outputs\")."
+        },
+        "variant_name": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Assembly variant name (defaults to \"[No Variations]\")."
+        },
+        "units": {
+            "type": "string",
+            "maxLength": 16,
+            "description": "Measurement units for Gerber/Drill/Pick-and-Place: \"Imperial\" or \"Metric\" (defaults to \"Imperial\" for Gerber/Drill, \"Metric\" for Pick-and-Place)."
+        },
+        "overwrite": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to overwrite an existing .OutJob file at file_path (default false)."
+        },
+        "add_to_project": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to attach the created .OutJob to project_path in Altium (default false)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview configured outputs without writing the .OutJob file."
+        }
+    },
+    "required": [
+        "file_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for create_outjob."
+}

@@ -1,0 +1,62 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_document_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file (.PrjPcb)."
+        },
+        "file_name": {
+            "type": "string",
+            "minLength": 8,
+            "maxLength": 200,
+            "description": "The new file's name in the project's folder, for example Review notes.SchDoc, Project.SchLib, Project.PcbLib, or Board.PcbDoc."
+        },
+        "kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "sheet"
+                },
+                {
+                    "type": "string",
+                    "const": "schlib"
+                },
+                {
+                    "type": "string",
+                    "const": "pcblib"
+                },
+                {
+                    "type": "string",
+                    "const": "board"
+                },
+                {
+                    "type": "string",
+                    "const": "mbs"
+                },
+                {
+                    "type": "string",
+                    "const": "mba"
+                }
+            ],
+            "default": "sheet",
+            "description": "What to create: sheet (.SchDoc), schlib (.SchLib), pcblib (.PcbLib), board (.PcbDoc), mbs (.MbsDoc), or mba (.MbaDoc)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to check everything and return the receipt without creating anything."
+        }
+    },
+    "required": [
+        "project_path",
+        "file_name"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A new document to add to a project."
+}

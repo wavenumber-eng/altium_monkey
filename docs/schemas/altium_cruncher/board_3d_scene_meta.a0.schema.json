@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "altium_cruncher.board_3d.scene_meta.a0",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "altium_cruncher.board_3d.scene_meta.a0"
+    },
+    "board": {
+      "type": "string",
+      "description": "Board file stem used as the root scene name."
+    },
+    "surface_mode": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "texture"
+        },
+        {
+          "type": "string",
+          "const": "geometry"
+        }
+      ],
+      "description": "Board face representation used for the exported GLB."
+    },
+    "compression": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "draco"
+        },
+        {
+          "type": "string",
+          "const": "plain"
+        }
+      ],
+      "description": "Mesh compression encoding applied to the exported GLB."
+    }
+  },
+  "required": [
+    "schema",
+    "board",
+    "surface_mode",
+    "compression"
+  ],
+  "unevaluatedProperties": {
+    "not": {}
+  },
+  "description": "Root glTF scene extras metadata emitted by both Python acr glb and native x3 glb.",
+  "$defs": {},
+  "$comment": "Generated from src/tsp/altium_cruncher/outputs/board-3d-scene-meta.tsp. Do not edit."
+}

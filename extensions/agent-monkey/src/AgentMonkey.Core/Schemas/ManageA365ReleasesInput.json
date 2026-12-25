@@ -1,0 +1,73 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_a365_releases_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/A365ReleaseAction",
+            "description": "Action: \"list_releases\" or \"get_release_readiness\"."
+        },
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Full path of an open Altium project (.PrjPcb). Required for get_release_readiness; optional for list_releases."
+        },
+        "project_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Managed project GUID in Altium 365 (optional if project_path is an open managed project)."
+        },
+        "revision_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional item revision GUID to compute next_revision via GetNextRevision."
+        },
+        "revision_level": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "base"
+                },
+                {
+                    "type": "string",
+                    "const": "level1"
+                },
+                {
+                    "type": "string",
+                    "const": "level2"
+                }
+            ],
+            "default": "level1",
+            "description": "Revision increment level for next_revision calculation (\"base\", \"level1\", or \"level2\", default \"level1\")."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum release revisions returned for list_releases (default 50, max 200)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_a365_releases.",
+    "$defs": {
+        "A365ReleaseAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list_releases"
+                },
+                {
+                    "type": "string",
+                    "const": "get_release_readiness"
+                }
+            ],
+            "description": "Allowed read-only actions for manage_a365_releases."
+        }
+    }
+}

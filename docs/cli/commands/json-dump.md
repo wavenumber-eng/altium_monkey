@@ -33,6 +33,12 @@ acr json-dump [-h] [-o OUTPUT] [--recursive] [--layout {by-kind,flat}] [--stdout
 | `--layout` `<LAYOUT>` | `'by-kind'` | file layout for batch output: by-kind writes schdoc/pcbdoc/etc. folders, flat writes all JSON files directly under the output directory (default: by-kind) *(choices: `by-kind`, `flat`)* |
 | `--stdout` | `False` | print one resolved document to stdout instead of writing files |
 
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--tagged` | `False` | Emit tagged schematic JSON output. Native `x3 json-dump` accepts `.SchDoc` or `.SchLib` and writes JSON directly to `stdout`. |
+
 ## Examples
 
 ```powershell

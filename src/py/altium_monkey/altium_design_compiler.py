@@ -4773,6 +4773,58 @@ def _direct_contact_power_port_local_net(
     return None
 
 
+def _compiled_represented_net_label_ids(local_netlist: object) -> set[str]:
+    return {
+        str(getattr(endpoint, "element_id", "") or "")
+        for net in getattr(local_netlist, "nets", ())
+        for endpoint in getattr(net, "endpoints", ())
+        if getattr(endpoint, "role", "") == "net_label"
+    }
+
+
+def _local_net_matches_net_label(candidate: object, label_key: str) -> bool:
+    for ep in getattr(candidate, "endpoints", ()):
+        if (
+            getattr(ep, "role", "") == "net_label"
+            and _compiled_case_insensitive_key(str(getattr(ep, "name", "") or ""))
+            == label_key
+        ):
+            return True
+    for src_kind, src_name in getattr(candidate, "_scalar_merge_name_sources", ()):
+        if (
+            src_kind == "net_label"
+            and _compiled_case_insensitive_key(str(src_name or "")) == label_key
+        ):
+            return True
+    return False
+
+
+def _attach_direct_contact_net_label(
+    existing_net: object,
+    *,
+    label: object,
+    label_id: str,
+    label_name: str,
+    precise: RootPoint,
+    direct_contact_nets: list[tuple[RootPoint, object]],
+) -> object:
+    if label_id:
+        graphical = getattr(existing_net, "graphical", None)
+        if graphical is not None and label_id not in graphical.labels:
+            graphical.labels.append(label_id)
+    _append_local_net_endpoint(
+        existing_net,
+        endpoint_id=f"net_label:{label_id or label_name}",
+        role="net_label",
+        element_id=label_id,
+        object_id=label_id,
+        name=label_name,
+        connection_point=getattr(label, "connection_point"),
+    )
+    direct_contact_nets.append((precise, existing_net))
+    return existing_net
+
+
 def _direct_contact_net_label_local_net(
     connection_point: tuple[int, int, int, int],
     *,
@@ -4784,12 +4836,7 @@ def _direct_contact_net_label_local_net(
     compile_masks: Sequence[tuple[int, int, int, int]],
     options: NetlistOptions | None,
 ) -> object | None:
-    represented_ids = {
-        str(getattr(endpoint, "element_id", "") or "")
-        for net in getattr(local_netlist, "nets", ())
-        for endpoint in getattr(net, "endpoints", ())
-        if getattr(endpoint, "role", "") == "net_label"
-    }
+    represented_ids = _compiled_represented_net_label_ids(local_netlist)
     signal_harnesses = _effective_signal_harnesses(schdoc)
     connector_primary_points = tuple(
         _harness_connector_master_entry_point(connector.record)
@@ -4799,9 +4846,7 @@ def _direct_contact_net_label_local_net(
     for label in schdoc.get_net_labels():
         label_id = _source_object_key(label)
         label_name = str(getattr(label, "text", "") or "").strip()
-        if not label_name:
-            continue
-        if label_id and label_id in represented_ids:
+        if not label_name or (label_id and label_id in represented_ids):
             continue
         if getattr(getattr(label, "record", None), "parent", None) is not None:
             continue
@@ -4826,40 +4871,19 @@ def _direct_contact_net_label_local_net(
             (
                 candidate
                 for candidate in local_nets
-                if any(
-                    getattr(ep, "role", "") == "net_label"
-                    and _compiled_case_insensitive_key(
-                        str(getattr(ep, "name", "") or "")
-                    )
-                    == label_key
-                    for ep in getattr(candidate, "endpoints", ())
-                )
-                or any(
-                    src_kind == "net_label"
-                    and _compiled_case_insensitive_key(str(src_name or "")) == label_key
-                    for src_kind, src_name in getattr(
-                        candidate, "_scalar_merge_name_sources", ()
-                    )
-                )
+                if _local_net_matches_net_label(candidate, label_key)
             ),
             None,
         )
         if existing_net is not None:
-            if label_id:
-                graphical = getattr(existing_net, "graphical", None)
-                if graphical is not None and label_id not in graphical.labels:
-                    graphical.labels.append(label_id)
-            _append_local_net_endpoint(
+            return _attach_direct_contact_net_label(
                 existing_net,
-                endpoint_id=f"net_label:{label_id or label_name}",
-                role="net_label",
-                element_id=label_id,
-                object_id=label_id,
-                name=label_name,
-                connection_point=label.connection_point,
+                label=label,
+                label_id=label_id,
+                label_name=label_name,
+                precise=precise,
+                direct_contact_nets=direct_contact_nets,
             )
-            direct_contact_nets.append((precise, existing_net))
-            return existing_net
         net = Net(
             name=label_name,
             graphical=NetGraphical(labels=[label_id] if label_id else []),
@@ -19782,13 +19806,10 @@ def _device_sheet_numbering_inputs(
         _project_device_sheet_paths(project),
         schdoc_by_logical_id,
     )
+    # `.PrjPcbStructure` is an Altium-generated temporary cache, never authoritative.
     return (
         device_sheet_ids,
-        _device_sheet_saved_numbers(
-            project.filepath,
-            logical_documents,
-            device_sheet_ids,
-        ),
+        {},
         _project_document_order(project, logical_documents),
     )
 
@@ -19843,11 +19864,8 @@ def _compile_design(
     )
     annotation = load_project_annotation(project.filepath if project else None)
     differential_pair_suffixes = _project_differential_pair_suffixes(project)
-    saved_structure_top_level_file_name = (
-        _project_saved_structure_top_level_file_name(project)
-        if effective_hierarchy_mode in {"HIERARCHICAL", "STRICT_HIERARCHICAL"}
-        else None
-    )
+    # `.PrjPcbStructure` is an Altium-generated temporary cache, never authoritative.
+    saved_structure_top_level_file_name = None
     (
         logical_documents,
         sheet_symbols,

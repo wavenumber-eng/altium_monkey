@@ -702,6 +702,38 @@ class BoardSvgSession:
                 refs[token] = ref
         return refs
 
+    def _render_overlay_or_virtual_token(
+        self,
+        token: str,
+        overlay_request: OverlayRequest,
+    ) -> OverlayResult | None:
+        provider = self.overlays.get(token)
+        if provider is None:
+            from .pcb_svg_overlay_virtual import (
+                VIRTUAL_OVERLAY_TOKENS,
+                render_virtual_layer_overlay,
+            )
+
+            if token in VIRTUAL_OVERLAY_TOKENS:
+                return render_virtual_layer_overlay(overlay_request)
+            return None
+        result = provider(overlay_request)
+        if result.component_layer:
+            self._component_layers.append(result.component_layer)
+        return result
+
+    def _render_pin1_token(
+        self,
+        token: str,
+        overlay_request: OverlayRequest,
+    ) -> OverlayResult:
+        provider = self.overlays.get(token)
+        if provider is not None:
+            return provider(overlay_request)
+        from .pcb_svg_overlay_pin1 import render_pin1_fragments
+
+        return render_pin1_fragments(overlay_request)
+
     def _render_token(
         self,
         token: str,
@@ -711,16 +743,15 @@ class BoardSvgSession:
         refs: Mapping[str, PcbLayerRef],
     ) -> OverlayResult | None:
         """Draw one token, or return None when nothing presents it yet."""
-        context = frame
+        overlay_request = OverlayRequest(self, token, request, frame, styles)
         if token in refs:
-            # Silkscreen surface options need the job's region facts.
             if (provider := self.overlays.get(token)) is not None:
-                return provider(OverlayRequest(self, token, request, context, styles))
+                return provider(overlay_request)
             return OverlayResult(
                 tuple(
                     physical_artwork_results(
                         self.view_artwork(),
-                        context,
+                        frame,
                         refs[token],
                         styles,
                         namespace=f"{safe_svg_id(request.name)}.{safe_svg_id(token)}",
@@ -728,40 +759,18 @@ class BoardSvgSession:
                     )
                 )
             )
-        unstacked = self._unstacked_token(token, request, context, styles)
+        unstacked = self._unstacked_token(token, request, frame, styles)
         if unstacked is not None:
             return unstacked
         if token in _PROFILE_TOKENS:
-            return self._profile(token, context, styles)
+            return self._profile(token, frame, styles)
         if token in _HOLE_TOKENS:
-            return self._holes(token, request, context, styles, refs)
+            return self._holes(token, request, frame, styles, refs)
         if token in _PIN1_SIDES:
-            provider = self.overlays.get(token)
-            if provider is not None:
-                return provider(OverlayRequest(self, token, request, context, styles))
-            from .pcb_svg_overlay_pin1 import render_pin1_fragments
-
-            return render_pin1_fragments(
-                OverlayRequest(self, token, request, context, styles)
-            )
+            return self._render_pin1_token(token, overlay_request)
         if self._pad_box_view(token, request):
-            return self._pad_boxes(token, context, styles)
-        provider = self.overlays.get(token)
-        if provider is None:
-            from .pcb_svg_overlay_virtual import (
-                VIRTUAL_OVERLAY_TOKENS,
-                render_virtual_layer_overlay,
-            )
-
-            if token in VIRTUAL_OVERLAY_TOKENS:
-                return render_virtual_layer_overlay(
-                    OverlayRequest(self, token, request, context, styles)
-                )
-            return None
-        result = provider(OverlayRequest(self, token, request, context, styles))
-        if result.component_layer:
-            self._component_layers.append(result.component_layer)
-        return result
+            return self._pad_boxes(token, frame, styles)
+        return self._render_overlay_or_virtual_token(token, overlay_request)
 
     def _unstacked_token(
         self,

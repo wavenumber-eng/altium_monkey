@@ -36,10 +36,10 @@ acr refactor [-h] [--format {csv,json}] [--proposal PROPOSAL] [--rename-map RENA
 | `--list-projects` | `False` | Discover PrjMbd board projects and write CSV-relative project paths |
 | `--list-nets` | `False` | Write existing Design-local net IDs and names for scoped selection |
 | `--source-selection` `<SOURCE_SELECTION>` | — | Typed Monkey SourceOccurrence JSON to trace in --format json mode |
-| `--list-system-nets` | `False` | Report all canonical System partitions and repeated/internal child-net memberships |
+| `--list-system-nets` | `False` | Report all System net partitions and repeated/internal child-net memberships |
 | `--list-system-endpoints` | `False` | Report exact and unresolved PrjMbd connector endpoint evidence |
 | `--system-endpoint` `<SYSTEM_ENDPOINT>` | — | MBS terminal source key to trace through a prepared System net |
-| `--system-net` `<SYSTEM_NET>` | — | Prepared canonical System net ID to trace to all board contributors |
+| `--system-net` `<SYSTEM_NET>` | — | Prepared System net ID to trace to all board contributors |
 | `--rename-interfaces` | `False` | Also propose matching port and sheet-entry Names; differing names require explicit field decisions |
 | `--field-map` `<FIELD_MAP>` | — | Reviewed preview CSV; blank new_value retains the authored name |
 | `-o`, `--output` `<OUTPUT>` | — | Export directory for lists; fresh preview/apply directory (default: ./output/refactor) |

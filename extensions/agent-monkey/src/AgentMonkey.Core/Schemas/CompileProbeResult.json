@@ -1,0 +1,215 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compile_probe_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.compile_probe"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "strategy": {
+            "$ref": "#/$defs/CompileStrategy"
+        },
+        "compiled": {
+            "type": "boolean"
+        },
+        "seconds": {
+            "type": "number"
+        },
+        "hierarchy_mode": {
+            "type": "string"
+        },
+        "logical_document_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "physical_document_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "flattened_available": {
+            "type": "boolean"
+        },
+        "flattened_component_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "flattened_net_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "flattened_sheet_symbol_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "child_sheet_link_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647,
+            "description": "Child sheets linked from the flattened sheet symbols."
+        },
+        "violation_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "net_names": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Names of the flattened nets, sorted."
+        },
+        "project_modified_before": {
+            "type": "boolean"
+        },
+        "project_modified_after": {
+            "type": "boolean"
+        },
+        "documents": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ProbeDocument"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "strategy",
+        "compiled",
+        "seconds",
+        "hierarchy_mode",
+        "logical_document_count",
+        "physical_document_count",
+        "flattened_available",
+        "flattened_component_count",
+        "flattened_net_count",
+        "flattened_sheet_symbol_count",
+        "child_sheet_link_count",
+        "violation_count",
+        "net_names",
+        "project_modified_before",
+        "project_modified_after",
+        "documents",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "What one compile strategy produced and changed.",
+    "$defs": {
+        "CompileStrategy": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "compile_ex_all"
+                },
+                {
+                    "type": "string",
+                    "const": "main_compile_smart"
+                },
+                {
+                    "type": "string",
+                    "const": "main_compile_all"
+                },
+                {
+                    "type": "string",
+                    "const": "project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "load_all_dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "load_scrap_project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "crossrefs_project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "load_scrap_crossrefs"
+                },
+                {
+                    "type": "string",
+                    "const": "scrap_true_dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "workspace_compile"
+                }
+            ],
+            "description": "Compile strategies the host-test compile probe can try:\n- dm_compile: IProject.DM_Compile.\n- compile_ex_all: IProject.DM_CompileEx(all).\n- main_compile_smart, main_compile_all: IProject.DM_MainCompile.\n- project_or_document: IProject.DM_CompileProjectOrDocument.\n- load_all_dm_compile: DM_LoadAllLogicalDocuments, then DM_Compile.\n- load_scrap_project_or_document: load, compile and scrap-compile each\nschematic, then DM_CompileProjectOrDocument.\n- crossrefs_project_or_document and load_scrap_crossrefs: the same, after\nDM_AddMissingAutoCrossRefs, to show whether that changes documents.\n- scrap_true_dm_compile: DM_ScrapCompile(true) on each schematic, then\nDM_Compile.\n- workspace_compile: Altium's own compile command, WorkspaceManager:Compile\non the focused project."
+        },
+        "ProbeDocument": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "loaded_before": {
+                    "type": "boolean"
+                },
+                "loaded_after": {
+                    "type": "boolean"
+                },
+                "modified_before": {
+                    "type": "boolean"
+                },
+                "modified_after": {
+                    "type": "boolean"
+                },
+                "object_count_before": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "All-level object count of a loaded schematic; -1 when it was not loaded."
+                },
+                "object_count_after": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "path",
+                "kind",
+                "loaded_before",
+                "loaded_after",
+                "modified_before",
+                "modified_after",
+                "object_count_before",
+                "object_count_after"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A project document before and after the probed compile."
+        }
+    }
+}

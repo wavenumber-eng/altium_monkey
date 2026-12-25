@@ -1,0 +1,54 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:browse_cloud_workspace_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "Browse action: \"folders\", \"folder_items\", \"lifecycles\", \"templates\", \"users\", or \"workspaces\"."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional vault GUID (defaults to active connected Enterprise / A365 workspace)."
+        },
+        "folder_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Parent/target folder GUID (used by folders and folder_items)."
+        },
+        "recursive": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true on action=\"folders\", fetches subfolders recursively."
+        },
+        "query": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Optional search/filter text (used by users and folder_items)."
+        },
+        "page_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "default": 0,
+            "description": "Zero-based page index for paginated browse results (default 0)."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum records returned (default 50, max 200)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for browse_cloud_workspace."
+}

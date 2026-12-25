@@ -1,0 +1,28 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:agent_guide_section:a0",
+    "type": "object",
+    "properties": {
+        "topic": {
+            "type": "string"
+        },
+        "title": {
+            "type": "string"
+        },
+        "tips": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "topic",
+        "title",
+        "tips"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One area section of actionable agent tips."
+}

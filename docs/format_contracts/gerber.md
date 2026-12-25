@@ -113,7 +113,7 @@ Every region exterior is emitted as a spec-compliant simple contour (section
 
 `to_gerbers()` also supports selective film toggles (`keepout`, `profile`,
 `pad_masters`, `drill_guide`, `drill_drawing`, `mechanical_layers`), dual-key
-custom `extensions` (accepting either canonical `FabView` layer keys like
+custom `extensions` (accepting either `FabView` layer keys like
 `"TOP"`, `"PROFILE"`, `"CUTOUTS"` or Altium default extensions like `"GTL"`,
 `"GM"`, `"GCU"`), `profile_cutouts=True` (drawing hatched `"CUTOUT"` callouts
 on `.GM`), and all 17 board-derived `virtual_layers` (`.GCU`, `.GP1T`/`.GP1B`,

@@ -1,0 +1,183 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:create_cloud_component_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/CloudComponentAuthorAction",
+            "description": "Action: release_library_silent, create_component, or upsert_part_choices."
+        },
+        "vault_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional target vault GUID (defaults to active connected enterprise workspace)."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Local .SchLib, .PcbLib, or .CmpLib path (required for action=\"release_library_silent\")."
+        },
+        "target_folder_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Target A365 folder GUID (required for release_library_silent and create_component)."
+        },
+        "document_kind": {
+            "type": "string",
+            "maxLength": 32,
+            "description": "Document kind hint for release_library_silent (\"SCHLIB\", \"PCBLIB\", or \"CMPLIB\"; inferred from extension if omitted)."
+        },
+        "item_naming_scheme": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional item naming scheme (e.g. \"CMP-{00000}\") for release_library_silent or auto-HRID generation."
+        },
+        "lifecycle_definition_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional lifecycle definition GUID."
+        },
+        "revision_naming_scheme_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional revision naming scheme GUID."
+        },
+        "content_type_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional content type GUID for create_component."
+        },
+        "item_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Existing cloud item GUID (for upsert_part_choices)."
+        },
+        "hrid": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Explicit item HRID for create_component (or existing item HRID for upsert_part_choices)."
+        },
+        "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Component description for create_component."
+        },
+        "comment": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "Initial revision comment for create_component."
+        },
+        "linked_revision_guids": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Child revision GUIDs (e.g. released symbol .SchLib and footprint .PcbLib revisions) to link on create_component."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "maxItems": 100,
+            "description": "Parameters to store on the created cloud component revision."
+        },
+        "part_choices": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudPartChoiceInput"
+            },
+            "maxItems": 50,
+            "description": "Ranked MPN/manufacturer part choices to upsert (required for upsert_part_choices; optional on create_component)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates inputs, paths, and workspace folder/permissions without mutating A365 (default false)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for create_cloud_component.",
+    "$defs": {
+        "CloudComponentAuthorAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "release_library_silent"
+                },
+                {
+                    "type": "string",
+                    "const": "create_component"
+                },
+                {
+                    "type": "string",
+                    "const": "upsert_part_choices"
+                }
+            ],
+            "description": "Allowed actions for create_cloud_component."
+        },
+        "CloudPartChoiceInput": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "add"
+                        },
+                        {
+                            "type": "string",
+                            "const": "remove"
+                        }
+                    ],
+                    "default": "add",
+                    "description": "Action for this part choice (\"add\" default, or \"remove\" which requires choice_guid)."
+                },
+                "manufacturer": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                },
+                "mpn": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256
+                },
+                "description": {
+                    "type": "string",
+                    "maxLength": 512
+                },
+                "part_source_name": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "part_source_guid": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "part_id": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "choice_guid": {
+                    "type": "string",
+                    "maxLength": 128
+                }
+            },
+            "required": [
+                "manufacturer",
+                "mpn"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One manufacturer/supplier part choice to add or remove on a cloud component."
+        }
+    }
+}

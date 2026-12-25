@@ -27,6 +27,7 @@ from ._errors import SchPaintRenderError
 from ._producer import SceneBuilder
 from ._producer_connections import native_point
 from ._producer_contacts import sheet_entry_contact_point
+from ._producer_label import _readable_orientation
 from ._producer_pin import solid_brush
 from ._producer_shape_native import _stroke
 from ._producer_sheet import _native_point_storage, _project
@@ -246,7 +247,10 @@ def _text_child(
             raise SchPaintRenderError(
                 "render", "unsupported_direct_symbol_field_display"
             )
-        key = text._key(source.font_id, int(source.orientation) * 90)
+        display_turn = _readable_orientation(
+            int(source.orientation), text.labels.display_strings_as_rotated
+        )
+        key = text._key(source.font_id, display_turn * 90)
         _preview(text, key)
         emit_sheet_field(
             builder,

@@ -1,0 +1,212 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:design_rule_spec:a0",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string"
+        },
+        "name": {
+            "type": "string"
+        },
+        "rule_kind": {
+            "type": "string",
+            "description": "Canonical rule kind (any of Altium's 69 TRuleKind values, e.g. CLEARANCE, WIDTH, ROUTING_VIA_STYLE, DIFFERENTIAL_PAIRS_ROUTING, POWER_PLANE_CLEARANCE, POWER_PLANE_CONNECT_STYLE, POLYGON_CONNECT_STYLE, SOLDER_MASK_EXPANSION, PASTE_MASK_EXPANSION, HOLE_TO_HOLE_CLEARANCE, BOARD_OUTLINE_CLEARANCE, MINIMUM_ANNULAR_RING, ROUTING_LAYERS, MATCHED_LENGTHS, CREEPAGE, BACK_DRILLING, RETURN_PATH, etc.)."
+        },
+        "scope1": {
+            "type": "string"
+        },
+        "scope2": {
+            "type": "string"
+        },
+        "priority": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "1-based rule priority within the rule kind (1 = highest priority)."
+        },
+        "enabled": {
+            "type": "boolean"
+        },
+        "drc_enabled": {
+            "type": "boolean"
+        },
+        "comment": {
+            "type": "string"
+        },
+        "net_scope": {
+            "type": "string",
+            "description": "Canonical net scope: DIFFERENT_NETS_ONLY, SAME_NET_ONLY, ANY_NET, DIFFERENT_DIFF_PAIRS_ONLY, or SAME_DIFF_PAIR_ONLY."
+        },
+        "layer_kind": {
+            "type": "string",
+            "description": "Rule layer scope: SAME_LAYER or ADJACENT_LAYER."
+        },
+        "clearance": {
+            "type": "number"
+        },
+        "min_width": {
+            "type": "number"
+        },
+        "preferred_width": {
+            "type": "number"
+        },
+        "max_width": {
+            "type": "number"
+        },
+        "min_hole": {
+            "type": "number"
+        },
+        "preferred_hole": {
+            "type": "number"
+        },
+        "max_hole": {
+            "type": "number"
+        },
+        "min_diameter": {
+            "type": "number"
+        },
+        "preferred_diameter": {
+            "type": "number"
+        },
+        "max_diameter": {
+            "type": "number"
+        },
+        "min_gap": {
+            "type": "number"
+        },
+        "preferred_gap": {
+            "type": "number"
+        },
+        "max_gap": {
+            "type": "number"
+        },
+        "layer_values": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/RuleLayerValue"
+            },
+            "maxItems": 64,
+            "description": "Per-layer width and/or diff-pair gap overrides for WIDTH and DIFFERENTIAL_PAIRS_ROUTING rules."
+        },
+        "clearance_matrix": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ClearanceMatrixEntry"
+            },
+            "maxItems": 256,
+            "description": "Object-to-object clearance matrix cells for CLEARANCE or BOARD_OUTLINE_CLEARANCE rules."
+        },
+        "routing_layers": {
+            "$ref": "#/$defs/RecordBoolean",
+            "description": "Per-layer routing enable flags for ROUTING_LAYERS rules (e.g. { \"TOP\": true, \"MID1\": false })."
+        },
+        "settings": {
+            "$ref": "#/$defs/RecordPreferenceScalar",
+            "description": "Typed kind-specific scalar settings (unit-aware lengths in requested units, booleans, or canonical enum strings: e.g. via_style, impedance_driven, impedance_profile_id, max_uncoupled_length, ignore_pad_to_pad, is_matrix, connect_style, relief_air_gap, relief_conductor_width, relief_entries, relief_angle, expansion, expansion_bottom, tenting_top, tenting_bottom, min_annular_ring, min_solder_mask_sliver, tolerance, delay_tolerance, min_length, max_length, allowed, check_distance, max_stub_length, etc.)."
+        },
+        "raw_parameters": {
+            "$ref": "#/$defs/RecordString",
+            "description": "Universal Altium pipe-parameter overrides (KEY -> VALUE) merged via Export_ToParameters / Import_FromParameters before explicit typed fields so typed fields take precedence. Protected keys (UNIQUEID, SELECTION, RECORD, INDEXFORSAVE, RULEKIND) are refused."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Editable fields for creating or updating a PCB design rule.",
+    "$defs": {
+        "RuleLayerValue": {
+            "type": "object",
+            "properties": {
+                "layer": {
+                    "type": "string",
+                    "description": "Canonical layer token (e.g. TOP, MID1, BOTTOM)."
+                },
+                "min_width": {
+                    "type": "number"
+                },
+                "preferred_width": {
+                    "type": "number"
+                },
+                "max_width": {
+                    "type": "number"
+                },
+                "min_gap": {
+                    "type": "number"
+                },
+                "preferred_gap": {
+                    "type": "number"
+                },
+                "max_gap": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "layer"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-layer width and/or differential-pair gap bounds for WIDTH and DIFFERENTIAL_PAIRS_ROUTING rules."
+        },
+        "ClearanceMatrixEntry": {
+            "type": "object",
+            "properties": {
+                "object1": {
+                    "type": "string",
+                    "description": "Canonical object clearance token (ARC, TRACK, SMD_PAD, TH_PAD, VIA, FILL, POLY, REGION, TEXT, HOLE, OUTLINE_EDGE, CAVITY_EDGE, CUTOUT_EDGE, SPLIT_BARRIER, SPLIT_CONTINUATION)."
+                },
+                "object2": {
+                    "type": "string"
+                },
+                "clearance": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "object1",
+                "object2",
+                "clearance"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One object-pair cell in a CLEARANCE or BOARD_OUTLINE_CLEARANCE matrix."
+        },
+        "RecordBoolean": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "boolean"
+            }
+        },
+        "RecordPreferenceScalar": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/PreferenceScalar"
+            }
+        },
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        },
+        "PreferenceScalar": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "string"
+                }
+            ],
+            "description": "Scalar preference value accepted on writes, expect checks, and typed snapshots."
+        }
+    }
+}

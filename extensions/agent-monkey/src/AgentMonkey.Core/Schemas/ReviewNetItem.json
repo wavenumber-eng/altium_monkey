@@ -1,0 +1,205 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:review_net_item:a0",
+    "type": "object",
+    "properties": {
+        "family": {
+            "$ref": "#/$defs/NetItemFamily"
+        },
+        "index": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "object_kind": {
+            "type": "string"
+        },
+        "id": {
+            "type": "string"
+        },
+        "parent_id": {
+            "type": "string"
+        },
+        "default_search_id": {
+            "type": "string"
+        },
+        "owner_document_path": {
+            "type": "string"
+        },
+        "owner_net_logical_name": {
+            "type": "string"
+        },
+        "owner_net_physical_name": {
+            "type": "string"
+        },
+        "owner_harness_net_logical_name": {
+            "type": "string"
+        },
+        "owner_harness_net_physical_name": {
+            "type": "string"
+        },
+        "net_name": {
+            "type": "string"
+        },
+        "flattened_net_name": {
+            "type": "string"
+        },
+        "net_number": {
+            "type": "string"
+        },
+        "sheet_name": {
+            "type": "string"
+        },
+        "port_name": {
+            "type": "string"
+        },
+        "net_label_text": {
+            "type": "string"
+        },
+        "power_text": {
+            "type": "string"
+        },
+        "cross_sheet_text": {
+            "type": "string"
+        },
+        "parent_sheet_symbol_name": {
+            "type": "string"
+        },
+        "parent_sheet_symbol_sheet_name": {
+            "type": "string"
+        },
+        "sheet_symbol_id": {
+            "type": "string"
+        },
+        "linked_object_id": {
+            "type": "string"
+        },
+        "logical_part_designator": {
+            "type": "string"
+        },
+        "full_logical_part_designator": {
+            "type": "string"
+        },
+        "physical_part_designator": {
+            "type": "string"
+        },
+        "full_physical_part_designator": {
+            "type": "string"
+        },
+        "pin_name": {
+            "type": "string"
+        },
+        "pin_number": {
+            "type": "string"
+        },
+        "full_pin_name": {
+            "type": "string"
+        },
+        "part_unique_id": {
+            "type": "string"
+        },
+        "component_unique_id": {
+            "type": "string"
+        },
+        "full_unique_id": {
+            "type": "string"
+        },
+        "part_id": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "owner_part_id": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "is_hidden": {
+            "type": "boolean"
+        },
+        "is_inferred_from_harness": {
+            "type": "boolean"
+        },
+        "errors": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "family",
+        "index",
+        "object_kind",
+        "id",
+        "parent_id",
+        "default_search_id",
+        "owner_document_path",
+        "owner_net_logical_name",
+        "owner_net_physical_name",
+        "owner_harness_net_logical_name",
+        "owner_harness_net_physical_name",
+        "net_name",
+        "flattened_net_name",
+        "net_number",
+        "sheet_name",
+        "port_name",
+        "net_label_text",
+        "power_text",
+        "cross_sheet_text",
+        "parent_sheet_symbol_name",
+        "parent_sheet_symbol_sheet_name",
+        "sheet_symbol_id",
+        "linked_object_id",
+        "logical_part_designator",
+        "full_logical_part_designator",
+        "physical_part_designator",
+        "full_physical_part_designator",
+        "pin_name",
+        "pin_number",
+        "full_pin_name",
+        "part_unique_id",
+        "component_unique_id",
+        "full_unique_id",
+        "part_id",
+        "owner_part_id",
+        "is_hidden",
+        "is_inferred_from_harness",
+        "errors"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A pin, port, sheet entry, net label or power object of a net.",
+    "$defs": {
+        "NetItemFamily": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "item"
+                },
+                {
+                    "type": "string",
+                    "const": "pin"
+                },
+                {
+                    "type": "string",
+                    "const": "port"
+                },
+                {
+                    "type": "string",
+                    "const": "sheet_entry"
+                },
+                {
+                    "type": "string",
+                    "const": "net_label"
+                },
+                {
+                    "type": "string",
+                    "const": "power_object"
+                }
+            ],
+            "description": "Kinds of net item."
+        }
+    }
+}

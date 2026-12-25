@@ -1,0 +1,267 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:vcs_status_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.vcs_status"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "action": {
+            "$ref": "#/$defs/VcsReadAction"
+        },
+        "vcs_active": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "provider": {
+            "type": "string"
+        },
+        "project_name": {
+            "type": "string"
+        },
+        "repository_root": {
+            "type": "string"
+        },
+        "working_copy_root": {
+            "type": "string"
+        },
+        "user_name": {
+            "type": "string"
+        },
+        "current_revision": {
+            "type": "string"
+        },
+        "merge_base_revision": {
+            "type": "string"
+        },
+        "ahead_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "behind_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "working_copy_modified": {
+            "type": "boolean"
+        },
+        "needs_update": {
+            "type": "boolean"
+        },
+        "documents": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/VcsDocumentStatusInfo"
+            }
+        },
+        "revisions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/VcsRevisionEntry"
+            }
+        },
+        "diff": {
+            "$ref": "#/$defs/VcsFileDiffInfo"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "action",
+        "vcs_active",
+        "connected",
+        "provider",
+        "project_name",
+        "repository_root",
+        "working_copy_root",
+        "user_name",
+        "current_revision",
+        "merge_base_revision",
+        "documents",
+        "revisions",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_vcs_status.",
+    "$defs": {
+        "VcsReadAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "status"
+                },
+                {
+                    "type": "string",
+                    "const": "history"
+                },
+                {
+                    "type": "string",
+                    "const": "diff"
+                }
+            ],
+            "description": "Allowed strictly read-only actions for get_vcs_status."
+        },
+        "VcsDocumentStatusInfo": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "statuses": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "revision": {
+                    "type": "string"
+                },
+                "repository_location": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "path",
+                "name",
+                "kind",
+                "statuses",
+                "revision",
+                "repository_location"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-document VCS status on an open Altium project."
+        },
+        "VcsRevisionEntry": {
+            "type": "object",
+            "properties": {
+                "revision": {
+                    "type": "string"
+                },
+                "author": {
+                    "type": "string"
+                },
+                "date": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "checked_out": {
+                    "type": "boolean"
+                },
+                "lifecycle_phase": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "revision",
+                "author",
+                "date",
+                "comment",
+                "checked_out",
+                "lifecycle_phase"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One VCS commit / revision history entry."
+        },
+        "VcsFileDiffInfo": {
+            "type": "object",
+            "properties": {
+                "document_path": {
+                    "type": "string"
+                },
+                "base_revision": {
+                    "type": "string"
+                },
+                "target_revision": {
+                    "type": "string"
+                },
+                "is_binary": {
+                    "type": "boolean"
+                },
+                "changed": {
+                    "type": "boolean"
+                },
+                "base_size_bytes": {
+                    "type": "integer"
+                },
+                "target_size_bytes": {
+                    "type": "integer"
+                },
+                "base_sha256": {
+                    "type": "string"
+                },
+                "target_sha256": {
+                    "type": "string"
+                },
+                "added_lines": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "removed_lines": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "truncated": {
+                    "type": "boolean"
+                },
+                "diff_text": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "document_path",
+                "base_revision",
+                "target_revision",
+                "is_binary",
+                "changed",
+                "base_size_bytes",
+                "target_size_bytes",
+                "base_sha256",
+                "target_sha256"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Non-modal file diff summary (text line diff or binary size/SHA-256 comparison)."
+        }
+    }
+}

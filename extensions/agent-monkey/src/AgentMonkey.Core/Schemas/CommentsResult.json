@@ -1,0 +1,201 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:comments_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.comments_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "action": {
+            "type": "string"
+        },
+        "managed_project_guid": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "thread_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "threads": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CommentThreadInfo"
+            }
+        },
+        "affected_thread_id": {
+            "type": "string"
+        },
+        "affected_comment_id": {
+            "type": "string"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "action",
+        "managed_project_guid",
+        "dry_run",
+        "thread_count",
+        "threads",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of manage_comments.",
+    "$defs": {
+        "CommentThreadInfo": {
+            "type": "object",
+            "properties": {
+                "thread_id": {
+                    "type": "string"
+                },
+                "entity_id": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_by_guid": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "modified_at": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "string"
+                },
+                "anchor": {
+                    "$ref": "#/$defs/CommentAnchor"
+                },
+                "comments": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CommentEntry"
+                    }
+                }
+            },
+            "required": [
+                "thread_id",
+                "entity_id",
+                "status",
+                "created_by",
+                "created_at",
+                "modified_at",
+                "data",
+                "comments"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One A365 collaboration comment thread on a project or document."
+        },
+        "CommentAnchor": {
+            "type": "object",
+            "properties": {
+                "document_path": {
+                    "type": "string",
+                    "maxLength": 1024
+                },
+                "document_name": {
+                    "type": "string",
+                    "maxLength": 256
+                },
+                "object_id": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "designator": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "x": {
+                    "type": "number"
+                },
+                "y": {
+                    "type": "number"
+                },
+                "area_x1": {
+                    "type": "number"
+                },
+                "area_y1": {
+                    "type": "number"
+                },
+                "area_x2": {
+                    "type": "number"
+                },
+                "area_y2": {
+                    "type": "number"
+                },
+                "units": {
+                    "type": "string",
+                    "maxLength": 16
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Structured document/object/coordinate anchor for an A365 comment thread."
+        },
+        "CommentEntry": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string"
+                },
+                "author": {
+                    "type": "string"
+                },
+                "author_guid": {
+                    "type": "string"
+                },
+                "text": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "id",
+                "author",
+                "text",
+                "created_at"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One reply inside an A365 collaboration comment thread."
+        }
+    }
+}

@@ -1618,7 +1618,9 @@ class AltiumPcbVia(PcbGraphicalObject):
             312 + base,
         )
 
-    def _build_pre_tolerance_stack_bytes(self, pre_tol_len: int) -> bytes:
+    def _build_pre_tolerance_stack_bytes(
+        self, pre_tol_len: int, *, min_marker: int = 0
+    ) -> bytes:
         pre_tol = bytearray(
             self._fit_bytes(self._reserved_246_pre_tolerance, pre_tol_len)
         )
@@ -1650,11 +1652,12 @@ class AltiumPcbVia(PcbGraphicalObject):
             pre_tol[entry_off + 8] = self._u8(entry_state_raw)
         marker_off = 8 + (table_count * table_stride)
         if marker_off + 4 <= pre_tol_len:
+            marker_val = max(int(self.external_stack_marker), int(min_marker))
             struct.pack_into(
                 "<I",
                 pre_tol,
                 marker_off,
-                int(self.external_stack_marker) & 0xFFFFFFFF,
+                marker_val & 0xFFFFFFFF,
             )
         return bytes(pre_tol)
 
@@ -1676,7 +1679,12 @@ class AltiumPcbVia(PcbGraphicalObject):
             pos_tolerance_offset if pos_tolerance_offset > 246 else content_length,
         )
         pre_tol_len = max(0, pre_tol_end - 246)
-        _write_bytes(content, 246, self._build_pre_tolerance_stack_bytes(pre_tol_len))
+        min_marker = 42 if self._propagation_delay_dirty else 0
+        _write_bytes(
+            content,
+            246,
+            self._build_pre_tolerance_stack_bytes(pre_tol_len, min_marker=min_marker),
+        )
         if 0 <= mask_offset < content_length:
             mask_byte = int(self._raw_soldermask_from_hole_edge_byte) & ~0x01
             if self.soldermask_expansion_from_hole_edge:
@@ -1717,14 +1725,23 @@ class AltiumPcbVia(PcbGraphicalObject):
             self._propagation_delay_dirty
             or getattr(self, "_raw_subrecord1_content", None) is None
         ):
-            for rel, value in _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS.items():
-                shifted = thermal if rel in _VIA_FINAL_BLOCK_REL_OFFSETS else 0
-                _write_u8(
-                    content,
-                    tail_start_offset + int(rel) + shifted,
-                    int(value),
-                    u8=self._u8,
-                )
+            is_source_backed = getattr(self, "_raw_subrecord1_content", None) is not None
+            if is_source_backed:
+                stride_off = tail_start_offset + 5
+                if stride_off + 4 <= content_length and struct.unpack_from("<I", content, stride_off)[0] == 0:
+                    _write_u8(content, stride_off, 0x1E, u8=self._u8)
+                final_off = tail_start_offset + 9 + thermal
+                if final_off + 4 <= content_length and struct.unpack_from("<I", content, final_off)[0] < 9:
+                    _write_u8(content, final_off, 0x09, u8=self._u8)
+            else:
+                for rel, value in _AD25_PROPAGATION_DELAY_TAIL_DEFAULTS.items():
+                    shifted = thermal if rel in _VIA_FINAL_BLOCK_REL_OFFSETS else 0
+                    _write_u8(
+                        content,
+                        tail_start_offset + int(rel) + shifted,
+                        int(value),
+                        u8=self._u8,
+                    )
             _write_f32(
                 content,
                 propagation_delay_offset,
@@ -1804,6 +1821,15 @@ class AltiumPcbVia(PcbGraphicalObject):
         if content_length < 31:
             content_length = 31
         raw_sr1 = getattr(self, "_raw_subrecord1_content", None)
+        if self._propagation_delay_dirty:
+            shift = max(0, int(self._tail_layout_shift))
+            thermal = max(0, int(self._thermal_table_length))
+            min_len = _VIA_SUBRECORD_DEFAULT_LENGTH + shift + thermal
+            if content_length < min_len:
+                buf = bytearray(min_len)
+                if raw_sr1:
+                    buf[: min(len(raw_sr1), min_len)] = raw_sr1[: min(len(raw_sr1), min_len)]
+                return min_len, buf
         if raw_sr1 and len(raw_sr1) == content_length:
             return content_length, bytearray(raw_sr1)
         return content_length, bytearray(content_length)

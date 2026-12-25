@@ -172,6 +172,8 @@ def _build_board_fab(
     if explicit_moment is not None:
         context["moment"] = explicit_moment.isoformat()
     fab = document.fab(**context)
+    if board.repour_polygons:
+        fab = fab.with_repour_polygons(True)
     if fonts.recorded is not None:
         fab = fab._with_installed_fonts(fonts.recorded)
     return fab
@@ -772,6 +774,11 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
         "--embedded-fonts-first",
         action="store_true",
         help="draw the board's embedded fonts first",
+    )
+    parser.add_argument(
+        "--repour",
+        action="store_true",
+        help="recompute signal-layer polygon pours from semantic rules",
     )
     parser.add_argument(
         "--parameter-source",

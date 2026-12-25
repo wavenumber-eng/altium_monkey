@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:annotate_schematics_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project file (.PrjPcb)."
+        },
+        "sheets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Optional list of specific .SchDoc paths to annotate; omit to annotate all schematic sheets in the project."
+        },
+        "reset_existing": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to renumber already-annotated designators from 1; default false (only assigns designators containing '?')."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to preview assignments without changing any sheets."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for annotate_schematics."
+}

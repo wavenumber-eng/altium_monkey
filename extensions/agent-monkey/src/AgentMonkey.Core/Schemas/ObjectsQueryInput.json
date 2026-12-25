@@ -1,0 +1,108 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:objects_query_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a schematic sheet (.SchDoc), schematic library (.SchLib), footprint library (.PcbLib), board (.PcbDoc), multi-board schematic (.MbsDoc), or multi-board assembly (.MbaDoc)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "filter": {
+            "$ref": "#/$defs/ObjectFilter"
+        },
+        "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of matching objects to skip. Defaults to 0."
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "description": "Maximum number of objects to return, 1 to 500. Defaults to 200."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Objects to read from one document.",
+    "$defs": {
+        "ObjectFilter": {
+            "type": "object",
+            "properties": {
+                "kinds": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:object_kind:a0"
+                    },
+                    "maxItems": 40,
+                    "description": "Objects of these kinds."
+                },
+                "ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 500,
+                    "description": "These objects."
+                },
+                "parents": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 500,
+                    "description": "The objects that belong to these: a component's pins, parameters, pads and footprint drawing; a sheet symbol's entries and parameters."
+                },
+                "layers": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 64,
+                    "description": "Board objects on these layers, and the layers themselves: a layer id in any spelling (TOP, Top Layer, MECHANICAL13, Mechanical 13), or the layer's name on this board (GND2, Assembly Top)."
+                },
+                "nets": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 200,
+                    "description": "Objects on these nets, ignoring case: board copper; on sheets, the net labels, ports, power ports and off-sheet connectors that name them."
+                },
+                "unions": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "maxItems": 100,
+                    "description": "Members of these board unions, by union id."
+                },
+                "area": {
+                    "$ref": "urn:agent-monkey:schema:rect:a0",
+                    "description": "Objects whose bounds overlap this rectangle, in the call's units."
+                },
+                "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255,
+                    "description": "Objects whose designator, name, text, value or comment contains this, ignoring case."
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Which objects query_objects returns: every part optional, all parts combined."
+        }
+    }
+}

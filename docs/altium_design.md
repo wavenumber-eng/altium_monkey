@@ -151,12 +151,12 @@ consumers — it provides strict recursive electrical membership
 than a drop-in v2 of `a0`), and Paint IR occurrence-to-net bindings
 (`paint_bindings.c0`).
 
-> **Removal Warning (`2026.12.25` / "santy claws"):** `AltiumDesign.to_json()`
+> **Deprecation Note (`2026.12.25` / "santy claws"):** `AltiumDesign.to_json()`
 > (`altium_monkey.design.b0`) and `AltiumCompiledSchematicGraph`
-> (`altium_monkey.compiled_schematic_graph.a0`) remain schema-stable in
-> `2026.11.26` for existing callers and **will be removed in the next
-> release (targeting `2026.12.25`, codename "santy claws")**. Migrate consumers
-> to `AltiumCompilation.from_file()` (`compilation.c0`).
+> (`altium_monkey.compiled_schematic_graph.a0`), previously slated for removal
+> in `2026.12.25`, remain **retained and deprecated** in `2026.12.25` to give
+> downstream callers additional migration time. Migrate consumers to
+> `AltiumCompilation.from_file()` (`compilation.c0`).
 
 ### Comparing Design b0 vs. Compilation C0
 

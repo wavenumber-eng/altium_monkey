@@ -26,7 +26,12 @@ from pathlib import Path
 
 from _docs_site._aod import AodDocument, parse_aod_register, render_aod_page
 from _docs_site._api_ref import ApiGroup, collect_api_groups, render_api_group_page
-from _docs_site._markdown import CodeLinkResolver, TocEntry, render_markdown
+from _docs_site._markdown import (
+    CodeLinkResolver,
+    TocEntry,
+    render_inline,
+    render_markdown,
+)
 from _docs_site._syntax import render_code_block
 from _docs_site._templates import (
     HERO_MONKEY_SVG,
@@ -45,16 +50,14 @@ DOCS_ROOT = REPO_ROOT / "docs"
 ASSETS_ROOT = REPO_ROOT / "assets"
 EXAMPLES_ROOT = REPO_ROOT / "examples"
 RELEASE_CODENAME = "santy-claws"
-RELEASE_CHANNEL = "prerelease"
+RELEASE_CHANNEL = "stable"
 VALID_RELEASE_CHANNELS = ("prerelease", "stable")
 VALID_CLI_CHANNELS = ("auto", "prerelease", "stable")
 
 _VERSION_RE = re.compile(r'^__version__\s*=\s*"([^"]+)"', re.MULTILINE)
 _HREF_RE = re.compile(r'href="([^"]+)"')
 _ASSET_SRC_RE = re.compile(r'(?:src|data-paper-src|data-dark-src)="([^"]+)"')
-_STANDALONE_SVG_IMG_RE = re.compile(
-    r'<p><img src="([^"]+\.svg)" alt="([^"]*)"></p>'
-)
+_STANDALONE_SVG_IMG_RE = re.compile(r'<p><img src="([^"]+\.svg)" alt="([^"]*)"></p>')
 _SVG_PAINT_RE = re.compile(r'(?:fill|stroke)="([^"]+)"')
 _DARK_INK_TOKENS = frozenset({"#000", "#000000", "#111", "#111111", "black"})
 _MONO_SAFE_TOKENS = frozenset(
@@ -91,10 +94,13 @@ def _svg_ink_mode(svg_path: Path) -> str:
     if paints <= _MONO_SAFE_TOKENS:
         return "mono"
     return "color"
+
+
 _CODE_CALL_RE = re.compile(
     r"^([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?)\([^()]*\)$"
 )
 _FEATURED_EXAMPLES = (
+    "pcbdoc_xsignals_zstack_timing",
     "fab_release_package",
     "fab_virtual_layers_to_mechanical",
     "sch_paint_ir_views_and_png",
@@ -326,6 +332,10 @@ def _make_link_rewriter(
             mapped = "schemas/files/" + joined.removeprefix(
                 "docs/schemas/altium_monkey/"
             )
+        elif mapped is None and joined.startswith("docs/schemas/altium_cruncher/"):
+            mapped = "schemas/files/altium_cruncher/" + joined.removeprefix(
+                "docs/schemas/altium_cruncher/"
+            )
         elif mapped is None and joined == "examples":
             mapped = "examples/index.html"
         elif mapped is None and joined == "LICENSE":
@@ -355,21 +365,32 @@ def _build_symbol_targets(
     if aod_doc is not None:
         for entry in aod_doc.entries:
             targets[entry.aod_id] = f"aod.html#{entry.anchor}"
-    schemas_dir = repo_root / "docs" / "schemas" / "altium_monkey"
-    if schemas_dir.is_dir():
+    for sub, url_prefix in (
+        ("altium_monkey", "schemas/files"),
+        ("altium_cruncher", "schemas/files/altium_cruncher"),
+    ):
+        schemas_dir = repo_root / "docs" / "schemas" / sub
+        if not schemas_dir.is_dir():
+            continue
         for schema_path in sorted(schemas_dir.rglob("*.schema.json")):
             rel = schema_path.relative_to(schemas_dir).as_posix()
-            dest = f"schemas/files/{rel}"
-            targets[schema_path.name] = dest
+            dest = f"{url_prefix}/{rel}"
+            targets.setdefault(schema_path.name, dest)
             try:
                 payload = json.loads(schema_path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            props = payload.get("properties") if isinstance(payload, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            props = payload.get("properties")
             schema_prop = props.get("schema") if isinstance(props, dict) else None
             schema_id = (
                 schema_prop.get("const") if isinstance(schema_prop, dict) else None
             )
+            if not (isinstance(schema_id, str) and schema_id):
+                raw_id = payload.get("$id")
+                if isinstance(raw_id, str) and raw_id:
+                    schema_id = raw_id
             if isinstance(schema_id, str) and schema_id:
                 targets[schema_id] = dest
     return targets
@@ -431,9 +452,12 @@ def _build_sidebar(
         NavLink("PCB Layers & Stackups", "guides/pcb_layer_stacks.html"),
         NavLink("PcbLib", "guides/pcblib.html"),
         NavLink("Fab & FabView", "guides/fab.html"),
+        NavLink("DRC & Polygon Repour (Experimental)", "guides/drc_and_pour.html"),
+        NavLink("Impedance Field Solver Deep Dive", "guides/impedance_solver.html"),
+        NavLink("3D Z-Stack Timing Deep Dive", "guides/zstack_timing.html"),
         NavLink("Gerber & NC Drill", "guides/gerber.html"),
         NavLink("IPC-2581B", "guides/ipc2581.html"),
-        NavLink("ODB++ (v8.1u4)", "guides/odbpp.html"),
+        NavLink("ODB++", "guides/odbpp.html"),
         NavLink("Virtual Fab Layers", "guides/virtual_layers.html"),
     ]
     sch_links = [
@@ -475,13 +499,17 @@ def _build_sidebar(
     cli_cmds_dir = docs_dir / "cli" / "commands"
     if cli_cmds_dir.is_dir():
         for path in sorted(cli_cmds_dir.glob("*.md")):
-            cli_cmd_links.append(
-                NavLink(f"acr {path.stem}", f"cli/commands/{path.stem}.html")
-            )
+            lines = path.read_text(encoding="utf-8").splitlines()
+            first_line = lines[0].strip() if lines else ""
+            if first_line.startswith("# "):
+                label = first_line[2:].strip().strip("`")
+            else:
+                label = f"acr {path.stem}"
+            cli_cmd_links.append(NavLink(label, f"cli/commands/{path.stem}.html"))
     cli_groups: tuple[NavGroup, ...] = (
         (
             NavGroup(
-                f"All Commands ({len(cli_cmd_links)})",
+                "All Commands",
                 tuple(cli_cmd_links),
                 default_open=False,
             ),
@@ -562,8 +590,9 @@ def _render_home_body(
     aod_count: int,
     *,
     rust_url: str | None = None,
+    agent_monkey_url: str | None = None,
 ) -> str:
-    total_symbols = sum(len(g.symbols) for g in api_groups)
+    _ = (examples, api_groups, aod_count)
     latest_ver = releases[0].version if releases else version
     hero = (
         '<header class="monkey-mark">'
@@ -602,43 +631,46 @@ def _render_home_body(
     if rust_url and rust_url.strip():
         rust_card = (
             f'<a class="mk-card" data-external-portal="true" href="{html.escape(rust_url.strip(), quote=True)}">'
-            '<span class="mk-badge" data-kind="new">Rust Portal &#8599;</span>'
-            "<h3>Rust Crates &amp; API Docs</h3>"
+            "<h3>Rust Crates &amp; API Docs &#8599;</h3>"
             "<p>Separate native Rust workspace guide, crate cookbook, and <code>rustdoc</code> API reference.</p>"
             "</a>"
         )
 
+    agent_monkey_card = ""
+    if agent_monkey_url and agent_monkey_url.strip():
+        agent_monkey_card = (
+            f'<a class="mk-card" data-external-portal="true" href="{html.escape(agent_monkey_url.strip(), quote=True)}">'
+            "<h3>Agent Monkey (Altium Extension &amp; x3) &#8599;</h3>"
+            "<p>Live Altium Designer (<code>24.10.1+</code>) MCP extension with an embedded Agent Terminal, interactive WebView reports, and the bundled standalone <code>x3.exe</code> + <code>geometer.exe</code> CLI.</p>"
+            "</a>"
+        )
+
     pillars = (
-        "<h2>Documentation Architecture</h2>"
+        "<h2>Documentation</h2>"
         '<div class="mk-card-grid">'
         '<a class="mk-card" href="guides/index.html">'
-        '<span class="mk-badge" data-kind="new">Guides</span>'
         "<h3>Domain Guides &amp; Patterns</h3>"
-        "<p>Hierarchical guides for PCB, Schematic, and Project/Multi-Board domains plus low-level vs. high-level API patterns.</p>"
+        "<p>Guides for PCB, Schematic, and Project/Multi-Board workflows plus low-level vs. high-level API patterns.</p>"
         "</a>"
         '<a class="mk-card" href="cli/index.html">'
-        '<span class="mk-badge" data-kind="new">CLI · acr</span>'
         "<h3>Altium Cruncher CLI</h3>"
-        "<p>Turnkey command-line workflows (<code>acr fab</code>, <code>gerbz</code>, <code>ipc2581</code>, <code>odbpp</code>, <code>pcb-svg</code>, <code>bom</code>, <code>pnp</code>, and more).</p>"
+        "<p>Ready-to-run command-line workflows (<code>acr drc</code>, <code>fab</code>, <code>gerbz</code>, <code>ipc2581</code>, <code>odbpp</code>, <code>pcb-svg</code>, <code>bom</code>, <code>pnp</code>, and more).</p>"
         "</a>"
         '<a class="mk-card" href="examples/index.html">'
-        f'<span class="mk-badge" data-kind="info">{len(examples)} Samples</span>'
         "<h3>Examples Showcase</h3>"
         "<p>Filterable gallery of runnable Python recipes with syntax-highlighted source and SVG previews.</p>"
         "</a>"
         '<a class="mk-card" href="api/index.html">'
-        f'<span class="mk-badge" data-kind="fixed">{total_symbols} Symbols</span>'
         "<h3>Python API Reference</h3>"
         "<p>Auto-generated signatures, docstrings, enums, and class members straight from the Python package.</p>"
         "</a>"
+        f"{agent_monkey_card}"
         f"{rust_card}"
         '<a class="mk-card" href="contracts/index.html">'
-        '<span class="mk-badge" data-kind="recorded">Specs</span>'
         "<h3>Output &amp; Wire Contracts</h3>"
         "<p>Unified JSON Schemas &amp; TypeSpec guide alongside Gerber, SVG, and Schematic JSON interoperability specs.</p>"
         "</a>"
         '<a class="mk-card" href="aod.html">'
-        f'<span class="mk-badge" data-kind="aod">{aod_count} AOD Entries</span>'
         "<h3>AOD Register</h3>"
         "<p>Standalone interactive register of Altium output differences for Gerber, NC drill, IPC-2581, ODB++, SVG, and PnP/BOM.</p>"
         "</a>"
@@ -648,15 +680,15 @@ def _render_home_body(
     subsystems = (
         "<h2>Domains</h2>"
         '<div class="mk-card-grid">'
-        '<a class="mk-card" href="guides/pcbdoc.html"><h3>PCB Domain</h3><p>PcbDoc, PCB Layers &amp; Stackups, PcbLib, unified FabView (Gerber, NC drill, IPC-2581B, ODB++ v8.1u4, SVG, PnP/BOM), and Virtual Fab Layers.</p></a>'
+        '<a class="mk-card" href="guides/pcbdoc.html"><h3>PCB Domain</h3><p>PcbDoc, PCB Layers &amp; Stackups, PcbLib, unified FabView (Gerber, NC drill, IPC-2581B, ODB++, SVG, PnP/BOM), experimental DRC &amp; semantic polygon repour, and Virtual Fab Layers.</p></a>'
         '<a class="mk-card" href="guides/schdoc.html"><h3>Schematic Domain</h3><p>SchDoc ObjectCollection authoring, SchLib symbol workflows, and Schematic Paint IR A0 SVG/PNG rendering.</p></a>'
         '<a class="mk-card" href="guides/altium_design.html"><h3>Projects, Design &amp; Multi-Board</h3><p>PrjPcb, compiled Design b0 &amp; C0 graphs, Multi-Board Systems (.PrjMbd/.MbsDoc/.MbaDoc), and IntLib extraction.</p></a>'
-        '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized board view for Gerber X2/X1, NC drill, IPC-2581B, ODB++ v8.1u4, PCB SVG, PnP, and BOM.</p></a>'
+        '<a class="mk-card" href="guides/fab.html"><h3>Fabrication &amp; FabView</h3><p>One normalized board view for Gerber X2/X1, NC drill, IPC-2581B, ODB++, PCB SVG, PnP, BOM, and opt-in experimental semantic polygon repour.</p></a>'
         '<a class="mk-card" href="cli/index.html"><h3>CLI (altium-cruncher)</h3><p>Config-driven fabrication (fab.jsonc), PCB/schematic rendering, BOM/PnP, asset extraction, and desktop launch.</p></a>'
         '<a class="mk-card" href="guides/install.html"><h3>Installation &amp; Packages</h3><p>Install altium-monkey and altium-cruncher from PyPI across Python 3.12–3.14 with uv or pip.</p></a>'
         '<a class="mk-card" href="guides/patterns-assets.html"><h3>Asset &amp; Library Extraction</h3><p>High-level asset_inventory, single-item extraction, embedded 3D models/fonts, and library split/merge.</p></a>'
         '<a class="mk-card" href="guides/launcher_outjob.html"><h3>Draftsman &amp; Desktop</h3><p>Experimental .PCBDwf workflows plus Windows X2.EXE launcher and .OutJob automation boundaries.</p></a>'
-        f'<a class="mk-card" href="releases/{html.escape(latest_ver, quote=True)}.html"><h3>Release Notes ({html.escape(latest_ver)})</h3><p>Per-version changelog archive across {len(releases)} releases.</p></a>'
+        f'<a class="mk-card" href="releases/{html.escape(latest_ver, quote=True)}.html"><h3>Release Notes ({html.escape(latest_ver)})</h3><p>Per-version changelog archive.</p></a>'
         "</div>"
     )
 
@@ -694,8 +726,7 @@ def _render_examples_gallery(examples: list[ExampleRecord]) -> str:
     all_cards = "".join(_render_example_card(ex, featured=False) for ex in examples)
     return (
         "<h1>Examples Showcase</h1>"
-        f"<p>Runnable Python workflows indexed from <code>examples/manifest.toml</code> "
-        f"({len(examples)} total examples).</p>"
+        "<p>Runnable Python workflows indexed from <code>examples/manifest.toml</code>.</p>"
         "<h2>Featured Showcase</h2>"
         f'<div class="mk-card-grid">{"".join(featured_cards)}</div>'
         "<h2>All Examples</h2>"
@@ -840,7 +871,50 @@ def _render_example_detail(
     return "\n".join(parts), tuple(toc)
 
 
+_HIGHLIGHT_BULLET_RE = re.compile(r"^- \*\*(.+?)\*\*:\s*(.*)$")
+
+
+def _extract_highlight_titles(body: str, limit: int = 10) -> list[str]:
+    """Extract concise highlight bullet headings from a release note's Highlights section."""
+    in_highlights = False
+    titles: list[str] = []
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("## "):
+            if in_highlights:
+                break
+            in_highlights = stripped.lower() == "## highlights"
+            continue
+        if not in_highlights:
+            continue
+        match = _HIGHLIGHT_BULLET_RE.match(stripped)
+        if match is not None:
+            titles.append(match.group(1).strip())
+            if len(titles) >= limit:
+                break
+    return titles
+
+
 def _render_releases_index_page(releases: list[ReleaseNoteEntry]) -> str:
+    latest_block = ""
+    if releases:
+        latest = releases[0]
+        highlights = _extract_highlight_titles(latest.body)
+        bullet_html = ""
+        if highlights:
+            items = "".join(f"<li>{render_inline(item)}</li>" for item in highlights)
+            bullet_html = f"<ul>{items}</ul>"
+        latest_block = (
+            '<section class="mk-panel">'
+            f'<h2>Latest: <a href="{html.escape(latest.version, quote=True)}.html">'
+            f"<code>{html.escape(latest.version)}</code></a></h2>"
+            f"<p>{render_inline(latest.summary or latest.title)}</p>"
+            f"{bullet_html}"
+            f'<p><a href="{html.escape(latest.version, quote=True)}.html">'
+            f"Read full {html.escape(latest.version)} release notes &rarr;</a></p>"
+            "</section>"
+        )
+
     rows = []
     for entry in releases:
         flag = (
@@ -852,13 +926,15 @@ def _render_releases_index_page(releases: list[ReleaseNoteEntry]) -> str:
             "<tr>"
             f'<td><a href="{html.escape(entry.version, quote=True)}.html"><code>{html.escape(entry.version)}</code></a></td>'
             f"<td>{flag}</td>"
-            f"<td>{html.escape(entry.summary or entry.title)}</td>"
+            f"<td>{render_inline(entry.summary or entry.title)}</td>"
             "</tr>"
         )
     return (
         "<h1>Release Notes</h1>"
-        f"<p>Per-version changelog archive ({len(releases)} releases). "
+        "<p>Per-version changelog archive. "
         "Each release is authored in its own Markdown file under <code>docs/releases/</code>.</p>"
+        f"{latest_block}"
+        "<h2>All Releases</h2>"
         '<div class="mk-table-wrap"><table>'
         "<thead><tr><th>Version</th><th>Type</th><th>Summary</th></tr></thead>"
         f"<tbody>{''.join(rows)}</tbody>"
@@ -867,10 +943,8 @@ def _render_releases_index_page(releases: list[ReleaseNoteEntry]) -> str:
 
 
 def _render_api_index_page(api_groups: tuple[ApiGroup, ...]) -> str:
-    total = sum(len(g.symbols) for g in api_groups)
     cards = "".join(
         f'<a class="mk-card" href="{html.escape(g.slug, quote=True)}.html">'
-        f'<span class="mk-badge" data-kind="info">{len(g.symbols)} symbols</span>'
         f"<h3>{html.escape(g.title)}</h3>"
         f"<p>{html.escape(g.description)}</p>"
         "</a>"
@@ -878,8 +952,8 @@ def _render_api_index_page(api_groups: tuple[ApiGroup, ...]) -> str:
     )
     return (
         "<h1>Python API Reference</h1>"
-        f"<p>Auto-generated from the declared Python package surface ({total} symbols "
-        f"across {len(api_groups)} subsystem groups). Use the Subsystem Guides for high-level "
+        "<p>Auto-generated from the declared Python package surface. "
+        "Use the Subsystem Guides for high-level "
         "mental models and workflows, and this reference for exact signatures and members.</p>"
         f'<div class="mk-card-grid">{cards}</div>'
     )
@@ -893,7 +967,10 @@ def _copy_static_assets(repo_root: Path, out_dir: Path) -> None:
         def _ignore_example_previews(directory: str, names: list[str]) -> set[str]:
             # Example preview SVGs are copied per-example into site/examples/previews/<id>/
             # by _render_example_detail(); skip duplicating them under site/assets/.
-            if Path(directory).resolve() == examples_img_dir.parent and "examples" in names:
+            if (
+                Path(directory).resolve() == examples_img_dir.parent
+                and "examples" in names
+            ):
                 return {"examples"}
             return set()
 
@@ -912,11 +989,17 @@ def _copy_static_assets(repo_root: Path, out_dir: Path) -> None:
                 target = dest_schemas / rel
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(path, target)
+    cruncher_schemas_src = repo_root / "docs" / "schemas" / "altium_cruncher"
+    if cruncher_schemas_src.is_dir():
+        dest_cruncher = out_dir / "schemas" / "files" / "altium_cruncher"
+        for path in cruncher_schemas_src.rglob("*.json"):
+            rel = path.relative_to(cruncher_schemas_src)
+            target = dest_cruncher / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
 
 
-def _upgrade_paired_svg_figures(
-    body_html: str, dest_rel: str, repo_root: Path
-) -> str:
+def _upgrade_paired_svg_figures(body_html: str, dest_rel: str, repo_root: Path) -> str:
     """Upgrade standalone Markdown SVG images that have a paired `*_dark.svg` sibling
     into interactive Paper/Dark `.mk-svg-frame` previews that also follow the page theme."""
     dest_dir = posixpath.dirname(dest_rel)
@@ -953,6 +1036,64 @@ def _upgrade_paired_svg_figures(
     return _STANDALONE_SVG_IMG_RE.sub(_replace, body_html)
 
 
+_AUTO_SCHEMA_CATALOG_RE = re.compile(
+    r"<!--\s*AUTO_SCHEMA_CATALOG:([a-z0-9_]+)\s*-->"
+)
+
+
+def _expand_schema_catalog_markers(body_html: str, repo_root: Path) -> str:
+    """Replace <!-- AUTO_SCHEMA_CATALOG:<pkg> --> markers with an auto-generated
+    table built directly from every *.schema.json file under docs/schemas/<pkg>/."""
+
+    def _replace(match: re.Match[str]) -> str:
+        pkg = match.group(1)
+        schemas_dir = repo_root / "docs" / "schemas" / pkg
+        if not schemas_dir.is_dir():
+            return ""
+        url_prefix = "files" if pkg == "altium_monkey" else f"files/{pkg}"
+        rows: list[str] = []
+        for schema_path in sorted(schemas_dir.rglob("*.schema.json")):
+            rel = schema_path.relative_to(schemas_dir).as_posix()
+            href = f"{url_prefix}/{rel}"
+            schema_id = ""
+            desc = ""
+            try:
+                payload = json.loads(schema_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                payload = {}
+            if isinstance(payload, dict):
+                props = payload.get("properties")
+                schema_prop = props.get("schema") if isinstance(props, dict) else None
+                if isinstance(schema_prop, dict) and isinstance(
+                    schema_prop.get("const"), str
+                ):
+                    schema_id = schema_prop["const"]
+                elif isinstance(payload.get("$id"), str):
+                    schema_id = payload["$id"]
+                if isinstance(payload.get("description"), str):
+                    desc = payload["description"].strip()
+            if not schema_id:
+                schema_id = schema_path.name.removesuffix(".schema.json")
+            rows.append(
+                "<tr>"
+                f"<td><code>{html.escape(schema_id)}</code></td>"
+                f"<td>{html.escape(desc)}</td>"
+                f'<td><a href="{html.escape(href, quote=True)}">'
+                f"<code>{html.escape(rel)}</code></a></td>"
+                "</tr>"
+            )
+        if not rows:
+            return ""
+        return (
+            '<div class="mk-table-wrap"><table>'
+            "<thead><tr><th>Schema ID</th><th>Description</th><th>JSON Schema</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody>"
+            "</table></div>"
+        )
+
+    return _AUTO_SCHEMA_CATALOG_RE.sub(_replace, body_html)
+
+
 def _render_markdown_pages(
     repo_root: Path,
     out_dir: Path,
@@ -965,6 +1106,7 @@ def _render_markdown_pages(
     symbol_targets: dict[str, str],
     *,
     rust_url: str | None = None,
+    portal_links: tuple[tuple[str, str, bool], ...] = (),
 ) -> None:
     skip = {
         "README.md",
@@ -996,6 +1138,8 @@ def _render_markdown_pages(
             resolve_code_link=code_links,
         )
         body_html = _upgrade_paired_svg_figures(rendered.html, dest_rel, repo_root)
+        if dest_rel == "schemas/index.html":
+            body_html = _expand_schema_catalog_markers(body_html, repo_root)
         title = rendered.title or src_path.stem.replace("_", " ").title()
         page_html = render_page(
             title=title,
@@ -1008,13 +1152,23 @@ def _render_markdown_pages(
             body_html=body_html,
             toc=rendered.toc,
             rust_url=rust_url,
+            portal_links=portal_links,
         )
         _write_html(out_dir, dest_rel, page_html)
         search_section = section_key.title()
-        search_keywords = src_rel
+        toc_terms = " ".join(entry.title for entry in rendered.toc)
+        search_keywords = f"{src_rel} {toc_terms}".strip()
         if dest_rel.startswith("cli/commands/"):
             search_section = "CLI Command"
-            search_keywords = f"acr altium-cruncher {src_path.stem} {src_rel}"
+            if title.startswith("x3 "):
+                runtime_prefix = "x3"
+            elif "Native (Rust)" in rendered.html:
+                runtime_prefix = "acr x3"
+            else:
+                runtime_prefix = "acr"
+            search_keywords = (
+                f"{runtime_prefix} altium-cruncher {src_path.stem} {src_rel}"
+            )
         search_records.append(
             SearchRecord(
                 title=title,
@@ -1034,6 +1188,7 @@ def _render_license_page(
     sidebar: tuple[NavSection, ...],
     *,
     rust_url: str | None = None,
+    portal_links: tuple[tuple[str, str, bool], ...] = (),
 ) -> None:
     lic = repo_root / "LICENSE"
     if not lic.is_file():
@@ -1054,6 +1209,7 @@ def _render_license_page(
             sidebar=sidebar,
             body_html=body,
             rust_url=rust_url,
+            portal_links=portal_links,
         ),
     )
 
@@ -1070,6 +1226,7 @@ def _render_release_pages(
     symbol_targets: dict[str, str],
     *,
     rust_url: str | None = None,
+    portal_links: tuple[tuple[str, str, bool], ...] = (),
 ) -> None:
     _write_html(
         out_dir,
@@ -1084,6 +1241,7 @@ def _render_release_pages(
             sidebar=sidebar,
             body_html=_render_releases_index_page(releases),
             rust_url=rust_url,
+            portal_links=portal_links,
         ),
     )
     for idx, entry in enumerate(releases):
@@ -1128,6 +1286,7 @@ def _render_release_pages(
                 body_html=body,
                 toc=rendered.toc,
                 rust_url=rust_url,
+                portal_links=portal_links,
             ),
         )
         search_records.append(
@@ -1176,21 +1335,33 @@ def _render_stroke_fonts_page(
             "Default",
             "altium-stroke",
             "Classic Altium PCB default stroke font — fixed-proportion geometric vectors ideal for silkscreen designators, tables, and retro CAD aesthetics.",
-            (("Light", 300, "60/5", "-light"), ("Regular", 400, "60/10", ""), ("Bold", 700, "60/15", "-bold")),
+            (
+                ("Light", 300, "60/5", "-light"),
+                ("Regular", 400, "60/10", ""),
+                ("Bold", 700, "60/15", "-bold"),
+            ),
         ),
         (
             "Altium Stroke Sans",
             "Sans Serif",
             "altium-stroke-sans",
             "Altium's proportional Sans Serif stroke font — clean, slightly tighter advance widths suited for dense fab drawings, pinout notes, and UI prose.",
-            (("Light", 300, "60/3.5", "-light"), ("Regular", 400, "60/7", ""), ("Bold", 700, "60/11", "-bold")),
+            (
+                ("Light", 300, "60/3.5", "-light"),
+                ("Regular", 400, "60/7", ""),
+                ("Bold", 700, "60/11", "-bold"),
+            ),
         ),
         (
             "Altium Stroke Serif",
             "Serif",
             "altium-stroke-serif",
             "Altium's technical Serif stroke font — crisp bracketed strokes for formal title blocks, schematic annotations, and engineering documentation.",
-            (("Light", 300, "60/2.5", "-light"), ("Regular", 400, "60/5", ""), ("Bold", 700, "60/7", "-bold")),
+            (
+                ("Light", 300, "60/2.5", "-light"),
+                ("Regular", 400, "60/5", ""),
+                ("Bold", 700, "60/7", "-bold"),
+            ),
         ),
     )
 
@@ -1213,7 +1384,7 @@ def _render_stroke_fonts_page(
     parts: list[str] = [
         '<p class="eyebrow">Typography &amp; Assets</p>',
         "<h1>Altium Stroke Fonts &amp; Downloads</h1>",
-        '<p><code>altium-monkey</code> ships installable desktop and webfont conversions of '
+        "<p><code>altium-monkey</code> ships installable desktop and webfont conversions of "
         "Altium Designer's three classic PCB vector stroke fonts — <strong>Altium Stroke</strong> "
         "(Default), <strong>Altium Stroke Sans</strong>, and <strong>Altium Stroke Serif</strong> — "
         "compiled in three calibrated stroke weights (<code>Light 300</code>, "
@@ -1347,6 +1518,7 @@ def build_site(
     out_dir: Path | None = None,
     include_api: bool = True,
     rust_url: str | None = None,
+    agent_monkey_url: str | None = None,
     codename: str = RELEASE_CODENAME,
     channel: str = "auto",
 ) -> Path:
@@ -1356,6 +1528,16 @@ def build_site(
     dest.mkdir(parents=True, exist_ok=True)
 
     normalized_rust_url = rust_url.strip() if rust_url and rust_url.strip() else None
+    normalized_agent_monkey_url = (
+        agent_monkey_url.strip()
+        if agent_monkey_url and agent_monkey_url.strip()
+        else None
+    )
+    portal_links: tuple[tuple[str, str, bool], ...] = (
+        (("Agent Monkey", normalized_agent_monkey_url, True),)
+        if normalized_agent_monkey_url
+        else ()
+    )
     version = _read_version(repo_root)
     examples = _load_examples(repo_root)
     releases = load_release_notes(repo_root / "docs" / "releases")
@@ -1388,6 +1570,7 @@ def build_site(
             body_html=fonts_html,
             toc=fonts_toc,
             rust_url=normalized_rust_url,
+            portal_links=portal_links,
         ),
     )
     search_records.append(
@@ -1434,6 +1617,7 @@ def build_site(
                 body_html=aod_html,
                 toc=aod_toc,
                 rust_url=normalized_rust_url,
+                portal_links=portal_links,
             ),
         )
         for entry in aod_doc.entries:
@@ -1464,8 +1648,10 @@ def build_site(
                 releases,
                 aod_count,
                 rust_url=normalized_rust_url,
+                agent_monkey_url=normalized_agent_monkey_url,
             ),
             rust_url=normalized_rust_url,
+            portal_links=portal_links,
         ),
     )
 
@@ -1480,6 +1666,7 @@ def build_site(
         search_records,
         symbol_targets,
         rust_url=normalized_rust_url,
+        portal_links=portal_links,
     )
     _render_license_page(
         repo_root,
@@ -1489,6 +1676,7 @@ def build_site(
         resolved_channel,
         sidebar,
         rust_url=normalized_rust_url,
+        portal_links=portal_links,
     )
     _render_release_pages(
         dest,
@@ -1501,6 +1689,7 @@ def build_site(
         search_records,
         symbol_targets,
         rust_url=normalized_rust_url,
+        portal_links=portal_links,
     )
 
     _write_html(
@@ -1516,6 +1705,7 @@ def build_site(
             sidebar=sidebar,
             body_html=_render_examples_gallery(examples),
             rust_url=normalized_rust_url,
+            portal_links=portal_links,
         ),
     )
     for ex in examples:
@@ -1537,6 +1727,7 @@ def build_site(
                 body_html=detail_html,
                 toc=detail_toc,
                 rust_url=normalized_rust_url,
+                portal_links=portal_links,
             ),
         )
         search_records.append(
@@ -1561,6 +1752,7 @@ def build_site(
             sidebar=sidebar,
             body_html=_render_api_index_page(api_groups),
             rust_url=normalized_rust_url,
+            portal_links=portal_links,
         ),
     )
     for group in api_groups:
@@ -1580,6 +1772,7 @@ def build_site(
                 body_html=group_html,
                 toc=group_toc,
                 rust_url=normalized_rust_url,
+                portal_links=portal_links,
             ),
         )
         for sym in group.symbols:
@@ -1646,7 +1839,9 @@ def check_internal_links(site_dir: Path) -> list[str]:
         rel_self = html_file.relative_to(site_dir)
         for match in _HREF_RE.finditer(text):
             href = match.group(1).strip()
-            if not href or href.startswith(("http://", "https://", "mailto:", "javascript:")):
+            if not href or href.startswith(
+                ("http://", "https://", "mailto:", "javascript:")
+            ):
                 continue
             tag_start = text.rfind("<", 0, match.start())
             tag_end = text.find(">", match.end())
@@ -1675,12 +1870,12 @@ def check_internal_links(site_dir: Path) -> list[str]:
             if fragment and resolved.suffix.lower() == ".html":
                 target_ids = ids_by_file.get(resolved)
                 if target_ids is None:
-                    target_ids = set(id_re.findall(resolved.read_text(encoding="utf-8")))
+                    target_ids = set(
+                        id_re.findall(resolved.read_text(encoding="utf-8"))
+                    )
                     ids_by_file[resolved] = target_ids
                 if fragment not in target_ids:
-                    broken.append(
-                        f"{rel_self} -> {href} (missing anchor #{fragment})"
-                    )
+                    broken.append(f"{rel_self} -> {href} (missing anchor #{fragment})")
         for match in _ASSET_SRC_RE.finditer(text):
             src = match.group(1).strip()
             if not src or src.startswith(("http://", "https://", "data:", "//")):
@@ -1741,6 +1936,12 @@ def main(argv: list[str]) -> int:
         help="Optional URL (absolute or relative, e.g. ../site_rust/index.html) for the standalone Rust docs portal link.",
     )
     parser.add_argument(
+        "--agent-monkey-url",
+        type=str,
+        default=None,
+        help="Optional URL (absolute or relative, e.g. agent-monkey/index.html) for the Agent Monkey docs portal link.",
+    )
+    parser.add_argument(
         "--channel",
         choices=VALID_CLI_CHANNELS,
         default="auto",
@@ -1754,6 +1955,7 @@ def main(argv: list[str]) -> int:
                 out_dir=Path(tmp) / "site",
                 include_api=not args.no_api,
                 rust_url=args.rust_url,
+                agent_monkey_url=args.agent_monkey_url,
                 channel=args.channel,
             )
             broken = check_internal_links(built)
@@ -1770,6 +1972,7 @@ def main(argv: list[str]) -> int:
         out_dir=args.out,
         include_api=not args.no_api,
         rust_url=args.rust_url,
+        agent_monkey_url=args.agent_monkey_url,
         channel=args.channel,
     )
     page_count = sum(1 for _ in built.rglob("*.html"))

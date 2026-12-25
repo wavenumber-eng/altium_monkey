@@ -1,0 +1,186 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:project_summary_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.project_summary"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "project_kind": {
+            "type": "string"
+        },
+        "active_variant": {
+            "type": "string"
+        },
+        "variants": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "document_counts": {
+            "$ref": "#/$defs/RecordInt32"
+        },
+        "schematic_sheets": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "component_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "component_prefix_counts": {
+            "$ref": "#/$defs/RecordInt32"
+        },
+        "net_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "power_rails": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "ground_rails": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "differential_pair_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "net_classes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "available_parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "pcb": {
+            "$ref": "#/$defs/PcbSummarySnapshot"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "project_kind",
+        "active_variant",
+        "variants",
+        "document_counts",
+        "schematic_sheets",
+        "component_count",
+        "component_prefix_counts",
+        "net_count",
+        "power_rails",
+        "ground_rails",
+        "differential_pair_count",
+        "net_classes",
+        "available_parameters",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_project_summary.",
+    "$defs": {
+        "RecordInt32": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+            }
+        },
+        "PcbSummarySnapshot": {
+            "type": "object",
+            "properties": {
+                "pcb_path": {
+                    "type": "string"
+                },
+                "units": {
+                    "$ref": "urn:agent-monkey:schema:length_unit:a0"
+                },
+                "board_width": {
+                    "type": "number"
+                },
+                "board_height": {
+                    "type": "number"
+                },
+                "copper_layer_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "component_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "net_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "impedance_profile_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "drill_pair_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "pcb_path",
+                "units",
+                "board_width",
+                "board_height",
+                "copper_layer_count",
+                "component_count",
+                "net_count",
+                "impedance_profile_count",
+                "drill_pair_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Compact PCB snapshot included in get_project_summary when a PCB is open."
+        }
+    }
+}

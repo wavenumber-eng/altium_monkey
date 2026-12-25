@@ -174,6 +174,15 @@
     "slug": "toon-warning-report"
   },
   {
+    "stem": "board_3d_scene_meta",
+    "model": "Board3DSceneMetaA0",
+    "kind": "output",
+    "source": "src/tsp/altium_cruncher/outputs/board-3d-scene-meta.tsp",
+    "schema": "docs/contracts/board_3d_scene_meta.a0.schema.json",
+    "validator": "validate-board-3d-scene-meta",
+    "slug": "board-3d-scene-meta"
+  },
+  {
     "stem": "bom_array",
     "model": "BomArray",
     "kind": "output",
@@ -562,131 +571,5 @@
     "schema": "docs/contracts/vdoc_config.a0.schema.json",
     "validator": "validate-vdoc",
     "slug": "vdoc"
-  },
-  {
-    "stem": "x3_altium_command",
-    "model": "X3AltiumCommand",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
-    "schema": "docs/contracts/x3_altium_command.a0.schema.json",
-    "validator": "validate-x3-altium-command",
-    "slug": "x3-altium-command"
-  },
-  {
-    "stem": "x3_altium_event",
-    "model": "X3AltiumEvent",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
-    "schema": "docs/contracts/x3_altium_event.a0.schema.json",
-    "validator": "validate-x3-altium-event",
-    "slug": "x3-altium-event"
-  },
-  {
-    "stem": "x3_altium_result",
-    "model": "X3AltiumResult",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/altium.tsp",
-    "schema": "docs/contracts/x3_altium_result.a0.schema.json",
-    "validator": "validate-x3-altium-result",
-    "slug": "x3-altium-result"
-  },
-  {
-    "stem": "x3_bootstrap",
-    "model": "X3Bootstrap",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/host.tsp",
-    "schema": "docs/contracts/x3_bootstrap.a0.schema.json",
-    "validator": "validate-x3-bootstrap",
-    "slug": "x3-bootstrap"
-  },
-  {
-    "stem": "x3_command",
-    "model": "X3Command",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/host.tsp",
-    "schema": "docs/contracts/x3_command.a0.schema.json",
-    "validator": "validate-x3-command",
-    "slug": "x3-command"
-  },
-  {
-    "stem": "x3_event",
-    "model": "X3Event",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/host.tsp",
-    "schema": "docs/contracts/x3_event.a0.schema.json",
-    "validator": "validate-x3-event",
-    "slug": "x3-event"
-  },
-  {
-    "stem": "x3_result",
-    "model": "X3Result",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/host.tsp",
-    "schema": "docs/contracts/x3_result.a0.schema.json",
-    "validator": "validate-x3-result",
-    "slug": "x3-result"
-  },
-  {
-    "stem": "x3_session",
-    "model": "X3Session",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/host.tsp",
-    "schema": "docs/contracts/x3_session.a0.schema.json",
-    "validator": "validate-x3-session",
-    "slug": "x3-session"
-  },
-  {
-    "stem": "x3_socket_client_frame",
-    "model": "X3SocketClientFrame",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/events.tsp",
-    "schema": "docs/contracts/x3_socket_client_frame.a0.schema.json",
-    "validator": "validate-x3-socket-client-frame",
-    "slug": "x3-socket-client-frame"
-  },
-  {
-    "stem": "x3_socket_connect",
-    "model": "X3SocketConnect",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/events.tsp",
-    "schema": "docs/contracts/x3_socket_connect.a0.schema.json",
-    "validator": "validate-x3-socket-connect",
-    "slug": "x3-socket-connect"
-  },
-  {
-    "stem": "x3_socket_server_frame",
-    "model": "X3SocketServerFrame",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/events.tsp",
-    "schema": "docs/contracts/x3_socket_server_frame.a0.schema.json",
-    "validator": "validate-x3-socket-server-frame",
-    "slug": "x3-socket-server-frame"
-  },
-  {
-    "stem": "x3_socket_ticket",
-    "model": "X3SocketTicket",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/events.tsp",
-    "schema": "docs/contracts/x3_socket_ticket.a0.schema.json",
-    "validator": "validate-x3-socket-ticket",
-    "slug": "x3-socket-ticket"
-  },
-  {
-    "stem": "x3_worker_request",
-    "model": "X3WorkerRequest",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/worker.tsp",
-    "schema": "docs/contracts/x3_worker_request.a0.schema.json",
-    "validator": "validate-x3-worker-request",
-    "slug": "x3-worker-request"
-  },
-  {
-    "stem": "x3_worker_response",
-    "model": "X3WorkerResponse",
-    "kind": "output",
-    "source": "src/tsp/altium_cruncher/x3/worker.tsp",
-    "schema": "docs/contracts/x3_worker_response.a0.schema.json",
-    "validator": "validate-x3-worker-response",
-    "slug": "x3-worker-response"
   }
 ]

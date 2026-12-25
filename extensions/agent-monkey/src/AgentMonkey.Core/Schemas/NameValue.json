@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:name_value:a0",
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string"
+        },
+        "value": {
+            "type": "string"
+        }
+    },
+    "required": [
+        "name",
+        "value"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Shared name/value pair used by project parameters and variant parameter overrides."
+}

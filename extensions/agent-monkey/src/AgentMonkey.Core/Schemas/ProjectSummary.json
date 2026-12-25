@@ -1,0 +1,54 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:project_summary:a0",
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "description": "Full path of the project file."
+        },
+        "name": {
+            "type": "string"
+        },
+        "is_focused": {
+            "type": "boolean",
+            "description": "True for the project Altium currently has focused."
+        },
+        "document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of source documents in the project."
+        },
+        "is_managed": {
+            "type": "boolean",
+            "description": "True when this project is managed in an Altium 365 / Enterprise Workspace."
+        },
+        "managed_project_guid": {
+            "type": "string",
+            "description": "Altium 365 managed project GUID, or empty when local/unmanaged."
+        },
+        "vault_guid": {
+            "type": "string",
+            "description": "Connected vault GUID associated with this project, or empty."
+        },
+        "vault_hrid": {
+            "type": "string",
+            "description": "Connected vault HRID associated with this project, or empty."
+        },
+        "vcs_active": {
+            "type": "boolean",
+            "description": "True when version control is active for this project."
+        }
+    },
+    "required": [
+        "path",
+        "name",
+        "is_focused",
+        "document_count"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A project open in this Altium session."
+}

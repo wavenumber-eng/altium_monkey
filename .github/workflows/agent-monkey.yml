@@ -1,0 +1,52 @@
+name: Agent Monkey
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/agent-monkey.yml
+      - extensions/agent-monkey/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/agent-monkey.yml
+      - extensions/agent-monkey/**
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  check:
+    name: agent-monkey-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Contracts, docs, host-free C# tests, and installer tests
+        shell: pwsh
+        working-directory: extensions/agent-monkey
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build/check.ps1
+
+      - name: Self-contained plain copy check (no Altium)
+        shell: pwsh
+        working-directory: extensions/agent-monkey
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build/check-copy-out.ps1 -SkipAltium

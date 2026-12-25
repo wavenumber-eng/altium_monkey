@@ -1,0 +1,93 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_project_variants_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Full path of an open project file (.PrjPcb)."
+        },
+        "action": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "list"
+                },
+                {
+                    "type": "string",
+                    "const": "create_variant"
+                },
+                {
+                    "type": "string",
+                    "const": "delete_variant"
+                },
+                {
+                    "type": "string",
+                    "const": "set_component"
+                },
+                {
+                    "type": "string",
+                    "const": "clear_component"
+                }
+            ]
+        },
+        "variant_name": {
+            "type": "string",
+            "description": "Variant name/description for create_variant, delete_variant, set_component, or clear_component (or optional filter for list)."
+        },
+        "designator": {
+            "type": "string",
+            "description": "Physical designator (e.g. R12) for set_component or clear_component."
+        },
+        "variation_kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "FITTED"
+                },
+                {
+                    "type": "string",
+                    "const": "NOT_FITTED"
+                },
+                {
+                    "type": "string",
+                    "const": "ALTERNATE"
+                }
+            ],
+            "description": "Variation kind for set_component."
+        },
+        "alternate_part": {
+            "type": "string",
+            "description": "Alternate library part name when variation_kind=ALTERNATE."
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            },
+            "description": "Optional component parameter overrides for set_component."
+        },
+        "remove_parameters": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 64,
+            "description": "Optional component parameter override names to remove during set_component."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and preview without modifying the project."
+        }
+    },
+    "required": [
+        "project_path",
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_project_variants."
+}

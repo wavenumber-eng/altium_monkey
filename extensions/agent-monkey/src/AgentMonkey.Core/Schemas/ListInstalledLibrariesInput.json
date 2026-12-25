@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:list_installed_libraries_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional open project path so project-scoped available libraries are included."
+        },
+        "include_available": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to also return all available libraries (installed + project + search paths)."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for list_installed_libraries."
+}

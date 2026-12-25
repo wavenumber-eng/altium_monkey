@@ -1,0 +1,81 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:document_frame:a0",
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string"
+        },
+        "kind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "sheet"
+                },
+                {
+                    "type": "string",
+                    "const": "board"
+                },
+                {
+                    "type": "string",
+                    "const": "schlib"
+                },
+                {
+                    "type": "string",
+                    "const": "pcblib"
+                },
+                {
+                    "type": "string",
+                    "const": "mbs"
+                },
+                {
+                    "type": "string",
+                    "const": "mba"
+                }
+            ]
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0"
+        },
+        "origin": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "user"
+                },
+                {
+                    "type": "string",
+                    "const": "sheet_corner"
+                },
+                {
+                    "type": "string",
+                    "const": "library_origin"
+                },
+                {
+                    "type": "string",
+                    "const": "assembly_origin"
+                }
+            ],
+            "description": "user: from the board's user origin. sheet_corner: from the sheet's bottom-left corner. library_origin: from the library component's (0, 0) origin. assembly_origin: 3D origin of a multi-board assembly (mm)."
+        },
+        "extent": {
+            "$ref": "urn:agent-monkey:schema:rect:a0",
+            "description": "The sheet's drawing area, the extent of the board outline, or the union of library symbol bounds."
+        },
+        "snap_grid": {
+            "type": "number",
+            "description": "The active snap grid size of the document, in the call's units, when available."
+        }
+    },
+    "required": [
+        "path",
+        "kind",
+        "units",
+        "origin",
+        "extent"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The document a result is about, and how its positions are given."
+}

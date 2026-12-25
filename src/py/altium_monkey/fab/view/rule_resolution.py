@@ -6,7 +6,8 @@ import math
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
+from functools import lru_cache
 from typing import Literal
 
 from altium_monkey.altium_pcb_rule import AltiumPcbRule
@@ -46,6 +47,9 @@ ManufacturingRuleObjectKind = Literal[
     "cutout_edge",
     "split_barrier",
     "split_continuation",
+    "net",
+    "differential_pair",
+    "xsignal",
 ]
 ManufacturingRuleNetRelationship = Literal[
     "same_net",
@@ -56,7 +60,48 @@ ManufacturingRuleNetRelationship = Literal[
 ]
 ManufacturingRuleLayerRelationship = Literal["same_layer", "adjacent_layer"]
 ManufacturingRuleCopperLayer = Literal["signal", "plane", "multi_layer", "non_copper"]
+ManufacturingRuleLayerPosition = Literal[
+    "top", "bottom", "mid", "multi_layer", "silkscreen", "other"
+]
+ManufacturingRuleViaKind = Literal["thru", "buried", "micro"]
+ManufacturingRuleHoleShape = Literal["round", "slot", "square"]
 ManufacturingRuleBoardUnit = Literal["imperial", "metric"]
+
+
+@dataclass(frozen=True)
+class ManufacturingRulePadLayerGeometry:
+    """Pad land shape, size, and corner radius percent on one layer."""
+
+    shape_name: str
+    x_source_units: int
+    y_source_units: int
+    corner_percent: int = 0
+
+
+@dataclass(frozen=True)
+class ManufacturingRulePadGeometry:
+    """Per-layer pad geometry for PadShape_*, PadXSize_*, PadYSize_*, Pad_CornerRadius_*."""
+
+    all_layers: ManufacturingRulePadLayerGeometry | None = None
+    top_layer: ManufacturingRulePadLayerGeometry | None = None
+    bottom_layer: ManufacturingRulePadLayerGeometry | None = None
+    mid_layers: tuple[tuple[int, ManufacturingRulePadLayerGeometry], ...] = ()
+
+    def on(self, layer: str) -> ManufacturingRulePadLayerGeometry | None:
+        if layer == "all_layers":
+            return self.all_layers or self.top_layer or self.bottom_layer
+        if layer == "top_layer":
+            return self.top_layer or self.all_layers
+        if layer == "bottom_layer":
+            return self.bottom_layer or self.all_layers
+        if layer.startswith("mid_layer_"):
+            idx = int(layer[len("mid_layer_") :])
+            for mid_idx, fact in self.mid_layers:
+                if mid_idx == idx:
+                    return fact
+            return self.all_layers
+        return None
+
 
 _MANUFACTURING_RULE_OBJECT_KINDS = frozenset(
     {
@@ -77,6 +122,9 @@ _MANUFACTURING_RULE_OBJECT_KINDS = frozenset(
         "cutout_edge",
         "split_barrier",
         "split_continuation",
+        "net",
+        "differential_pair",
+        "xsignal",
     }
 )
 _MANUFACTURING_RULE_NET_RELATIONSHIPS = frozenset(
@@ -139,10 +187,12 @@ class ManufacturingRuleQuery:
     # included, and every pad class name on the board (InPadClass).
     pad_class_names: tuple[str, ...] | None = None
     pad_class_authority_names: tuple[str, ...] | None = None
-    # InRegion reads a pad's or via's location and any other object's
+    # InRegion* reads a pad's or via's location and any other object's
     # bounding rectangle (left, bottom, right, top), in mils.
     location_mils: tuple[float, float] | None = None
     bounding_rectangle_mils: tuple[float, float, float, float] | None = None
+    # Board origin (Board6 ORIGINX/ORIGINY) in mils for InRegionRelative.
+    board_origin_mils: tuple[float, float] | None = None
     # differential_pair_known: the differential pair facts are supplied;
     # differential_pair_name is the pair of the object's net (None: none),
     # and differential_pair_class_names the differential pair classes that
@@ -169,6 +219,26 @@ class ManufacturingRuleQuery:
     hole_source_units: int | None = None
     # The board's unit (Board6 DISPLAYUNIT), in which a bare length reads.
     board_unit: ManufacturingRuleBoardUnit | None = None
+    # Extended facts for DRC and PCB scope predicates.
+    layer_position: ManufacturingRuleLayerPosition | None = None
+    layer_class_names: tuple[str, ...] | None = None
+    polygon_class_names: tuple[str, ...] | None = None
+    is_stitching_via: bool | None = None
+    via_kind: ManufacturingRuleViaKind | None = None
+    hole_shape: ManufacturingRuleHoleShape | None = None
+    drill_layer_pairs: tuple[str, ...] | None = None
+    is_board_cutout: bool | None = None
+    union_names: tuple[str, ...] | None = None
+    within_rooms: tuple[str, ...] | None = None
+    touches_rooms: tuple[str, ...] | None = None
+    pad_designator: str | None = None
+    width_source_units: int | None = None
+    pad_geometry: ManufacturingRulePadGeometry | None = None
+    xsignal_known: bool = False
+    xsignal_names: tuple[str, ...] = ()
+    xsignal_class_names: tuple[str, ...] = ()
+    xnet_names: tuple[str, ...] = ()
+    xnet_class_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _validate_rule_query(self)
@@ -334,9 +404,14 @@ def _validate_ownership_facts(query: ManufacturingRuleQuery) -> None:
 def _validate_extent(query: ManufacturingRuleQuery) -> None:
     location = query.location_mils
     rectangle = query.bounding_rectangle_mils
+    origin = query.board_origin_mils
     if location is not None and not _finite_numbers(location, 2):
         raise PcbRuleResolutionError(
             "invalid_rule_query", "location must be two finite numbers"
+        )
+    if origin is not None and not _finite_numbers(origin, 2):
+        raise PcbRuleResolutionError(
+            "invalid_rule_query", "board origin must be two finite numbers"
         )
     if rectangle is None:
         return
@@ -381,7 +456,9 @@ def _validate_polygon_definition_query_names(query: ManufacturingRuleQuery) -> N
             "invalid_rule_query",
             "manufacturing rule query has invalid polygon definition authority",
         )
-    if name is not None and name not in set(authority):
+    if name is not None and _ascii_fold(name) not in {
+        _ascii_fold(value) for value in authority
+    }:
         raise PcbRuleResolutionError(
             "invalid_rule_query",
             "polygon definition name must belong to the supplied name authority",
@@ -400,28 +477,37 @@ def _validate_class_query_names(
         )
     if memberships is None or authority is None:
         return
-    if not _valid_query_name_tuple(memberships) or not _valid_query_name_tuple(
-        authority
-    ):
+    authority_names = _folded_query_name_set(authority)
+    membership_names = _folded_query_name_set(memberships)
+    if authority_names is None or membership_names is None:
         raise PcbRuleResolutionError(
             "invalid_rule_query",
             f"manufacturing rule query has invalid {label} facts",
         )
-    authority_names = {_ascii_fold(name) for name in authority}
-    if any(_ascii_fold(name) not in authority_names for name in memberships):
+    if not membership_names.issubset(authority_names):
         raise PcbRuleResolutionError(
             "invalid_rule_query",
             f"{label} memberships must belong to the supplied class authority",
         )
 
 
+@lru_cache(maxsize=4096)
+def _folded_query_name_set(values: tuple[str, ...]) -> frozenset[str] | None:
+    if type(values) is not tuple:
+        return None
+    if any(type(value) is not str or not value.strip() for value in values):
+        return None
+    normalized = tuple(_ascii_fold(value) for value in values)
+    folded = frozenset(normalized)
+    if len(folded) != len(normalized):
+        return None
+    return folded
+
+
 def _valid_query_name_tuple(values: tuple[str, ...]) -> bool:
     if type(values) is not tuple:
         return False
-    if any(type(value) is not str or not value.strip() for value in values):
-        return False
-    normalized = tuple(_ascii_fold(value) for value in values)
-    return len(set(normalized)) == len(normalized)
+    return _folded_query_name_set(values) is not None
 
 
 def _validate_binary_query_references(query: ManufacturingBinaryRuleQuery) -> None:
@@ -538,6 +624,357 @@ def select_manufacturing_binary_rule(
     )
 
 
+_NET_SCOPE_ACCEPTED: dict[str, ManufacturingRuleNetRelationship | None] = {
+    "anynet": None,
+    "enetscope_anynet": None,
+    "differentnets": "different_nets",
+    "enetscope_differentnetsonly": "different_nets",
+    "samenet": "same_net",
+    "samenetonly": "same_net",
+    "enetscope_samenetonly": "same_net",
+    "differentdiffpairs": "different_diff_pairs",
+    "differentpairs": "different_diff_pairs",
+    "enetscope_differentdiffpairsonly": "different_diff_pairs",
+    "samediffpairs": "same_diff_pair",
+    "samediffpair": "same_diff_pair",
+    "enetscope_samediffpaironly": "same_diff_pair",
+}
+
+_LAYER_KIND_ACCEPTED: dict[str, ManufacturingRuleLayerRelationship] = {
+    "samelayer": "same_layer",
+    "erulelayerkind_samelayer": "same_layer",
+    "adjacentlayer": "adjacent_layer",
+    "adjacentlayers": "adjacent_layer",
+    "erulelayerkind_adjacentlayer": "adjacent_layer",
+}
+
+
+def _query_signature_without_extent(
+    query: ManufacturingRuleQuery,
+) -> tuple[object, ...]:
+    """Complete hashable signature of every rule-query field except geometry extent."""
+    return (
+        query.object_kind,
+        query.locked,
+        query.testpoint_top,
+        query.testpoint_bottom,
+        query.net_name,
+        query.layer_name,
+        query.net_class_names,
+        query.net_class_authority_names,
+        query.component_class_names,
+        query.component_class_authority_names,
+        query.polygon_definition_name,
+        query.polygon_definition_authority_names,
+        query.component_ownership_exact,
+        query.component_designator,
+        query.component_footprint,
+        query.in_component,
+        query.in_any_net,
+        query.keepout,
+        query.copper_layer,
+        query.in_polygon,
+        query.polygon_owner_name,
+        query.pad_class_names,
+        query.pad_class_authority_names,
+        query.differential_pair_known,
+        query.differential_pair_name,
+        query.differential_pair_class_names,
+        query.pad_plated,
+        query.pad_name,
+        query.fab_testpoint_top,
+        query.fab_testpoint_bottom,
+        query.assy_testpoint_top,
+        query.assy_testpoint_bottom,
+        query.via_diameter_source_units,
+        query.hole_source_units,
+        query.board_unit,
+        query.layer_position,
+        query.layer_class_names,
+        query.polygon_class_names,
+        query.is_stitching_via,
+        query.via_kind,
+        query.hole_shape,
+        query.drill_layer_pairs,
+        query.is_board_cutout,
+        query.union_names,
+        query.within_rooms,
+        query.touches_rooms,
+        query.pad_designator,
+        query.width_source_units,
+        query.pad_geometry,
+        query.xsignal_known,
+        query.xsignal_names,
+        query.xsignal_class_names,
+        query.xnet_names,
+        query.xnet_class_names,
+    )
+
+
+class _PreparedRuleSetBase:
+    """Shared query-signature cache behavior for prepared rule sets."""
+
+    __slots__ = ()
+
+    _query_sig_cache: dict[int, tuple[ManufacturingRuleQuery, object]]
+    _uses_region_extent: bool
+
+    def _query_sig(self, query: ManufacturingRuleQuery) -> object:
+        qid = id(query)
+        cached = self._query_sig_cache.get(qid)
+        if cached is not None and cached[0] is query:
+            return cached[1]
+        sig: object = (
+            query
+            if self._uses_region_extent
+            else _query_signature_without_extent(query)
+        )
+        self._query_sig_cache[qid] = (query, sig)
+        return sig
+
+
+class PreparedBinaryRuleSet(_PreparedRuleSetBase):
+    """Pre-ordered enabled binary rules of one kind with sound scope/selection caching."""
+
+    __slots__ = (
+        "_check_subscope",
+        "_entries",
+        "_initial_skipped",
+        "_is_clearance",
+        "_query_sig_cache",
+        "_scope_cache",
+        "_select_cache",
+        "_uses_region_extent",
+        "rules",
+    )
+
+    def __init__(self, rules: Iterable[AltiumPcbRule], rule_kind: str) -> None:
+        expected_kind = rule_kind.strip().casefold()
+        self._check_subscope = expected_kind in _TWO_OBJECT_RULE_KINDS
+        self._is_clearance = expected_kind == "clearance"
+        initial_skipped: list[PcbRuleResolutionError] = []
+        ordered = _rules_in_priority_order(rules, rule_kind, initial_skipped)
+        self._initial_skipped = tuple(initial_skipped)
+        self.rules: tuple[AltiumPcbRule, ...] = tuple(ordered)
+        self._uses_region_extent = any(
+            "inregion" in rule.scope1_expression.casefold()
+            or "inregion" in rule.scope2_expression.casefold()
+            for rule in ordered
+        )
+        entries: list[
+            tuple[
+                AltiumPcbRule,
+                ManufacturingRuleNetRelationship | None | PcbRuleResolutionError,
+                ManufacturingRuleLayerRelationship | PcbRuleResolutionError | None,
+                bool,
+                bool,
+            ]
+        ] = []
+        for rule in ordered:
+            net_req: (
+                ManufacturingRuleNetRelationship | None | PcbRuleResolutionError
+            ) = None
+            layer_req: (
+                ManufacturingRuleLayerRelationship | PcbRuleResolutionError | None
+            ) = None
+            if self._check_subscope:
+                n_norm = "".join(rule.net_scope.strip().casefold().split())
+                if n_norm in _NET_SCOPE_ACCEPTED:
+                    net_req = _NET_SCOPE_ACCEPTED[n_norm]
+                else:
+                    net_req = PcbRuleResolutionError(
+                        "unsupported_rule_subscope",
+                        f"{_rule_label(rule)} has unsupported net scope {rule.net_scope!r}",
+                    )
+                l_norm = "".join(rule.layer_kind.strip().casefold().split())
+                if l_norm in _LAYER_KIND_ACCEPTED:
+                    layer_req = _LAYER_KIND_ACCEPTED[l_norm]
+                else:
+                    layer_req = PcbRuleResolutionError(
+                        "unsupported_rule_subscope",
+                        f"{_rule_label(rule)} has unsupported layer kind {rule.layer_kind!r}",
+                    )
+            s1_all = rule.scope1_expression.strip().casefold() == "all"
+            s2_all = rule.scope2_expression.strip().casefold() == "all"
+            entries.append((rule, net_req, layer_req, s1_all, s2_all))
+        self._entries = tuple(entries)
+        self._query_sig_cache: dict[int, tuple[ManufacturingRuleQuery, object]] = {}
+        self._scope_cache: dict[
+            object, dict[tuple[int, int], bool | PcbRuleResolutionError]
+        ] = {}
+        self._select_cache: dict[
+            tuple[
+                object,
+                object,
+                ManufacturingRuleNetRelationship,
+                ManufacturingRuleLayerRelationship,
+            ],
+            tuple[AltiumPcbRule | None, tuple[PcbRuleResolutionError, ...]],
+        ] = {}
+
+    def _eval_side(
+        self,
+        rule_idx: int,
+        side: int,
+        rule: AltiumPcbRule,
+        query: ManufacturingRuleQuery,
+        query_sig: object,
+        is_all: bool,
+    ) -> bool:
+        if is_all:
+            return True
+        per_q = self._scope_cache.get(query_sig)
+        if per_q is None:
+            per_q = {}
+            self._scope_cache[query_sig] = per_q
+        key = (rule_idx, side)
+        cached = per_q.get(key)
+        if cached is not None:
+            if isinstance(cached, PcbRuleResolutionError):
+                raise cached
+            return cached
+        expr = rule.scope1_expression if side == 0 else rule.scope2_expression
+        try:
+            res = _evaluate_scope(expr, query, rule)
+        except PcbRuleResolutionError as exc:
+            per_q[key] = exc
+            raise
+        per_q[key] = res
+        return res
+
+    def select(
+        self,
+        first: ManufacturingRuleQuery,
+        second: ManufacturingRuleQuery,
+        net_relationship: ManufacturingRuleNetRelationship,
+        layer_relationship: ManufacturingRuleLayerRelationship,
+        skipped: list[PcbRuleResolutionError] | None = None,
+    ) -> AltiumPcbRule | None:
+        if not self._entries:
+            if skipped is not None and self._initial_skipped:
+                skipped.extend(self._initial_skipped)
+            return None
+        sig_first = self._query_sig(first)
+        sig_second = self._query_sig(second)
+        sel_key = (sig_first, sig_second, net_relationship, layer_relationship)
+        cached_sel = self._select_cache.get(sel_key)
+        if cached_sel is not None:
+            if skipped is not None and cached_sel[1]:
+                skipped.extend(cached_sel[1])
+            return cached_sel[0]
+
+        local_skipped: list[PcbRuleResolutionError] = (
+            list(self._initial_skipped) if self._initial_skipped else []
+        )
+        check_sub = self._check_subscope
+        keepout_bypass = self._is_clearance and (
+            first.keepout is True or second.keepout is True
+        )
+        chosen: AltiumPcbRule | None = None
+        for idx, (rule, net_req, layer_req, s1_all, s2_all) in enumerate(self._entries):
+            if check_sub and not _prepared_subscope_allows(
+                net_req,
+                layer_req,
+                net_relationship,
+                layer_relationship,
+                keepout_bypass,
+                local_skipped,
+            ):
+                continue
+            try:
+                if (
+                    self._eval_side(idx, 0, rule, first, sig_first, s1_all)
+                    and self._eval_side(idx, 1, rule, second, sig_second, s2_all)
+                ) or (
+                    self._eval_side(idx, 0, rule, second, sig_second, s1_all)
+                    and self._eval_side(idx, 1, rule, first, sig_first, s2_all)
+                ):
+                    chosen = rule
+                    break
+            except PcbRuleResolutionError as exc:
+                local_skipped.append(exc)
+        skipped_tuple = tuple(local_skipped)
+        self._select_cache[sel_key] = (chosen, skipped_tuple)
+        if skipped is not None and skipped_tuple:
+            skipped.extend(skipped_tuple)
+        return chosen
+
+    @property
+    def initial_skipped(self) -> tuple[PcbRuleResolutionError, ...]:
+        """Resolution errors collected while ordering enabled rules."""
+        return self._initial_skipped
+
+
+class PreparedUnaryRuleSet(_PreparedRuleSetBase):
+    """Pre-ordered enabled unary rules of one kind with sound scope/selection caching."""
+
+    __slots__ = (
+        "_entries",
+        "_initial_skipped",
+        "_query_sig_cache",
+        "_select_cache",
+        "_uses_region_extent",
+        "rules",
+    )
+
+    def __init__(self, rules: Iterable[AltiumPcbRule], rule_kind: str) -> None:
+        initial_skipped: list[PcbRuleResolutionError] = []
+        ordered = _rules_in_priority_order(rules, rule_kind, initial_skipped)
+        self._initial_skipped = tuple(initial_skipped)
+        self.rules: tuple[AltiumPcbRule, ...] = tuple(ordered)
+        self._uses_region_extent = any(
+            "inregion" in rule.scope1_expression.casefold() for rule in ordered
+        )
+        self._entries: tuple[tuple[AltiumPcbRule, bool], ...] = tuple(
+            (rule, rule.scope1_expression.strip().casefold() == "all")
+            for rule in ordered
+        )
+        self._query_sig_cache: dict[int, tuple[ManufacturingRuleQuery, object]] = {}
+        self._select_cache: dict[
+            object, tuple[AltiumPcbRule | None, tuple[PcbRuleResolutionError, ...]]
+        ] = {}
+
+    @property
+    def initial_skipped(self) -> tuple[PcbRuleResolutionError, ...]:
+        """Resolution errors collected while ordering enabled rules."""
+        return self._initial_skipped
+
+    def select(
+        self,
+        query: ManufacturingRuleQuery,
+        skipped: list[PcbRuleResolutionError] | None = None,
+    ) -> AltiumPcbRule | None:
+        if not self._entries:
+            if skipped is not None and self._initial_skipped:
+                skipped.extend(self._initial_skipped)
+            return None
+        sig = self._query_sig(query)
+        cached = self._select_cache.get(sig)
+        if cached is not None:
+            if skipped is not None and cached[1]:
+                skipped.extend(cached[1])
+            return cached[0]
+        local_skipped: list[PcbRuleResolutionError] = (
+            list(self._initial_skipped) if self._initial_skipped else []
+        )
+        chosen: AltiumPcbRule | None = None
+        for rule, is_all in self._entries:
+            if is_all:
+                chosen = rule
+                break
+            try:
+                if _evaluate_scope(rule.scope1_expression, query, rule):
+                    chosen = rule
+                    break
+            except PcbRuleResolutionError as exc:
+                local_skipped.append(exc)
+        skipped_tuple = tuple(local_skipped)
+        self._select_cache[sig] = (chosen, skipped_tuple)
+        if skipped is not None and skipped_tuple:
+            skipped.extend(skipped_tuple)
+        return chosen
+
+
 def _first_matching_rule(
     rules: Iterable[AltiumPcbRule],
     rule_kind: str,
@@ -563,9 +1000,14 @@ def _rules_in_priority_order(
     their saved order, Altium's rule list order."""
 
     expected_kind = rule_kind.strip().casefold()
+    accepted_kinds = (
+        {"unroutednet", "brokennet"}
+        if expected_kind in {"unroutednet", "brokennet"}
+        else {expected_kind}
+    )
     ordered: list[tuple[int, AltiumPcbRule]] = []
     for rule in rules:
-        if rule.rule_kind.strip().casefold() != expected_kind:
+        if rule.rule_kind.strip().casefold() not in accepted_kinds:
             continue
         try:
             priority = _enabled_rule_priority(rule)
@@ -612,23 +1054,46 @@ def _rule_applies(rule: AltiumPcbRule, query: ManufacturingRuleQuery) -> bool:
 # NETSCOPE and LAYERKIND. PlaneConnect and PlaneClearance are one-object
 # rules taken by the unary selector: on boards whose only PlaneConnect rule
 # is saved DifferentNets with Direct style, Altium's plane
-# Gerbers connect every hole on the plane's own net directly. The other
-# kinds listed here still apply their NETSCOPE until a capture confirms the
-# override list for them (PolygonConnect first).
+# Gerbers connect every hole on the plane's own net directly. PolygonConnect
+# also bypasses NETSCOPE/LAYERKIND (matching Altium live behavior).
 _TWO_OBJECT_RULE_KINDS = frozenset(
     {
         "clearance",
         "componentclearance",
-        "holetoholeclearance",
         "minimumsoldermasksliver",
         "parallelsegment",
-        "polygonconnect",
-        "shortcircuit",
         "silktosilkclearance",
         "silktosoldermaskclearance",
         "silkscreenovercomponentpads",
     }
 )
+
+
+def _prepared_subscope_allows(
+    net_req: ManufacturingRuleNetRelationship | None | PcbRuleResolutionError,
+    layer_req: ManufacturingRuleLayerRelationship | PcbRuleResolutionError | None,
+    net_relationship: ManufacturingRuleNetRelationship,
+    layer_relationship: ManufacturingRuleLayerRelationship,
+    keepout_bypass: bool,
+    local_skipped: list[PcbRuleResolutionError],
+) -> bool:
+    if isinstance(net_req, PcbRuleResolutionError):
+        local_skipped.append(net_req)
+        return False
+    if not keepout_bypass and net_req is not None:
+        if net_req == "different_nets":
+            if net_relationship not in {
+                "different_nets",
+                "same_diff_pair",
+                "different_diff_pairs",
+            }:
+                return False
+        elif net_relationship != net_req:
+            return False
+    if isinstance(layer_req, PcbRuleResolutionError):
+        local_skipped.append(layer_req)
+        return False
+    return layer_req is None or layer_relationship == layer_req
 
 
 def _binary_rule_applies(
@@ -638,10 +1103,14 @@ def _binary_rule_applies(
     # Altium's binary rule lookup: the subscope test, then
     # (Scope1(a) and Scope2(b)) or (Scope1(b) and Scope2(a)), each part
     # evaluated only when the parts before it leave the answer open.
-    if rule.rule_kind.strip().casefold() in _TWO_OBJECT_RULE_KINDS and not (
-        _net_scope_applies(rule, query) and _layer_kind_applies(rule, query)
-    ):
-        return False
+    kind_norm = rule.rule_kind.strip().casefold()
+    if kind_norm in _TWO_OBJECT_RULE_KINDS:
+        keepout_bypass = kind_norm == "clearance" and (
+            query.first.keepout is True or query.second.keepout is True
+        )
+        net_ok = _net_scope_applies(rule, query) or keepout_bypass
+        if not (net_ok and _layer_kind_applies(rule, query)):
+            return False
     return _scopes_take(rule, query.first, query.second) or _scopes_take(
         rule, query.second, query.first
     )
@@ -686,7 +1155,15 @@ def _net_scope_applies(
             "unsupported_rule_subscope",
             f"{_rule_label(rule)} has unsupported net scope {rule.net_scope!r}",
         ) from exc
-    return required is None or query.net_relationship == required
+    if required is None:
+        return True
+    if required == "different_nets":
+        return query.net_relationship in {
+            "different_nets",
+            "same_diff_pair",
+            "different_diff_pairs",
+        }
+    return query.net_relationship == required
 
 
 def _layer_kind_applies(
@@ -812,6 +1289,10 @@ _OBJECT_KIND_TESTS: dict[str, frozenset[str]] = {
     "IsArc": frozenset({"arc"}),
     "IsFill": frozenset({"fill"}),
     "IsText": frozenset({"text"}),
+    "IsRegion": frozenset({"region"}),
+    "IsPoly": frozenset({"polygon"}),
+    "IsPolygon": frozenset({"polygon"}),
+    "IsBoardOutline": frozenset({"outline_edge"}),
 }
 
 
@@ -830,13 +1311,29 @@ def _term_applies(
         return _testpoint_comparison_applies(term, query, rule)
     if term.predicate == "PadIsPlated":
         return _pad_plated_comparison_applies(term, query, rule)
+    if term.predicate == "Keepout":
+        return _keepout_comparison_applies(term, query, rule)
     if term.predicate == "ObjectKind":
         return _object_kind_comparison_applies(term, query, rule)
     if term.predicate == "Component":
         return _component_comparison_applies(term, query, rule)
-    if term.predicate == "InRegion":
-        return _region_applies(term.numbers, query, rule)
+    if term.predicate == "Layer":
+        return _layer_comparison_applies(term, query, rule)
+    if term.predicate == "Net":
+        return _net_comparison_applies(term, query, rule)
+    if term.predicate == "Name":
+        return _name_comparison_applies(term, query, rule)
+    if term.predicate == "PadShape":
+        return _pad_shape_comparison_applies(term, query, rule)
+    if term.predicate == "PadCornerRadius":
+        return _pad_corner_radius_comparison_applies(term, query, rule)
+    if term.predicate == "HasFootprintPad":
+        return _has_footprint_pad_applies(term, query, rule)
+    if term.predicate in {"InRegion", "InRegionAbsolute", "InRegionRelative"}:
+        return _region_applies(term.predicate, term.numbers, query, rule)
     assert term.argument is not None
+    if term.unquoted_argument:
+        return _unquoted_name_applies(term.predicate, term.argument, query, rule)
     return _NAME_PREDICATES[term.predicate](term.argument, query, rule)
 
 
@@ -897,13 +1394,15 @@ def _any_net_applies(query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> bool
 
 
 def _free_applies(query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> bool:
-    # Not (InAnyComponent or InAnyNet); a polygon is never free,
-    # and a board-cutout region is not, which a region query does not tell.
+    # Not (InAnyComponent or InAnyNet); a polygon or board-cutout region is never free.
     _require_primitive(query, "IsFree", rule)
     if query.object_kind == "polygon":
         return False
     if query.object_kind == "region":
-        raise _unresolved(rule, "requires the region kind for IsFree")
+        if query.is_board_cutout is None:
+            raise _unresolved(rule, "requires the region kind for IsFree")
+        if query.is_board_cutout:
+            return False
     facts = (query.in_component, _in_any_net(query))
     if True in facts:
         return False
@@ -945,7 +1444,7 @@ _PAIR_REACH_SHOWN = {
     "via": frozenset({"planeclearance", "planeconnect", "soldermaskexpansion"}),
 }
 # The one rule kind in which a via finds its net's differential pair.
-_VIA_PAIR_RULE_KIND = "planeclearance"
+_VIA_PAIR_RULE_KINDS = frozenset({"planeclearance", "clearance"})
 _PAIR_PREDICATE = re.compile(r"\bIn(?:Any)?DifferentialPair(?:Class)?\b", re.IGNORECASE)
 
 
@@ -983,12 +1482,16 @@ def _differential_pair(
     follows the same general rule, a pad and a via none, and the Fab view warns where it
     decides a pad or via (``differential_pair_reach_unshown``)."""
 
-    _require_primitive(query, predicate, rule)
-    if query.object_kind in {"polygon", "plane"} or query.object_kind in _PAD_KINDS:
+    if query.object_kind not in {"net", "differential_pair", "xsignal"}:
+        _require_primitive(query, predicate, rule)
+    if query.object_kind in {"polygon", "plane"} or (
+        query.object_kind in _PAD_KINDS
+        and rule.rule_kind.strip().casefold() != "clearance"
+    ):
         return None
     if (
         query.object_kind == "via"
-        and rule.rule_kind.strip().casefold() != _VIA_PAIR_RULE_KIND
+        and rule.rule_kind.strip().casefold() not in _VIA_PAIR_RULE_KINDS
     ):
         return None
     if not query.differential_pair_known:
@@ -1036,6 +1539,45 @@ _BARE_PREDICATES: dict[str, _BarePredicate] = {
     "Locked": lambda query, rule: query.locked,
     "IsKeepOut": _keepout_applies,
     "OnCopper": _copper_applies,
+    "OnMultiLayer": lambda query, rule: _on_multilayer_applies(query, rule),
+    "OnTopLayer": lambda query, rule: _layer_position_applies(
+        query, rule, "OnTopLayer", lambda pos: pos == "top"
+    ),
+    "OnTop": lambda query, rule: _layer_position_applies(
+        query, rule, "OnTop", lambda pos: pos == "top"
+    ),
+    "OnBottomLayer": lambda query, rule: _layer_position_applies(
+        query, rule, "OnBottomLayer", lambda pos: pos == "bottom"
+    ),
+    "OnBottom": lambda query, rule: _layer_position_applies(
+        query, rule, "OnBottom", lambda pos: pos == "bottom"
+    ),
+    "OnMid": lambda query, rule: _layer_position_applies(
+        query, rule, "OnMid", lambda pos: pos == "mid"
+    ),
+    "OnOutside": lambda query, rule: _layer_position_applies(
+        query, rule, "OnOutside", lambda pos: pos in {"top", "bottom"}
+    ),
+    "OnSilkscreen": lambda query, rule: _layer_position_applies(
+        query, rule, "OnSilkscreen", lambda pos: pos == "silkscreen"
+    ),
+    "IsComponentPad": lambda query, rule: _component_kind_applies(
+        query, rule, "IsComponentPad", query.object_kind in _PAD_KINDS
+    ),
+    "IsComponentPrimitive": _any_component_applies,
+    "IsComponentText": lambda query, rule: _component_kind_applies(
+        query, rule, "IsComponentText", query.object_kind == "text"
+    ),
+    "IsStitchingVia": lambda query, rule: _stitching_via_applies(query, rule),
+    "IsThruVia": lambda query, rule: _via_kind_applies(query, rule, "thru"),
+    "IsBuriedVia": lambda query, rule: _via_kind_applies(query, rule, "buried"),
+    "IsMicroVia": lambda query, rule: _via_kind_applies(query, rule, "micro"),
+    "HasRoundHole": lambda query, rule: _hole_shape_applies(query, rule, "round"),
+    "HasSlotHole": lambda query, rule: _hole_shape_applies(query, rule, "slot"),
+    "HasSquareHole": lambda query, rule: _hole_shape_applies(query, rule, "square"),
+    "IsBoardCutoutRegion": lambda query, rule: _board_cutout_applies(query, rule),
+    "IsNet": lambda query, rule: query.object_kind == "net",
+    "IsDifferentialPair": lambda query, rule: query.object_kind == "differential_pair",
     "InPolygon": _polygon_applies,
     "InPoly": _polygon_applies,
     "InAnyComponent": _any_component_applies,
@@ -1099,7 +1641,12 @@ def _object_kind_comparison_applies(
     name = _OBJECT_KIND_NAMES.get(query.object_kind)
     if name is None:
         raise _unresolved(rule, f"cannot name a {query.object_kind} for ObjectKind")
-    return (name == term.argument) == term.equal
+    matched = (
+        _wildcard_match(name, term.argument or "")
+        if term.like
+        else name == term.argument
+    )
+    return matched == term.equal
 
 
 def _component_comparison_applies(
@@ -1113,7 +1660,12 @@ def _component_comparison_applies(
     designator = query.component_designator if query.in_component else ""
     if designator is None:
         raise _unresolved(rule, "requires the owner's designator for Component")
-    return (designator == term.argument) == term.equal
+    matched = (
+        _wildcard_match(designator, term.argument or "")
+        if term.like
+        else designator == term.argument
+    )
+    return matched == term.equal
 
 
 def _has_pad_applies(
@@ -1137,17 +1689,27 @@ def _ascii_upper(text: str) -> str:
 def _length_applies(
     length: _ScopeLength, query: ManufacturingRuleQuery, rule: AltiumPcbRule
 ) -> bool:
-    """A length field against a number, as Altium's properties 40 and 41
-    read it: the field's text in the board's unit at three decimals, which
-    AsMils and AsMM convert; the comparison is exact on those decimals. A 20
-    mil via is ``ViaSize < 21`` on an imperial board, and a 16 mil via
-    ``AsMM(ViaDiameter) = 0.406`` on either."""
+    """A length field against a number or another length property."""
 
-    units = _field_units(length, query, rule)
+    units = _field_units(length.field, query, rule)
+    if length.rhs_field is not None:
+        rhs_field, rhs_unit = length.rhs_field
+        rhs_units = _field_units(rhs_field, query, rule)
+        if length.unit == rhs_unit and length.unit == "board":
+            return _ORDERING_TESTS[length.ordering](Decimal(units), Decimal(rhs_units))
+        if query.board_unit is None:
+            raise _unresolved(rule, "requires the board's unit for a length")
+        lhs_shown = _shown_length(units, query.board_unit)
+        rhs_shown = _shown_length(rhs_units, query.board_unit)
+        actual = Decimal(_converted(lhs_shown, length.unit, query.board_unit)) / 1000
+        expected = Decimal(_converted(rhs_shown, rhs_unit, query.board_unit)) / 1000
+        return _ORDERING_TESTS[length.ordering](actual, expected)
     if query.board_unit is None:
         raise _unresolved(rule, "requires the board's unit for a length")
     shown = _shown_length(units, query.board_unit)
     actual = Decimal(_converted(shown, length.unit, query.board_unit)) / 1000
+    if length.rounded_integer:
+        actual = actual.quantize(Decimal(1), rounding=ROUND_HALF_EVEN)
     try:
         expected = Decimal(length.literal)
     except InvalidOperation as exc:
@@ -1155,25 +1717,39 @@ def _length_applies(
     return _ORDERING_TESTS[length.ordering](actual, expected)
 
 
-def _field_units(
-    length: _ScopeLength, query: ManufacturingRuleQuery, rule: AltiumPcbRule
-) -> int:
-    """The object's length field in source units. A pad has no via
-    diameter: its field 40 is empty text, which no comparison takes as a
-    number. What other kinds' fields read is not traced."""
+def _field_units(field: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> int:
+    """The object's length field in source units."""
 
-    if length.field == "via_diameter" and query.object_kind in _PAD_KINDS:
-        raise _ScopeTestFailed
-    if query.object_kind != "via" and query.object_kind not in _PAD_KINDS:
-        raise _unresolved(rule, "reads a length on pads and vias only")
-    units, name = (
-        (query.via_diameter_source_units, "via diameter")
-        if length.field == "via_diameter"
-        else (query.hole_source_units, "hole size")
-    )
-    if units is None:
-        raise _unresolved(rule, f"requires the object's {name}")
-    return units
+    if field == "via_diameter":
+        if query.object_kind != "via":
+            raise _ScopeTestFailed
+        if query.via_diameter_source_units is None:
+            raise _unresolved(rule, "requires the object's via diameter")
+        return query.via_diameter_source_units
+    if field == "hole_size":
+        if query.object_kind != "via" and query.object_kind not in _PAD_KINDS:
+            raise _ScopeTestFailed
+        if query.hole_source_units is None:
+            raise _unresolved(rule, "requires the object's hole size")
+        return query.hole_source_units
+    if field == "width":
+        if query.object_kind not in {"track", "arc"}:
+            raise _ScopeTestFailed
+        if query.width_source_units is None:
+            raise _unresolved(rule, "requires the object's copper width")
+        return query.width_source_units
+    if field.startswith("pad_x_size_") or field.startswith("pad_y_size_"):
+        if query.object_kind not in _PAD_KINDS:
+            raise _ScopeTestFailed
+        if query.pad_geometry is None:
+            raise _unresolved(rule, "requires pad geometry for PadXSize/PadYSize")
+        is_x = field.startswith("pad_x_size_")
+        layer = field[len("pad_x_size_") :]
+        fact = query.pad_geometry.on(layer)
+        if fact is None:
+            raise _ScopeTestFailed
+        return fact.x_source_units if is_x else fact.y_source_units
+    raise _unresolved(rule, f"unsupported length field {field!r}")
 
 
 # Internal units per mil, and millimetres per mil, as Altium's conversions
@@ -1246,12 +1822,23 @@ def _pad_plated_comparison_applies(
     query: ManufacturingRuleQuery,
     rule: AltiumPcbRule,
 ) -> bool:
-    # Property code 64: a pad's plating
-    # as a Boolean. Its value on other objects, and on a pad with no hole, is
-    # not traced.
-    if query.object_kind not in _PAD_KINDS or query.pad_plated is None:
-        raise _unresolved(rule, "requires an exact PadIsPlated pad plating fact")
-    return (query.pad_plated == _scope_boolean(term, rule)) == term.equal
+    # Property code 64: returns '' on non-pads (bare form aborts the scope test
+    # to False; comparisons evaluate '' against 'True'/'False'), False on single-
+    # layer SMD pads, and pad.Plated on Multi-Layer pads.
+    if query.object_kind not in _PAD_KINDS:
+        if term.argument is None:
+            raise _ScopeTestFailed
+        _scope_boolean(term, rule)
+        return not term.equal
+    if query.object_kind == "smd_pad":
+        actual = False
+    else:
+        if query.pad_plated is None:
+            raise _unresolved(rule, "requires an exact PadIsPlated pad plating fact")
+        actual = query.pad_plated
+    if term.argument is None:
+        return actual
+    return (actual == _scope_boolean(term, rule)) == term.equal
 
 
 def _scope_boolean(term: _ScopeTerm, rule: AltiumPcbRule) -> bool:
@@ -1329,29 +1916,30 @@ def _class_applies(
     if memberships is None or authority is None:
         raise _unresolved(rule, f"requires exact {label} query authority")
     expected_name = _ascii_fold(expected)
-    if expected_name not in {_ascii_fold(name) for name in authority}:
-        raise _unresolved(rule, f"names an unresolved {label} {expected!r}")
-    return expected_name in {_ascii_fold(name) for name in memberships}
+    auth_set = _folded_query_name_set(authority)
+    if auth_set is None or expected_name not in auth_set:
+        return False
+    member_set = _folded_query_name_set(memberships)
+    return member_set is not None and expected_name in member_set
 
 
 def _pad_class_applies(
     expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
 ) -> bool:
-    # Pads only. The class must exist by its exact name; then a class holding
-    # the pad matches by exact name or by wildcard.
+    # Pads only. Missing pad class evaluates to false; ASCII case is folded.
     if query.object_kind not in _PAD_KINDS:
         return False
     memberships = query.pad_class_names
     authority = query.pad_class_authority_names
     if memberships is None or authority is None:
         raise _unresolved(rule, "requires exact pad class query authority")
-    if expected not in authority:
-        if _ascii_fold(expected) in {_ascii_fold(name) for name in authority}:
-            # How the class lookup compares case was not traced.
-            raise _unresolved(rule, f"names pad class {expected!r} in another case")
+    folded = _ascii_fold(expected)
+    auth_set = _folded_query_name_set(authority)
+    if auth_set is None or folded not in auth_set:
         return False
     return any(
-        name == expected or _wildcard_match(name, expected) for name in memberships
+        _ascii_fold(name) == folded or _wildcard_match(name, expected)
+        for name in memberships
     )
 
 
@@ -1388,22 +1976,14 @@ def _polygon_definition_applies(
     expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
 ) -> bool:
     # The object is a polygon whose name matches without ASCII case.
+    # Absent names evaluate to false; duplicate names match each polygon.
     if query.object_kind != "polygon":
         return False
     actual = query.polygon_definition_name
     authority = query.polygon_definition_authority_names
     if authority is None:
         raise _unresolved(rule, "requires exact IsNamedPolygon definition authority")
-    folded = _ascii_fold(expected)
-    expected_count = sum(1 for name in authority if _ascii_fold(name) == folded)
-    if expected_count == 0:
-        raise _unresolved(rule, f"names an unresolved polygon definition {expected!r}")
-    if expected_count != 1:
-        raise PcbRuleResolutionError(
-            "corrupt_identity",
-            f"{_rule_label(rule)} encounters ambiguous polygon definition identity",
-        )
-    return actual is not None and _ascii_fold(actual) == folded
+    return actual is not None and _ascii_fold(actual) == _ascii_fold(expected)
 
 
 # Both InRegion tests allow 100 internal units (0.01 mil) of slack.
@@ -1411,17 +1991,26 @@ _REGION_SLACK_UNITS = 100
 
 
 def _region_applies(
+    predicate: str,
     numbers: tuple[float, ...],
     query: ManufacturingRuleQuery,
     rule: AltiumPcbRule,
 ) -> bool:
-    # Each mil bound is rounded to internal units; the test takes a pad's or
+    # Each mil bound is rounded to internal units; InRegionRelative shifts by
+    # the board origin (Board6 ORIGINX/ORIGINY). The test takes a pad's or
     # via's location, or another object's bounding rectangle.
-    _require_primitive(query, "InRegion", rule)
-    if query.object_kind == "polygon":
+    if query.object_kind in {"polygon", "plane"}:
         return False
+    _require_primitive(query, predicate, rule)
+    if predicate == "InRegionRelative":
+        origin = query.board_origin_mils
+        if origin is None:
+            raise _unresolved(rule, "requires the board origin for InRegionRelative")
+        ox, oy = _internal_units(origin[0]), _internal_units(origin[1])
+    else:
+        ox, oy = 0, 0
     x1, y1, x2, y2 = (_internal_units(value) for value in numbers)
-    region = (x1, y1, x2, y2)
+    region = (ox + x1, oy + y1, ox + x2, oy + y2)
     if query.object_kind in _PAD_KINDS or query.object_kind == "via":
         location = query.location_mils
         if location is None:
@@ -1469,6 +2058,557 @@ def _internal_units(mils: float) -> int:
     return round(mils * 10000)
 
 
+def _keepout_comparison_applies(
+    term: _ScopeTerm,
+    query: ManufacturingRuleQuery,
+    rule: AltiumPcbRule,
+) -> bool:
+    actual = _known(query.keepout, "Keepout", rule)
+    return (actual == _scope_boolean(term, rule)) == term.equal
+
+
+def _on_multilayer_applies(query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> bool:
+    if query.copper_layer is not None:
+        return query.copper_layer == "multi_layer"
+    if query.layer_position is not None:
+        return query.layer_position == "multi_layer"
+    raise _unresolved(rule, "requires an exact OnMultiLayer query fact")
+
+
+def _infer_layer_position(name: str) -> ManufacturingRuleLayerPosition | None:
+    lower = _ascii_fold(name.strip())
+    if lower in {"top", "top layer", "toplayer"}:
+        return "top"
+    if lower in {"bottom", "bottom layer", "bottomlayer"}:
+        return "bottom"
+    if lower in {"multilayer", "multi-layer", "multi layer"}:
+        return "multi_layer"
+    if lower in {"top overlay", "bottom overlay", "topoverlay", "bottomoverlay"}:
+        return "silkscreen"
+    if (
+        lower.startswith("mid-layer")
+        or lower.startswith("midlayer")
+        or lower.startswith("mid ")
+    ):
+        return "mid"
+    return None
+
+
+def _layer_position_applies(
+    query: ManufacturingRuleQuery,
+    rule: AltiumPcbRule,
+    predicate: str,
+    check: Callable[[ManufacturingRuleLayerPosition], bool],
+) -> bool:
+    if query.layer_position is not None:
+        return check(query.layer_position)
+    if query.layer_name is not None:
+        inferred = _infer_layer_position(query.layer_name)
+        if inferred is not None:
+            return check(inferred)
+    if query.copper_layer == "multi_layer":
+        return check("multi_layer")
+    raise _unresolved(rule, f"requires an exact {predicate} layer fact")
+
+
+def _component_kind_applies(
+    query: ManufacturingRuleQuery,
+    rule: AltiumPcbRule,
+    predicate: str,
+    kind_matches: bool,
+) -> bool:
+    _require_primitive(query, predicate, rule)
+    if not kind_matches:
+        return False
+    return _known(query.in_component, predicate, rule)
+
+
+def _stitching_via_applies(query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> bool:
+    _require_primitive(query, "IsStitchingVia", rule)
+    if query.object_kind != "via":
+        return False
+    return _known(query.is_stitching_via, "IsStitchingVia", rule)
+
+
+def _via_kind_applies(
+    query: ManufacturingRuleQuery,
+    rule: AltiumPcbRule,
+    expected: ManufacturingRuleViaKind,
+) -> bool:
+    _require_primitive(query, "via kind", rule)
+    if query.object_kind != "via":
+        return False
+    if query.via_kind is None:
+        raise _unresolved(rule, "requires via span kind fact")
+    return query.via_kind == expected
+
+
+def _hole_shape_applies(
+    query: ManufacturingRuleQuery,
+    rule: AltiumPcbRule,
+    expected: ManufacturingRuleHoleShape,
+) -> bool:
+    _require_primitive(query, "hole shape", rule)
+    if query.object_kind not in _PAD_KINDS and query.object_kind != "via":
+        return False
+    return query.hole_shape == expected
+
+
+def _board_cutout_applies(query: ManufacturingRuleQuery, rule: AltiumPcbRule) -> bool:
+    if query.object_kind == "cutout_edge":
+        return True
+    if query.object_kind != "region":
+        return False
+    return _known(query.is_board_cutout, "IsBoardCutoutRegion", rule)
+
+
+def _class_name_matches(actual: str, pattern: str) -> bool:
+    if "*" in pattern or "?" in pattern:
+        return _wildcard_match(actual, pattern)
+    return _ascii_fold(actual) == _ascii_fold(pattern)
+
+
+def _layer_class_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.layer_class_names is None:
+        raise _unresolved(rule, "requires layer class facts for InLayerClass")
+    return any(_class_name_matches(c, expected) for c in query.layer_class_names)
+
+
+def _polygon_class_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.polygon_class_names is None:
+        raise _unresolved(rule, "requires polygon class facts for InPolygonClass")
+    return any(_class_name_matches(c, expected) for c in query.polygon_class_names)
+
+
+def _drill_layer_pair_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _require_primitive(query, "InDrillLayerPair", rule)
+    if query.object_kind not in _PAD_KINDS and query.object_kind != "via":
+        return False
+    if query.drill_layer_pairs is None:
+        raise _unresolved(rule, "requires drill layer pair facts for InDrillLayerPair")
+    return any(_names_match(p, expected) for p in query.drill_layer_pairs)
+
+
+def _named_union_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _require_primitive(query, "InNamedUnion", rule)
+    if query.union_names is None:
+        raise _unresolved(rule, "requires union name facts for InNamedUnion")
+    return any(_names_match(u, expected) for u in query.union_names)
+
+
+def _within_room_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.within_rooms is None:
+        raise _unresolved(rule, "requires room geometry facts for WithinRoom")
+    return any(_names_match(r, expected) for r in query.within_rooms)
+
+
+def _touches_room_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.touches_rooms is None:
+        raise _unresolved(rule, "requires room geometry facts for TouchesRoom")
+    return any(_names_match(r, expected) for r in query.touches_rooms)
+
+
+def _has_footprint_pad_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _require_primitive(query, "HasFootprintPad", rule)
+    if query.object_kind not in _PAD_KINDS:
+        return False
+    if not query.component_ownership_exact:
+        raise _unresolved(rule, "requires exact HasFootprintPad ownership facts")
+    footprint = query.component_footprint
+    if footprint is None:
+        return False
+    fp_pattern = term.argument or ""
+    pad_pattern = term.second_argument or ""
+    if not _names_match(footprint, fp_pattern):
+        return False
+    pad_desig = query.pad_designator
+    if pad_desig is None and query.pad_name is not None and "-" in query.pad_name:
+        pad_desig = query.pad_name.rsplit("-", 1)[1]
+    if pad_desig is None:
+        raise _unresolved(rule, "requires pad designator for HasFootprintPad")
+    return _names_match(pad_desig, pad_pattern)
+
+
+def _text_comparison_matches(
+    actual: str, expected: str, *, equal: bool, like: bool
+) -> bool:
+    matched = (
+        _wildcard_match(actual, expected)
+        if like
+        else _ascii_fold(actual) == _ascii_fold(expected)
+    )
+    return matched == equal
+
+
+_CANONICAL_LAYER_ALIASES: dict[str, str] = {
+    "top": "top layer",
+    "top layer": "top layer",
+    "toplayer": "top layer",
+    "bottom": "bottom layer",
+    "bottom layer": "bottom layer",
+    "bottomlayer": "bottom layer",
+    "multilayer": "multi-layer",
+    "multi-layer": "multi-layer",
+    "multi layer": "multi-layer",
+    "top overlay": "top overlay",
+    "topoverlay": "top overlay",
+    "bottom overlay": "bottom overlay",
+    "bottomoverlay": "bottom overlay",
+    "top solder": "top solder",
+    "topsolder": "top solder",
+    "bottom solder": "bottom solder",
+    "bottomsolder": "bottom solder",
+    "top paste": "top paste",
+    "toppaste": "top paste",
+    "bottom paste": "bottom paste",
+    "bottompaste": "bottom paste",
+    "keep-out layer": "keep-out layer",
+    "keepout": "keep-out layer",
+    "keepoutlayer": "keep-out layer",
+}
+
+
+def _layer_token_matches(actual: str, expected: str, *, like: bool) -> bool:
+    if like:
+        return _wildcard_match(actual, expected)
+    a = _ascii_fold(actual.strip())
+    e = _ascii_fold(expected.strip())
+    if a == e:
+        return True
+    return _CANONICAL_LAYER_ALIASES.get(a, a) == _CANONICAL_LAYER_ALIASES.get(e, e)
+
+
+def _layer_comparison_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    expected = term.argument or ""
+    if query.layer_name is not None:
+        actual = query.layer_name
+    elif query.copper_layer == "multi_layer" or query.layer_position == "multi_layer":
+        actual = "Multi-Layer"
+    else:
+        raise _unresolved(rule, "requires an exact Layer query fact")
+    return _layer_token_matches(actual, expected, like=term.like) == term.equal
+
+
+def _net_comparison_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    expected = term.argument or ""
+    if query.net_name is not None:
+        actual = query.net_name
+    elif query.in_any_net is False:
+        actual = "No Net"
+    else:
+        raise _unresolved(rule, "requires an exact Net query fact")
+    return _text_comparison_matches(actual, expected, equal=term.equal, like=term.like)
+
+
+def _name_comparison_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    expected = term.argument or ""
+    if query.object_kind in _PAD_KINDS:
+        if query.pad_name is None:
+            raise _unresolved(rule, "requires pad name for Name comparison")
+        actual = query.pad_name
+    elif query.object_kind == "polygon":
+        actual = query.polygon_definition_name or ""
+    else:
+        actual = query.component_designator or ""
+    return _text_comparison_matches(actual, expected, equal=term.equal, like=term.like)
+
+
+def _pad_shape_comparison_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.object_kind not in _PAD_KINDS:
+        return False
+    if query.pad_geometry is None:
+        raise _unresolved(rule, "requires pad geometry for PadShape comparison")
+    fact = query.pad_geometry.on(term.pad_layer or "all_layers")
+    if fact is None:
+        return False
+    return _text_comparison_matches(
+        fact.shape_name, term.argument or "", equal=term.equal, like=term.like
+    )
+
+
+def _pad_corner_radius_comparison_applies(
+    term: _ScopeTerm, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.object_kind not in _PAD_KINDS:
+        return False
+    if query.pad_geometry is None:
+        raise _unresolved(rule, "requires pad geometry for Pad_CornerRadius comparison")
+    fact = query.pad_geometry.on(term.pad_layer or "all_layers")
+    if fact is None:
+        return False
+    actual = f"{fact.corner_percent}%"
+    return _text_comparison_matches(
+        actual, term.argument or "", equal=term.equal, like=term.like
+    )
+
+
+def _unquoted_in_net(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.net_name is None:
+        if query.in_any_net is False:
+            return False
+        raise _unresolved(rule, "requires an exact InNet query fact")
+    return _ascii_fold(query.net_name) == folded
+
+
+def _unquoted_in_net_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.net_class_names is None or query.net_class_authority_names is None:
+        raise _unresolved(rule, "requires exact net class query authority")
+    return any(
+        _ascii_fold(c) == folded for c in query.net_class_authority_names
+    ) and any(_ascii_fold(c) == folded for c in query.net_class_names)
+
+
+def _unquoted_in_component_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if not query.component_ownership_exact:
+        raise _unresolved(rule, "requires exact InComponentClass ownership authority")
+    if (
+        query.component_class_names is None
+        or query.component_class_authority_names is None
+    ):
+        raise _unresolved(rule, "requires exact component class query authority")
+    return any(
+        _ascii_fold(c) == folded for c in query.component_class_authority_names
+    ) and any(_ascii_fold(c) == folded for c in query.component_class_names)
+
+
+def _unquoted_in_pad_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.object_kind not in _PAD_KINDS:
+        return False
+    if query.pad_class_names is None or query.pad_class_authority_names is None:
+        raise _unresolved(rule, "requires exact pad class query authority")
+    return any(
+        _ascii_fold(c) == folded for c in query.pad_class_authority_names
+    ) and any(_ascii_fold(c) == folded for c in query.pad_class_names)
+
+
+def _unquoted_in_component(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if not query.component_ownership_exact:
+        raise _unresolved(rule, "requires exact InComponent ownership facts")
+    return (
+        query.component_designator is not None
+        and _ascii_fold(query.component_designator) == folded
+    )
+
+
+def _unquoted_has_footprint(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if not query.component_ownership_exact:
+        raise _unresolved(rule, "requires exact HasFootprint ownership facts")
+    return (
+        query.component_footprint is not None
+        and _ascii_fold(query.component_footprint) == folded
+    )
+
+
+def _unquoted_has_pad(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _require_primitive(query, "HasPad", rule)
+    if query.object_kind not in _PAD_KINDS:
+        return False
+    if query.pad_name is None:
+        raise _unresolved(rule, "requires the pad's name for HasPad")
+    return _ascii_fold(query.pad_name) == folded
+
+
+def _unquoted_in_differential_pair(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    pair = _differential_pair(query, "InDifferentialPair", rule)
+    return pair is not None and _ascii_fold(pair) == folded
+
+
+def _unquoted_in_differential_pair_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if _differential_pair(query, "InDifferentialPairClass", rule) is None:
+        return False
+    return any(_ascii_fold(c) == folded for c in query.differential_pair_class_names)
+
+
+def _unquoted_in_layer_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.layer_class_names is None:
+        raise _unresolved(rule, "requires layer class facts for InLayerClass")
+    return any(_ascii_fold(c) == folded for c in query.layer_class_names)
+
+
+def _unquoted_in_polygon_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.polygon_class_names is None:
+        raise _unresolved(rule, "requires polygon class facts for InPolygonClass")
+    return any(_ascii_fold(c) == folded for c in query.polygon_class_names)
+
+
+_UNQUOTED_BOARD_PREDICATES: dict[str, _NamePredicate] = {
+    "InNet": _unquoted_in_net,
+    "InNetClass": _unquoted_in_net_class,
+    "InComponentClass": _unquoted_in_component_class,
+    "InPadClass": _unquoted_in_pad_class,
+    "InComponent": _unquoted_in_component,
+    "HasFootprint": _unquoted_has_footprint,
+    "HasPad": _unquoted_has_pad,
+    "InDifferentialPair": _unquoted_in_differential_pair,
+    "InDifferentialPairClass": _unquoted_in_differential_pair_class,
+    "InLayerClass": _unquoted_in_layer_class,
+    "InPolygonClass": _unquoted_in_polygon_class,
+}
+
+
+def _unquoted_name_applies(
+    predicate: str, expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    """Evaluate an unquoted board-identifier argument with ASCII case folding."""
+    folded = _ascii_fold(expected)
+    board_fn = _UNQUOTED_BOARD_PREDICATES.get(predicate)
+    if board_fn is not None:
+        return board_fn(folded, query, rule)
+    xsignal_fn = _UNQUOTED_XSIGNAL_PREDICATES.get(predicate)
+    if xsignal_fn is not None:
+        return xsignal_fn(folded, query, rule)
+    return _NAME_PREDICATES[predicate](expected, query, rule)
+
+
+def _unquoted_is_xsignal(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.object_kind != "xsignal":
+        return False
+    _xsignal_require_facts(query, "IsXSignal", rule)
+    return any(_ascii_fold(name) == folded for name in query.xsignal_names)
+
+
+def _unquoted_in_xsignal(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXSignal", rule)
+    return any(_ascii_fold(name) == folded for name in query.xsignal_names)
+
+
+def _unquoted_in_xsignal_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXSignalClass", rule)
+    return any(_ascii_fold(name) == folded for name in query.xsignal_class_names)
+
+
+def _unquoted_in_xnet(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXNet", rule)
+    return any(_ascii_fold(name) == folded for name in query.xnet_names)
+
+
+def _unquoted_in_xnet_class(
+    folded: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXNetClass", rule)
+    return any(_ascii_fold(name) == folded for name in query.xnet_class_names)
+
+
+_UNQUOTED_XSIGNAL_PREDICATES: dict[str, _NamePredicate] = {
+    "IsXSignal": _unquoted_is_xsignal,
+    "InXSignal": _unquoted_in_xsignal,
+    "InXSignalClass": _unquoted_in_xsignal_class,
+    "IsPinPair": _unquoted_is_xsignal,
+    "InPinPair": _unquoted_in_xsignal,
+    "InPinPairClass": _unquoted_in_xsignal_class,
+    "InXNet": _unquoted_in_xnet,
+    "InXNetClass": _unquoted_in_xnet_class,
+}
+
+
+def _xsignal_require_facts(
+    query: ManufacturingRuleQuery, predicate: str, rule: AltiumPcbRule
+) -> None:
+    if not query.xsignal_known:
+        raise _unresolved(rule, f"requires exact {predicate} query facts")
+
+
+def _is_xsignal_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    if query.object_kind != "xsignal":
+        return False
+    _xsignal_require_facts(query, "IsXSignal", rule)
+    return any(_names_match(name, expected) for name in query.xsignal_names)
+
+
+def _in_xsignal_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXSignal", rule)
+    return any(_names_match(name, expected) for name in query.xsignal_names)
+
+
+def _in_xsignal_class_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXSignalClass", rule)
+    wildcard = "*" in expected or "?" in expected
+    return any(
+        _wildcard_match(name, expected)
+        if wildcard
+        else _ascii_fold(name) == _ascii_fold(expected)
+        for name in query.xsignal_class_names
+    )
+
+
+def _in_xnet_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXNet", rule)
+    return any(_names_match(name, expected) for name in query.xnet_names)
+
+
+def _in_xnet_class_applies(
+    expected: str, query: ManufacturingRuleQuery, rule: AltiumPcbRule
+) -> bool:
+    _xsignal_require_facts(query, "InXNetClass", rule)
+    wildcard = "*" in expected or "?" in expected
+    return any(
+        _wildcard_match(name, expected)
+        if wildcard
+        else _ascii_fold(name) == _ascii_fold(expected)
+        for name in query.xnet_class_names
+    )
+
+
 _NamePredicate = Callable[[str, ManufacturingRuleQuery, AltiumPcbRule], bool]
 _NAME_PREDICATES: dict[str, _NamePredicate] = {
     "InNet": _net_applies,
@@ -1476,6 +2616,12 @@ _NAME_PREDICATES: dict[str, _NamePredicate] = {
     "InNetClass": _net_class_applies,
     "InComponentClass": _component_class_applies,
     "InPadClass": _pad_class_applies,
+    "InLayerClass": _layer_class_applies,
+    "InPolygonClass": _polygon_class_applies,
+    "InDrillLayerPair": _drill_layer_pair_applies,
+    "InNamedUnion": _named_union_applies,
+    "WithinRoom": _within_room_applies,
+    "TouchesRoom": _touches_room_applies,
     "InComponent": _component_designator_applies,
     "HasFootprint": _component_footprint_applies,
     "IsNamedPolygon": _polygon_definition_applies,
@@ -1483,6 +2629,14 @@ _NAME_PREDICATES: dict[str, _NamePredicate] = {
     "InDifferentialPair": _differential_pair_applies,
     "InDifferentialPairClass": _differential_pair_class_applies,
     "HasPad": _has_pad_applies,
+    "IsXSignal": _is_xsignal_applies,
+    "InXSignal": _in_xsignal_applies,
+    "InXSignalClass": _in_xsignal_class_applies,
+    "IsPinPair": _is_xsignal_applies,
+    "InPinPair": _in_xsignal_applies,
+    "InPinPairClass": _in_xsignal_class_applies,
+    "InXNet": _in_xnet_applies,
+    "InXNetClass": _in_xnet_class_applies,
 }
 
 
@@ -1501,10 +2655,15 @@ __all__ = (
     "ManufacturingBinaryRuleQuery",
     "ManufacturingRuleBoardUnit",
     "ManufacturingRuleCopperLayer",
+    "ManufacturingRuleHoleShape",
+    "ManufacturingRuleLayerPosition",
     "ManufacturingRuleLayerRelationship",
     "ManufacturingRuleNetRelationship",
     "ManufacturingRuleObjectKind",
+    "ManufacturingRulePadGeometry",
+    "ManufacturingRulePadLayerGeometry",
     "ManufacturingRuleQuery",
+    "ManufacturingRuleViaKind",
     "PcbRuleResolutionError",
     "select_manufacturing_binary_rule",
     "select_manufacturing_rule",

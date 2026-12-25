@@ -60,33 +60,43 @@ class _SpinnerHandle:
             self._message = message
 
 
+def _enable_windows_ansi_if_tty() -> None:
+    if _is_stderr_tty():
+        just_fix_windows_console()
+
+
+def _is_interactive_tty(*, no_color: bool) -> bool:
+    if no_color or os.environ.get("NO_COLOR") is not None:
+        return False
+    if os.environ.get("TERM") == "dumb":
+        return False
+    return _is_stderr_tty()
+
+
 class CruncherUI:
     """Structured, colored stderr progress, table, and summary reporter for ``acr``."""
 
     def __init__(self, *, no_color: bool = False) -> None:
         self._color = should_use_color(no_color=no_color)
         if self._color:
-            just_fix_windows_console()
-        self._interactive = (
-            _is_stderr_tty()
-            and not no_color
-            and os.environ.get("NO_COLOR") is None
-            and os.environ.get("TERM") != "dumb"
-        )
+            _enable_windows_ansi_if_tty()
+        self._interactive = _is_interactive_tty(no_color=no_color)
         uni = _supports_unicode()
-        self._ok = "✓" if uni else "[ok]"
-        self._warn = "⚠" if uni else "[warn]"
-        self._err = "✗" if uni else "[err]"
-        self._arrow = "→" if (uni and self._interactive) else "->"
-        self._bullet = "•" if uni else "-"
-        self._ellipsis = "…" if (uni and self._interactive) else "..."
-        self._frames = (
-            ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
-            if uni
-            else ("|", "/", "-", "\\")
-        )
+        self._init_glyphs(uni, uni and self._interactive)
         self._lock = threading.Lock()
         self._spinner_active = False
+
+    def _init_glyphs(self, uni: bool, rich: bool) -> None:
+        if uni:
+            self._ok, self._warn, self._err, self._bullet = "✓", "⚠", "✗", "•"
+            self._frames: tuple[str, ...] = (
+                "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
+            )
+        else:
+            self._ok, self._warn, self._err, self._bullet = "[ok]", "[warn]", "[err]", "-"
+            self._frames = ("|", "/", "-", "\\")
+        self._arrow = "→" if rich else "->"
+        self._ellipsis = "…" if rich else "..."
 
     @property
     def interactive(self) -> bool:
@@ -265,6 +275,29 @@ class CruncherUI:
             return text[:max_width]
         return text[: max_width - len(self._ellipsis)] + self._ellipsis
 
+    def _format_table_rows(
+        self,
+        headers: Sequence[str],
+        rows: Sequence[Sequence[str]],
+        max_widths: Mapping[int, int] | None,
+    ) -> tuple[list[int], list[list[str]]]:
+        col_count = len(headers)
+        widths = [len(h) for h in headers]
+        formatted_rows: list[list[str]] = []
+        for row in rows:
+            cells: list[str] = []
+            for idx in range(col_count):
+                raw = str(row[idx]) if idx < len(row) else ""
+                if max_widths and idx in max_widths:
+                    raw = self._truncate(raw, max_widths[idx])
+                cells.append(raw)
+                widths[idx] = max(widths[idx], len(raw))
+            formatted_rows.append(cells)
+        return widths, formatted_rows
+
+    def _pad_cell(self, text: str, width: int, right: bool) -> str:
+        return text.rjust(width) if right else text.ljust(width)
+
     def table(
         self,
         headers: Sequence[str],
@@ -280,22 +313,9 @@ class CruncherUI:
         if col_count == 0:
             return
         right_set = set(right_align)
-        widths = [len(h) for h in headers]
-        formatted_rows: list[list[str]] = []
-        for row in rows:
-            cells: list[str] = []
-            for idx in range(col_count):
-                raw = str(row[idx]) if idx < len(row) else ""
-                if max_widths and idx in max_widths:
-                    raw = self._truncate(raw, max_widths[idx])
-                cells.append(raw)
-                if len(raw) > widths[idx]:
-                    widths[idx] = len(raw)
-            formatted_rows.append(cells)
-
+        widths, formatted_rows = self._format_table_rows(headers, rows, max_widths)
         hdr_cells = [
-            headers[i].rjust(widths[i]) if i in right_set else headers[i].ljust(widths[i])
-            for i in range(col_count)
+            self._pad_cell(headers[i], widths[i], i in right_set) for i in range(col_count)
         ]
         rule_cells = ["-" * widths[i] for i in range(col_count)]
         self._write_line(f"{indent}{self._paint('  '.join(hdr_cells), Style.DIM)}")
@@ -303,11 +323,15 @@ class CruncherUI:
 
         colors = col_colors or {}
         for cells in formatted_rows:
-            styled: list[str] = []
-            for i, cell in enumerate(cells):
-                padded = cell.rjust(widths[i]) if i in right_set else cell.ljust(widths[i])
-                color_code = colors.get(i, "")
-                styled.append(self._paint(padded, color_code) if color_code else padded)
+            styled = [
+                self._paint(
+                    self._pad_cell(cell, widths[i], i in right_set),
+                    colors[i],
+                )
+                if colors.get(i)
+                else self._pad_cell(cell, widths[i], i in right_set)
+                for i, cell in enumerate(cells)
+            ]
             self._write_line(f"{indent}{'  '.join(styled)}")
 
     def summary_banner(

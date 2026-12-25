@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="Planar effective permittivity versus trace width ratio and solder-mask thickness">
+<defs>
+  <style>
+    .t-title { font: 700 16px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-sub { font: 400 11.2px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-panel { font: 700 12px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-panel-sub { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-axis { font: 600 10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+    .t-tick { font: 500 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #475569; }
+    .t-lbl { font: 600 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #1e293b; }
+    .t-mono { font: 600 9.8px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: #1e293b; }
+    .t-note { font: 500 9.6px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #475569; }
+    .t-leg { font: 500 10px ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; fill: #334155; }
+  </style>
+
+</defs>
+<rect x="1" y="1" width="1118" height="618" rx="6" fill="#fbfaf7" stroke="#cbd5e1" stroke-width="1.2"/>
+<text x="24" y="31" class="t-title">Planar Propagation Velocity: Effective Permittivity &#x03b5;_eff &amp; Conformal Mask Model</text>
+<text x="24" y="50" class="t-sub">Closed-form analytic curves (H = 0.10 mm, t_cu = 0.035 mm, &#x03b5;_r = 4.2, &#x03b5;_sm = 3.5) with slowness s = &#x221a;&#x03b5;_eff / c&#x2080;</text>
+<rect x="18" y="64" width="532" height="538" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="564" y="64" width="538" height="538" rx="5" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="34" y="85" class="t-panel">(a) &#x03b5;_eff vs. Trace Aspect Ratio w / h</text>
+<text x="34" y="101" class="t-panel-sub">Microstrip (bare &amp; 25 &#x03bc;m coated), dual-dielectric stripline, and FR-4 fallback</text>
+<text x="580" y="85" class="t-panel">(b) Coated Outer Microstrip vs. h_sm / h (w / h = 1.5)</text>
+<text x="580" y="101" class="t-panel-sub">Conformal fill saturation, thin_outer_mask auto bypass, and SE vs. Diff-Pair split</text>
+<rect x="84.0" y="114.0" width="446.0" height="386.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="626.0" y="114.0" width="456.0" height="386.0" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+<line x1="84.0" y1="114.0" x2="84.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="84.0" y="516.0" text-anchor="middle" class="t-tick">0.2</text>
+<line x1="119.2" y1="114.0" x2="119.2" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="119.2" y="516.0" text-anchor="middle" class="t-tick">0.5</text>
+<line x1="177.9" y1="114.0" x2="177.9" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="177.9" y="516.0" text-anchor="middle" class="t-tick">1.0</text>
+<line x1="236.6" y1="114.0" x2="236.6" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="236.6" y="516.0" text-anchor="middle" class="t-tick">1.5</text>
+<line x1="295.3" y1="114.0" x2="295.3" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="295.3" y="516.0" text-anchor="middle" class="t-tick">2.0</text>
+<line x1="353.9" y1="114.0" x2="353.9" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="353.9" y="516.0" text-anchor="middle" class="t-tick">2.5</text>
+<line x1="412.6" y1="114.0" x2="412.6" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="412.6" y="516.0" text-anchor="middle" class="t-tick">3.0</text>
+<line x1="471.3" y1="114.0" x2="471.3" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="471.3" y="516.0" text-anchor="middle" class="t-tick">3.5</text>
+<line x1="530.0" y1="114.0" x2="530.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="530.0" y="516.0" text-anchor="middle" class="t-tick">4.0</text>
+<line x1="84.0" y1="482.5" x2="530.0" y2="482.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="486.0" text-anchor="end" class="t-tick">2.40</text>
+<line x1="84.0" y1="429.8" x2="530.0" y2="429.8" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="433.3" text-anchor="end" class="t-tick">2.70</text>
+<line x1="84.0" y1="377.2" x2="530.0" y2="377.2" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="380.7" text-anchor="end" class="t-tick">3.00</text>
+<line x1="84.0" y1="324.5" x2="530.0" y2="324.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="328.0" text-anchor="end" class="t-tick">3.30</text>
+<line x1="84.0" y1="271.9" x2="530.0" y2="271.9" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="275.4" text-anchor="end" class="t-tick">3.60</text>
+<line x1="84.0" y1="219.3" x2="530.0" y2="219.3" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="222.8" text-anchor="end" class="t-tick">3.90</text>
+<line x1="84.0" y1="166.6" x2="530.0" y2="166.6" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="170.1" text-anchor="end" class="t-tick">4.20</text>
+<line x1="84.0" y1="114.0" x2="530.0" y2="114.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76.0" y="117.5" text-anchor="end" class="t-tick">4.50</text>
+<line x1="84.0" y1="166.6" x2="530.0" y2="166.6" stroke="#7c3aed" stroke-width="2.2" stroke-dasharray="7 4"/>
+<line x1="84.0" y1="201.7" x2="530.0" y2="201.7" stroke="#b45309" stroke-width="2.0" stroke-dasharray="4 3"/>
+<line x1="84.0" y1="436.0" x2="530.0" y2="436.0" stroke="#64748b" stroke-width="1.8" stroke-dasharray="3 4"/>
+<polyline fill="none" stroke="#0f766e" stroke-width="2.6" points="84.0,446.9 87.7,439.4 91.4,433.1 95.1,427.7 98.9,423.0 102.6,418.8 106.3,415.0 110.0,411.5 113.7,408.3 117.4,405.4 121.2,402.6 124.9,400.1 128.6,397.6 132.3,395.3 136.0,393.2 139.8,391.1 143.5,389.1 147.2,387.1 150.9,385.3 154.6,383.5 158.3,381.8 162.1,380.1 165.8,378.4 169.5,376.8 173.2,375.2 176.9,373.7 180.6,372.1 184.4,370.7 188.1,369.2 191.8,367.9 195.5,366.5 199.2,365.2 202.9,363.9 206.6,362.6 210.4,361.4 214.1,360.2 217.8,359.0 221.5,357.9 225.2,356.7 228.9,355.6 232.7,354.6 236.4,353.5 240.1,352.5 243.8,351.4 247.5,350.4 251.3,349.5 255.0,348.5 258.7,347.5 262.4,346.6 266.1,345.7 269.8,344.8 273.5,343.9 277.3,343.0 281.0,342.2 284.7,341.3 288.4,340.5 292.1,339.7 295.9,338.8 299.6,338.0 303.3,337.3 307.0,336.5 310.7,335.7 314.4,335.0 318.1,334.2 321.9,333.5 325.6,332.7 329.3,332.0 333.0,331.3 336.7,330.6 340.5,329.9 344.2,329.2 347.9,328.6 351.6,327.9 355.3,327.2 359.0,326.6 362.8,325.9 366.5,325.3 370.2,324.7 373.9,324.1 377.6,323.4 381.3,322.8 385.1,322.2 388.8,321.6 392.5,321.0 396.2,320.5 399.9,319.9 403.6,319.3 407.3,318.7 411.1,318.2 414.8,317.6 418.5,317.1 422.2,316.5 425.9,316.0 429.7,315.5 433.4,314.9 437.1,314.4 440.8,313.9 444.5,313.4 448.2,312.9 451.9,312.4 455.7,311.9 459.4,311.4 463.1,310.9 466.8,310.4 470.5,309.9 474.3,309.4 478.0,309.0 481.7,308.5 485.4,308.0 489.1,307.6 492.8,307.1 496.5,306.6 500.3,306.2 504.0,305.7 507.7,305.3 511.4,304.9 515.1,304.4 518.8,304.0 522.6,303.6 526.3,303.1 530.0,302.7"/>
+<polyline fill="none" stroke="#1d4ed8" stroke-width="2.6" points="84.0,499.8 87.7,490.9 91.4,483.4 95.1,477.0 98.9,471.3 102.6,466.3 106.3,461.8 110.0,457.7 113.7,453.9 117.4,450.4 121.2,447.1 124.9,444.1 128.6,441.2 132.3,438.5 136.0,435.9 139.8,433.4 143.5,431.0 147.2,428.7 150.9,426.5 154.6,424.4 158.3,422.3 162.1,420.3 165.8,418.3 169.5,416.4 173.2,414.5 176.9,412.7 180.6,410.9 184.4,409.2 188.1,407.4 191.8,405.8 195.5,404.2 199.2,402.6 202.9,401.1 206.6,399.6 210.4,398.1 214.1,396.7 217.8,395.3 221.5,393.9 225.2,392.6 228.9,391.3 232.7,390.0 236.4,388.7 240.1,387.5 243.8,386.3 247.5,385.1 251.3,383.9 255.0,382.8 258.7,381.6 262.4,380.5 266.1,379.4 269.8,378.4 273.5,377.3 277.3,376.3 281.0,375.3 284.7,374.2 288.4,373.3 292.1,372.3 295.9,371.3 299.6,370.4 303.3,369.4 307.0,368.5 310.7,367.6 314.4,366.7 318.1,365.8 321.9,364.9 325.6,364.1 329.3,363.2 333.0,362.4 336.7,361.5 340.5,360.7 344.2,359.9 347.9,359.1 351.6,358.3 355.3,357.5 359.0,356.8 362.8,356.0 366.5,355.2 370.2,354.5 373.9,353.7 377.6,353.0 381.3,352.3 385.1,351.6 388.8,350.9 392.5,350.2 396.2,349.5 399.9,348.8 403.6,348.1 407.3,347.4 411.1,346.8 414.8,346.1 418.5,345.4 422.2,344.8 425.9,344.2 429.7,343.5 433.4,342.9 437.1,342.3 440.8,341.7 444.5,341.0 448.2,340.4 451.9,339.8 455.7,339.2 459.4,338.7 463.1,338.1 466.8,337.5 470.5,336.9 474.3,336.4 478.0,335.8 481.7,335.2 485.4,334.7 489.1,334.1 492.8,333.6 496.5,333.0 500.3,332.5 504.0,332.0 507.7,331.4 511.4,330.9 515.1,330.4 518.8,329.9 522.6,329.4 526.3,328.9 530.0,328.4"/>
+<rect x="277.7" y="145.6" width="218" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#c4b5fd" stroke-width="0.9"/>
+<text x="283.7" y="158.1" class="t-mono" style="fill:#7c3aed">Stripline (&#x03b5;_r=4.20) &#x2192; 6.84 ps/mm</text>
+<rect x="260.1" y="205.7" width="256" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#fcd34d" stroke-width="0.9"/>
+<text x="266.1" y="218.2" class="t-mono" style="fill:#b45309">Asym Stripline (&#x03b5;_eff=4.00) &#x2192; 6.67 ps/mm</text>
+<circle cx="236.6" cy="353.4" r="4.2" fill="#0f766e" stroke="#ffffff" stroke-width="1.5"/>
+<circle cx="236.6" cy="388.7" r="4.2" fill="#1d4ed8" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="250.7" y="293.4" width="218" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#5eead4" stroke-width="0.9"/>
+<text x="256.7" y="305.9" class="t-mono" style="fill:#0f766e">Coated SE @1.5: 3.14 (5.91 ps/mm)</text>
+<line x1="236.6" y1="348.4" x2="262.7" y2="311.4" stroke="#0f766e" stroke-width="1.0" stroke-dasharray="2 2"/>
+<rect x="250.7" y="396.7" width="218" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#93c5fd" stroke-width="0.9"/>
+<text x="256.7" y="409.2" class="t-mono" style="fill:#1d4ed8">Bare / Diff @1.5: 2.93 (5.71 ps/mm)</text>
+<rect x="250.7" y="442.0" width="232" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="256.7" y="454.5" class="t-mono" style="fill:#64748b">FR-4 Fallback (2.665) &#x2192; 5.45 ps/mm</text>
+<text x="307.0" y="536.0" text-anchor="middle" class="t-axis">Trace Aspect Ratio u = w / h (dimensionless)</text>
+<text x="38" y="307.0" text-anchor="middle" transform="rotate(-90 38 307.0)" class="t-axis">Effective Permittivity &#x03b5;_eff</text>
+<rect x="34" y="550" width="500" height="40" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="44" y="566" class="t-note">Hammerstad (1975) + Bahl-Garg finite-t_cu correction; u &lt; 1 adds 0.04(1-u)^2</text>
+<text x="44" y="581" class="t-note">Asym stripline: h&#x2081;=0.10 mm (&#x03b5;=3.8), h&#x2082;=0.20 mm (&#x03b5;=4.4) &#x2192; inverse-height &#x03b5;_eff = 4.00</text>
+<rect x="626.0" y="114.0" width="106.4" height="386.0" fill="#fffbeb" fill-opacity="0.72"/>
+<line x1="732.4" y1="114.0" x2="732.4" y2="500.0" stroke="#b45309" stroke-width="1.6" stroke-dasharray="5 3"/>
+<line x1="626.0" y1="114.0" x2="626.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="626.0" y="516.0" text-anchor="middle" class="t-tick">0.00</text>
+<line x1="702.0" y1="114.0" x2="702.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="702.0" y="516.0" text-anchor="middle" class="t-tick">0.25</text>
+<line x1="778.0" y1="114.0" x2="778.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="778.0" y="516.0" text-anchor="middle" class="t-tick">0.50</text>
+<line x1="854.0" y1="114.0" x2="854.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="854.0" y="516.0" text-anchor="middle" class="t-tick">0.75</text>
+<line x1="930.0" y1="114.0" x2="930.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="930.0" y="516.0" text-anchor="middle" class="t-tick">1.00</text>
+<line x1="1006.0" y1="114.0" x2="1006.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="1006.0" y="516.0" text-anchor="middle" class="t-tick">1.25</text>
+<line x1="1082.0" y1="114.0" x2="1082.0" y2="500.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="1082.0" y="516.0" text-anchor="middle" class="t-tick">1.50</text>
+<line x1="626.0" y1="474.3" x2="1082.0" y2="474.3" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="477.8" text-anchor="end" class="t-tick">2.90</text>
+<line x1="626.0" y1="422.8" x2="1082.0" y2="422.8" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="426.3" text-anchor="end" class="t-tick">3.00</text>
+<line x1="626.0" y1="371.3" x2="1082.0" y2="371.3" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="374.8" text-anchor="end" class="t-tick">3.10</text>
+<line x1="626.0" y1="319.9" x2="1082.0" y2="319.9" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="323.4" text-anchor="end" class="t-tick">3.20</text>
+<line x1="626.0" y1="268.4" x2="1082.0" y2="268.4" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="271.9" text-anchor="end" class="t-tick">3.30</text>
+<line x1="626.0" y1="216.9" x2="1082.0" y2="216.9" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="220.4" text-anchor="end" class="t-tick">3.40</text>
+<line x1="626.0" y1="165.5" x2="1082.0" y2="165.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="169.0" text-anchor="end" class="t-tick">3.50</text>
+<line x1="626.0" y1="114.0" x2="1082.0" y2="114.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="618.0" y="117.5" text-anchor="end" class="t-tick">3.60</text>
+<line x1="626.0" y1="212.3" x2="1082.0" y2="212.3" stroke="#0f766e" stroke-width="1.4" stroke-dasharray="4 4"/>
+<polyline fill="none" stroke="#0f766e" stroke-width="2.8" points="626.0,456.5 629.8,449.9 633.6,443.4 637.4,437.2 641.2,431.1 645.0,425.1 648.8,419.3 652.6,413.7 656.4,408.3 660.2,402.9 664.0,397.8 667.8,392.7 671.6,387.8 675.4,383.1 679.2,378.4 683.0,373.9 686.8,369.6 690.6,365.3 694.4,361.1 698.2,357.1 702.0,353.2 705.8,349.3 709.6,345.6 713.4,342.0 717.2,338.5 721.0,335.1 724.8,331.7 728.6,328.5 732.4,325.3 736.2,322.3 740.0,319.3 743.8,316.4 747.6,313.6 751.4,310.8 755.2,308.1 759.0,305.5 762.8,303.0 766.6,300.5 770.4,298.2 774.2,295.8 778.0,293.6 781.8,291.4 785.6,289.2 789.4,287.1 793.2,285.1 797.0,283.1 800.8,281.2 804.6,279.3 808.4,277.5 812.2,275.7 816.0,274.0 819.8,272.3 823.6,270.7 827.4,269.1 831.2,267.6 835.0,266.1 838.8,264.6 842.6,263.2 846.4,261.8 850.2,260.5 854.0,259.2 857.8,257.9 861.6,256.7 865.4,255.4 869.2,254.3 873.0,253.1 876.8,252.0 880.6,251.0 884.4,249.9 888.2,248.9 892.0,247.9 895.8,246.9 899.6,246.0 903.4,245.1 907.2,244.2 911.0,243.3 914.8,242.5 918.6,241.6 922.4,240.9 926.2,240.1 930.0,239.3 933.8,238.6 937.6,237.9 941.4,237.2 945.2,236.5 949.0,235.8 952.8,235.2 956.6,234.6 960.4,234.0 964.2,233.4 968.0,232.8 971.8,232.3 975.6,231.7 979.4,231.2 983.2,230.7 987.0,230.2 990.8,229.7 994.6,229.2 998.4,228.8 1002.2,228.3 1006.0,227.9 1009.8,227.4 1013.6,227.0 1017.4,226.6 1021.2,226.2 1025.0,225.9 1028.8,225.5 1032.6,225.1 1036.4,224.8 1040.2,224.4 1044.0,224.1 1047.8,223.8 1051.6,223.5 1055.4,223.2 1059.2,222.9 1063.0,222.6 1066.8,222.3 1070.6,222.0 1074.4,221.8 1078.2,221.5 1082.0,221.3"/>
+<polyline fill="none" stroke="#1d4ed8" stroke-width="2.6" stroke-dasharray="7 4" points="626.0,456.5 629.8,456.5 633.6,456.5 637.4,456.5 641.2,456.5 645.0,456.5 648.8,456.5 652.6,456.5 656.4,456.5 660.2,456.5 664.0,456.5 667.8,456.5 671.6,456.5 675.4,456.5 679.2,456.5 683.0,456.5 686.8,456.5 690.6,456.5 694.4,456.5 698.2,456.5 702.0,456.5 705.8,456.5 709.6,456.5 713.4,456.5 717.2,456.5 721.0,456.5 724.8,456.5 728.6,456.5 732.4,456.5 736.2,456.5 740.0,456.5 743.8,456.5 747.6,456.5 751.4,456.5 755.2,456.5 759.0,456.5 762.8,456.5 766.6,456.5 770.4,456.5 774.2,456.5 778.0,456.5 781.8,456.5 785.6,456.5 789.4,456.5 793.2,456.5 797.0,456.5 800.8,456.5 804.6,456.5 808.4,456.5 812.2,456.5 816.0,456.5 819.8,456.5 823.6,456.5 827.4,456.5 831.2,456.5 835.0,456.5 838.8,456.5 842.6,456.5 846.4,456.5 850.2,456.5 854.0,456.5 857.8,456.5 861.6,456.5 865.4,456.5 869.2,456.5 873.0,456.5 876.8,456.5 880.6,456.5 884.4,456.5 888.2,456.5 892.0,456.5 895.8,456.5 899.6,456.5 903.4,456.5 907.2,456.5 911.0,456.5 914.8,456.5 918.6,456.5 922.4,456.5 926.2,456.5 930.0,456.5 933.8,456.5 937.6,456.5 941.4,456.5 945.2,456.5 949.0,456.5 952.8,456.5 956.6,456.5 960.4,456.5 964.2,456.5 968.0,456.5 971.8,456.5 975.6,456.5 979.4,456.5 983.2,456.5 987.0,456.5 990.8,456.5 994.6,456.5 998.4,456.5 1002.2,456.5 1006.0,456.5 1009.8,456.5 1013.6,456.5 1017.4,456.5 1021.2,456.5 1025.0,456.5 1028.8,456.5 1032.6,456.5 1036.4,456.5 1040.2,456.5 1044.0,456.5 1047.8,456.5 1051.6,456.5 1055.4,456.5 1059.2,456.5 1063.0,456.5 1066.8,456.5 1070.6,456.5 1074.4,456.5 1078.2,456.5 1082.0,456.5"/>
+<rect x="635.1" y="126.0" width="128" height="44" rx="4" fill="#ffffff" fill-opacity="0.94" stroke="#fcd34d" stroke-width="1"/>
+<text x="641.1" y="141.0" class="t-lbl" style="fill:#92400e">thin_outer_mask</text>
+<text x="641.1" y="154.0" class="t-note">0 &lt; h_sm &lt; t_cu</text>
+<text x="641.1" y="166.0" class="t-note">auto bypasses profile</text>
+<rect x="814.5" y="188.3" width="248" height="18" rx="3" fill="#ffffff" fill-opacity="0.94" stroke="#5eead4" stroke-width="0.9"/>
+<text x="820.5" y="200.8" class="t-mono" style="fill:#0f766e">Asymptote &#x03b5;_sat = 3.409 (+0.475)</text>
+<circle cx="702.0" cy="353.2" r="4.5" fill="#0f766e" stroke="#ffffff" stroke-width="1.5"/>
+<rect x="753.7" y="359.2" width="318" height="34" rx="4" fill="#ffffff" fill-opacity="0.94" stroke="#5eead4" stroke-width="0.9"/>
+<text x="761.7" y="373.2" class="t-lbl" style="fill:#0f766e">Single-Ended Coated Outer Trace</text>
+<text x="761.7" y="386.2" class="t-mono" style="font-size:9px">&#x03b5;_eff = &#x03b5;_bare + 0.48&#x00b7;f_air&#x00b7;(&#x03b5;_sm-1)&#x00b7;(1-e^(-2.2 h_sm/h))</text>
+<rect x="793.2" y="466.5" width="268" height="32" rx="4" fill="#ffffff" fill-opacity="0.94" stroke="#93c5fd" stroke-width="0.9"/>
+<text x="799.2" y="480.5" class="t-lbl" style="fill:#1d4ed8">Differential Pair Outer Trace (Odd Mode)</text>
+<text x="799.2" y="493.5" class="t-note">Retains &#x03b5;_bare = 2.935; exact pair mask via field-solver</text>
+<text x="854.0" y="536.0" text-anchor="middle" class="t-axis">Normalized Solder-Mask Thickness h_sm / h</text>
+<text x="580" y="307.0" text-anchor="middle" transform="rotate(-90 580 307.0)" class="t-axis">Effective Permittivity &#x03b5;_eff</text>
+<rect x="580" y="550" width="506" height="40" rx="4" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.9"/>
+<text x="590" y="566" class="t-note">Explicit --velocity-source profile never bypasses saved profiles; auto mode bypasses</text>
+<text x="590" y="581" class="t-note">only when outer, single-ended, h_sm &gt; 1e-6 mm, t_cu &gt; 1e-6 mm, and h_sm &lt; t_cu.</text>
+</svg>

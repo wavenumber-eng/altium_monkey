@@ -1,0 +1,74 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compile_probe_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+        },
+        "strategy": {
+            "$ref": "#/$defs/CompileStrategy"
+        }
+    },
+    "required": [
+        "project_path",
+        "strategy"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "One compile strategy to try on an open project.",
+    "$defs": {
+        "CompileStrategy": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "compile_ex_all"
+                },
+                {
+                    "type": "string",
+                    "const": "main_compile_smart"
+                },
+                {
+                    "type": "string",
+                    "const": "main_compile_all"
+                },
+                {
+                    "type": "string",
+                    "const": "project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "load_all_dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "load_scrap_project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "crossrefs_project_or_document"
+                },
+                {
+                    "type": "string",
+                    "const": "load_scrap_crossrefs"
+                },
+                {
+                    "type": "string",
+                    "const": "scrap_true_dm_compile"
+                },
+                {
+                    "type": "string",
+                    "const": "workspace_compile"
+                }
+            ],
+            "description": "Compile strategies the host-test compile probe can try:\n- dm_compile: IProject.DM_Compile.\n- compile_ex_all: IProject.DM_CompileEx(all).\n- main_compile_smart, main_compile_all: IProject.DM_MainCompile.\n- project_or_document: IProject.DM_CompileProjectOrDocument.\n- load_all_dm_compile: DM_LoadAllLogicalDocuments, then DM_Compile.\n- load_scrap_project_or_document: load, compile and scrap-compile each\nschematic, then DM_CompileProjectOrDocument.\n- crossrefs_project_or_document and load_scrap_crossrefs: the same, after\nDM_AddMissingAutoCrossRefs, to show whether that changes documents.\n- scrap_true_dm_compile: DM_ScrapCompile(true) on each schematic, then\nDM_Compile.\n- workspace_compile: Altium's own compile command, WorkspaceManager:Compile\non the focused project."
+        }
+    }
+}

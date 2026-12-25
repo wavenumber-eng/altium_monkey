@@ -123,66 +123,108 @@ def _write_requested_gallery(
     return gallery_path
 
 
+def _write_toon_config(args: argparse.Namespace, ui: CruncherUI | None) -> str:
+    if args.gallery or args.open_gallery:
+        raise ValueError("--gallery/--open cannot be used with --write-config")
+    config = _resolve_config(args)
+    args.write_config.parent.mkdir(parents=True, exist_ok=True)
+    args.write_config.write_text(pcb_svg_config_text(config), encoding="utf-8")
+    if ui is not None:
+        ui.step_ok("Wrote toon config", target=str(args.write_config.resolve()))
+    return f"Success: wrote toon SVG config to {args.write_config.resolve()}"
+
+
+def _render_toon_header(
+    ui: CruncherUI, args: argparse.Namespace, inputs: list[Path], output_dir: Path
+) -> None:
+    single = len(inputs) == 1
+    subject = inputs[0].name if single else f"{len(inputs)} input(s)"
+    rows: list[tuple[str, str]] = [
+        ("Input" if single else "Inputs", str(inputs[0]) if single else f"{len(inputs)} file(s)"),
+        ("Output", str(output_dir)),
+    ]
+    if args.config is not None:
+        rows.append(("Config", str(args.config.resolve())))
+    ui.header("PCB Toon", subject, rows=rows)
+
+
+def _render_toon_input(
+    input_file: Path,
+    args: argparse.Namespace,
+    output_dir: Path,
+    render_job: PcbSvgRenderJob,
+    ui: CruncherUI | None,
+) -> list[_ToonGalleryArtifact]:
+    config = _resolve_config(args, input_file)
+    if ui is not None and config.inherited_virtual_layers_source is not None:
+        ui.step_info("Virtual opts", str(config.inherited_virtual_layers_source))
+    kwargs: dict[str, object] = {
+        "render_job": render_job,
+        "variant_name": args.variant,
+        "all_variants": args.all_variants,
+    }
+    if ui is not None:
+        kwargs["ui"] = ui
+    return list(render_project(input_file, config, output_dir, **kwargs))  # type: ignore[arg-type]
+
+
 def _cmd_toon(args: argparse.Namespace, render_job: PcbSvgRenderJob) -> str:
     """Write the requested output and return its final user-facing summary."""
     ui = _ACTIVE_TOON_UI.get()
     if args.write_config:
-        if args.gallery or args.open_gallery:
-            raise ValueError("--gallery/--open cannot be used with --write-config")
-        config = _resolve_config(args)
-        args.write_config.parent.mkdir(parents=True, exist_ok=True)
-        args.write_config.write_text(pcb_svg_config_text(config), encoding="utf-8")
-        if ui is not None:
-            ui.step_ok("Wrote toon config", target=str(args.write_config.resolve()))
-        return f"Success: wrote toon SVG config to {args.write_config.resolve()}"
+        return _write_toon_config(args, ui)
     inputs = _resolve_inputs(args.file)
     output_dir = args.output.resolve()
     if ui is not None:
-        subject = inputs[0].name if len(inputs) == 1 else f"{len(inputs)} input(s)"
-        rows: list[tuple[str, str]] = [
-            (
-                "Input" if len(inputs) == 1 else "Inputs",
-                str(inputs[0]) if len(inputs) == 1 else f"{len(inputs)} file(s)",
-            ),
-            ("Output", str(output_dir)),
-        ]
-        if args.config is not None:
-            rows.append(("Config", str(args.config.resolve())))
-        ui.header("PCB Toon", subject, rows=rows)
+        _render_toon_header(ui, args, inputs, output_dir)
     artifacts: list[_ToonGalleryArtifact] = []
     for input_file in inputs:
-        config = _resolve_config(args, input_file)
-        if ui is not None and config.inherited_virtual_layers_source is not None:
-            ui.step_info("Virtual opts", str(config.inherited_virtual_layers_source))
-        if ui is not None:
-            artifacts.extend(
-                render_project(
-                    input_file,
-                    config,
-                    output_dir,
-                    render_job=render_job,
-                    variant_name=args.variant,
-                    all_variants=args.all_variants,
-                    ui=ui,
-                )
-            )
-        else:
-            artifacts.extend(
-                render_project(
-                    input_file,
-                    config,
-                    output_dir,
-                    render_job=render_job,
-                    variant_name=args.variant,
-                    all_variants=args.all_variants,
-                )
-            )
+        artifacts.extend(_render_toon_input(input_file, args, output_dir, render_job, ui))
     if not artifacts:
         return "No SVG files written: no views are enabled in the selected config."
     _write_requested_gallery(args, output_dir, artifacts, ui=ui)
-    written = len(artifacts)
-    noun = "file" if written == 1 else "files"
-    return f"Success: wrote {written} SVG {noun} to {output_dir}"
+    noun = "file" if len(artifacts) == 1 else "files"
+    return f"Success: wrote {len(artifacts)} SVG {noun} to {output_dir}"
+
+
+def _emit_toon_warnings(
+    args: argparse.Namespace, render_job: PcbSvgRenderJob, ui: CruncherUI
+) -> None:
+    warning_mode = getattr(args, "warning_mode", "summary")
+    if warning_mode == "all":
+        warning_lines = render_job.diagnostics.all_lines()
+    elif warning_mode == "summary":
+        warning_lines = render_job.diagnostics.summary_lines()
+    else:
+        warning_lines = ()
+    for line in warning_lines:
+        log.warning(line)
+    if warning_lines and not getattr(args, "write_config", None):
+        ui.blank()
+        for line in warning_lines:
+            ui.step_warn("", line)
+
+
+def _execute_toon_job(
+    args: argparse.Namespace, render_job: PcbSvgRenderJob, ui: CruncherUI
+) -> str:
+    try:
+        with render_job.measure("job", command="toon"):
+            try:
+                summary = _cmd_toon(args, render_job)
+            finally:
+                render_job.finish()
+    finally:
+        if getattr(args, "timings", None):
+            render_job.write_timings(args.timings)
+            log.info("Wrote timing report: %s", args.timings.resolve())
+            ui.step_info("Timing report:", str(args.timings.resolve()))
+    warning_report = getattr(args, "warning_report", None)
+    if warning_report is not None:
+        render_job.diagnostics.write(warning_report)
+        log.info("Wrote Toon warning report: %s", warning_report.resolve())
+        ui.step_info("Warning report:", str(warning_report.resolve()))
+    return summary
 
 
 def cmd_toon(args: argparse.Namespace) -> int:
@@ -191,42 +233,14 @@ def cmd_toon(args: argparse.Namespace) -> int:
     render_job = PcbSvgRenderJob.from_args(args)
     token = _ACTIVE_TOON_UI.set(ui)
     try:
-        try:
-            with render_job.measure("job", command="toon"):
-                try:
-                    summary = _cmd_toon(args, render_job)
-                finally:
-                    render_job.finish()
-        finally:
-            if getattr(args, "timings", None):
-                render_job.write_timings(args.timings)
-                log.info("Wrote timing report: %s", args.timings.resolve())
-                ui.step_info("Timing report:", str(args.timings.resolve()))
-        warning_report = getattr(args, "warning_report", None)
-        if warning_report is not None:
-            render_job.diagnostics.write(warning_report)
-            log.info("Wrote Toon warning report: %s", warning_report.resolve())
-            ui.step_info("Warning report:", str(warning_report.resolve()))
+        summary = _execute_toon_job(args, render_job, ui)
     except (ValueError, OSError, RuntimeError) as exc:
         log.error("toon: %s", exc)
         ui.step_err("toon:", str(exc))
         return 1
     finally:
         _ACTIVE_TOON_UI.reset(token)
-    warning_mode = getattr(args, "warning_mode", "summary")
-    warning_lines = (
-        render_job.diagnostics.all_lines()
-        if warning_mode == "all"
-        else render_job.diagnostics.summary_lines()
-        if warning_mode == "summary"
-        else ()
-    )
-    for line in warning_lines:
-        log.warning(line)
-    if warning_lines and not getattr(args, "write_config", None):
-        ui.blank()
-        for line in warning_lines:
-            ui.step_warn("", line)
+    _emit_toon_warnings(args, render_job, ui)
     log.info(summary)
     if not getattr(args, "write_config", None):
         ui.summary_banner(
@@ -331,6 +345,11 @@ def register_parser(subparsers: argparse._SubParsersAction) -> argparse.Argument
         dest="open_gallery",
         action="store_true",
         help="write the Toon gallery and open it in the default browser",
+    )
+    parser.add_argument(
+        "--repour",
+        action="store_true",
+        help="recompute signal-layer polygon pours from semantic rules",
     )
     parser.add_argument(
         "--no-color",

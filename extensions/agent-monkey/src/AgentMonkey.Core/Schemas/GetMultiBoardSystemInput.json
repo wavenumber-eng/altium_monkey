@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_multiboard_system_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open Multi-Board project (.PrjMbd)."
+        },
+        "run_system_erc": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to run System ERC via late-bound WS_Interfaces.IErcPerformer when available on this Altium runtime."
+        },
+        "open_report": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to also render and open the interactive multiboard_system WebView report under <project_dir>/.agent_monkey/reports/."
+        },
+        "report_file_name": {
+            "type": "string",
+            "maxLength": 120,
+            "description": "Optional filename (for example system-netlist.html) when open_report=true."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_multiboard_system."
+}

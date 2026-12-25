@@ -1,0 +1,461 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:cloud_item_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_item"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "item_guid": {
+            "type": "string"
+        },
+        "hrid": {
+            "type": "string"
+        },
+        "description": {
+            "type": "string"
+        },
+        "content_type_guid": {
+            "type": "string"
+        },
+        "folder_guid": {
+            "type": "string"
+        },
+        "lifecycle_definition_guid": {
+            "type": "string"
+        },
+        "revision_naming_scheme_guid": {
+            "type": "string"
+        },
+        "created_by": {
+            "type": "string"
+        },
+        "created_at": {
+            "type": "string"
+        },
+        "modified_by": {
+            "type": "string"
+        },
+        "modified_at": {
+            "type": "string"
+        },
+        "active_revision": {
+            "$ref": "#/$defs/CloudItemRevisionInfo"
+        },
+        "revisions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudItemRevisionInfo"
+            }
+        },
+        "parameters": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:name_value:a0"
+            }
+        },
+        "links": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudItemLinkInfo"
+            }
+        },
+        "data_files": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudDataFileInfo"
+            }
+        },
+        "state_history": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudLifecycleChangeInfo"
+            }
+        },
+        "tags": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudTagInfo"
+            }
+        },
+        "bom_nodes": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudBomNodeInfo"
+            }
+        },
+        "where_used_total": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "where_used": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudWhereUsedInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "vault_guid",
+        "item_guid",
+        "hrid",
+        "description",
+        "content_type_guid",
+        "folder_guid",
+        "lifecycle_definition_guid",
+        "revision_naming_scheme_guid",
+        "created_by",
+        "created_at",
+        "modified_by",
+        "modified_at",
+        "revisions",
+        "parameters",
+        "links",
+        "data_files",
+        "state_history",
+        "tags",
+        "bom_nodes",
+        "where_used_total",
+        "where_used",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_cloud_item.",
+    "$defs": {
+        "CloudItemRevisionInfo": {
+            "type": "object",
+            "properties": {
+                "revision_guid": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "revision_id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "comment": {
+                    "type": "string"
+                },
+                "lifecycle_state_guid": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "content_type_guid": {
+                    "type": "string"
+                },
+                "folder_guid": {
+                    "type": "string"
+                },
+                "release_date": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                },
+                "modified_by": {
+                    "type": "string"
+                },
+                "modified_at": {
+                    "type": "string"
+                },
+                "is_active": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "revision_guid",
+                "item_guid",
+                "hrid",
+                "revision_id",
+                "name",
+                "description",
+                "comment",
+                "lifecycle_state_guid",
+                "lifecycle_state",
+                "content_type_guid",
+                "folder_guid",
+                "release_date",
+                "created_by",
+                "created_at",
+                "modified_by",
+                "modified_at",
+                "is_active"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One revision of a managed Altium 365 / Vault item."
+        },
+        "CloudItemLinkInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "relation": {
+                    "type": "string"
+                },
+                "link_type_guid": {
+                    "type": "string"
+                },
+                "parent_revision_guid": {
+                    "type": "string"
+                },
+                "child_revision_guid": {
+                    "type": "string"
+                },
+                "child_vault_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "relation",
+                "link_type_guid",
+                "parent_revision_guid",
+                "child_revision_guid",
+                "child_vault_guid",
+                "hrid",
+                "data"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One parent/child revision link (e.g. Component -> Symbol, Footprint, 3D, or Sim model)."
+        },
+        "CloudDataFileInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "location": {
+                    "type": "string"
+                },
+                "folder_hrid": {
+                    "type": "string"
+                },
+                "kind": {
+                    "type": "string"
+                },
+                "hash": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "location",
+                "folder_hrid",
+                "kind",
+                "hash"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One released data file attached to an Altium 365 item revision."
+        },
+        "CloudLifecycleChangeInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "state_after_guid": {
+                    "type": "string"
+                },
+                "state_after": {
+                    "type": "string"
+                },
+                "transition_guid": {
+                    "type": "string"
+                },
+                "note": {
+                    "type": "string"
+                },
+                "created_by": {
+                    "type": "string"
+                },
+                "created_at": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "state_after_guid",
+                "state_after",
+                "transition_guid",
+                "note",
+                "created_by",
+                "created_at"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One lifecycle state-change audit entry for an item revision."
+        },
+        "CloudTagInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "tag_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "tag_guid",
+                "hrid"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One tag assigned to an Altium 365 item."
+        },
+        "CloudBomNodeInfo": {
+            "type": "object",
+            "properties": {
+                "depth": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "vault_guid": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "depth",
+                "vault_guid",
+                "item_guid",
+                "revision_guid",
+                "hrid",
+                "description",
+                "lifecycle_state"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One node in an item revision's BOM hierarchy."
+        },
+        "CloudWhereUsedInfo": {
+            "type": "object",
+            "properties": {
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "folder_guid": {
+                    "type": "string"
+                },
+                "content_type_guid": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "item_guid",
+                "revision_guid",
+                "hrid",
+                "description",
+                "folder_guid",
+                "content_type_guid",
+                "lifecycle_state"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One parent item/revision referencing a cloud item (Where-Used)."
+        }
+    }
+}

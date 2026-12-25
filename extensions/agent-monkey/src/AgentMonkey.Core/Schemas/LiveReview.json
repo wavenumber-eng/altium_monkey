@@ -1,0 +1,1012 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:live_review:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.live_review"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "include_sections": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewSection"
+            },
+            "description": "The sections this result holds; the others are empty."
+        },
+        "compile": {
+            "$ref": "#/$defs/ReviewCompile"
+        },
+        "summary": {
+            "$ref": "#/$defs/ReviewSummary"
+        },
+        "violations": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewViolation"
+            }
+        },
+        "physical_documents": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewDocument"
+            }
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewComponent"
+            }
+        },
+        "sheet_symbols": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewSheetSymbol"
+            }
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ReviewNet"
+            }
+        },
+        "muted_checks": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "ERC check names configured as No Report (muted) when include_muted_checks=true."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Rows Altium could not provide."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "include_sections",
+        "compile",
+        "summary",
+        "violations",
+        "physical_documents",
+        "components",
+        "sheet_symbols",
+        "nets",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "A compiled review of an open project, from Altium's memory.",
+    "$defs": {
+        "ReviewSection": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "violations"
+                },
+                {
+                    "type": "string",
+                    "const": "physical_documents"
+                },
+                {
+                    "type": "string",
+                    "const": "components"
+                },
+                {
+                    "type": "string",
+                    "const": "sheet_symbols"
+                },
+                {
+                    "type": "string",
+                    "const": "nets"
+                },
+                {
+                    "type": "string",
+                    "const": "net_items"
+                }
+            ],
+            "description": "Parts of a live review:\n- violations: Altium's compile messages and ERC violations;\n- physical_documents: the compiled document instances, one per sheet use;\n- components, sheet_symbols, nets: the flattened design;\n- net_items: the pins, ports, sheet entries, net labels and power objects of\neach net (adds nets)."
+        },
+        "ReviewCompile": {
+            "type": "object",
+            "properties": {
+                "success": {
+                    "type": "boolean"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "compile_strategy": {
+                    "type": "string"
+                },
+                "project_available": {
+                    "type": "boolean"
+                },
+                "flattened_document_available": {
+                    "type": "boolean"
+                },
+                "suspect_physical_hierarchy_unexpanded": {
+                    "type": "boolean",
+                    "description": "True when a hierarchical compile expanded no sheet symbol into child sheets."
+                },
+                "project_file_name": {
+                    "type": "string"
+                },
+                "project_full_path": {
+                    "type": "string"
+                },
+                "hierarchy_mode": {
+                    "type": "string"
+                },
+                "hierarchy_mode_for_compile": {
+                    "type": "string"
+                },
+                "channel_designator_format": {
+                    "type": "string"
+                },
+                "channel_room_naming_style": {
+                    "type": "string"
+                },
+                "channel_room_level_separator": {
+                    "type": "string"
+                },
+                "logical_document_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "physical_document_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "top_level_logical_document": {
+                    "type": "string"
+                },
+                "top_level_physical_document": {
+                    "type": "string"
+                },
+                "warnings": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "success",
+                "message",
+                "compile_strategy",
+                "project_available",
+                "flattened_document_available",
+                "suspect_physical_hierarchy_unexpanded",
+                "project_file_name",
+                "project_full_path",
+                "hierarchy_mode",
+                "hierarchy_mode_for_compile",
+                "channel_designator_format",
+                "channel_room_naming_style",
+                "channel_room_level_separator",
+                "logical_document_count",
+                "physical_document_count",
+                "top_level_logical_document",
+                "top_level_physical_document",
+                "warnings",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "How the compile went, and project-level compile settings."
+        },
+        "ReviewSummary": {
+            "type": "object",
+            "properties": {
+                "flattened_component_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "flattened_net_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "flattened_sheet_symbol_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "flattened_document": {
+                    "type": "string"
+                },
+                "physical_document_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "top_level_logical_document": {
+                    "type": "string"
+                },
+                "top_level_physical_document": {
+                    "type": "string"
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "flattened_component_count",
+                "flattened_net_count",
+                "flattened_sheet_symbol_count",
+                "flattened_document",
+                "physical_document_count",
+                "top_level_logical_document",
+                "top_level_physical_document",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Counts of the flattened design."
+        },
+        "ReviewViolation": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "error_kind": {
+                    "type": "string"
+                },
+                "error_level": {
+                    "type": "string"
+                },
+                "compilation_stage": {
+                    "type": "string"
+                },
+                "descriptor": {
+                    "type": "string"
+                },
+                "detail": {
+                    "type": "string"
+                },
+                "is_suppressed": {
+                    "type": "boolean"
+                },
+                "related_objects": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReviewRelatedObject"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "error_kind",
+                "error_level",
+                "compilation_stage",
+                "descriptor",
+                "detail",
+                "is_suppressed",
+                "related_objects",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One compile message or ERC violation."
+        },
+        "ReviewDocument": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "full_path": {
+                    "type": "string"
+                },
+                "file_name": {
+                    "type": "string"
+                },
+                "document_kind": {
+                    "type": "string"
+                },
+                "document_id": {
+                    "type": "string"
+                },
+                "is_physical_document": {
+                    "type": "boolean"
+                },
+                "physical_instance_path": {
+                    "type": "string"
+                },
+                "physical_instance_name": {
+                    "type": "string"
+                },
+                "physical_room_name": {
+                    "type": "string"
+                },
+                "sheet_number": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "document_number": {
+                    "anyOf": [
+                        {
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ]
+                },
+                "current_instance_number": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "channel_index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "channel_prefix": {
+                    "type": "string"
+                },
+                "child_document_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "component_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "net_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "sheet_symbol_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "parent_sheet_symbols": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReviewParentSheetSymbol"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "full_path",
+                "file_name",
+                "document_kind",
+                "document_id",
+                "is_physical_document",
+                "physical_instance_path",
+                "physical_instance_name",
+                "physical_room_name",
+                "sheet_number",
+                "document_number",
+                "current_instance_number",
+                "channel_index",
+                "channel_prefix",
+                "child_document_count",
+                "component_count",
+                "net_count",
+                "sheet_symbol_count",
+                "parent_sheet_symbols",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One compiled document instance."
+        },
+        "ReviewComponent": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "owner_document_path": {
+                    "type": "string"
+                },
+                "logical_designator": {
+                    "type": "string"
+                },
+                "full_logical_designator": {
+                    "type": "string"
+                },
+                "full_logical_designator_for_display": {
+                    "type": "string"
+                },
+                "physical_designator": {
+                    "type": "string"
+                },
+                "full_physical_designator": {
+                    "type": "string"
+                },
+                "full_physical_designator_for_display": {
+                    "type": "string"
+                },
+                "calculated_designator": {
+                    "type": "string"
+                },
+                "source_designator": {
+                    "type": "string"
+                },
+                "source_hierarchical_path": {
+                    "type": "string"
+                },
+                "physical_path": {
+                    "type": "string"
+                },
+                "unique_id": {
+                    "type": "string"
+                },
+                "unique_id_path": {
+                    "type": "string"
+                },
+                "source_unique_id": {
+                    "type": "string"
+                },
+                "library_reference": {
+                    "type": "string"
+                },
+                "footprint": {
+                    "type": "string"
+                },
+                "part_id": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "display_mode": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "channel_offset": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "instance_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "pin_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "all_pin_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "owner_document_path",
+                "logical_designator",
+                "full_logical_designator",
+                "full_logical_designator_for_display",
+                "physical_designator",
+                "full_physical_designator",
+                "full_physical_designator_for_display",
+                "calculated_designator",
+                "source_designator",
+                "source_hierarchical_path",
+                "physical_path",
+                "unique_id",
+                "unique_id_path",
+                "source_unique_id",
+                "library_reference",
+                "footprint",
+                "part_id",
+                "display_mode",
+                "channel_offset",
+                "instance_count",
+                "pin_count",
+                "all_pin_count",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One component of the flattened design."
+        },
+        "ReviewSheetSymbol": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "owner_document_path": {
+                    "type": "string"
+                },
+                "unique_id": {
+                    "type": "string"
+                },
+                "logical_designator": {
+                    "type": "string"
+                },
+                "calculated_designator": {
+                    "type": "string"
+                },
+                "physical_designator": {
+                    "type": "string"
+                },
+                "sheet_symbol_file_name": {
+                    "type": "string"
+                },
+                "raw_sheet_symbol_file_name": {
+                    "type": "string"
+                },
+                "sheet_entry_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "child_sheet_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "sheet_entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReviewSheetEntryRef"
+                    }
+                },
+                "child_sheets": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/ReviewChildSheetRef"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "owner_document_path",
+                "unique_id",
+                "logical_designator",
+                "calculated_designator",
+                "physical_designator",
+                "sheet_symbol_file_name",
+                "raw_sheet_symbol_file_name",
+                "sheet_entry_count",
+                "child_sheet_count",
+                "sheet_entries",
+                "child_sheets",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One sheet symbol placement of the flattened design."
+        },
+        "ReviewNet": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "name": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "calculated_name": {
+                    "type": "string"
+                },
+                "net_number": {
+                    "type": "string"
+                },
+                "scope": {
+                    "type": "string"
+                },
+                "signal_type": {
+                    "type": "string"
+                },
+                "electrical": {
+                    "type": "string"
+                },
+                "is_auto_generated": {
+                    "type": "boolean"
+                },
+                "is_local": {
+                    "type": "boolean"
+                },
+                "is_bus_element": {
+                    "type": "boolean"
+                },
+                "all_item_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "pin_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "port_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "sheet_entry_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "net_label_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "power_object_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "cross_sheet_connector_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "line_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "sub_wire_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "splice_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "inline_splice_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "no_connect_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "directive_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "pins": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "ports": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "sheet_entries": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "net_labels": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "power_objects": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:review_net_item:a0"
+                    }
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "name",
+                "full_name",
+                "calculated_name",
+                "net_number",
+                "scope",
+                "signal_type",
+                "electrical",
+                "is_auto_generated",
+                "is_local",
+                "is_bus_element",
+                "all_item_count",
+                "pin_count",
+                "port_count",
+                "sheet_entry_count",
+                "net_label_count",
+                "power_object_count",
+                "cross_sheet_connector_count",
+                "line_count",
+                "sub_wire_count",
+                "splice_count",
+                "inline_splice_count",
+                "no_connect_count",
+                "directive_count",
+                "items",
+                "pins",
+                "ports",
+                "sheet_entries",
+                "net_labels",
+                "power_objects",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One net of the flattened design. The item lists are empty unless net_items was asked for."
+        },
+        "ReviewRelatedObject": {
+            "type": "object",
+            "properties": {
+                "object_kind": {
+                    "type": "string"
+                },
+                "descriptor": {
+                    "type": "string"
+                },
+                "owner_document_path": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string",
+                    "description": "The net item id, when the object is a net item."
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "object_kind",
+                "descriptor",
+                "owner_document_path",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "An object a violation names."
+        },
+        "ReviewParentSheetSymbol": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "unique_id": {
+                    "type": "string"
+                },
+                "owner_document_path": {
+                    "type": "string"
+                },
+                "logical_designator": {
+                    "type": "string"
+                },
+                "physical_designator": {
+                    "type": "string"
+                },
+                "sheet_symbol_file_name": {
+                    "type": "string"
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "unique_id",
+                "owner_document_path",
+                "logical_designator",
+                "physical_designator",
+                "sheet_symbol_file_name",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A sheet symbol that places a physical document."
+        },
+        "ReviewSheetEntryRef": {
+            "type": "object",
+            "properties": {
+                "family": {
+                    "type": "string",
+                    "const": "sheet_entry"
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "id": {
+                    "type": "string"
+                },
+                "object_kind": {
+                    "type": "string"
+                },
+                "owner_document_path": {
+                    "type": "string"
+                },
+                "owner_net_physical_name": {
+                    "type": "string"
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "family",
+                "index",
+                "id",
+                "object_kind",
+                "owner_document_path",
+                "owner_net_physical_name",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A sheet entry of a sheet symbol."
+        },
+        "ReviewChildSheetRef": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "full_path": {
+                    "type": "string"
+                },
+                "file_name": {
+                    "type": "string"
+                },
+                "physical_instance_path": {
+                    "type": "string"
+                },
+                "channel_index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "errors": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                }
+            },
+            "required": [
+                "index",
+                "full_path",
+                "file_name",
+                "physical_instance_path",
+                "channel_index",
+                "errors"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A child sheet a sheet symbol places."
+        }
+    }
+}

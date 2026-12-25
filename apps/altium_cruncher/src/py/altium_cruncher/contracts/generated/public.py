@@ -19,6 +19,7 @@ from .schematic_svg_enrichment import SchematicSvgEnrichment
 from .pcb_svg_component_layers import PcbSvgComponentLayers
 from .pcb_svg_timings import PcbSvgTimings
 from .toon_warning_report import ToonWarningReport
+from .board_3d_scene_meta import Board3DSceneMetaA0
 from .bom_array import BomArray
 from .bom_grouped import BomGrouped
 from .bom_legacy import BomLegacy
@@ -62,20 +63,6 @@ from .system_net_inspection import SystemNetInspectionA0
 from .system_rename_template import SystemRenameTemplateA0
 from .variants_list import VariantsList
 from .vdoc_config import VdocConfigInput
-from .x3_altium_command import X3AltiumCommand
-from .x3_altium_event import X3AltiumEvent
-from .x3_altium_result import X3AltiumResult
-from .x3_bootstrap import X3Bootstrap
-from .x3_command import X3Command
-from .x3_event import X3Event
-from .x3_result import X3Result
-from .x3_session import X3Session
-from .x3_socket_client_frame import X3SocketClientFrame
-from .x3_socket_connect import X3SocketConnect
-from .x3_socket_server_frame import X3SocketServerFrame
-from .x3_socket_ticket import X3SocketTicket
-from .x3_worker_request import X3WorkerRequest
-from .x3_worker_response import X3WorkerResponse
 
 @overload
 def decode_contract(name: Literal["board_3d_config"], value: object) -> Board3DConfigInput: ...
@@ -130,6 +117,9 @@ def decode_contract(name: Literal["pcb_svg_timings"], value: object) -> PcbSvgTi
 
 @overload
 def decode_contract(name: Literal["toon_warning_report"], value: object) -> ToonWarningReport: ...
+
+@overload
+def decode_contract(name: Literal["board_3d_scene_meta"], value: object) -> Board3DSceneMetaA0: ...
 
 @overload
 def decode_contract(name: Literal["bom_array"], value: object) -> BomArray: ...
@@ -260,50 +250,8 @@ def decode_contract(name: Literal["variants_list"], value: object) -> VariantsLi
 @overload
 def decode_contract(name: Literal["vdoc_config"], value: object) -> VdocConfigInput: ...
 
-@overload
-def decode_contract(name: Literal["x3_altium_command"], value: object) -> X3AltiumCommand: ...
-
-@overload
-def decode_contract(name: Literal["x3_altium_event"], value: object) -> X3AltiumEvent: ...
-
-@overload
-def decode_contract(name: Literal["x3_altium_result"], value: object) -> X3AltiumResult: ...
-
-@overload
-def decode_contract(name: Literal["x3_bootstrap"], value: object) -> X3Bootstrap: ...
-
-@overload
-def decode_contract(name: Literal["x3_command"], value: object) -> X3Command: ...
-
-@overload
-def decode_contract(name: Literal["x3_event"], value: object) -> X3Event: ...
-
-@overload
-def decode_contract(name: Literal["x3_result"], value: object) -> X3Result: ...
-
-@overload
-def decode_contract(name: Literal["x3_session"], value: object) -> X3Session: ...
-
-@overload
-def decode_contract(name: Literal["x3_socket_client_frame"], value: object) -> X3SocketClientFrame: ...
-
-@overload
-def decode_contract(name: Literal["x3_socket_connect"], value: object) -> X3SocketConnect: ...
-
-@overload
-def decode_contract(name: Literal["x3_socket_server_frame"], value: object) -> X3SocketServerFrame: ...
-
-@overload
-def decode_contract(name: Literal["x3_socket_ticket"], value: object) -> X3SocketTicket: ...
-
-@overload
-def decode_contract(name: Literal["x3_worker_request"], value: object) -> X3WorkerRequest: ...
-
-@overload
-def decode_contract(name: Literal["x3_worker_response"], value: object) -> X3WorkerResponse: ...
-
 def decode_contract(name: str, value: object) -> object:
     """Validate and copy authored JSON without applying defaults."""
-    if name not in ["board_3d_config","pcb_svg_config","schdoc_create_config","pcbdoc_create_config","project_skeleton_config","mco_input","mco_envelope","bom_pnp_config","clean_config","mate_config","pcb_layer_step_config","design_review_manifest","schematic_svg_manifest","megamaid_manifest","schematic_svg_enrichment","pcb_svg_component_layers","pcb_svg_timings","toon_warning_report","bom_array","bom_grouped","bom_legacy","bom_normalized","design_review_report","easyeda_footprint_report","easyeda_models","easyeda_symbol_report","fab_config","fab_report","installs","interface_design_manifest","intlib_extract","json_dump","json_dump_manifest","launch","libraries_scan","mate_inspection","mate_parts_input","mate_parts_manifest","mco_builtin_result","mco_execution","mco_operations","naming_review","native_build_info","native_build_receipt","notes","outjob_run","pcb_layer_step","pcb_routing_context","pcb_svg_enrichment","pcb_svg_manifest","pcb_svg_report","pnp","profiles","profiles_clean","rename_proposal","schematic_page_diagnostics","schematic_svg_report","system_net_inspection","system_rename_template","variants_list","vdoc_config","x3_altium_command","x3_altium_event","x3_altium_result","x3_bootstrap","x3_command","x3_event","x3_result","x3_session","x3_socket_client_frame","x3_socket_connect","x3_socket_server_frame","x3_socket_ticket","x3_worker_request","x3_worker_response"]:
+    if name not in ["board_3d_config","pcb_svg_config","schdoc_create_config","pcbdoc_create_config","project_skeleton_config","mco_input","mco_envelope","bom_pnp_config","clean_config","mate_config","pcb_layer_step_config","design_review_manifest","schematic_svg_manifest","megamaid_manifest","schematic_svg_enrichment","pcb_svg_component_layers","pcb_svg_timings","toon_warning_report","board_3d_scene_meta","bom_array","bom_grouped","bom_legacy","bom_normalized","design_review_report","easyeda_footprint_report","easyeda_models","easyeda_symbol_report","fab_config","fab_report","installs","interface_design_manifest","intlib_extract","json_dump","json_dump_manifest","launch","libraries_scan","mate_inspection","mate_parts_input","mate_parts_manifest","mco_builtin_result","mco_execution","mco_operations","naming_review","native_build_info","native_build_receipt","notes","outjob_run","pcb_layer_step","pcb_routing_context","pcb_svg_enrichment","pcb_svg_manifest","pcb_svg_report","pnp","profiles","profiles_clean","rename_proposal","schematic_page_diagnostics","schematic_svg_report","system_net_inspection","system_rename_template","variants_list","vdoc_config"]:
         raise ValueError(f"Unknown contract: {name}")
     return decode_config(value, name, name)

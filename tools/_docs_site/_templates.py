@@ -5,11 +5,45 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import html
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from functools import lru_cache
 
 from ._markdown import TocEntry
+
+
+_CHAPTER_HEADING_RE = re.compile(r"^\d+\.\s+")
+_FIRST_H2_RE = re.compile(r"<h2\b")
+_AUTO_TOC_MARKER = "<!-- AUTO_TOC -->"
+
+
+def _inject_article_toc(body_html: str, toc: list[TocEntry]) -> str:
+    """Insert an in-article Contents card at the top of numbered deep-dive monographs
+    (or any page with an explicit <!-- AUTO_TOC --> marker)."""
+    has_marker = _AUTO_TOC_MARKER in body_html
+    h2_items = [item for item in toc if item.level == 2]
+    numbered_h2 = sum(1 for item in h2_items if _CHAPTER_HEADING_RE.match(item.title))
+    if not h2_items or (not has_marker and numbered_h2 < 4):
+        return body_html.replace(_AUTO_TOC_MARKER, "")
+
+    items_html = "".join(
+        f'<li><a href="#{html.escape(item.slug, quote=True)}">'
+        f"{html.escape(item.title)}</a></li>"
+        for item in h2_items
+    )
+    toc_block = (
+        '<nav class="mk-article-toc" aria-label="Contents">'
+        '<div class="mk-article-toc-title">Contents</div>'
+        f"<ul>{items_html}</ul>"
+        "</nav>\n"
+    )
+    if has_marker:
+        return body_html.replace(_AUTO_TOC_MARKER, toc_block, 1)
+    match = _FIRST_H2_RE.search(body_html)
+    if not match:
+        return body_html
+    return body_html[: match.start()] + toc_block + body_html[match.start() :]
 
 
 @lru_cache(maxsize=1)
@@ -159,7 +193,7 @@ def render_page(
         else (
             ("home", "Home", f"{prefix}index.html"),
             ("guides", "Guides", f"{prefix}guides/index.html"),
-            ("cli", "CLI (acr)", f"{prefix}cli/index.html"),
+            ("cli", "CLI", f"{prefix}cli/index.html"),
             ("examples", "Examples", f"{prefix}examples/index.html"),
             ("api", "API Reference", f"{prefix}api/index.html"),
             ("aod", "AOD Register", f"{prefix}aod.html"),
@@ -235,6 +269,7 @@ def render_page(
                 "</details>"
             )
 
+    body_html = _inject_article_toc(body_html, toc)
     toc_html = ""
     inline_toc_html = ""
     no_toc_attr = ' data-no-toc="true"'
@@ -296,6 +331,22 @@ def render_page(
             "</div>\n"
         )
 
+    has_math = 'class="mk-math-' in body_html
+    katex_head = (
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">\n'
+        if has_math
+        else ""
+    )
+    katex_scripts = (
+        '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>\n'
+        '<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js" '
+        'onload="document.querySelectorAll(\'.mk-math-inline, .mk-math-block\').forEach(function(el){'
+        "renderMathInElement(el,{delimiters:[{left:'$$',right:'$$',display:true},"
+        "{left:'$',right:'$',display:false}],throwOnError:false});});\"></script>\n"
+        if has_math
+        else ""
+    )
+
     build_stamp = html.escape(built_at if built_at is not None else _default_build_stamp())
     footer_html = (
         '<footer class="mk-page-footer">'
@@ -313,6 +364,7 @@ def render_page(
         f"{robots_meta}"
         f"<title>{html.escape(title)} — {html.escape(title_suffix)}</title>\n"
         f'<link rel="stylesheet" href="{html.escape(prefix, quote=True)}assets/altium-monkey-docs.css">\n'
+        f"{katex_head}"
         "<script>"
         "(function(){try{"
         "var t=localStorage.getItem('am-docs-theme');"
@@ -353,7 +405,8 @@ def render_page(
         "</div>\n"
         f'<script src="{html.escape(prefix, quote=True)}assets/search-index.js"></script>\n'
         f'<script src="{html.escape(prefix, quote=True)}assets/docs-site.js"></script>\n'
-        f'<script src="{html.escape(prefix, quote=True)}assets/wn-media-viewer.js"></script>\n'
+        f'<script src="{html.escape(prefix, quote=True)}assets/mk-media-viewer.js"></script>\n'
+        f"{katex_scripts}"
         "</body>\n"
         "</html>\n"
     )

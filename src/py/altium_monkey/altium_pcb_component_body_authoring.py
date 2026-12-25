@@ -77,6 +77,10 @@ def build_authored_component_body(
     if model is None:
         if model_free_model_type is not None:
             body.model_type = int(model_free_model_type)
+        if body.model_type == 0:
+            body.model_extruded_min_z = body.standoff_height
+            body.model_extruded_max_z = body.overall_height
+            body._emit_extruded_z = True
         return body
 
     _apply_model_link(

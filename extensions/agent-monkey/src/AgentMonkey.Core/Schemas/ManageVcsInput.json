@@ -1,0 +1,108 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:manage_vcs_input:a0",
+    "type": "object",
+    "properties": {
+        "action": {
+            "$ref": "#/$defs/VcsWriteAction",
+            "description": "Non-modal VCS action to execute."
+        },
+        "project_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Full path of an open Altium project (required for fetch, commit, push, lock, unlock, revert)."
+        },
+        "project_guid": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Managed project GUID in Altium 365 (required for action=\"checkout_project\")."
+        },
+        "destination_dir": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Local empty/new destination directory for action=\"checkout_project\"."
+        },
+        "revision_id": {
+            "type": "integer",
+            "minimum": -1,
+            "maximum": 2147483647,
+            "default": -1,
+            "description": "Optional integer VCS revision ID for action=\"checkout_project\" (-1 = latest, default -1)."
+        },
+        "file_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Explicit local file paths inside the project/working copy (required for commit, lock, unlock, revert)."
+        },
+        "message": {
+            "type": "string",
+            "maxLength": 4000,
+            "description": "Commit or lock comment message (required for action=\"commit\"; optional for lock)."
+        },
+        "revert_on_reject_revision": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional Git revision to revert to if push is rejected (action=\"push\" Push2 parameter)."
+        },
+        "allow_unsaved_open_docs": {
+            "type": "boolean",
+            "default": false,
+            "description": "Allow commit even if a targeted open Altium document has unsaved in-memory changes (default false)."
+        },
+        "force_revert_modified": {
+            "type": "boolean",
+            "default": false,
+            "description": "Allow revert even if a targeted open Altium document has unsaved in-memory changes (default false)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, validates inputs, paths, dirty-doc safety, and connectivity without mutating VCS state (default false)."
+        }
+    },
+    "required": [
+        "action"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for manage_vcs.",
+    "$defs": {
+        "VcsWriteAction": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "fetch"
+                },
+                {
+                    "type": "string",
+                    "const": "checkout_project"
+                },
+                {
+                    "type": "string",
+                    "const": "commit"
+                },
+                {
+                    "type": "string",
+                    "const": "push"
+                },
+                {
+                    "type": "string",
+                    "const": "lock"
+                },
+                {
+                    "type": "string",
+                    "const": "unlock"
+                },
+                {
+                    "type": "string",
+                    "const": "revert"
+                }
+            ],
+            "description": "Allowed actions for manage_vcs."
+        }
+    }
+}

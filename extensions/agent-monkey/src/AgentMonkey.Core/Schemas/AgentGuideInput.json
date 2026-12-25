@@ -1,0 +1,59 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:agent_guide_input:a0",
+    "type": "object",
+    "properties": {
+        "topic": {
+            "$ref": "#/$defs/AgentGuideTopic",
+            "default": "all",
+            "description": "Which co-design area to retrieve guidance for (defaults to \"all\")."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Request for area-organized Altium co-design tips and tricks.",
+    "$defs": {
+        "AgentGuideTopic": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "all"
+                },
+                {
+                    "type": "string",
+                    "const": "schematic"
+                },
+                {
+                    "type": "string",
+                    "const": "pcb"
+                },
+                {
+                    "type": "string",
+                    "const": "libraries"
+                },
+                {
+                    "type": "string",
+                    "const": "rules"
+                },
+                {
+                    "type": "string",
+                    "const": "multiboard"
+                },
+                {
+                    "type": "string",
+                    "const": "visual"
+                },
+                {
+                    "type": "string",
+                    "const": "altium_monkey"
+                },
+                {
+                    "type": "string",
+                    "const": "safety"
+                }
+            ],
+            "description": "Area topic filter for Agent Monkey co-design tips & gotchas."
+        }
+    }
+}

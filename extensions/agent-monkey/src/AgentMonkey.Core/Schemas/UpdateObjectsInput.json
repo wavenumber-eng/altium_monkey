@@ -1,0 +1,67 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:update_objects_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of a schematic sheet (.SchDoc), schematic library (.SchLib), footprint library (.PcbLib), board (.PcbDoc), or multi-board assembly (.MbaDoc)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        },
+        "changes": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ObjectChange"
+            },
+            "minItems": 1,
+            "maxItems": 500
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to check everything and return the receipt without changing anything."
+        }
+    },
+    "required": [
+        "document_path",
+        "changes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Changes to objects of one document.",
+    "$defs": {
+        "ObjectChange": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                },
+                "set": {
+                    "$ref": "urn:agent-monkey:schema:object_fields:a0",
+                    "description": "The fields to change and their new values."
+                },
+                "expect": {
+                    "$ref": "urn:agent-monkey:schema:object_fields:a0",
+                    "description": "The current value of every field in set, as query_objects returns it. The call is refused if any differs."
+                }
+            },
+            "required": [
+                "id",
+                "set",
+                "expect"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A change to one object: the new values, and the values it must have now."
+        }
+    }
+}

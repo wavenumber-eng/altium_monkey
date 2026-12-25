@@ -298,6 +298,7 @@ class FabView:
         self._read: tuple[FabLayer, ...] | None = None
         self._rows: dict[str, FabLayer] | None = None
         self._parts: dict[str, object] = {}
+        self._repour_result: object | None = None
 
     def context(self) -> FabViewContext:
         """The context the view is read with, as its dump states it
@@ -960,7 +961,25 @@ class FabView:
         for item in items:
             normalizer.add(item, _kind(layer.role, item))
         answer = normalizer.finish(diagnostics)
+        if (
+            self._context.inputs is not None
+            and self._context.inputs.options.repour_polygons
+            and layer.role == "conductor"
+            and layer.ref.family != PcbLayerFamily.INTERNAL_PLANE
+        ):
+            answer = self._apply_repour(key, answer)
         return answer
+
+    def _apply_repour(self, key: str, answer: LayerAnswer) -> LayerAnswer:
+        from altium_monkey.pour import PourResult, repour_board
+        from altium_monkey.pour._fab_bridge import apply_repour_to_layer_answer
+
+        if self._repour_result is None:
+            self._repour_result = repour_board(self._draw._pcbdoc)
+        assert isinstance(self._repour_result, PourResult)
+        return apply_repour_to_layer_answer(
+            self._draw._pcbdoc, key, self._repour_result, answer
+        )
 
     def _virtual_answer(self, key: str) -> LayerAnswer:
         """A virtual key's answer, by its row's role (``virtual_keys``)."""

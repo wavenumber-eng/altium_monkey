@@ -278,6 +278,12 @@ _SIMPLE_RULE_FIELDS: dict[str, tuple[AltiumRuleFieldSpec, ...]] = {
         AltiumRuleFieldSpec(
             "CHECKXSIGNALS", "check_xsignals", _parse_bool, _serialize_bool
         ),
+        AltiumRuleFieldSpec(
+            "PHASEMATCHING", "phase_matching", _parse_bool, _serialize_bool
+        ),
+        AltiumRuleFieldSpec("PHASEDELAYTOLERANCE", "phase_delay_tolerance"),
+        AltiumRuleFieldSpec("PHASETOLERANCE", "phase_tolerance"),
+        AltiumRuleFieldSpec("PHASEDISTANCE", "phase_distance"),
     ),
     "MINIMUMANNULARRING": (AltiumRuleFieldSpec("MINIMUMRING", "minimum_ring"),),
     "SILKSCREENOVERCOMPONENTPADS": (
@@ -333,7 +339,12 @@ _SIMPLE_RULE_FIELDS: dict[str, tuple[AltiumRuleFieldSpec, ...]] = {
             "ALLOWSIDEBOTTOM", "allow_side_bottom", _parse_bool, _serialize_bool
         ),
     ),
-    "ASSEMBLYTESTPOINTUSAGE": (),
+    "ASSEMBLYTESTPOINTUSAGE": (
+        AltiumRuleFieldSpec(
+            "ALLOWMULTIPLE", "allow_multiple", _parse_bool, _serialize_bool
+        ),
+        AltiumRuleFieldSpec("VALID", "valid", _parse_bool, _serialize_bool),
+    ),
     "FABRICATIONTESTPOINTUSAGE": (
         AltiumRuleFieldSpec(
             "ALLOWMULTIPLE", "allow_multiple", _parse_bool, _serialize_bool
@@ -1302,6 +1313,12 @@ class AltiumMatchedLengthsRule(AltiumPcbRule):
         AltiumRuleFieldSpec(
             "CHECKXSIGNALS", "check_xsignals", _parse_bool, _serialize_bool
         ),
+        AltiumRuleFieldSpec(
+            "PHASEMATCHING", "phase_matching", _parse_bool, _serialize_bool
+        ),
+        AltiumRuleFieldSpec("PHASEDELAYTOLERANCE", "phase_delay_tolerance"),
+        AltiumRuleFieldSpec("PHASETOLERANCE", "phase_tolerance"),
+        AltiumRuleFieldSpec("PHASEDISTANCE", "phase_distance"),
     )
     tolerance: str = ""
     delay_tolerance: str = ""
@@ -1311,6 +1328,10 @@ class AltiumMatchedLengthsRule(AltiumPcbRule):
     check_diff_pair_vs_diff_pair: bool | None = None
     check_others: bool | None = None
     check_xsignals: bool | None = None
+    phase_matching: bool | None = None
+    phase_delay_tolerance: str = ""
+    phase_tolerance: str = ""
+    phase_distance: str = ""
 
 
 @_register_rule
@@ -1605,6 +1626,14 @@ class AltiumAssemblyTestPointUsageRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "AssemblyTestPointUsage"
     RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("AssyTestPointUsage",)
     USE_SIMPLE_FIELD_PARSE: ClassVar[bool] = False
+    RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec(
+            "ALLOWMULTIPLE", "allow_multiple", _parse_bool, _serialize_bool
+        ),
+        AltiumRuleFieldSpec("VALID", "valid", _parse_bool, _serialize_bool),
+    )
+    allow_multiple: bool | None = None
+    valid: bool | None = None
 
 
 @_register_rule
@@ -1667,12 +1696,19 @@ class AltiumUnroutedNetRule(AltiumPcbRule):
     USE_SIMPLE_FIELD_PARSE: ClassVar[bool] = False
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec(
+            "CHECKBADCONNECTIONS",
+            "check_bad_connections",
+            _parse_bool,
+            _serialize_bool,
+        ),
+        AltiumRuleFieldSpec(
             "CHKFORINCOMPLETECONNECTIONS",
             "check_for_incomplete_connections",
             _parse_bool,
             _serialize_bool,
         ),
     )
+    check_bad_connections: bool | None = None
     check_for_incomplete_connections: bool | None = None
 
 
@@ -1689,11 +1725,13 @@ class AltiumSilkToBoardRegionClearanceRule(AltiumPcbRule):
 class AltiumAcuteAngleRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "AcuteAngle"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec("MINIMUM", "minimum"),
         AltiumRuleFieldSpec("MINIMUMANGLE", "minimum_angle"),
         AltiumRuleFieldSpec(
             "CHECKTRACKSONLY", "check_tracks_only", _parse_bool, _serialize_bool
         ),
     )
+    minimum: str = ""
     minimum_angle: str = ""
     check_tracks_only: bool | None = None
 
@@ -1702,15 +1740,29 @@ class AltiumAcuteAngleRule(AltiumPcbRule):
 @dataclass
 class AltiumParallelSegmentRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "ParallelSegment"
-    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("DaisyChainStubLength",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("GAP", "gap"),
         AltiumRuleFieldSpec("LIMIT", "limit"),
         AltiumRuleFieldSpec("CHECKINGTYPE", "checking_type"),
+        AltiumRuleFieldSpec(
+            "CHECKPARALLEL", "check_parallel", _parse_bool, _serialize_bool
+        ),
     )
     gap: str = ""
     limit: str = ""
     checking_type: str = ""
+    check_parallel: bool | None = None
+
+
+@_register_rule
+@dataclass
+class AltiumStubLengthRule(AltiumPcbRule):
+    RULE_KIND_NAME: ClassVar[str] = "StubLength"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("DaisyChainStubLength",)
+    RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec("MAXLIMIT", "maximum_limit"),
+    )
+    maximum_limit: str = ""
 
 
 @_register_rule
@@ -1718,8 +1770,10 @@ class AltiumParallelSegmentRule(AltiumPcbRule):
 class AltiumMaximumViaCountRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "MaximumViaCount"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec("LIMIT", "limit", _parse_int, _serialize_int),
         AltiumRuleFieldSpec("VIACOUNT", "via_count", _parse_int, _serialize_int),
     )
+    limit: int | None = None
     via_count: int | None = None
 
 
@@ -1729,7 +1783,9 @@ class AltiumReturnPathRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "ReturnPath"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("GAP", "gap"),
+        AltiumRuleFieldSpec("_GAPLIMIT", "gap_limit"),
         AltiumRuleFieldSpec("IMPEDANCE", "impedance"),
+        AltiumRuleFieldSpec("IMPEDANCEPROFILEID", "impedance_profile_id"),
         AltiumRuleFieldSpec(
             "EXCLUDEPADORVIASVOIDS",
             "exclude_pad_or_vias_voids",
@@ -1738,7 +1794,9 @@ class AltiumReturnPathRule(AltiumPcbRule):
         ),
     )
     gap: str = ""
+    gap_limit: str = ""
     impedance: str = ""
+    impedance_profile_id: str = ""
     exclude_pad_or_vias_voids: bool | None = None
 
 
@@ -1747,6 +1805,7 @@ class AltiumReturnPathRule(AltiumPcbRule):
 class AltiumCreepageRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "Creepage"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec("CHECKDISTANCE", "check_distance"),
         AltiumRuleFieldSpec("DISTANCE", "distance"),
         AltiumRuleFieldSpec(
             "IGNOREINTERNALLAYERS",
@@ -1761,6 +1820,7 @@ class AltiumCreepageRule(AltiumPcbRule):
             _serialize_bool,
         ),
     )
+    check_distance: str = ""
     distance: str = ""
     ignore_internal_layers: bool | None = None
     apply_to_polygon_pour: bool | None = None
@@ -1793,9 +1853,11 @@ class AltiumSmdToPlaneRule(AltiumPcbRule):
 class AltiumSmdNeckDownRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "SMDNeckDown"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
+        AltiumRuleFieldSpec("PERCENT", "percent"),
         AltiumRuleFieldSpec("NECKDOWN", "neck_down"),
         AltiumRuleFieldSpec("PADSSCOPE", "pads_scope"),
     )
+    percent: str = ""
     neck_down: str = ""
     pads_scope: str = ""
 
@@ -1803,14 +1865,18 @@ class AltiumSmdNeckDownRule(AltiumPcbRule):
 @_register_rule
 @dataclass
 class AltiumSmdPadEntryRule(AltiumPcbRule):
-    RULE_KIND_NAME: ClassVar[str] = "SMDPADEntry"
-    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("SMDEntry",)
+    RULE_KIND_NAME: ClassVar[str] = "SMDEntry"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("SMDPADEntry",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
-        AltiumRuleFieldSpec("ANYANGEL", "any_angle", _parse_bool, _serialize_bool),
+        AltiumRuleFieldSpec("ANYANGLE", "any_angle", _parse_bool, _serialize_bool),
+        AltiumRuleFieldSpec(
+            "ANYANGEL", "any_angle_legacy", _parse_bool, _serialize_bool
+        ),
         AltiumRuleFieldSpec("CORNER", "corner"),
         AltiumRuleFieldSpec("SIDE", "side"),
     )
     any_angle: bool | None = None
+    any_angle_legacy: bool | None = None
     corner: str = ""
     side: str = ""
 
@@ -1821,12 +1887,14 @@ class AltiumSignalStimulusRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "SignalStimulus"
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("KIND", "stimulus_kind"),
+        AltiumRuleFieldSpec("LEVEL", "level"),
         AltiumRuleFieldSpec("STARTLEVEL", "start_level"),
         AltiumRuleFieldSpec("STARTTIME", "start_time"),
         AltiumRuleFieldSpec("STOPTIME", "stop_time"),
         AltiumRuleFieldSpec("PERIODTIME", "period_time"),
     )
     stimulus_kind: str = ""
+    level: str = ""
     start_level: str = ""
     start_time: str = ""
     stop_time: str = ""
@@ -1837,6 +1905,7 @@ class AltiumSignalStimulusRule(AltiumPcbRule):
 @dataclass
 class AltiumOvershootFallingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "OvershootFallingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("OvershootFalling",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1847,6 +1916,7 @@ class AltiumOvershootFallingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumOvershootRisingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "OvershootRisingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("OvershootRising",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1857,6 +1927,7 @@ class AltiumOvershootRisingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumUndershootFallingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "UndershootFallingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("UndershootFalling",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1867,6 +1938,7 @@ class AltiumUndershootFallingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumUndershootRisingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "UndershootRisingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("UndershootRising",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1897,6 +1969,7 @@ class AltiumSignalBaseValueRule(AltiumPcbRule):
 @dataclass
 class AltiumFlightTimeRisingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "FlightTimeRisingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("FlightTimeRising",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1907,6 +1980,7 @@ class AltiumFlightTimeRisingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumFlightTimeFallingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "FlightTimeFallingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("FlightTimeFalling",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1917,6 +1991,7 @@ class AltiumFlightTimeFallingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumMaxSlopeRisingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "MaxSlopeRisingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("SlopeRising",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1927,6 +2002,7 @@ class AltiumMaxSlopeRisingEdgeRule(AltiumPcbRule):
 @dataclass
 class AltiumMaxSlopeFallingEdgeRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "MaxSlopeFallingEdge"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("SlopeFalling",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("MAXIMUM", "maximum"),
     )
@@ -1999,6 +2075,7 @@ class AltiumRoutingNeckDownRule(AltiumPcbRule):
 @dataclass
 class AltiumWirebondRule(AltiumPcbRule):
     RULE_KIND_NAME: ClassVar[str] = "Wirebond"
+    RULE_KIND_ALIASES: ClassVar[tuple[str, ...]] = ("WireBonding",)
     RULE_FIELDS: ClassVar[tuple[AltiumRuleFieldSpec, ...]] = (
         AltiumRuleFieldSpec("BONDFINGERSPACE", "bond_finger_space"),
         AltiumRuleFieldSpec("BONDFINGERMARGIN", "bond_finger_margin"),

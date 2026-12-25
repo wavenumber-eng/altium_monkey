@@ -25,7 +25,22 @@ _CALLOUT_RE = re.compile(
 )
 
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_INLINE_MATH_RE = re.compile(
+    r"(?<!\\)(?<!\$)\$(?!\$)(?!\s)((?:\\\$|[^$\n])+?)(?<!\s)(?<!\\)\$(?!\$)(?![0-9])"
+)
+_ESCAPED_DOLLAR_RE = re.compile(r"\\\$")
+_MATH_BLOCK_OPEN_RE = re.compile(r"^\s*\$\$\s*$")
+_MATH_BLOCK_SINGLE_RE = re.compile(r"^\s*\$\$(.+?)\$\$\s*$")
 _LINK_RE = re.compile(r"(!)?\[([^\]]+)\]\(([^)\s]+)\)")
+_CITE_ITEM_PATTERN = r"\[(\d+)\]\((#ref-\d+)\)"
+_CITE_SEP_PATTERN = r"(?:\s*,\s*|\s*[\u2013-]\s*)"
+_CITE_BRACKET_PATTERN = (
+    rf"\[{_CITE_ITEM_PATTERN}(?:{_CITE_SEP_PATTERN}{_CITE_ITEM_PATTERN})*\]"
+)
+_CITE_GROUP_RE = re.compile(
+    rf"{_CITE_BRACKET_PATTERN}(?:[\u2013-]{_CITE_BRACKET_PATTERN})*"
+)
+_CITE_ITEM_RE = re.compile(_CITE_ITEM_PATTERN)
 _BOLD_RE = re.compile(r"\*\*([^*]+)\*\*")
 _ITALIC_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
 _SLUG_STRIP_RE = re.compile(r"[^a-z0-9\s_-]")
@@ -111,9 +126,16 @@ def render_inline(
         href_raw = match.group(3)
         href = rewrite_link(href_raw) if rewrite_link else href_raw
         if match.group(1):
+            alt_text = label_raw
+            for idx, raw_code in enumerate(code_tokens):
+                alt_text = alt_text.replace(f"\x00CD{idx}\x00", raw_code)
+            for idx, val in enumerate(placeholders):
+                alt_text = alt_text.replace(
+                    f"\x00PH{idx}\x00", re.sub(r"<[^>]+>", "", val)
+                )
             return _stash(
                 f'<img src="{html.escape(href, quote=True)}" '
-                f'alt="{html.escape(label_raw, quote=True)}">'
+                f'alt="{html.escape(alt_text, quote=True)}">'
             )
         label = _format_emphasis(html.escape(label_raw))
         for idx, raw_code in enumerate(code_tokens):
@@ -124,8 +146,25 @@ def render_inline(
             return _stash(f'<span class="muted">{label}</span>')
         return _stash(f'<a href="{html.escape(href, quote=True)}">{label}</a>')
 
+    def _replace_math(match: re.Match[str]) -> str:
+        tex = html.escape(match.group(1))
+        return _stash(f'<span class="mk-math-inline">${tex}$</span>')
+
+    def _replace_cite_item(match: re.Match[str]) -> str:
+        num = match.group(1)
+        href_raw = match.group(2)
+        href = rewrite_link(href_raw) if rewrite_link else href_raw
+        return f'<a href="{html.escape(href, quote=True)}">{num}</a>'
+
+    def _replace_cite_group(match: re.Match[str]) -> str:
+        rendered = _CITE_ITEM_RE.sub(_replace_cite_item, match.group(0))
+        return _stash(f'<sup class="mk-cite">{rendered}</sup>')
+
     work = _INLINE_CODE_RE.sub(_replace_code, text)
+    work = _INLINE_MATH_RE.sub(_replace_math, work)
+    work = _ESCAPED_DOLLAR_RE.sub("$", work)
     work = work.replace("<br>", "\x00BR\x00").replace("<br/>", "\x00BR\x00")
+    work = _CITE_GROUP_RE.sub(_replace_cite_group, work)
     work = _LINK_RE.sub(_replace_link, work)
     escaped = _format_emphasis(html.escape(work)).replace("\x00BR\x00", "<br>")
     for idx, val in enumerate(placeholders):
@@ -146,7 +185,11 @@ def _split_table_row(line: str) -> list[str]:
     escaped = False
     for ch in stripped:
         if escaped:
-            buf.append(ch)
+            if ch == "|":
+                buf.append("|")
+            else:
+                buf.append("\\")
+                buf.append(ch)
             escaped = False
         elif ch == "\\":
             escaped = True
@@ -155,6 +198,8 @@ def _split_table_row(line: str) -> list[str]:
             buf = []
         else:
             buf.append(ch)
+    if escaped:
+        buf.append("\\")
     cells.append("".join(buf).strip())
     return cells
 
@@ -304,6 +349,9 @@ def _render_list_item_body(
     resolve_code_link: CodeLinkResolver | None,
 ) -> str:
     if len(item_lines) == 1:
+        if _MATH_BLOCK_SINGLE_RE.match(item_lines[0]):
+            block, _ = _consume_math_block(item_lines, 0)
+            return block
         return render_inline(
             item_lines[0],
             rewrite_link=rewrite_link,
@@ -317,17 +365,49 @@ def _render_list_item_body(
         ),
         None,
     )
-    if split_at is None:
-        return render_inline(
-            " ".join(ln.strip() for ln in item_lines),
+    head_lines = item_lines[:split_at] if split_at is not None else item_lines
+    has_block_math = any(
+        _MATH_BLOCK_OPEN_RE.match(ln) or _MATH_BLOCK_SINGLE_RE.match(ln)
+        for ln in head_lines
+    )
+    if has_block_math:
+        parts: list[str] = []
+        prose: list[str] = []
+        idx = 0
+        while idx < len(head_lines):
+            ln = head_lines[idx]
+            if _MATH_BLOCK_OPEN_RE.match(ln) or _MATH_BLOCK_SINGLE_RE.match(ln):
+                if prose:
+                    parts.append(
+                        render_inline(
+                            " ".join(p.strip() for p in prose),
+                            rewrite_link=rewrite_link,
+                            resolve_code_link=resolve_code_link,
+                        )
+                    )
+                    prose = []
+                block, idx = _consume_math_block(head_lines, idx)
+                parts.append(block)
+            else:
+                prose.append(ln)
+                idx += 1
+        if prose:
+            parts.append(
+                render_inline(
+                    " ".join(p.strip() for p in prose),
+                    rewrite_link=rewrite_link,
+                    resolve_code_link=resolve_code_link,
+                )
+            )
+        head = "".join(parts)
+    else:
+        head = render_inline(
+            " ".join(ln.strip() for ln in head_lines),
             rewrite_link=rewrite_link,
             resolve_code_link=resolve_code_link,
         )
-    head = render_inline(
-        " ".join(ln.strip() for ln in item_lines[:split_at]),
-        rewrite_link=rewrite_link,
-        resolve_code_link=resolve_code_link,
-    )
+    if split_at is None:
+        return head
     tail = render_markdown(
         "\n".join(item_lines[split_at:]),
         rewrite_link=rewrite_link,
@@ -341,9 +421,36 @@ def _is_block_start(lines: list[str], idx: int) -> bool:
     stripped = line.strip()
     if not stripped or line.lstrip().startswith(("<!--", ">")):
         return True
-    if any(rx.match(line) for rx in (_HEADING_RE, _FENCE_RE, _HR_RE, _UL_RE, _OL_RE)):
+    if any(
+        rx.match(line)
+        for rx in (
+            _HEADING_RE,
+            _FENCE_RE,
+            _HR_RE,
+            _UL_RE,
+            _OL_RE,
+            _MATH_BLOCK_OPEN_RE,
+            _MATH_BLOCK_SINGLE_RE,
+        )
+    ):
         return True
     return _ANCHOR_ONLY_RE.match(stripped) is not None or _is_table_at(lines, idx)
+
+
+def _consume_math_block(lines: list[str], idx: int) -> tuple[str, int]:
+    single = _MATH_BLOCK_SINGLE_RE.match(lines[idx])
+    if single is not None:
+        tex = html.escape(single.group(1).strip())
+        return f'<div class="mk-math-block">$${tex}$$</div>', idx + 1
+    idx += 1
+    math_lines: list[str] = []
+    while idx < len(lines) and not _MATH_BLOCK_OPEN_RE.match(lines[idx]):
+        math_lines.append(lines[idx])
+        idx += 1
+    tex = html.escape("\n".join(math_lines).strip())
+    return f'<div class="mk-math-block">$$\n{tex}\n$$</div>', idx + (
+        1 if idx < len(lines) else 0
+    )
 
 
 def _consume_fence(lines: list[str], idx: int, lang: str) -> tuple[str, int]:
@@ -412,6 +519,10 @@ def _step_block(lines: list[str], idx: int, state: _ParseState) -> int:
     fence_match = _FENCE_RE.match(line)
     if fence_match is not None:
         block, next_idx = _consume_fence(lines, idx, fence_match.group(1) or "text")
+        state.blocks.append(block)
+        return next_idx
+    if _MATH_BLOCK_OPEN_RE.match(line) or _MATH_BLOCK_SINGLE_RE.match(line):
+        block, next_idx = _consume_math_block(lines, idx)
         state.blocks.append(block)
         return next_idx
     heading_match = _HEADING_RE.match(line)

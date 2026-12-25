@@ -564,10 +564,50 @@ class _ScopeParser:
         )
 
     def _skip_whitespace(self) -> None:
-        while (
-            self._position < len(self._source_text)
-            and self._source_text[self._position].isspace()
-        ):
+        while self._position < len(self._source_text):
+            current = self._source_text[self._position]
+            if current.isspace():
+                self._position += 1
+                continue
+            if current == "{":
+                self._skip_brace_comment()
+                continue
+            if current == "(" and self._peek(1) == "*":
+                self._skip_paren_comment()
+                continue
+            if current == "/" and self._peek(1) == "/":
+                self._skip_line_comment()
+                continue
+            break
+
+    def _skip_brace_comment(self) -> None:
+        start = self._position
+        self._position += 1
+        while self._position < len(self._source_text):
+            if self._source_text[self._position] == "}":
+                self._position += 1
+                return
+            self._position += 1
+        raise _ScopeExpressionSyntaxError("scope comment is not closed", start)
+
+    def _skip_paren_comment(self) -> None:
+        start = self._position
+        self._position += 2
+        while self._position + 1 < len(self._source_text):
+            if (
+                self._source_text[self._position] == "*"
+                and self._source_text[self._position + 1] == ")"
+            ):
+                self._position += 2
+                return
+            self._position += 1
+        raise _ScopeExpressionSyntaxError("scope comment is not closed", start)
+
+    def _skip_line_comment(self) -> None:
+        self._position += 2
+        while self._position < len(self._source_text):
+            if self._source_text[self._position] in {"\r", "\n"}:
+                return
             self._position += 1
 
     def _identifier_token(self) -> _Token:
@@ -736,6 +776,8 @@ def _function_kind(name: str) -> _FunctionKind | None:
 def _check_arity(name: str, token: _Token, count: int) -> None:
     kind = _FUNCTION_KINDS.get(name)
     if kind is None:
+        return
+    if name == "incomponent" and count >= 1:
         return
     expected = _FUNCTION_ARITY[kind]
     if count != expected:

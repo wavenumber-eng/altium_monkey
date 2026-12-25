@@ -1,0 +1,449 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:browse_cloud_workspace_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.cloud_workspace_browse"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "action": {
+            "type": "string"
+        },
+        "signed_in": {
+            "type": "boolean"
+        },
+        "connected": {
+            "type": "boolean"
+        },
+        "cached_only": {
+            "type": "boolean"
+        },
+        "vault_guid": {
+            "type": "string"
+        },
+        "total_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of projects matching the query before pagination."
+        },
+        "returned": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+        },
+        "truncated": {
+            "type": "boolean"
+        },
+        "folders": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudFolderInfo"
+            }
+        },
+        "items": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudComponentMatch"
+            }
+        },
+        "lifecycle_definitions": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudLifecycleDefinitionInfo"
+            }
+        },
+        "lifecycle_states": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudLifecycleStateInfo"
+            }
+        },
+        "content_types": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudNamedGuidInfo"
+            }
+        },
+        "revision_naming_schemes": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudNamedGuidInfo"
+            }
+        },
+        "users": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudUserInfo"
+            }
+        },
+        "workspaces": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CloudWorkspaceInfo"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "action",
+        "signed_in",
+        "connected",
+        "cached_only",
+        "vault_guid",
+        "total_count",
+        "returned",
+        "truncated",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of browse_cloud_workspace.",
+    "$defs": {
+        "CloudFolderInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "parent_folder_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "folder_type_guid": {
+                    "type": "string"
+                },
+                "folder_type_hrid": {
+                    "type": "string"
+                },
+                "naming_scheme": {
+                    "type": "string"
+                },
+                "can_read": {
+                    "type": "boolean"
+                },
+                "can_create": {
+                    "type": "boolean"
+                },
+                "can_update": {
+                    "type": "boolean"
+                },
+                "can_delete": {
+                    "type": "boolean"
+                },
+                "is_shared": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "guid",
+                "parent_folder_guid",
+                "hrid",
+                "description",
+                "folder_type_guid",
+                "folder_type_hrid",
+                "naming_scheme",
+                "can_read",
+                "can_create",
+                "can_update",
+                "can_delete",
+                "is_shared"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One folder in an Altium 365 / Managed Vault hierarchy."
+        },
+        "CloudComponentMatch": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "vault_guid": {
+                    "type": "string"
+                },
+                "object_class": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "item_guid": {
+                    "type": "string"
+                },
+                "revision_guid": {
+                    "type": "string"
+                },
+                "revision_id": {
+                    "type": "string"
+                },
+                "lifecycle_state": {
+                    "type": "string"
+                },
+                "folder_guid": {
+                    "type": "string"
+                },
+                "parameters": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "urn:agent-monkey:schema:name_value:a0"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "vault_guid",
+                "object_class",
+                "description",
+                "parameters"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One component/item match from an Altium 365 / Managed Vault search."
+        },
+        "CloudLifecycleDefinitionInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "stage_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "transitions": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/CloudLifecycleTransitionInfo"
+                    }
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "stage_count",
+                "transitions"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One lifecycle definition in an Altium 365 workspace."
+        },
+        "CloudLifecycleStateInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "definition_guid": {
+                    "type": "string"
+                },
+                "stage_guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "is_initial": {
+                    "type": "boolean"
+                },
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "guid",
+                "definition_guid",
+                "stage_guid",
+                "hrid",
+                "description",
+                "is_initial",
+                "index"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One lifecycle state definition."
+        },
+        "CloudNamedGuidInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "description"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Simple GUID + HRID + description pair (content types, naming schemes, folder types)."
+        },
+        "CloudUserInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "user_name": {
+                    "type": "string"
+                },
+                "full_name": {
+                    "type": "string"
+                },
+                "email": {
+                    "type": "string"
+                },
+                "organization": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "user_name",
+                "full_name",
+                "email",
+                "organization"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One Altium 365 workspace user entry."
+        },
+        "CloudWorkspaceInfo": {
+            "type": "object",
+            "properties": {
+                "workspace_id": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "name": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "hosting_url": {
+                    "type": "string"
+                },
+                "type_name": {
+                    "type": "string"
+                },
+                "status_name": {
+                    "type": "string"
+                },
+                "is_default": {
+                    "type": "boolean"
+                },
+                "is_administrator": {
+                    "type": "boolean"
+                },
+                "current_user_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "max_user": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "workspace_id",
+                "name",
+                "description",
+                "hosting_url",
+                "type_name",
+                "status_name",
+                "is_default",
+                "is_administrator",
+                "current_user_count",
+                "max_user"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One Altium 365 workspace accessible to the signed-in account."
+        },
+        "CloudLifecycleTransitionInfo": {
+            "type": "object",
+            "properties": {
+                "guid": {
+                    "type": "string"
+                },
+                "hrid": {
+                    "type": "string"
+                },
+                "state_before_guid": {
+                    "type": "string"
+                },
+                "state_after_guid": {
+                    "type": "string"
+                },
+                "menu_text": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "guid",
+                "hrid",
+                "state_before_guid",
+                "state_after_guid",
+                "menu_text"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One lifecycle state transition rule."
+        }
+    }
+}

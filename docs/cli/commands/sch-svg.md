@@ -32,6 +32,12 @@ acr sch-svg [-h] [-o OUTPUT] [--no-color] [file]
 | `-o`, `--output` `<OUTPUT>` | — | output directory (default: ./output/sch-svg) |
 | `--no-color` | `False` | disable ANSI colors and spinners in console output |
 
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--quiet`, `--verbose`, `--log-level` `<LEVEL>` | `info` | Accepted directly after `x3 sch-svg` (in addition to global root placement) to control progress logging on `stderr` *(choices: `debug`, `info`, `warning`, `error`, `critical`)*. |
+
 ## Examples
 
 ```powershell

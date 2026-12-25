@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:agent_guide_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.agent_guide"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "topic": {
+            "type": "string"
+        },
+        "docs_url": {
+            "type": "string"
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "$ref": "urn:agent-monkey:schema:agent_guide_section:a0"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "topic",
+        "docs_url",
+        "sections"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Actionable Altium co-design tips and gotchas organized by area."
+}

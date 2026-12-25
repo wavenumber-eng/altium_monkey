@@ -1,0 +1,174 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:netlist:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.netlist"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "compiled": {
+            "type": "boolean",
+            "description": "Whether Altium compiled the project; when false, the lists may be stale or empty."
+        },
+        "summary": {
+            "$ref": "#/$defs/NetlistSummary"
+        },
+        "components": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/NetlistComponent"
+            }
+        },
+        "nets": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/NetlistNet"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Rows Altium could not provide."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "compiled",
+        "summary",
+        "components",
+        "nets",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The compiled design's components and nets, compactly, from Altium's memory.",
+    "$defs": {
+        "NetlistSummary": {
+            "type": "object",
+            "properties": {
+                "component_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "net_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "pin_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "parameter_names": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Every parameter name the components use, sorted."
+                }
+            },
+            "required": [
+                "component_count",
+                "net_count",
+                "pin_count",
+                "parameter_names"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "The size of the whole design, whatever the filters."
+        },
+        "NetlistComponent": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string",
+                    "description": "The designator as on the board: with any channel suffix, without a part letter."
+                },
+                "comment": {
+                    "type": "string",
+                    "description": "The component's comment as Altium shows it, usually its value or part\nnumber: a comment \"=Value\" shows the Value parameter's value."
+                },
+                "description": {
+                    "type": "string"
+                },
+                "library_reference": {
+                    "type": "string"
+                },
+                "footprint": {
+                    "type": "string"
+                },
+                "sheet": {
+                    "type": "string",
+                    "description": "File name of the sheet the component is on."
+                },
+                "parameters": {
+                    "$ref": "#/$defs/RecordString",
+                    "description": "Present when the call names parameters: the requested ones the component\nhas, by the name it uses, with their values as Altium shows them (a value\n\"=Value\" shows the Value parameter's value). A requested name the component\nlacks is left out."
+                }
+            },
+            "required": [
+                "designator",
+                "comment",
+                "description",
+                "library_reference",
+                "footprint",
+                "sheet"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A component of the compiled design."
+        },
+        "NetlistNet": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "pins": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "description": "Each pin as designator, a dot and pin number, for example \"U1.3\"; with\npin_names, a space and the pin's name follow (\"U1.3 VDD\")."
+                }
+            },
+            "required": [
+                "name",
+                "pins"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "A net and the component pins on it."
+        },
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        }
+    }
+}

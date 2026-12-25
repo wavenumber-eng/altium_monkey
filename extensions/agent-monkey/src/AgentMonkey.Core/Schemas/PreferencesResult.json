@@ -1,0 +1,310 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:preferences_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.preferences"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "scope": {
+            "$ref": "#/$defs/PreferencesScope"
+        },
+        "ui_theme": {
+            "$ref": "#/$defs/UiTheme",
+            "description": "Currently rendered Altium Designer UI theme (\"dark\" or \"light\")."
+        },
+        "ui_theme_name": {
+            "type": "string",
+            "description": "Exact HRID of the currently rendered Altium UI theme."
+        },
+        "ui_theme_pending_name": {
+            "type": "string",
+            "description": "Selected UI theme HRID when a theme change is pending an Altium restart."
+        },
+        "server": {
+            "type": "string",
+            "description": "Server name inspected when scope is \"server\"."
+        },
+        "section": {
+            "type": "string",
+            "description": "Section name inspected when scope is \"server\" and section was provided."
+        },
+        "global": {
+            "type": "boolean",
+            "description": "Whether global options reader was used when scope is \"server\"."
+        },
+        "read_only": {
+            "type": "boolean",
+            "description": "Whether preferences for the requested server are read-only / managed."
+        },
+        "servers": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PreferenceServerInfo"
+            },
+            "description": "Preference servers inventory (populated for scope \"servers\" and \"summary\")."
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Section names under the requested server (populated for scope \"server\" when section is omitted)."
+        },
+        "entries": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/PreferenceKeyValue"
+            },
+            "description": "Key/value entries under the requested server section (populated for scope \"server\" when section is provided)."
+        },
+        "internal_options_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Total registered Altium internal/advanced options count (populated for scope \"summary\" and \"internal\")."
+        },
+        "beta_features_enabled": {
+            "type": "boolean",
+            "description": "True when Altium beta features are enabled (populated for scope \"summary\" and \"internal\")."
+        },
+        "internal_options": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/InternalOptionInfo"
+            },
+            "description": "Matching Altium internal/advanced options (populated for scope \"internal\")."
+        },
+        "total_matched": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Total matching items before limit truncation."
+        },
+        "truncated": {
+            "type": "boolean",
+            "description": "True when the returned list was truncated by limit."
+        },
+        "typed": {
+            "$ref": "#/$defs/TypedPreferencesSnapshot",
+            "description": "Strongly-typed preference snapshots (populated for scope \"typed\" and key settings for \"summary\")."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "scope",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of get_preferences.",
+    "$defs": {
+        "PreferencesScope": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "summary"
+                },
+                {
+                    "type": "string",
+                    "const": "servers"
+                },
+                {
+                    "type": "string",
+                    "const": "server"
+                },
+                {
+                    "type": "string",
+                    "const": "internal"
+                },
+                {
+                    "type": "string",
+                    "const": "typed"
+                }
+            ],
+            "description": "Scope for get_preferences."
+        },
+        "UiTheme": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "dark"
+                },
+                {
+                    "type": "string",
+                    "const": "light"
+                }
+            ],
+            "description": "Currently rendered Altium Designer UI theme polarity."
+        },
+        "PreferenceServerInfo": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "exists": {
+                    "type": "boolean"
+                },
+                "read_only": {
+                    "type": "boolean"
+                },
+                "blocked": {
+                    "type": "boolean",
+                    "description": "True when reading or writing this server is blocked for security (for example AltiumPortal or LicenseManager)."
+                },
+                "section_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483647,
+                    "description": "Number of top-level sections discovered under this server, or 0 when absent/blocked."
+                }
+            },
+            "required": [
+                "name",
+                "exists",
+                "read_only",
+                "blocked",
+                "section_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Metadata about one Altium preference server root."
+        },
+        "PreferenceKeyValue": {
+            "type": "object",
+            "properties": {
+                "section": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                },
+                "redacted": {
+                    "type": "boolean",
+                    "description": "True when the live value was replaced with \"[REDACTED]\" by the secret denylist."
+                }
+            },
+            "required": [
+                "section",
+                "key",
+                "value",
+                "redacted"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One key/value entry inside a server preference section."
+        },
+        "InternalOptionInfo": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string"
+                },
+                "option_type": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                },
+                "default_value": {
+                    "type": "string"
+                },
+                "is_modified": {
+                    "type": "boolean"
+                },
+                "visible": {
+                    "type": "boolean"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "redacted": {
+                    "type": "boolean"
+                }
+            },
+            "required": [
+                "name",
+                "option_type",
+                "value",
+                "default_value",
+                "is_modified",
+                "visible",
+                "description",
+                "redacted"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One Advanced Settings / Internal Option entry from IClient.GetInternalOptions()."
+        },
+        "TypedPreferencesSnapshot": {
+            "type": "object",
+            "properties": {
+                "system": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                },
+                "workspace": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                },
+                "schematic": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                },
+                "pcb": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                },
+                "board": {
+                    "$ref": "#/$defs/RecordPreferenceScalar"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Strongly-typed domain preference snapshots from live Altium SDK objects."
+        },
+        "RecordPreferenceScalar": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/PreferenceScalar"
+            }
+        },
+        "PreferenceScalar": {
+            "anyOf": [
+                {
+                    "type": "boolean"
+                },
+                {
+                    "type": "number"
+                },
+                {
+                    "type": "string"
+                }
+            ],
+            "description": "Scalar preference value accepted on writes, expect checks, and typed snapshots."
+        }
+    }
+}

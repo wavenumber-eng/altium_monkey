@@ -39,6 +39,43 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
+def _load_project_boards(
+    input_file: Path,
+    config: PcbSvgConfig,
+    render_job: PcbSvgRenderJob,
+    *,
+    variant_name: str | None,
+    all_variants: bool,
+    ui: CruncherUI | None,
+) -> tuple[list[CruncherPcbRenderInput], list[IllustrationVariant]]:
+    log.info("Loading project/board context: %s", input_file)
+    t_ctx = time.perf_counter()
+    with render_job.measure("project", board=str(input_file)):
+        if ui is not None:
+            with ui.spinner(f"Loading {input_file.name}..."):
+                design, source = load_design_for_pcb_input(input_file, load_schematics=False)
+        else:
+            design, source = load_design_for_pcb_input(input_file, load_schematics=False)
+    log.debug("Loaded design context: %s", source)
+    variants = illustration_variants(design, variant=variant_name, all_variants=all_variants)
+    log.info("Loading selected PCB documents")
+    with render_job.measure("load_boards", board=str(input_file)):
+        if ui is not None:
+            with ui.spinner("Loading selected PCB documents..."):
+                boards = iter_pcb_render_inputs(design, pcbdoc_selector=config.global_options.pcbdoc)
+        else:
+            boards = iter_pcb_render_inputs(design, pcbdoc_selector=config.global_options.pcbdoc)
+    if not boards:
+        raise ValueError(f"No PCB matched in {input_file}")
+    if ui is not None:
+        ui.step_ok(
+            "Loaded board",
+            f"{len(boards)} board(s), {len(variants)} variant(s)",
+            elapsed_s=time.perf_counter() - t_ctx,
+        )
+    return boards, list(variants)
+
+
 def render_project(
     input_file: Path,
     config: PcbSvgConfig,
@@ -50,46 +87,15 @@ def render_project(
     ui: CruncherUI | None = None,
 ) -> list[_ToonGalleryArtifact]:
     """Resolve project metadata once, then render its selected boards/populations."""
-    log.info("Loading project/board context: %s", input_file)
-    t_ctx = time.perf_counter()
-    if ui is not None:
-        with ui.spinner(f"Loading {input_file.name}..."):
-            with render_job.measure("project", board=str(input_file)):
-                design, source = load_design_for_pcb_input(
-                    input_file, load_schematics=False
-                )
-    else:
-        with render_job.measure("project", board=str(input_file)):
-            design, source = load_design_for_pcb_input(
-                input_file, load_schematics=False
-            )
-    log.debug("Loaded design context: %s", source)
-    variants = illustration_variants(
-        design, variant=variant_name, all_variants=all_variants
+    boards, variants = _load_project_boards(
+        input_file,
+        config,
+        render_job,
+        variant_name=variant_name,
+        all_variants=all_variants,
+        ui=ui,
     )
-    log.info("Loading selected PCB documents")
-    if ui is not None:
-        with ui.spinner("Loading selected PCB documents..."):
-            with render_job.measure("load_boards", board=str(input_file)):
-                boards = iter_pcb_render_inputs(
-                    design, pcbdoc_selector=config.global_options.pcbdoc
-                )
-    else:
-        with render_job.measure("load_boards", board=str(input_file)):
-            boards = iter_pcb_render_inputs(
-                design, pcbdoc_selector=config.global_options.pcbdoc
-            )
-    if not boards:
-        raise ValueError(f"No PCB matched in {input_file}")
-    if ui is not None:
-        ui.step_ok(
-            "Loaded board",
-            f"{len(boards)} board(s), {len(variants)} variant(s)",
-            elapsed_s=time.perf_counter() - t_ctx,
-        )
-    common_dnp = frozenset.intersection(
-        *(variant.excluded_designators for variant in variants)
-    )
+    common_dnp = frozenset.intersection(*(variant.excluded_designators for variant in variants))
     variant_scoped = bool(variant_name or all_variants)
     artifacts: list[_ToonGalleryArtifact] = []
     for render_input in boards:
@@ -103,13 +109,9 @@ def render_project(
                 variant.name or "base",
                 len(variant.excluded_designators),
             )
-            variant_output = (
-                output_dir / variant.folder if variant_scoped else output_dir
-            )
+            variant_output = output_dir / variant.folder if variant_scoped else output_dir
             with render_job.measure(
-                "variant",
-                board=str(render_input.pcb_path),
-                variant=variant.name or "base",
+                "variant", board=str(render_input.pcb_path), variant=variant.name or "base"
             ):
                 artifacts.extend(
                     render_board(
@@ -156,6 +158,69 @@ def shared_view_parameters(
     return result
 
 
+def _render_single_board_view(
+    session: BoardSvgSession,
+    request: OutputRequest,
+    config: PcbSvgConfig,
+    render_input: CruncherPcbRenderInput,
+    variant: IllustrationVariant,
+    output_dir: Path,
+    *,
+    render_job: PcbSvgRenderJob,
+    variant_scoped: bool,
+    project: str,
+    ui: CruncherUI | None,
+) -> _ToonGalleryArtifact | None:
+    view = request.view
+    side = illustration_view_side(view)
+    variant_label = variant.name or "base"
+    log.info("Rendering %s / %s / %s", render_input.board_key, variant_label, view.name)
+    t_view = time.perf_counter()
+    if ui is not None:
+        with ui.spinner(
+            f"Rendering {render_input.board_key} / {variant_label} / {view.name}...",
+            log_when_plain=False,
+        ):
+            svg = _render_toon_view(
+                session, request, config, render_job, side, str(render_input.pcb_path)
+            )
+    else:
+        svg = _render_toon_view(
+            session, request, config, render_job, side, str(render_input.pcb_path)
+        )
+    if svg is None:
+        if ui is not None:
+            ui.step_err(f"{render_input.board_key} / {view.name}", "not written")
+        return None
+    svg_path = _toon_output_path(request.file, output_dir, variant_scoped)
+    with render_job.measure("write_svg", view=view.name, side=side):
+        svg_path.write_text(svg, encoding="utf-8")
+    log.info("Wrote SVG: %s", svg_path)
+    if ui is not None:
+        rel = _relative_display_path(svg_path, output_dir)
+        ui.step_ok(
+            view.name,
+            detail=f"({variant_label})",
+            target=rel,
+            elapsed_s=time.perf_counter() - t_view,
+        )
+    return _ToonGalleryArtifact(
+        path=svg_path,
+        project=project,
+        board=render_input.board_key,
+        variant=variant.name,
+        view=view.name,
+        side=side,
+    )
+
+
+def _relative_display_path(svg_path: Path, output_dir: Path) -> str:
+    try:
+        return svg_path.relative_to(output_dir).as_posix()
+    except ValueError:
+        return svg_path.name
+
+
 def render_board(
     config: PcbSvgConfig,
     render_input: CruncherPcbRenderInput,
@@ -171,7 +236,6 @@ def render_board(
     pcbdoc = variant.board(render_input.pcbdoc)
     render_job.register_variant(pcbdoc, render_input.pcbdoc)
     own = variant.project_parameters if view_parameters is None else view_parameters
-    # The board's project parameters, then the variant's own over them.
     parameters = {**render_input.project_parameters, **own}
     fab = render_job.fab(pcbdoc, parameters, render_input.context)
     session = BoardSvgSession(
@@ -191,69 +255,26 @@ def render_board(
         log.warning("Toon %s: %s", render_input.board_key, diagnostic["message"])
     view_requests = [req for req in requests if req.kind == "view"]
     if ui is not None and view_requests:
-        variant_label = variant.name or "base"
         ui.section(
             "Views",
-            f"{render_input.board_key} / {variant_label} ({len(view_requests)})",
+            f"{render_input.board_key} / {variant.name or 'base'} ({len(view_requests)})",
         )
     artifacts: list[_ToonGalleryArtifact] = []
     for request in view_requests:
-        view = request.view
-        side = illustration_view_side(view)
-        variant_label = variant.name or "base"
-        log.info(
-            "Rendering %s / %s / %s",
-            render_input.board_key,
-            variant_label,
-            view.name,
+        artifact = _render_single_board_view(
+            session,
+            request,
+            config,
+            render_input,
+            variant,
+            output_dir,
+            render_job=render_job,
+            variant_scoped=variant_scoped,
+            project=project,
+            ui=ui,
         )
-        t_view = time.perf_counter()
-        if ui is not None:
-            with ui.spinner(
-                f"Rendering {render_input.board_key} / {variant_label} / {view.name}...",
-                log_when_plain=False,
-            ):
-                svg = _render_toon_view(
-                    session,
-                    request,
-                    config,
-                    render_job,
-                    side,
-                    str(render_input.pcb_path),
-                )
-        else:
-            svg = _render_toon_view(
-                session, request, config, render_job, side, str(render_input.pcb_path)
-            )
-        if svg is None:
-            if ui is not None:
-                ui.step_err(f"{render_input.board_key} / {view.name}", "not written")
-            continue
-        svg_path = _toon_output_path(request.file, output_dir, variant_scoped)
-        with render_job.measure("write_svg", view=view.name, side=side):
-            svg_path.write_text(svg, encoding="utf-8")
-        log.info("Wrote SVG: %s", svg_path)
-        if ui is not None:
-            try:
-                rel = svg_path.relative_to(output_dir).as_posix()
-            except ValueError:
-                rel = svg_path.name
-            ui.step_ok(
-                view.name,
-                detail=f"({variant_label})",
-                target=rel,
-                elapsed_s=time.perf_counter() - t_view,
-            )
-        artifacts.append(
-            _ToonGalleryArtifact(
-                path=svg_path,
-                project=project,
-                board=render_input.board_key,
-                variant=variant.name,
-                view=view.name,
-                side=side,
-            )
-        )
+        if artifact is not None:
+            artifacts.append(artifact)
     return artifacts
 
 

@@ -1,0 +1,20 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:selection_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Full path of an open sheet (.SchDoc), board (.PcbDoc), symbol library (.SchLib), or footprint library (.PcbLib); omit for the document in the active editor tab."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil"
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Names an open sheet, board, or library document, or the current one."
+}

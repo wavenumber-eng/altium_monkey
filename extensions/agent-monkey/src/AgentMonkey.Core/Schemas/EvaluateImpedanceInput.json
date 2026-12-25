@@ -1,0 +1,366 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:evaluate_impedance_input:a0",
+    "type": "object",
+    "properties": {
+        "mode": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "forward"
+                },
+                {
+                    "type": "string",
+                    "const": "reverse_width"
+                },
+                {
+                    "type": "string",
+                    "const": "reverse_gap"
+                }
+            ],
+            "default": "forward",
+            "description": "Solve mode: \"forward\" (geometry -> Z/RLGC/delay), \"reverse_width\" (target Z -> width), or \"reverse_gap\" (diff-pair target Z + fixed width -> gap)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil",
+            "description": "Length unit for thicknesses, widths, gaps, and clearances (\"mil\", \"mm\", or \"nm\", default \"mil\")."
+        },
+        "document_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PcbDoc whose stackup is evaluated (mutually exclusive with custom_stackup)."
+        },
+        "sub_stack": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional substack name or GUID when document_path has multiple rigid-flex substacks."
+        },
+        "custom_stackup": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CustomStackupLayer"
+            },
+            "maxItems": 256,
+            "description": "Standalone ordered top-to-bottom physical stackup (mutually exclusive with document_path)."
+        },
+        "layer": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Signal layer token, name, LSM GUID, or 1-based physical index to evaluate."
+        },
+        "ref_top_layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional top reference copper layer (auto-inferred from nearest copper layer above if omitted)."
+        },
+        "ref_bottom_layer": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional bottom reference copper layer (auto-inferred from nearest copper layer below if omitted)."
+        },
+        "is_diff_pair": {
+            "type": "boolean",
+            "default": false,
+            "description": "True for edge-coupled differential pair, false for single-ended (default false)."
+        },
+        "is_coplanar": {
+            "type": "boolean",
+            "default": false,
+            "description": "True for coplanar waveguide with adjacent copper pour clearance (default false)."
+        },
+        "trace_width": {
+            "type": "number",
+            "description": "Trace width in requested units (required for forward and reverse_gap)."
+        },
+        "diff_pair_gap": {
+            "type": "number",
+            "description": "Edge-to-edge differential pair gap in requested units (required for diff-pair forward and reverse_width)."
+        },
+        "clearance_to_plane": {
+            "type": "number",
+            "description": "Coplanar trace-to-plane clearance in requested units (required when is_coplanar is true)."
+        },
+        "target_ohm": {
+            "type": "number",
+            "description": "Target single-ended or differential impedance in ohms (required for reverse_width / reverse_gap; optional for forward error_percent)."
+        },
+        "etch_factor": {
+            "type": "number",
+            "description": "IPC etch factor (height/undercut); omitted or 0 means rectangular vertical walls."
+        },
+        "use_solder_mask": {
+            "type": "boolean",
+            "description": "Override conformal solder mask coating on outer layers (defaults to true when solder mask exists)."
+        },
+        "solder_mask_thickness_between_traces": {
+            "type": "number",
+            "description": "Conformal solder mask thickness between traces in requested units (Simbeor CoatedHeight1)."
+        },
+        "solder_mask_thickness_on_top_of_traces": {
+            "type": "number",
+            "description": "Conformal solder mask thickness on top of traces in requested units (Simbeor CoatedHeight2)."
+        },
+        "roughness": {
+            "$ref": "#/$defs/RoughnessSettings",
+            "description": "Optional copper roughness model override (defaults to board stackup roughness or NONE)."
+        },
+        "frequency_ghz": {
+            "type": "number",
+            "description": "Optional dielectric evaluation frequency in GHz (default 1.0 GHz)."
+        },
+        "stackup_overrides": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/StackupLayerOverride"
+            },
+            "maxItems": 256,
+            "description": "Optional per-layer thickness, Dk, Df, or frequency overrides for sensitivity analysis."
+        },
+        "batch_sweeps": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ImpedanceSweepPoint"
+            },
+            "maxItems": 64,
+            "description": "Optional batch of up to 64 what-if sweep points evaluated in one call."
+        },
+        "export_simbeor_solution_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute .sls file path to export a native Simbeor solution project."
+        }
+    },
+    "required": [
+        "layer"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for evaluate_impedance.",
+    "$defs": {
+        "CustomStackupLayer": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "signal"
+                        },
+                        {
+                            "type": "string",
+                            "const": "plane"
+                        },
+                        {
+                            "type": "string",
+                            "const": "dielectric"
+                        },
+                        {
+                            "type": "string",
+                            "const": "solder_mask"
+                        }
+                    ]
+                },
+                "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                },
+                "thickness": {
+                    "type": "number"
+                },
+                "dielectric_constant": {
+                    "type": "number"
+                },
+                "loss_tangent": {
+                    "type": "number"
+                },
+                "frequency_ghz": {
+                    "type": "number"
+                },
+                "copper_orientation": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "ABOVE"
+                        },
+                        {
+                            "type": "string",
+                            "const": "BELOW"
+                        }
+                    ]
+                }
+            },
+            "required": [
+                "kind",
+                "name",
+                "thickness"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One physical layer for a standalone custom_stackup in evaluate_impedance (ordered top to bottom)."
+        },
+        "RoughnessSettings": {
+            "type": "object",
+            "properties": {
+                "model": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "NONE"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_HAMMERSTAD"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_SNOWBALL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "MODIFIED_GROISS"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HEMISPHERICAL"
+                        },
+                        {
+                            "type": "string",
+                            "const": "HURAY_BRACKEN"
+                        }
+                    ]
+                },
+                "surface_roughness_mm": {
+                    "type": "number"
+                },
+                "roughness_factor_percent": {
+                    "type": "number"
+                }
+            },
+            "required": [
+                "model"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Stackup copper surface roughness settings."
+        },
+        "StackupLayerOverride": {
+            "type": "object",
+            "properties": {
+                "layer_index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647,
+                    "description": "1-based physical stack index (preferred for dielectrics with duplicate names)."
+                },
+                "layer": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Layer token, unique name, or LSM GUID (e.g., \"TOP\", \"TOPSOLDER\", \"Core\")."
+                },
+                "thickness": {
+                    "type": "number"
+                },
+                "dielectric_constant": {
+                    "type": "number"
+                },
+                "loss_tangent": {
+                    "type": "number"
+                },
+                "frequency_ghz": {
+                    "type": "number"
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Per-layer dielectric, thickness, or solder-mask override for what-if Simbeor evaluation."
+        },
+        "ImpedanceSweepPoint": {
+            "type": "object",
+            "properties": {
+                "label": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "mode": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "forward"
+                        },
+                        {
+                            "type": "string",
+                            "const": "reverse_width"
+                        },
+                        {
+                            "type": "string",
+                            "const": "reverse_gap"
+                        }
+                    ]
+                },
+                "layer": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "ref_top_layer": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "ref_bottom_layer": {
+                    "type": "string",
+                    "maxLength": 128
+                },
+                "is_diff_pair": {
+                    "type": "boolean"
+                },
+                "is_coplanar": {
+                    "type": "boolean"
+                },
+                "trace_width": {
+                    "type": "number"
+                },
+                "diff_pair_gap": {
+                    "type": "number"
+                },
+                "clearance_to_plane": {
+                    "type": "number"
+                },
+                "target_ohm": {
+                    "type": "number"
+                },
+                "etch_factor": {
+                    "type": "number"
+                },
+                "use_solder_mask": {
+                    "type": "boolean"
+                },
+                "solder_mask_thickness_between_traces": {
+                    "type": "number"
+                },
+                "solder_mask_thickness_on_top_of_traces": {
+                    "type": "number"
+                },
+                "roughness": {
+                    "$ref": "#/$defs/RoughnessSettings"
+                },
+                "stackup_overrides": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/$defs/StackupLayerOverride"
+                    },
+                    "maxItems": 64
+                }
+            },
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One what-if sweep point in evaluate_impedance.batch_sweeps (supports multi-layer & split-plane sweeps in one call)."
+        }
+    }
+}

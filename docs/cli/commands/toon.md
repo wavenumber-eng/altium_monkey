@@ -15,7 +15,7 @@ Generate PCB illustrations with built-in defaults and optional pcb.svg.config.a1
 ## Usage
 
 ```text
-acr toon [-h] [-o OUTPUT] [--doc PCBDOC] [--side {top,bottom,both}] [--assembly] [--variant VARIANT | --all-variants] [--theme {saved,white,black,blue,red,purple,yellow,green}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--config CONFIG] [--write-config WRITE_CONFIG] [--gallery] [--open] [--no-color] [file]
+acr toon [-h] [-o OUTPUT] [--doc PCBDOC] [--side {top,bottom,both}] [--assembly] [--variant VARIANT | --all-variants] [--theme {saved,white,black,blue,red,purple,yellow,green}] [--timings TIMINGS] [--warnings {summary,all,none}] [--warning-report WARNING_REPORT] [--cache-dir CACHE_DIR] [--no-cache] [--workers WORKERS] [--config CONFIG] [--write-config WRITE_CONFIG] [--gallery] [--open] [--repour] [--no-color] [file]
 ```
 
 ## Arguments And Options
@@ -47,6 +47,7 @@ acr toon [-h] [-o OUTPUT] [--doc PCBDOC] [--side {top,bottom,both}] [--assembly]
 | `--write-config` `<WRITE_CONFIG>` | — | write resolved editable SVG settings and exit |
 | `--gallery` | `False` | write a centered HTML gallery as index.html in the output directory |
 | `--open` | `False` | write the Toon gallery and open it in the default browser |
+| `--repour` | `False` | recompute signal-layer polygon pours from semantic rules |
 | `--no-color` | `False` | disable ANSI colors and spinners in console output |
 
 ## Examples

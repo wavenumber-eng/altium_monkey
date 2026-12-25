@@ -1,0 +1,3 @@
+<Project>
+  <!-- Present so MSBuild stops here and never imports a parent Directory.Build.targets. -->
+</Project>

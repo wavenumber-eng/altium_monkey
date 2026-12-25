@@ -1,0 +1,60 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:get_layer_stack_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open PCB document (.PcbDoc)."
+        },
+        "units": {
+            "$ref": "urn:agent-monkey:schema:length_unit:a0",
+            "default": "mil",
+            "description": "Length unit for thicknesses, trace widths, gaps, and pin-pair lengths (\"mil\", \"mm\", or \"nm\", default \"mil\")."
+        },
+        "include_impedance": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to include controlled impedance profiles and per-layer trace calculations (default true)."
+        },
+        "include_drill_pairs": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to include drill layer pairs / via spans (default true)."
+        },
+        "include_pin_pairs": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to include PCB pin-pairs / xSignal routed lengths and delays (default false)."
+        },
+        "include_lsm_details": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to enrich with Layer Stack Manager electrical settings, substacks, and RLGC/Ze/Zo/Tp parameters (default true)."
+        },
+        "include_materials": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to include Altium Material Library entries (default false)."
+        },
+        "material_filter": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Optional case-insensitive substring filter applied when include_materials is true."
+        },
+        "include_templates": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to include available Layer Stack Manager preset templates (default false)."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for get_layer_stack."
+}

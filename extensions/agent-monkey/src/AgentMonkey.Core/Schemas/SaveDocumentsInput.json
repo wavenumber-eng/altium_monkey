@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:save_documents_input:a0",
+    "type": "object",
+    "properties": {
+        "document_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 200,
+            "description": "Explicit absolute paths of open documents or projects to save."
+        },
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Optional open project path: saves all modified documents in that project."
+        },
+        "include_project": {
+            "type": "boolean",
+            "default": true,
+            "description": "When project_path is given, also save the project file itself (default true)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to report which documents would be saved without writing anything to disk."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to explicitly save one or more open Altium documents or a project."
+}

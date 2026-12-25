@@ -12,27 +12,32 @@ from .inspection_display import connector_warnings
 from .system_net_matrix import inventory_rows, read_system_net_matrix
 
 
-def _html(inventory: Path, project: Path) -> str:
-    columns, groups, aliases = read_system_net_matrix(inventory)
+def _matrix_body_rows(
+    columns: dict[str, str],
+    groups: dict[str, dict[str, list[str]]],
+    aliases: dict[str, list[str]],
+) -> str:
     body: list[str] = []
     for net_id, members in groups.items():
         all_names = {name for names in members.values() for name in names}
         different = len(all_names) > 1
         cells = [", ".join(aliases.get(net_id, [])) or "(no system name)"]
-        cells.extend(
-            ", ".join(members.get(instance, [])) or "—" for instance in columns
-        )
+        cells.extend(", ".join(members.get(instance, [])) or "—" for instance in columns)
         cells.append("Names differ" if different else "")
         body.append(
             f'<tr data-different="{str(different).lower()}">'
             + "".join(f"<td>{escape(cell)}</td>" for cell in cells)
             + "</tr>"
         )
-    endpoint_keys: set[str] = set()
-    for row in inventory_rows(inventory / "endpoints.csv"):
-        if row["status"] == "exact" and row["net_id"]:
-            continue
-        endpoint_keys.add(row["terminal_source_key"])
+    return "".join(body)
+
+
+def _warnings_section_html(inventory: Path) -> str:
+    endpoint_keys = {
+        row["terminal_source_key"]
+        for row in inventory_rows(inventory / "endpoints.csv")
+        if not (row["status"] == "exact" and row["net_id"])
+    }
     warnings = "".join(
         f"<li><strong>{escape(label)}</strong>: {count} pins — {escape(reason.replace('_', ' '))}</li>"
         for label, reason, count in connector_warnings(inventory)
@@ -48,6 +53,13 @@ def _html(inventory: Path, project: Path) -> str:
             + "".join(f"<li>{escape(issue)}</li>" for issue in other)
             + "</ul></details></li>"
         )
+    if not warnings:
+        return ""
+    return f'<section class="warnings"><h2>Connections needing review</h2><ul>{warnings}</ul></section>'
+
+
+def _html(inventory: Path, project: Path) -> str:
+    columns, groups, aliases = read_system_net_matrix(inventory)
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     replacements = {
         "<!-- PROJECT -->": escape(project.name),
@@ -56,10 +68,8 @@ def _html(inventory: Path, project: Path) -> str:
             f"<th>{escape(label)}</th>"
             for label in ["System / other names", *columns.values(), "Review"]
         ),
-        "<!-- ROWS -->": "".join(body),
-        "<!-- WARNINGS -->": f'<section class="warnings"><h2>Connections needing review</h2><ul>{warnings}</ul></section>'
-        if warnings
-        else "",
+        "<!-- ROWS -->": _matrix_body_rows(columns, groups, aliases),
+        "<!-- WARNINGS -->": _warnings_section_html(inventory),
     }
     for marker, replacement in replacements.items():
         template = template.replace(marker, replacement, 1)

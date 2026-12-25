@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import TextIO
 
 from colorama import Fore, Style
 from colorama import init as colorama_init
 
-colorama_init()
+_FORCE_ANSI = bool(
+    os.environ.get("FORCE_COLOR")
+    and os.environ.get("NO_COLOR") is None
+    and os.environ.get("TERM") != "dumb"
+)
+colorama_init(strip=False if _FORCE_ANSI else None)
 
 
 class ColoredFormatter(logging.Formatter):

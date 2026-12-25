@@ -1,0 +1,43 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:show_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.show_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "document_path": {
+            "type": "string"
+        },
+        "shown": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Ids that were found, shown and selected."
+        },
+        "not_found": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Ids with no object in the document."
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "document_path",
+        "shown",
+        "not_found"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "The result of show_objects."
+}

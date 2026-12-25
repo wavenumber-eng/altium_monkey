@@ -15,7 +15,7 @@ Write each board's Gerber and NC drill files into <output>/gerbers/ using the fo
 ## Usage
 
 ```text
-acr gerbz [-h] [-o OUTPUT] [--examples EXAMPLES] [--config CONFIG] [--init-config] [--font-file FILE] [--font-folder FOLDER] [--standard-fonts-only] [--embedded-fonts-first] [--parameter-source {pcb_then_schematic,pcb_only}] [--cache-dir CACHE_DIR] [--no-cache] [--no-color] [--x1] [--no-drill] [--altium-reference] [file]
+acr gerbz [-h] [-o OUTPUT] [--examples EXAMPLES] [--config CONFIG] [--init-config] [--font-file FILE] [--font-folder FOLDER] [--standard-fonts-only] [--embedded-fonts-first] [--repour] [--parameter-source {pcb_then_schematic,pcb_only}] [--cache-dir CACHE_DIR] [--no-cache] [--no-color] [--x1] [--no-drill] [--altium-reference] [file]
 ```
 
 ## Arguments And Options
@@ -38,6 +38,7 @@ acr gerbz [-h] [-o OUTPUT] [--examples EXAMPLES] [--config CONFIG] [--init-confi
 | `--font-folder` `<FOLDER>` | — | folder whose font files, subfolders included, count as installed, added to fonts.folders (repeatable) |
 | `--standard-fonts-only` | `False` | use the standard Windows fonts alone, not this machine's (fonts.standard_only) |
 | `--embedded-fonts-first` | `False` | draw the board's embedded fonts first, not Altium's rule (fonts.policy) |
+| `--repour` | `False` | recompute signal-layer polygon pours from semantic rules |
 | `--parameter-source` `<PARAMETER_SOURCE>` | — | component parameter source policy for virtual layers: pcb_then_schematic (default; read .PcbDoc first and fall back to compiled .SchDoc parameters from the owning .PrjPcb) or pcb_only (read .PcbDoc parameters only) *(choices: `pcb_then_schematic`, `pcb_only`)* |
 | `--cache-dir` `<CACHE_DIR>` | — | persistent model/SVG cache directory (default: OS user cache/altium-cruncher/svg-models) |
 | `--no-cache` | `False` | disable persistent model/SVG caching; retain reuse within this command |
@@ -45,6 +46,13 @@ acr gerbz [-h] [-o OUTPUT] [--examples EXAMPLES] [--config CONFIG] [--init-confi
 | `--x1` | `False` | write plain Gerber (X1), without Gerber X2 attributes |
 | `--no-drill` | `False` | skip NC drill output for this run |
 | `--altium-reference` | `False` | enable Altium's full reference OutJob Gerber plot set (pad masters, drill films, mechanical 1..32) |
+
+### Native `x3`-Only Options
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--installed-fonts-list` `<FILE>` | — | Path to a newline-delimited list of font family names treated as installed when resolving TrueType text. |
+| `--output-moment` `<YYYY-MM-DDTHH:MM:SS>` | — | Fixed local timestamp for deterministic Gerber header generation. |
 
 ## Examples
 

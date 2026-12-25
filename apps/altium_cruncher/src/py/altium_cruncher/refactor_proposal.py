@@ -69,6 +69,27 @@ def _check_source(
             raise ValueError("Affected compiled relationships changed since review")
 
 
+def _target_matches_review(
+    review: NamingReview,
+    fresh: AltiumCompiledView,
+    target: dto.NetOccurrence,
+    before: dto.NetExplanation,
+    after: dto.NetExplanation,
+    owning: dto.CompiledDefinition,
+    current: dto.CompiledDefinition,
+) -> bool:
+    assert isinstance(owning.source, dto.DesignSource)
+    assert isinstance(current.source, dto.DesignSource)
+    return (
+        before.primary_name == after.primary_name
+        and before.design_nets == after.design_nets
+        and before.fields == after.fields
+        and owning.source.compile_context == current.source.compile_context
+        and review.view.structural_graph().terminals_for_net(owning.id, target.net_ref)
+        == fresh.structural_graph().terminals_for_net(current.id, target.net_ref)
+    )
+
+
 def _check_target(
     review: NamingReview, fresh: AltiumCompiledView, target: dto.NetOccurrence
 ) -> tuple[Path, str]:
@@ -84,14 +105,7 @@ def _check_target(
         )
     if not before.design_nets or not before.design_nets[0].naming_complete:
         raise ValueError("Selected Design net has incomplete authored naming coverage")
-    if (
-        before.primary_name != after.primary_name
-        or before.design_nets != after.design_nets
-        or before.fields != after.fields
-        or owning.source.compile_context != current.source.compile_context
-        or review.view.structural_graph().terminals_for_net(owning.id, target.net_ref)
-        != fresh.structural_graph().terminals_for_net(current.id, target.net_ref)
-    ):
+    if not _target_matches_review(review, fresh, target, before, after, owning, current):
         raise ValueError(
             "Affected Design names, context, contributors or partitions changed since review"
         )
@@ -175,17 +189,10 @@ def _checked_fields(
     return fields
 
 
-def _selector(
+def _verify_authored_field_evidence(
     prepared: AltiumPreparedDesign, field: dto.FieldExplanation
-) -> tuple[Path, AltiumSchematicFieldSelector]:
+) -> None:
     key = field.key
-    if not execution_selector_supported(key):
-        raise ValueError(
-            "Unsupported execution selector: ordinal or unsupported field family remains review-only"
-        )
-    locator = key.source_key.locator
-    if not isinstance(locator, dto.PersistedUidLocator):
-        raise ValueError("Scalar execution requires a persisted UID")
     value = prepared.compiled_view.to_dto()
     owner = next(row for row in value.definitions if row.id == key.definition_ref)
     if not isinstance(owner.source, dto.DesignSource):
@@ -199,6 +206,20 @@ def _selector(
         raise ValueError(
             "Fresh complete source locator/field/value does not match reviewed evidence"
         )
+
+
+def _selector(
+    prepared: AltiumPreparedDesign, field: dto.FieldExplanation
+) -> tuple[Path, AltiumSchematicFieldSelector]:
+    key = field.key
+    if not execution_selector_supported(key):
+        raise ValueError(
+            "Unsupported execution selector: ordinal or unsupported field family remains review-only"
+        )
+    locator = key.source_key.locator
+    if not isinstance(locator, dto.PersistedUidLocator):
+        raise ValueError("Scalar execution requires a persisted UID")
+    _verify_authored_field_evidence(prepared, field)
     matches = [
         row
         for row in prepared.source_trace.fields
@@ -209,8 +230,6 @@ def _selector(
     ]
     if len(matches) != 1 or matches[0].raw_value != field.raw_value:
         raise ValueError("Fresh exact scalar source/owner evidence is unavailable")
-    # Full locator and native selector come from this same prepared generation.
-    # The owner UID is admitted source evidence, never decoded from a hash.
     return matches[0].document_path, matches[0].selector
 
 

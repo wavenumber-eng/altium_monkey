@@ -136,6 +136,26 @@ def _pin1_param_from_fab(comp: FabComponent) -> str | None:
     return None
 
 
+def _duck_component_params(component: object, desc: str) -> tuple[FabParameter, ...]:
+    fab_params: list[FabParameter] = []
+    raw_params = getattr(component, "parameters", None)
+    if isinstance(raw_params, dict):
+        fab_params.extend(
+            FabParameter(name=str(k), value=str(v))
+            for k, v in raw_params.items()
+            if str(k).strip() and v is not None
+        )
+    raw_record = getattr(component, "raw_record", None)
+    if isinstance(raw_record, dict):
+        for key in ("SOURCEDESCRIPTION", "SOURCELIBREFERENCE", "COMMENT", "PATTERN"):
+            val = raw_record.get(key)
+            if val:
+                fab_params.append(FabParameter(name=key, value=str(val)))
+    if desc:
+        fab_params.append(FabParameter(name="Description", value=desc))
+    return tuple(fab_params)
+
+
 def _fab_component_from_duck(
     component: object,
     index: int,
@@ -144,23 +164,8 @@ def _fab_component_from_duck(
     """Adapt a lightweight mock component into a ``FabComponent`` so even
     unit-test mocks exercise the single ``FabView`` diode/pin1 resolver."""
     designator = str(getattr(component, "designator", "") or "").strip()
-    side_str = _component_side(component)
-    side: Literal["top", "bottom"] = "bottom" if side_str == "bottom" else "top"
-    raw_params = getattr(component, "parameters", None)
-    fab_params: list[FabParameter] = []
-    if isinstance(raw_params, dict):
-        for k, v in raw_params.items():
-            if str(k).strip() and v is not None:
-                fab_params.append(FabParameter(name=str(k), value=str(v)))
-    raw_record = getattr(component, "raw_record", None)
-    if isinstance(raw_record, dict):
-        for key in ("SOURCEDESCRIPTION", "SOURCELIBREFERENCE", "COMMENT", "PATTERN"):
-            val = raw_record.get(key)
-            if val:
-                fab_params.append(FabParameter(name=key, value=str(val)))
+    side: Literal["top", "bottom"] = "bottom" if _component_side(component) == "bottom" else "top"
     desc = str(getattr(component, "description", "") or "")
-    if desc:
-        fab_params.append(FabParameter(name="Description", value=desc))
     footprint = str(getattr(component, "footprint", "") or "")
     return FabComponent(
         id=f"component.{index}",
@@ -183,7 +188,7 @@ def _fab_component_from_duck(
         saved_height=0,
         variants=(),
         mount="smd",
-        parameters=tuple(fab_params),
+        parameters=_duck_component_params(component, desc),
     )
 
 
@@ -232,6 +237,66 @@ def _entry_from_fab_component(
     )
 
 
+def _inventory_entries_from_fab(
+    pcbdoc: "AltiumPcbDoc",
+    source_components: list[object],
+    options: VirtualLayerOptions,
+) -> list[PcbSvgComponentInventoryEntry]:
+    view = pcbdoc.fab().view()
+    source_by_index = {f"component.{i}": c for i, c in enumerate(source_components)}
+    entries: list[PcbSvgComponentInventoryEntry] = []
+    for fab_comp in view.placements():
+        if not fab_comp.designator.strip():
+            continue
+        src = source_by_index.get(fab_comp.id)
+        footprint = (
+            fab_comp.footprint
+            if isinstance(fab_comp.footprint, str)
+            else str(getattr(src, "footprint", "") or "")
+        )
+        unique_id = (
+            fab_comp.unique_id
+            if isinstance(fab_comp.unique_id, str)
+            else str(getattr(src, "unique_id", "") or "")
+        )
+        entries.append(
+            _entry_from_fab_component(
+                fab_comp,
+                side=str(fab_comp.side),
+                footprint=footprint,
+                description=str(getattr(src, "description", "") or ""),
+                rotation_degrees=_component_rotation(src) if src is not None else 0.0,
+                unique_id=unique_id,
+                options=options,
+            )
+        )
+    return entries
+
+
+def _inventory_entries_from_duck(
+    pcbdoc: object,
+    source_components: list[object],
+    options: VirtualLayerOptions,
+) -> list[PcbSvgComponentInventoryEntry]:
+    entries: list[PcbSvgComponentInventoryEntry] = []
+    for index, component in enumerate(source_components):
+        if not str(getattr(component, "designator", "") or "").strip():
+            continue
+        pads = _pad_designators(_pads_for_component(pcbdoc, index))
+        entries.append(
+            _entry_from_fab_component(
+                _fab_component_from_duck(component, index, pads),
+                side=_component_side(component),
+                footprint=str(getattr(component, "footprint", "") or ""),
+                description=str(getattr(component, "description", "") or ""),
+                rotation_degrees=_component_rotation(component),
+                unique_id=str(getattr(component, "unique_id", "") or ""),
+                options=options,
+            )
+        )
+    return entries
+
+
 def build_pcb_svg_component_inventory_from_pcbdoc(
     *,
     board_key: str,
@@ -240,60 +305,11 @@ def build_pcb_svg_component_inventory_from_pcbdoc(
 ) -> PcbSvgComponentInventory:
     """Build a component inventory via ``FabView`` virtual-layer resolvers without HLR work."""
     options = VirtualLayerOptions()
-    entries: list[PcbSvgComponentInventoryEntry] = []
     source_components = list(getattr(pcbdoc, "components", []) or [])
-
     if hasattr(pcbdoc, "fab") and callable(pcbdoc.fab):
-        view = pcbdoc.fab().view()
-        placements = view.placements()
-        source_by_index = {f"component.{i}": c for i, c in enumerate(source_components)}
-        for fab_comp in placements:
-            designator = fab_comp.designator.strip()
-            if not designator:
-                continue
-            src = source_by_index.get(fab_comp.id)
-            footprint = (
-                fab_comp.footprint
-                if isinstance(fab_comp.footprint, str)
-                else str(getattr(src, "footprint", "") or "")
-            )
-            description = str(getattr(src, "description", "") or "")
-            rotation = _component_rotation(src) if src is not None else 0.0
-            unique_id = (
-                fab_comp.unique_id
-                if isinstance(fab_comp.unique_id, str)
-                else str(getattr(src, "unique_id", "") or "")
-            )
-            entries.append(
-                _entry_from_fab_component(
-                    fab_comp,
-                    side=str(fab_comp.side),
-                    footprint=footprint,
-                    description=description,
-                    rotation_degrees=rotation,
-                    unique_id=unique_id,
-                    options=options,
-                )
-            )
+        entries = _inventory_entries_from_fab(pcbdoc, source_components, options)
     else:
-        for index, component in enumerate(source_components):
-            designator = str(getattr(component, "designator", "") or "").strip()
-            if not designator:
-                continue
-            pads = _pad_designators(_pads_for_component(pcbdoc, index))
-            fab_comp = _fab_component_from_duck(component, index, pads)
-            entries.append(
-                _entry_from_fab_component(
-                    fab_comp,
-                    side=_component_side(component),
-                    footprint=str(getattr(component, "footprint", "") or ""),
-                    description=str(getattr(component, "description", "") or ""),
-                    rotation_degrees=_component_rotation(component),
-                    unique_id=str(getattr(component, "unique_id", "") or ""),
-                    options=options,
-                )
-            )
-
+        entries = _inventory_entries_from_duck(pcbdoc, source_components, options)
     return PcbSvgComponentInventory(
         board_key=board_key,
         pcb_path=Path(pcb_path),

@@ -106,7 +106,7 @@ currently supports Mechanical `1..32`.
 ### D. FabView Layer Keys
 
 `board.fab().view()` and Fab SVG (`to_svg`, `to_layer_svgs`) address layers by
-canonical uppercase string keys:
+standard uppercase string keys:
 
 - Copper: `TOP`, `MID<n>`, `BOTTOM`, `PLANE<n>` (negative plane film),
   `PLANE<n>COPPER` (derived positive copper)
@@ -177,13 +177,13 @@ Board6/Data + BoardRegions/Data (+ V9_STACKCUSTOMDATA)
 AltiumLayerStackDocument   (source-aware stack model, authoring, .stackup/.stackupx I/O)
       │
       └─► PcbLayerContext  (pcbdoc.layers() / pcblib.layers() / footprint.layers():
-                            canonical read API for layers, substacks, regions,
+                            primary read API for layers, substacks, regions,
                             faces, mounts, drill pairs, via spans, and nm Z envelopes)
 ```
 
 ---
 
-## 3. Canonical Read API: `PcbLayerContext`
+## 3. Primary Read API: `PcbLayerContext`
 
 Call `pcbdoc.layers()` (or `pcblib.layers()` / `footprint.layers()`) for all
 normal layer and stack queries. The context is cached per document and
@@ -236,7 +236,9 @@ Key capabilities on `PcbLayerContext`:
 - **Physical stack & Z envelope**: `.physical_rows`, `.envelope(substack_id)`
   (nanometre thicknesses and `z_top_nm` / `z_bottom_nm` with `z = 0` at the
   substack top surface going negative downward; helpers `internal_units_to_nm`
-  and `nm_to_internal_units`).
+  and `nm_to_internal_units`). See the [3D Z-Stack Timing & Via-Stub Deep Dive](zstack_timing.md)
+  for how the timing engine integrates multi-ply dielectric Z-delays and stub
+  resonances directly over these envelopes.
 - **Drill pairs & via spans**: `.drill_pairs`, `.hole_span(pair, substack_id)`,
   `.drill_pairs_through(layer_id, substack_id)`, `.via_span(start, end)`,
   `.via_span_of(via)`.
@@ -297,7 +299,7 @@ control level:
   `.with_via_span(...)`, and `.with_backdrill_span(...)`.
 - Check write eligibility up front with `stack_doc.native_pcbdoc_write_support()`.
 
-Hard gates enforced by `PcbDocBuilder.set_layer_stack_document(...)` for
+Validation checks enforced by `PcbDocBuilder.set_layer_stack_document(...)` for
 semantic writes:
 
 1. Exactly one `physical_stacks` entry.
@@ -359,7 +361,7 @@ builder.save("from_stackupx.PcbDoc")
 
 **Important `.stackupx` rules:**
 
-- **GUID gate on write/convert:** `to_layer_stack_document()` and
+- **GUID requirement on write/convert:** `to_layer_stack_document()` and
   `AltiumLayerStackDocument.from_stackupx(...)` raise `ValueError` if any
   `document.id`, `revision_id`, `stack.id`, `layer.id`, `via_span.id`, or
   `drill_span.id` is not a valid UUID/GUID string (Altium's Layer Stack Manager
@@ -404,7 +406,7 @@ maps, non-standard Board6 framing, or projected fallback boards report
 
 ---
 
-## 7. Authoring Matrix & Hard Gates
+## 7. Authoring Matrix & Limits
 
 | Helper / Target | Legacy / Planes (`Plane1..16`) | V7 Mech (`17+`) | V7 Signal (`Mid31+`) |
 | --- | --- | --- | --- |
@@ -418,7 +420,7 @@ maps, non-standard Board6 framing, or projected fallback boards report
 
 ¹ Exception: `add_region` on both `PcbDoc` / `PcbDocBuilder` and `AltiumPcbFootprint` allows coverlay-outline replay with `layer=0` and `MECHANICAL64530..65535`.
 ² Stack evidence comes either from a loaded `.PcbDoc`'s enabled stack layers or from `PcbDocBuilder.set_layer_stack_document(...)`.
-³ `PcbDocBuilder.add_component_body(body)` accepts a prebuilt `AltiumPcbComponentBody` record rather than a `layer=` keyword; the layer gate applies to `body.layer` / `body.v7_layer_id`.
+³ `PcbDocBuilder.add_component_body(body)` accepts a prebuilt `AltiumPcbComponentBody` record rather than a `layer=` keyword; the layer check applies to `body.layer` / `body.v7_layer_id`.
 
 ---
 
@@ -465,6 +467,7 @@ maps, non-standard Board6 framing, or projected fallback boards report
 - [PcbDoc Guide](pcbdoc.md) — board authoring, mechanical layer kinds, and vias
 - [PcbLib Guide](pcblib.md) — footprint layer authoring and mechanical layer kinds
 - [Fab & FabView](fab.md) — FabView layer keys, Gerber X2/X1, NC drill, IPC-2581B, ODB++, and PCB SVG
+- [3D Z-Stack Timing & Via-Stub Deep Dive](zstack_timing.md) — multi-ply Z-stack delay integration, planar slowness, and via-stub resonance physics over `PcbLayerContext` envelopes
 - [SVG Format Contract](format_contracts/svg.md) — `data-key`, `data-layer`, `data-role`, `data-side`, and `data-polarity` attributes on emitted SVG layers
 - Examples: [`pcbdoc_inspect_layer_heights`](../examples/pcbdoc_inspect_layer_heights/README.md),
   [`pcbdoc_create_jlcpcb_rigid_stack`](../examples/pcbdoc_create_jlcpcb_rigid_stack/README.md),

@@ -57,6 +57,29 @@ def _format_file_size(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
+def _unique_board_selectors(value: dto.CompilationC0) -> list[str]:
+    selectors: list[str] = []
+    seen: set[str] = set()
+    for definition in value.definitions:
+        if definition.kind != "design":
+            continue
+        for board in definition.boards:
+            if board.document_path not in seen:
+                seen.add(board.document_path)
+                selectors.append(board.document_path)
+    return selectors
+
+
+def _parse_pcb_bytes(
+    raw: bytes, label: str, spinner_factory: Callable[[str], object] | None
+) -> AltiumPcbDoc:
+    ctx = spinner_factory(label) if spinner_factory is not None else None
+    if ctx is not None and hasattr(ctx, "__enter__"):
+        with ctx:  # type: ignore[union-attr]
+            return AltiumPcbDoc.from_bytes(raw, filename=None)
+    return AltiumPcbDoc.from_bytes(raw, filename=None)
+
+
 def prepare_boards(
     value: dto.CompilationC0,
     limits: SchematicContractLimits,
@@ -67,16 +90,7 @@ def prepare_boards(
 ) -> _PreparedBoards:
     """Read each exact declared selector once, recording only actual missing reads."""
     del limits
-    selectors: list[str] = []
-    seen: set[str] = set()
-    for definition in value.definitions:
-        if definition.kind != "design":
-            continue
-        for board in definition.boards:
-            if board.document_path not in seen:
-                seen.add(board.document_path)
-                selectors.append(board.document_path)
-
+    selectors = _unique_board_selectors(value)
     sources: dict[str, _PreparedBoard | _MissingBoard] = {}
     total = len(selectors)
     for idx, selector in enumerate(selectors, start=1):
@@ -92,17 +106,8 @@ def prepare_boards(
             continue
 
         t0 = time.perf_counter()
-        size_label = _format_file_size(len(raw))
-        ctx = (
-            spinner_factory(f"Loading PCB [{idx}/{total}] {name} ({size_label})...")
-            if spinner_factory is not None
-            else None
-        )
-        if ctx is not None and hasattr(ctx, "__enter__"):
-            with ctx:  # type: ignore[union-attr]
-                document = AltiumPcbDoc.from_bytes(raw, filename=None)
-        else:
-            document = AltiumPcbDoc.from_bytes(raw, filename=None)
+        label = f"Loading PCB [{idx}/{total}] {name} ({_format_file_size(len(raw))})..."
+        document = _parse_pcb_bytes(raw, label, spinner_factory)
         elapsed = time.perf_counter() - t0
         sources[selector] = _PreparedBoard(
             selector, read_path, document, sha256(raw).hexdigest()
