@@ -403,6 +403,10 @@ internal static class BoardObjects
         string uniqueId = component.GetState_UniqueId() ?? string.Empty;
         string sourceUniqueId = component.GetState_SourceUniqueId() ?? string.Empty;
         string sourceHierarchicalPath = component.GetState_SourceHierarchicalPath() ?? string.Empty;
+        string sourceComponentLibrary = component.GetState_SourceComponentLibrary() ?? string.Empty;
+        string sourceLibReference = component.GetState_SourceLibReference() ?? string.Empty;
+        string sourceFootprintLibrary = component.GetState_SourceFootprintLibrary() ?? string.Empty;
+        string description = component.GetState_SourceDescription() ?? string.Empty;
         string vaultGuid = string.Empty;
         string itemGuid = string.Empty;
         string revisionGuid = string.Empty;
@@ -440,6 +444,13 @@ internal static class BoardObjects
             w.Json.WriteString("unique_id", uniqueId);
             w.Json.WriteString("source_unique_id", sourceUniqueId);
             w.Json.WriteString("source_hierarchical_path", sourceHierarchicalPath);
+            w.Json.WriteString("source_component_library", sourceComponentLibrary);
+            w.Json.WriteString("source_lib_reference", sourceLibReference);
+            w.Json.WriteString("source_footprint_library", sourceFootprintLibrary);
+            if (description.Length > 0)
+            {
+                w.Json.WriteString("description", description);
+            }
             if (vaultGuid.Length > 0)
             {
                 w.Json.WriteString("vault_guid", vaultGuid);

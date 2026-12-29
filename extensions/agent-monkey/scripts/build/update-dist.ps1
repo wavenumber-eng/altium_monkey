@@ -4,8 +4,8 @@ Rebuilds the committed packages in dist/, one per identity.json package.
 
 .DESCRIPTION
 Each dist/<package>/ is a package from scripts/build/package.ps1, built on
-exactly the Altium release its "build_host" names (plain or Develop edition),
-so it calls nothing that the oldest release it fits lacks. Every pinned
+exactly the Altium release its "build_host" names (any supported Altium
+Designer edition), so it calls nothing that the oldest release it fits lacks. Every pinned
 release must be installed; this names any that are missing. Run this last,
 after every source change, and commit dist/ with the change; the pull-request
 workflow fails while a committed package is stale or was built elsewhere.

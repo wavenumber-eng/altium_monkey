@@ -282,7 +282,7 @@ internal sealed class ReadOperations
         Header(writer, "agent_monkey.project_documents", live: true);
         writer.WriteString("project_path", project.DM_ProjectFullPath());
         writer.WriteStartArray("documents");
-        foreach (IDocument document in LiveDesign.LogicalDocuments(project))
+        foreach (IDocument document in LiveDesign.ProjectDocuments(live.Client, project))
         {
             string documentPath = document.DM_FullPath() ?? string.Empty;
             IServerDocument? open = live.Client.GetDocumentByPath(documentPath);

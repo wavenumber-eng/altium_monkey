@@ -1,7 +1,7 @@
 {
   "schema": "altium_extension.identity.a0",
   "product": "Agent Monkey",
-  "version": "2026.12.25.0",
+  "version": "2026.12.29.0",
   "module_name": "ad-agent-monkey",
   "local_appdata_directory": "AgentMonkey",
   "registry": {
@@ -13,7 +13,7 @@
     "long_description": "Serves the open Altium session to Claude Code, Codex, Google Antigravity, Gemini CLI and scripts over a loopback MCP endpoint and JSON API."
   },
   "legacy_names": [],
-  "supported_products": ["Altium Designer", "Altium Designer Develop"],
+  "supported_products": ["Altium Designer", "Altium Designer Develop", "Altium Designer Agile", "Altium Agile"],
   "dotnet_sdk_major": 10,
   "source_paths": ["src", "assets/icons", "docs", "contracts/main.tsp", "contracts/tspconfig.yaml", "scripts/install/setup-clients.ps1", "identity.json", "Directory.Build.props", "Directory.Build.targets", "global.json", "NuGet.config"],
   "package_excludes": ["runtimes", "*.pdb", "*.xml"],

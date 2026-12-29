@@ -7,7 +7,9 @@ node_modules/
 __pycache__/
 *.user
 
-# Build scripts must survive a parent repository's
-# global build/ rules.
+# Committed packages and build scripts must survive a parent repository's
+# global dist/ and build/ rules.
+!dist/
+!dist/**
 !scripts/build/
 !scripts/build/**

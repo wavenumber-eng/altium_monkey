@@ -387,7 +387,7 @@ internal static class MultiBoardSystemOperations
             }
 
             int editsInThisProject = 0;
-            foreach (IDocument doc in LiveDesign.LogicalDocuments(proj))
+            foreach (IDocument doc in LiveDesign.ProjectDocuments(client, proj))
             {
                 if (!string.Equals(doc.DM_DocumentKind(), "SCH", StringComparison.OrdinalIgnoreCase)) continue;
                 string sheetPath = doc.DM_FullPath() ?? string.Empty;

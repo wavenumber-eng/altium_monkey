@@ -108,9 +108,23 @@ try {
         Assert-True ($fit.Package.name -eq 'net10.0-dx25.2') "got '$($fit.Problem)'"
         Assert-True ($null -eq (Get-ExtensionRelease '27.1.0.3')) 'release 27.1.0 is in the table'
     }
+    Test-Case 'Altium Designer Agile, Altium Agile, and Altium Designer Enterprise resolve packages' {
+        $id = New-TestIdentity $byRuntime
+        $dxId = New-TestIdentity $byDevExpress
+        foreach ($edition in @('Altium Designer', 'Altium Designer Develop', 'Altium Designer Agile', 'Altium Agile', 'Altium Designer Enterprise', 'Altium Agile Pro')) {
+            Assert-True (Test-ExtensionSupportedProduct $edition $id) "expected '$edition' to be supported"
+            $fit = Resolve-ExtensionHostPackage $edition '26.12.2.8' 'net10.0' '25.2' $id
+            Assert-True ($null -ne $fit.Package -and $fit.Package.name -eq 'net10.0') "$edition net10.0 got '$($fit.Problem)'"
+            $dxFit = Resolve-ExtensionHostPackage $edition '26.9.1.10' 'net8.0' '25.2' $dxId
+            Assert-True ($null -ne $dxFit.Package -and $dxFit.Package.name -eq 'net8.0-dx25.2') "$edition net8.0-dx25.2 got '$($dxFit.Problem)'"
+        }
+    }
     Test-Case 'other products, bad versions and missing runtimes get no package' {
         $id = New-TestIdentity $byRuntime
-        Assert-True ((Resolve-ExtensionHostPackage 'Something Else' '26.0.0.0' 'net8.0' '' $id).Problem -match 'unsupported product') 'other product'
+        foreach ($rejected in @('Something Else', 'CircuitStudio', 'Altium Nexus', 'CircuitMaker', '', '   ', 'Altium Designer/Evil', 'Altium Designer\Evil', 'Altium Designer ..')) {
+            Assert-True (-not (Test-ExtensionSupportedProduct $rejected $id)) "expected '$rejected' to be rejected"
+            Assert-True ((Resolve-ExtensionHostPackage $rejected '26.0.0.0' 'net8.0' '' $id).Problem -match 'unsupported product') "rejected product '$rejected'"
+        }
         Assert-True ((Resolve-ExtensionHostPackage 'Altium Designer' '' 'net8.0' '' $id).Problem -match 'unsupported product') 'no version'
         Assert-True ((Resolve-ExtensionHostPackage 'Altium Designer' '26.5.0.11' '' '' $id).Problem -match 'runtimeconfig') 'no runtime'
         Assert-True ((Resolve-ExtensionHostPackage 'Altium Designer' '26.5.0.11' 'net9.0' '' $id).Problem -eq 'no package for net9.0') 'a runtime we do not build for'
@@ -319,6 +333,111 @@ try {
         Assert-True (@(Select-ExtensionHosts $hosts $outside).Count -eq 1) '-AltiumRoot did not select the host'
         Assert-Throws { Select-ExtensionHosts $hosts $outside -SupportedOnly } 'unsupported product'
         Assert-Throws { Select-ExtensionHosts $hosts (Join-Path $scratch 'nowhere') } 'No Altium installation'
+    }
+    Test-Case 'PrefFolder.ini accepts Altium Designer/Agile tier profiles and rejects unsafe Application values' {
+        $prefParent = Join-Path $scratch 'pref-editions'
+        $idGood = '00000000-0000-0000-0000-0000000000c1'
+        $idOther = '00000000-0000-0000-0000-0000000000c2'
+        foreach ($edition in @('Altium Designer', 'Altium Designer Develop', 'Altium Designer Agile', 'Altium Agile', 'Altium Designer Enterprise')) {
+            $app = "Altium\$edition {$idGood}"
+            $hostDir = New-FixtureHost $prefParent ($edition -replace ' ', '_') $app $idGood
+            $profile = Get-ExtensionHostProfile $hostDir
+            Assert-True ($profile.Name -eq "$edition {$idGood}") "expected '$edition {$idGood}', got '$($profile.Name)'"
+            Assert-True ($profile.Guid -eq $idGood.ToUpperInvariant()) "wrong guid for $edition"
+        }
+        $badCases = @(
+            @{ Label = 'traversal'; App = "Altium\..\Evil {$idGood}"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'dotdot-in-name'; App = "Altium\Altium Designer .. {$idGood}"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'security-suffix'; App = "Altium\Altium Designer {$idGood}_Security"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'security-token'; App = "Altium\Altium Designer _Security {$idGood}"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'nested-segment'; App = "Altium\Altium Designer\Sub {$idGood}"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'unrelated-product'; App = "Altium\CircuitStudio {$idGood}"; Id = $idGood; Pattern = 'Unsupported profile Application' },
+            @{ Label = 'mismatched-guid'; App = "Altium\Altium Designer Agile {$idOther}"; Id = $idGood; Pattern = 'Application and UniqueID disagree' }
+        )
+        foreach ($bad in $badCases) {
+            $badDir = New-FixtureHost $prefParent ("bad-" + $bad.Label) $bad.App $bad.Id
+            Assert-Throws { Get-ExtensionHostProfile $badDir } $bad.Pattern
+        }
+    }
+    Test-Case 'explicit -AltiumRoot probes custom directories and reports specific skip reasons' {
+        $root = Join-Path $scratch 'custom-altium-root'
+        $copy = Join-Path $root 'extension'
+        $programFiles = Join-Path $root 'empty-program-files'
+        $programData = Join-Path $root 'program-data'
+        $customParent = Join-Path $root 'custom-installs'
+        New-Item -ItemType Directory -Path (Join-Path $copy 'scripts'), (Join-Path $copy 'dist'), $programFiles, $programData -Force | Out-Null
+        foreach ($relative in @('install.ps1', 'uninstall.ps1', 'status.ps1', 'altium-releases.json', 'scripts\AltiumExtension.psm1')) {
+            Copy-Item -LiteralPath (Join-Path (Get-ExtensionRoot) $relative) -Destination (Join-Path $copy $relative)
+        }
+        $copyIdentity = Get-Content -LiteralPath (Join-Path (Get-ExtensionRoot) 'identity.json') -Raw | ConvertFrom-Json
+        $copyIdentity.supported_products = @('Altium Designer', 'Altium Designer Develop', 'Altium Designer Agile', 'Altium Agile')
+        $copyIdentity.packages = @([ordered]@{ name = 'net10.0'; runtime = 'net10.0'; framework = 'net10.0-windows' })
+        [IO.File]::WriteAllText((Join-Path $copy 'identity.json'), ($copyIdentity | ConvertTo-Json -Depth 8), $utf8)
+        [IO.File]::WriteAllText((Join-Path $copy 'scripts\extension-hooks.ps1'), @'
+function Invoke-BeforeExtensionInstall($Context) { }
+function Edit-ExtensionPayload($Context) { }
+function Invoke-AfterExtensionInstall($Context) { }
+function Write-ExtensionStatus($Context) { }
+'@, $utf8)
+        Move-Item -LiteralPath (New-FixturePackage) -Destination (Join-Path $copy 'dist\net10.0')
+
+        $agileX2 = Join-Path $root 'AgileX2.exe'
+        Add-Type -OutputAssembly $agileX2 -OutputType ConsoleApplication -TypeDefinition @'
+[assembly: System.Reflection.AssemblyProduct("Altium Designer Agile")]
+[assembly: System.Reflection.AssemblyFileVersion("26.12.2.8")]
+public static class AgileTestHost { public static void Main() { } }
+'@
+        $agileId = '00000000-0000-0000-0000-0000000000d1'
+        $customHost = New-FixtureHost $customParent 'MyAgileFolder' "Altium\Altium Designer Agile {$agileId}" $agileId
+        Copy-Item -LiteralPath $agileX2 -Destination (Join-Path $customHost 'X2.exe') -Force
+        [IO.File]::WriteAllText((Join-Path $customHost 'X2.runtimeconfig.json'), '{"runtimeOptions":{"tfm":"net10.0"}}', $utf8)
+
+        $probed = @(Get-ExtensionHosts @() $programFiles @($customHost))
+        Assert-True ($probed.Count -eq 1 -and $probed[0].Product -eq 'Altium Designer Agile' -and $probed[0].Profile.Name -eq "Altium Designer Agile {$agileId}") 'Get-ExtensionHosts -ExtraRoots did not probe custom host'
+
+        $launcher = Join-Path $root 'run-script.ps1'
+        [IO.File]::WriteAllText($launcher, @'
+param([string]$ScriptPath, [string]$ProgramFiles, [string]$ProgramData, [string]$AltiumRoot, [string]$SkipFlag = '0')
+$env:ProgramFiles = $ProgramFiles
+$env:ProgramData = $ProgramData
+if ($SkipFlag -eq '1') { & $ScriptPath -AltiumRoot $AltiumRoot -SkipIfUnavailable }
+else { & $ScriptPath -AltiumRoot $AltiumRoot }
+'@, $utf8)
+        $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $invoke = {
+            param([string]$ScriptName, [string]$TargetRoot, [switch]$Skip)
+            $ErrorActionPreference = 'Continue'
+            $flag = if ($Skip) { '1' } else { '0' }
+            $text = & $powershell -NoProfile -ExecutionPolicy Bypass -File $launcher -ScriptPath (Join-Path $copy $ScriptName) -ProgramFiles $programFiles -ProgramData $programData -AltiumRoot $TargetRoot -SkipFlag $flag 2>&1 | Out-String
+            [pscustomobject]@{ Code = $LASTEXITCODE; Text = $text }
+        }
+
+        # Never-started custom host fails with specific skip reason unless -SkipIfUnavailable is set.
+        $neverFail = & $invoke 'install.ps1' $customHost
+        Assert-True ($neverFail.Code -ne 0 -and $neverFail.Text -match 'Cannot install into Altium Designer Agile 26\.12\.2\.8 at ' -and $neverFail.Text -match 'never been started') "never-started error: $($neverFail.Text)"
+        $neverSkip = & $invoke 'install.ps1' $customHost -Skip
+        Assert-True ($neverSkip.Code -eq 0 -and $neverSkip.Text -match 'nothing was installed') "never-started -SkipIfUnavailable: $($neverSkip.Text)"
+
+        # Host missing runtimeconfig also reports its specific skip reason.
+        $noRuntimeHost = New-FixtureHost $customParent 'NoRuntimeHost' "Altium\Altium Agile {$agileId}" $agileId
+        Copy-Item -LiteralPath $agileX2 -Destination (Join-Path $noRuntimeHost 'X2.exe') -Force
+        $rtFail = & $invoke 'install.ps1' $noRuntimeHost
+        Assert-True ($rtFail.Code -ne 0 -and $rtFail.Text -match 'Cannot install into Altium Designer Agile 26\.12\.2\.8 at ' -and $rtFail.Text -match 'X2\.runtimeconfig\.json') "missing runtime error: $($rtFail.Text)"
+
+        # Once the profile is initialized, -AltiumRoot installs, reports status, and uninstalls cleanly.
+        $extensions = Join-Path $programData "Altium\Altium Designer Agile {$agileId}\Extensions"
+        New-Item -ItemType Directory -Path $extensions -Force | Out-Null
+        $null = New-FixtureRegistry (Join-Path $extensions 'ExtensionsRegistry.xml')
+        $ok = & $invoke 'install.ps1' $customHost
+        Assert-True ($ok.Code -eq 0) "custom -AltiumRoot install failed ($($ok.Code)): $($ok.Text)"
+        Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $extensions $module) "$module.dll") -PathType Leaf) 'module DLL not installed for custom -AltiumRoot'
+
+        $statusOut = & $invoke 'status.ps1' $customHost
+        Assert-True ($statusOut.Code -eq 0 -and $statusOut.Text -match 'Altium Designer Agile 26\.12\.2\.8' -and $statusOut.Text -match 'installed 2026\.1\.1\.0') "custom -AltiumRoot status failed: $($statusOut.Text)"
+
+        $uninstOut = & $invoke 'uninstall.ps1' $customHost
+        Assert-True ($uninstOut.Code -eq 0) "custom -AltiumRoot uninstall failed: $($uninstOut.Text)"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $extensions $module))) 'module folder not removed by custom -AltiumRoot uninstall'
     }
     Test-Case "a host's DevExpress family comes from its file names" {
         $root = New-FixtureHost (Join-Path $scratch 'dx') 'host' 'Altium\Altium Designer {00000000-0000-0000-0000-00000000000f}' '00000000-0000-0000-0000-00000000000f'

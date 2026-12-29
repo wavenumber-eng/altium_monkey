@@ -1,0 +1,184 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:update_pcb_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+        },
+        "pcb_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to compile, generate, and validate ECO modifications without executing them on the PCB (default false)."
+        },
+        "include_rooms": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to keep room ECO modifications enabled; false disables room modifications (default false)."
+        },
+        "auto_link_by_designator": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to link unlinked PCB components by unambiguous designator before running ECO; refused when dry_run is true (default false)."
+        },
+        "allow_unannotated": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to proceed even when compiled schematic components still have '?' designators (default false)."
+        },
+        "exclude_modification_kinds": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/EcoModificationKind"
+            },
+            "maxItems": 64,
+            "description": "Canonical modification kinds to disable before validation and execution."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for headless Schematic-to-PCB ECO (update_pcb).",
+    "$defs": {
+        "EcoModificationKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "add_component"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_designator"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_comment"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_footprint"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net"
+                },
+                {
+                    "type": "string",
+                    "const": "rename_net"
+                },
+                {
+                    "type": "string",
+                    "const": "change_pad_net"
+                },
+                {
+                    "type": "string",
+                    "const": "add_pin_to_net"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_pin_from_net"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_class"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_class"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net_class"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net_class"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "add_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "add_room"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_room"
+                },
+                {
+                    "type": "string",
+                    "const": "modify_room"
+                },
+                {
+                    "type": "string",
+                    "const": "add_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "modify_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "other"
+                }
+            ],
+            "description": "Canonical ECO modification family token used by update_pcb receipts and filters."
+        }
+    }
+}

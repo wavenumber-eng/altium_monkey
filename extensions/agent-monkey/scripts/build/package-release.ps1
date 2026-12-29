@@ -13,11 +13,12 @@ optionally Authenticode-signs every .dll, .exe, .ps1, and .psm1 via -SigningScri
 $env:WINDOWS_SIGNING_SCRIPT (invoked as: <signer> -SkipSigned -Jobs <n> <files...>, then
 verified with Get-AuthenticodeSignature Status == Valid and a timestamp certificate), and emits:
   - agent-monkey-<version>.zip              (all 3 Altium runtimes)
-  - agent-monkey-<version>-<runtime>.zip    (one zip per runtime)
+  - agent-monkey-<version>-<runtime>.zip    (one zip per runtime; omitted when -UnifiedOnly is set)
   - SHA256SUMS.txt
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .\scripts\build\package-release.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\build\package-release.ps1 -UnifiedOnly
 powershell -ExecutionPolicy Bypass -File .\scripts\build\package-release.ps1 -Sign -SigningScript C:\path\to\sign.ps1
 #>
 param(
@@ -29,7 +30,8 @@ param(
     [switch]$AllowDirty,
     [switch]$Sign,
     [string]$SigningScript = '',
-    [switch]$SkipDistCheck
+    [switch]$SkipDistCheck,
+    [switch]$UnifiedOnly
 )
 
 Set-StrictMode -Version Latest
@@ -516,10 +518,12 @@ $allZip = Join-Path $outRoot "agent-monkey-$version.zip"
 Write-DeterministicZip -ZipPath $allZip -SourceRoot $stageRoot -IncludePackages $allPkgNames
 $createdZips.Add($allZip)
 
-foreach ($pkgName in $allPkgNames) {
-    $pkgZip = Join-Path $outRoot "agent-monkey-$version-$pkgName.zip"
-    Write-DeterministicZip -ZipPath $pkgZip -SourceRoot $stageRoot -IncludePackages @($pkgName)
-    $createdZips.Add($pkgZip)
+if (-not $UnifiedOnly) {
+    foreach ($pkgName in $allPkgNames) {
+        $pkgZip = Join-Path $outRoot "agent-monkey-$version-$pkgName.zip"
+        Write-DeterministicZip -ZipPath $pkgZip -SourceRoot $stageRoot -IncludePackages @($pkgName)
+        $createdZips.Add($pkgZip)
+    }
 }
 
 $sumLines = New-Object System.Collections.Generic.List[string]

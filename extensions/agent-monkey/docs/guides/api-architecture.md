@@ -14,7 +14,7 @@ engineering decisions instead of memorizing dozens of single-purpose commands.
 | Session, Projects, Preferences & Collaboration | `get_session`, `get_preferences`, `update_preferences`, `get_project_summary`, `list_projects`, `open_project`, `focus_project`, `list_project_documents`, `create_project`, `create_document`, `add_document`, `save_documents`, `manage_comments` | Inspect the live session (license, A365 status, UI theme, port), read/update Altium preferences and Advanced Settings, get quick project summaries, manage projects/documents, save explicitly, and work with A365 comments. |
 | Unified Design Objects | `query_objects`, `create_objects`, `update_objects`, `delete_objects`, `get_selection`, `show_objects`, `annotate_schematics`, `repour_polygons`, `route_assist` | Read, create, edit, delete, inspect selection, and highlight/zoom across `.SchDoc`, `.PcbDoc`, `.SchLib`, `.PcbLib`, `.MbsDoc` (read-only), and `.MbaDoc`, plus schematic annotation, polygon repouring, and non-modal PCB routing assist (`unroute`, `gloss`, `retrace`). |
 | Libraries, A365 Cloud & Source Lookup | `list_installed_libraries`, `manage_installed_libraries`, `search_library_components`, `list_cloud_libraries`, `search_cloud_components`, `get_cloud_item`, `download_cloud_item`, `browse_cloud_workspace`, `list_managed_projects`, `manage_managed_project`, `get_vcs_status`, `manage_a365_tasks`, `manage_cloud_lifecycle`, `sync_cloud_components`, `manage_vcs`, `create_cloud_component`, `resolve_component_source`, `open_component_source` | List, manage, and search file-based libraries, inspect/download/browse/author connected Altium 365 vaults and cloud components, list and administer managed projects, inspect and mutate Cloud/Git/SVN VCS state, manage A365 tasks, cloud lifecycle/tags/metadata, and schematic cloud revision sync non-modally, and locate or open the source library behind any placed part. |
-| Verification, ECO Diff, Stackup, Impedance, BOM, Rules & Variants | `review_live_design`, `get_netlist`, `compare_sch_pcb`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` | Compile live projects for ERC and netlists, run Schematic-to-PCB ECO diff, inspect physical layer stacks/roughness/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (`evaluate_impedance` — forward, reverse, overrides, custom stackups, multi-layer batch sweeps, `.sls` export), author layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and PNG cross-section diagrams (`manage_layer_stack`), inspect live PCB routing context, pull and manage ActiveBOM supply-chain data (`get_bom`, `manage_activebom`), inspect A365 release history & readiness (`manage_a365_releases`), read/edit PCB design rules, manage PCB classes and differential pairs, configure Online/Batch DRC toggles, run rule-scoped DRC, check airwires, and manage project parameters and variants. |
+| Verification, ECO, Stackup, Impedance, BOM, Rules & Variants | `review_live_design`, `get_netlist`, `compare_sch_pcb`, `update_pcb`, `link_components`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` | Compile live projects for ERC and netlists, run non-modal Schematic-to-PCB ECO diff (`compare_sch_pcb`), modal-free headless Schematic-to-PCB ECO (`update_pcb`), and component linking (`link_components`), inspect physical layer stacks/roughness/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (`evaluate_impedance` — forward, reverse, overrides, custom stackups, multi-layer batch sweeps, `.sls` export), author layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and PNG cross-section diagrams (`manage_layer_stack`), inspect live PCB routing context, pull and manage ActiveBOM supply-chain data (`get_bom`, `manage_activebom`), inspect A365 release history & readiness (`manage_a365_releases`), read/edit PCB design rules, manage PCB classes and differential pairs, configure Online/Batch DRC toggles, run rule-scoped DRC, check airwires, and manage project parameters and variants. |
 | OutJobs & Manufacturing Outputs | `create_outjob`, `run_outjob` | Generate clean `.OutJob` files and run them silently into a target folder without opening external viewers. |
 | Multi-Board Systems, Harness & Net Refactoring | `get_multiboard_system`, `refactor_net`, `manage_multiboard_assembly`, `get_harness` | Compute cross-board `.PrjMbd`/`.MbsDoc` system netlists and shared-board checks, rename nets across sheets/boards, sync/export/measure 3D `.MbaDoc` assemblies, and inspect `.HarDoc`/`.LdrDoc` harnesses. |
 | Visual Capture, Interactive WebView Reports & Panel | `capture_view`, `open_report`, `open_webview`, `get_webview_responses`, `post_message`, `get_agent_guide` | Capture document PNGs, show interactive HTML reports and forms inside Altium with live cross-probing, post Messages panel cards, and fetch topic-focused agent guides. |
@@ -70,7 +70,7 @@ point (`hotspot`) extends outward from `location` by `length` along `rotation`:
 on every schematic pin so agents can wire straight to `hotspot` without guessing
 direction signs.
 
-### Schematic-to-PCB Cross-Probing
+### Schematic-to-PCB Cross-Probing & Headless ECO
 
 Every PCB `component` reports:
 
@@ -78,6 +78,15 @@ Every PCB `component` reports:
 - `unique_id`: PCB component unique ID
 - `source_unique_id`: originating schematic component `UniqueId`
 - `source_hierarchical_path`: schematic sheet hierarchy path for multi-channel designs
+- `source_component_library`, `source_lib_reference`, `source_footprint_library`,
+  and `description`: ECO source metadata recorded from the schematic/footprint
+  libraries
+
+To synchronize schematics to a PCB without modal dialogs, `update_pcb` drives
+Altium's native WorkspaceManager ECO pipeline headlessly on Altium Designer 25+
+(with `dry_run: true` validation and per-modification receipts), while
+`link_components` links existing PCB components to compiled schematic UniqueIDs
+in a single `Ctrl+Z` Undo step across Altium Designer 24.10–26.12.
 
 ## Build Parts Directly on the Sheet or Board
 

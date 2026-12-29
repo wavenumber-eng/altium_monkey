@@ -374,6 +374,23 @@
         "source_hierarchical_path": {
             "type": "string"
         },
+        "source_component_library": {
+            "type": "string"
+        },
+        "source_lib_reference": {
+            "type": "string"
+        },
+        "source_footprint_library": {
+            "type": "string"
+        },
+        "parameters": {
+            "$ref": "#/$defs/RecordString",
+            "description": "Board components: key-value parameters to attach when creating the component."
+        },
+        "pad_nets": {
+            "$ref": "#/$defs/RecordString",
+            "description": "Board components: pad designator to net name map applied to the component's pads."
+        },
         "locked": {
             "type": "boolean"
         },
@@ -403,5 +420,14 @@
     "unevaluatedProperties": {
         "not": {}
     },
-    "description": "One object to create, shaped as query_objects returns it, without an id.\nGive the fields its kind takes (see create_objects)."
+    "description": "One object to create, shaped as query_objects returns it, without an id.\nGive the fields its kind takes (see create_objects).",
+    "$defs": {
+        "RecordString": {
+            "type": "object",
+            "properties": {},
+            "unevaluatedProperties": {
+                "type": "string"
+            }
+        }
+    }
 }

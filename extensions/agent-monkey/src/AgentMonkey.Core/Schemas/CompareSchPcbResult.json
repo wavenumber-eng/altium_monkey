@@ -71,6 +71,13 @@
                 "$ref": "#/$defs/SchPcbPinNetDiff"
             }
         },
+        "unlinked_on_pcb": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/SchPcbUnlinkedComponent"
+            },
+            "description": "PCB components whose designator matches the compiled schematic but whose SourceUniqueId link is blank."
+        },
         "report_url": {
             "type": "string"
         },
@@ -171,6 +178,36 @@
                 "not": {}
             },
             "description": "One pin-to-net mismatch between compiled schematic and live PCB pad."
+        },
+        "SchPcbUnlinkedComponent": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "schematic_unique_id": {
+                    "type": "string"
+                },
+                "pcb_object_id": {
+                    "type": "string"
+                },
+                "schematic_document": {
+                    "type": "string"
+                },
+                "details": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator",
+                "schematic_unique_id",
+                "pcb_object_id",
+                "details"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One PCB component whose designator matches the compiled schematic but whose ECO SourceUniqueId link is empty."
         }
     }
 }

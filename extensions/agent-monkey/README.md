@@ -5,10 +5,11 @@ Codex, Google Antigravity, Gemini CLI) and scripts work directly with the Altium
 session you already have open. It runs inside `X2.exe` and serves your live,
 in-memory design over a loopback MCP endpoint and JSON API.
 
-It ships with **69 MCP tools** covering schematic, PCB, and library editing,
+It ships with **71 MCP tools** covering schematic, PCB, and library editing,
 Altium 365 cloud workspace search/inspection/download/placement/sync/component creation/releases/ActiveBOM/managed projects/VCS/tasks/lifecycle/comments,
-PCB routing context and non-modal routing assist, DRC/ERC, Schematic-to-PCB ECO
-diff, ActiveBOM, full Layer Stack Manager editing and live Simbeor 2D
+PCB routing context and non-modal routing assist, DRC/ERC, headless
+Schematic-to-PCB ECO (`update_pcb`), component linking (`link_components`), and
+ECO diff (`compare_sch_pcb`), ActiveBOM, full Layer Stack Manager editing and live Simbeor 2D
 controlled-impedance solving (`evaluate_impedance`, `manage_layer_stack`),
 programmatic OutJobs, Multi-Board and harness analysis, Altium Preferences,
 interactive embedded WebView reports, and an in-Altium **Agent Terminal**
@@ -22,8 +23,9 @@ interactive embedded WebView reports, and an in-Altium **Agent Terminal**
 ## Requirements
 
 - **Prebuilt GitHub Release zip (`.\install.ps1`):** Windows x64 with Altium
-  Designer or Altium Designer Develop **24.10.1 or later** (`.NET 6`, `.NET 8`,
-  or `.NET 10`). Close Altium before installing. **No separate `.NET` or Python
+  Designer, Altium Designer Develop, Altium Designer Agile, or another `.NET 6`,
+  `.NET 8`, or `.NET 10` Altium Designer tier edition **24.10.1 or later**. Close
+  Altium before installing. **No separate `.NET` or Python
   runtime is required:** the bundled `agent-monkey-bridge.exe` is a standalone
   NativeAOT executable, and release zips also bundle `tools\x3\` (`x3.exe`,
   `/MT geometer.exe`, `native-build-receipt.json`, and `licenses/`), which
@@ -108,9 +110,9 @@ its product name, version, or folder name:
 
 | Package | Fits | Built on |
 | --- | --- | --- |
-| `dist\net6.0\` | .NET 6 Altium: 24.10.1 to 25.x | Altium 24.10.1 |
-| `dist\net8.0\` | .NET 8 Altium: 26.1.1 to 26.11.x, plain or Develop | Altium 26.1.1 |
-| `dist\net10.0\` | .NET 10 Altium: 26.12.2 and later, plain or Develop | Altium 26.12.2 |
+| `dist\net6.0\` | .NET 6 Altium: 24.10.1 to 25.x (Designer, Develop, Agile, or other tier editions) | Altium 24.10.1 |
+| `dist\net8.0\` | .NET 8 Altium: 26.1.1 to 26.11.x (Designer, Develop, Agile, or other tier editions) | Altium 26.1.1 |
+| `dist\net10.0\` | .NET 10 Altium: 26.12.2 and later (Designer, Develop, Agile, or other tier editions) | Altium 26.12.2 |
 
 [`altium-releases.json`](altium-releases.json) records which .NET and DevExpress
 each Altium release runs, from each release's own setup. It is a record only:
@@ -118,8 +120,9 @@ an installation missing from it (a newer release) still installs if its runtime
 fits a package, and `status.ps1` says which installations it does not list.
 
 Each package is built on the release its `build_host` names, the oldest release
-it fits, so it calls nothing that release lacks. Plain Altium Designer and
-Develop of one release run the same code, so either edition builds it.
+it fits, so it calls nothing that release lacks. Plain Altium Designer, Develop,
+Agile, and other tier editions of one release run the same code, so any
+supported edition builds it.
 
 For each Altium installation, `install.ps1` does the following:
 
@@ -228,7 +231,7 @@ The HTTP MCP endpoint (`POST /mcp`) speaks MCP `2026-07-28` (`server/discover`,
 - Problems the agent can act on (such as `altium_busy` or a closed document)
   return `isError: true` with an `agent_monkey.error` payload.
 
-## 69 MCP Tools & JSON API
+## 71 MCP Tools & JSON API
 
 Every MCP tool is also callable directly as `POST /api/v1/ops/<name>` with a
 JSON object body (an empty body means `{}`). Results come straight from Altium's
@@ -241,7 +244,7 @@ Docs** in the Altium panel) list every argument and response field.
 | Session, Projects, Preferences & Collaboration | 13 | `get_session`, `get_preferences`, `update_preferences`, `get_project_summary`, `list_projects`, `open_project`, `focus_project`, `list_project_documents`, `create_project`, `create_document`, `add_document`, `save_documents`, `manage_comments` |
 | Unified Design Objects | 9 | `query_objects`, `create_objects`, `update_objects`, `delete_objects`, `get_selection`, `show_objects`, `annotate_schematics`, `repour_polygons`, `route_assist` |
 | Libraries, A365 Cloud & Source Lookup | 18 | `list_installed_libraries`, `manage_installed_libraries`, `search_library_components`, `list_cloud_libraries`, `search_cloud_components`, `get_cloud_item`, `download_cloud_item`, `browse_cloud_workspace`, `list_managed_projects`, `manage_managed_project`, `get_vcs_status`, `manage_a365_tasks`, `manage_cloud_lifecycle`, `sync_cloud_components`, `manage_vcs`, `create_cloud_component`, `resolve_component_source`, `open_component_source` |
-| Verification, ECO Diff, Stackup, Impedance, BOM, Rules & Variants | 17 | `review_live_design`, `get_netlist`, `compare_sch_pcb`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` |
+| Verification, ECO, Stackup, Impedance, BOM, Rules & Variants | 19 | `review_live_design`, `get_netlist`, `compare_sch_pcb`, `update_pcb`, `link_components`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` |
 | OutJobs & Manufacturing Outputs | 2 | `create_outjob`, `run_outjob` |
 | Multi-Board Systems, Harness & Net Refactoring | 4 | `get_multiboard_system`, `refactor_net`, `manage_multiboard_assembly`, `get_harness` |
 | Visual Capture, Interactive WebView Reports & Panel | 6 | `capture_view`, `open_report`, `open_webview`, `get_webview_responses`, `post_message`, `get_agent_guide` |

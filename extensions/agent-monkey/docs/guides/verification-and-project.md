@@ -1,11 +1,118 @@
-# Design Rules, PCB Classes, DRC, Ratsnest & Project Metadata
+# ECO, Design Rules, PCB Classes, DRC, Ratsnest & Project Metadata
 
-Agent Monkey lets agents inspect and edit PCB design rules, manage
-PCB object classes and differential pairs, configure Online and Batch DRC
-options, run Altium's batch DRC without modal popups (with optional deferral
-when Altium is on an inactive virtual desktop), check unrouted ratsnest
-airwires, and manage project parameters, assembly variants, and Altium
+Agent Monkey lets agents synchronize schematics to boards headlessly
+(`update_pcb`), link PCB component UniqueIDs (`link_components`), run
+Schematic-to-PCB ECO diffs (`compare_sch_pcb`), inspect and edit PCB design
+rules, manage PCB object classes and differential pairs, configure Online and
+Batch DRC options, run Altium's batch DRC without modal popups (with optional
+deferral when Altium is on an inactive virtual desktop), check unrouted
+ratsnest airwires, and manage project parameters, assembly variants, and Altium
 preferences.
+
+---
+
+## Headless Schematic-to-PCB ECO & Component Linking (`update_pcb`, `link_components`, `compare_sch_pcb`)
+
+### Non-Modal Schematic-to-PCB ECO Diff (`compare_sch_pcb`)
+
+`compare_sch_pcb` compiles the live schematic and compares it against the open
+`.PcbDoc` without opening Altium's modal ECO dialog. It reports:
+
+- Missing or extra components on the PCB (`missing_on_pcb`, `extra_on_pcb`).
+- Footprint, comment, and broken `SourceUniqueId` mismatches.
+- **`unlinked_on_pcb`:** PCB components whose designator matches a compiled
+  schematic component but whose `SourceUniqueId` link is blank (for example,
+  parts created manually on a board or imported before linking). Whenever
+  `unlinked_on_pcb` is non-empty, `is_in_sync` is `false` and the interactive
+  `open_report: true` HTML report displays the unlinked parts rather than
+  reporting `"IN SYNC"`.
+- Missing/extra nets and pin-to-pad net mismatches (`pin_net_diffs`).
+
+### Headless Schematic-to-PCB ECO (`update_pcb`)
+
+`update_pcb` drives Altium's native WorkspaceManager comparison, difference,
+and change pipeline completely headlessly (**zero modal dialogs**) on **Altium
+Designer 25 and later** (AD 24.10 returns `501 unsupported_altium_version`,
+directing callers to `link_components` + `create_objects` + `compare_sch_pcb`):
+
+- **Preview first (`dry_run: true`):** Compiles the schematic and PCB logical
+  document, generates all ECO differences and modifications, applies filters,
+  and validates every enabled modification via Altium's ECO validator without
+  mutating the board.
+- **Selective filtering:** Rooms are excluded by default (`include_rooms: false`)
+  and specific canonical modification kinds can be skipped with
+  `exclude_modification_kinds` (closed `EcoModificationKind` enum — unknown
+  tokens fail fast with `400 invalid_input`).
+- **Safety guardrails:**
+  - Single-board `.PrjPcb` projects only (`.PrjMbd` is refused).
+  - Never auto-saves: `.PrjPcb`, all `.SchDoc` files, and the target `.PcbDoc`
+    must exist on disk so Altium's WorkspaceManager storage checks succeed;
+    brand-new in-memory documents fail fast with `409 unsaved_document` listing
+    every path to save via `save_documents` first.
+  - Unannotated `?` designators (including multi-part `U?A`, excluding
+    graphical/non-PCB components) are refused with `409 unannotated_components`
+    unless `allow_unannotated: true`.
+  - `auto_link_by_designator: true` cannot be combined with `dry_run: true`
+    (`400 invalid_input` — run `link_components(dry_run: true)` first so a dry
+    run never mutates board UniqueIDs).
+  - Leaves the modified `.PcbDoc` unsaved in memory (`document_modified: true`),
+    preserving your active document view and active project variant.
+
+```json
+{
+  "project_path": "C:\\Designs\\PowerStage\\PowerStage.PrjPcb",
+  "dry_run": true,
+  "include_rooms": false
+}
+```
+
+### Headless Component Linking (`link_components`)
+
+`link_components` links compiled schematic components to existing live PCB
+components across **all supported Altium versions (AD 24.10–26.12)** without
+opening Altium's modal Component Links dialog. In a single `Ctrl+Z` Undo step
+(skipped on `dry_run: true`), it populates Altium's full ECO link metadata
+(`SourceDesignator`, `SourceUniqueId`, `SourceHierarchicalPath`,
+`ChannelOffset`, `SourceCompDesignItemID`, `SourceDescription`, and
+`SourceComponentLibrary`):
+
+- **Deterministic priority:** Explicit overrides (`explicit_links`, each naming
+  `pcb_id` plus `sch_unique_id` and/or `designator`), then valid existing links,
+  then unambiguous case-insensitive physical designator matches
+  (`match_by_designator: true`, default).
+- **Safe defaults:** Existing non-empty `SourceUniqueId` links are preserved
+  unless `overwrite_existing_links: true`. Duplicate targets, conflicting
+  `explicit_links`, or `match_by_designator: false` without `explicit_links`
+  are refused with `400 invalid_input` before mutating anything; ambiguous
+  designators are reported in `ambiguous[]` and left untouched.
+
+```json
+{
+  "project_path": "C:\\Designs\\PowerStage\\PowerStage.PrjPcb",
+  "dry_run": true,
+  "match_by_designator": true,
+  "overwrite_existing_links": false
+}
+```
+
+### Brand-New Project Schematic-to-PCB Workflow
+
+When creating a project from scratch, run this sequence so every document is
+registered on disk before ECO compilation and verified afterward:
+
+1. `create_project` — create the `.PrjPcb`.
+2. `create_document` — create the `.SchDoc` (`kind: "sheet"`) and `.PcbDoc`
+   (`kind: "board"`).
+3. `create_objects` — add schematic components (with footprints), wires, and
+   net labels (and run `annotate_schematics` if any `?` designators remain).
+4. `save_documents` — write the new `.PrjPcb`, `.SchDoc`, and `.PcbDoc` to disk
+   once so WorkspaceManager ECO can resolve them.
+5. `update_pcb` (`dry_run: true`) — preview and validate the generated ECO
+   modifications.
+6. `update_pcb` (`dry_run: false`) — execute the validated ECO headlessly into
+   the open PCB in memory.
+7. `compare_sch_pcb` — confirm `is_in_sync: true`, zero diffs, and empty
+   `unlinked_on_pcb`.
 
 ---
 

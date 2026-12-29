@@ -17,6 +17,7 @@ concurrency:
 jobs:
   publish:
     name: Build, test, and publish altium-monkey
+    if: startsWith(github.ref_name, 'v')
     runs-on: ubuntu-latest
     environment:
       name: pypi

@@ -1639,6 +1639,7 @@ public sealed class AgentMonkeyServerModule : ServerModule, INotificationHandler
             RoutingOperations.Register(operations, client);
             PcbLayerStackOperations.Register(operations, client);
             SchPcbCompareOperations.Register(operations, client, () => server, OpenWebViewUrl, () => panel.Refresh(includeReports: true));
+            EcoOperations.Register(operations, client);
             BomOperations.Register(operations, client, () => server, OpenWebViewUrl, () => panel.Refresh(includeReports: true));
             ProjectSummaryOperations.Register(operations, client);
             CommentsAndHarnessOperations.Register(operations, client);

@@ -45,13 +45,20 @@ if ($FromSource) {
     if ($missingSources.Count -gt 0) { throw "-FromSource needs the source, and this folder has no $($missingSources -join ', ')." }
 }
 
-$targets = @(Get-ExtensionInstallTargets @(Select-ExtensionHosts @(Get-ExtensionHosts) $AltiumRoot) -FromSource:$FromSource)
+$extraRoots = if ([string]::IsNullOrWhiteSpace($AltiumRoot)) { @() } else { @($AltiumRoot) }
+$targets = @(Get-ExtensionInstallTargets @(Select-ExtensionHosts @(Get-ExtensionHosts -ExtraRoots $extraRoots) $AltiumRoot) -FromSource:$FromSource)
 foreach ($target in $targets | Where-Object { $_.Skip -ne '' }) {
     Write-Host "Skipping $($target.Host.Label) at $($target.Host.Root): $($target.Skip)"
 }
 $selected = @($targets | Where-Object { $_.Skip -eq '' } | ForEach-Object { $_.Host })
 if ($selected.Count -eq 0) {
     if ($SkipIfUnavailable) { Write-Host "No Altium installation that $($identity.product) can install into was found; nothing was installed."; return }
+    if (-not [string]::IsNullOrWhiteSpace($AltiumRoot) -and $targets.Count -gt 0) {
+        $target = $targets[0]
+        $label = if ([string]::IsNullOrWhiteSpace([string]$target.Host.Label)) { 'Altium installation' } else { [string]$target.Host.Label }
+        $reason = ([string]$target.Skip).TrimEnd('.')
+        throw "Cannot install into $label at '$AltiumRoot': $reason."
+    }
     throw "No Altium installation that $($identity.product) can install into was found."
 }
 

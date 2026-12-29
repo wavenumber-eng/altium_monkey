@@ -66,7 +66,7 @@ internal static class SchPcbCompareOperations
         }
         else
         {
-            IDocument? pcbDoc = LiveDesign.LogicalDocuments(project)
+            IDocument? pcbDoc = LiveDesign.ProjectDocuments(client, project)
                 .FirstOrDefault(d => string.Equals(d.DM_DocumentKind(), "PCB", StringComparison.OrdinalIgnoreCase) ||
                                      (d.DM_FullPath() ?? string.Empty).EndsWith(".PcbDoc", StringComparison.OrdinalIgnoreCase));
             if (pcbDoc == null || string.IsNullOrWhiteSpace(pcbDoc.DM_FullPath()))
@@ -305,6 +305,20 @@ internal static class SchPcbCompareOperations
             json.WriteString("schematic_net", p.SchematicNet);
             json.WriteString("pcb_net", p.PcbNet);
             if (!string.IsNullOrWhiteSpace(p.PcbPadId)) json.WriteString("pcb_pad_id", p.PcbPadId);
+            json.WriteEndObject();
+        }
+
+        json.WriteEndArray();
+
+        json.WriteStartArray("unlinked_on_pcb");
+        foreach (SchPcbDiffEngine.UnlinkedComponent u in diff.UnlinkedOnPcb)
+        {
+            json.WriteStartObject();
+            json.WriteString("designator", u.Designator);
+            json.WriteString("schematic_unique_id", u.SchematicUniqueId);
+            json.WriteString("pcb_object_id", u.PcbObjectId);
+            if (!string.IsNullOrWhiteSpace(u.SchematicDocument)) json.WriteString("schematic_document", u.SchematicDocument);
+            json.WriteString("details", u.Details);
             json.WriteEndObject();
         }
 

@@ -9,6 +9,8 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using AgentMonkey.Core.DesignObjects;
+using AgentMonkey.Core.Operations;
+using AgentMonkey.Core.Verification;
 using Basic;
 using PCBInterfaces;
 using RT_BOM2;
@@ -1567,7 +1569,7 @@ internal static class AltiumSdkCompat
         }
     }
 
-    private static object? InvokeUnwrapped(MethodInfo method, object target, object?[]? args)
+    private static object? InvokeUnwrapped(MethodInfo method, object? target, object?[]? args)
     {
         try
         {
@@ -3950,6 +3952,700 @@ internal static class AltiumSdkCompat
 
         InvokeUnwrapped(ActiveBomManagerLoadDocumentMethod, manager, new object[] { bomDocPath });
         return true;
+    }
+
+    // --- Headless Schematic-to-PCB ECO (AD 25+ via WorkspaceManager managed assemblies; 501 on AD 24.10) ---
+
+    internal sealed record HeadlessEcoOutcome(
+        int DifferenceCount,
+        int ModificationCount,
+        int EnabledModificationCount,
+        bool ValidatedOk,
+        bool ExecutedOk,
+        IReadOnlyList<EcoPlanEngine.EcoModificationItem> Modifications,
+        IReadOnlyList<string> Warnings,
+        IReadOnlyList<string> Notes);
+
+    private sealed class ContinuousCompilationGuard : IDisposable
+    {
+        private readonly IWorkspace workspace;
+        private readonly ISchCompilator? compilator;
+        private readonly string projectPath;
+        private readonly bool suspendedWorkspaceForm;
+        private readonly bool suspendedCompilator;
+        private bool disposed;
+
+        internal ContinuousCompilationGuard(
+            IWorkspace workspace,
+            ISchCompilator? compilator,
+            string projectPath,
+            bool suspendedWorkspaceForm,
+            bool suspendedCompilator)
+        {
+            this.workspace = workspace;
+            this.compilator = compilator;
+            this.projectPath = projectPath;
+            this.suspendedWorkspaceForm = suspendedWorkspaceForm;
+            this.suspendedCompilator = suspendedCompilator;
+        }
+
+        public void Dispose()
+        {
+            if (disposed)
+            {
+                return;
+            }
+
+            disposed = true;
+            if (compilator != null && suspendedCompilator)
+            {
+                try
+                {
+                    compilator.ResumeContinuousCompilation(projectPath);
+                }
+                catch
+                {
+                }
+            }
+
+            if (suspendedWorkspaceForm)
+            {
+                try
+                {
+                    workspace.DM_SuspendWorkspaceForm(false);
+                }
+                catch
+                {
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Suspends Altium's background continuous schematic compilation and workspace form churn
+    /// across AD 24.10 through AD 26.12 without depending on AD 26.9-only
+    /// <c>ContinuousCompilationSuspendGuard</c>.
+    /// </summary>
+    internal static IDisposable SuspendContinuousCompilation(IWorkspace workspace, string projectPath)
+    {
+        string path = projectPath ?? string.Empty;
+        bool suspendedForm = false;
+        ISchCompilator? compilator = null;
+        bool suspendedComp = false;
+
+        try
+        {
+            workspace.DM_SuspendWorkspaceForm(true);
+            suspendedForm = true;
+        }
+        catch
+        {
+        }
+
+        try
+        {
+            if (workspace.DM_IsSchCompilatorLoaded())
+            {
+                compilator = workspace.DM_GetSchCompilator(false);
+                if (compilator != null)
+                {
+                    suspendedComp = compilator.SuspendContinuousCompilation(path);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return new ContinuousCompilationGuard(workspace, compilator, path, suspendedForm, suspendedComp);
+    }
+
+    /// <summary>
+    /// Resets, compiles, and elaborates a PCB logical <see cref="IDocument"/> using
+    /// <c>Altium.WorkspaceManager.Core.DMObjectHelper</c> (handles AD 25, AD 26.1–26.8,
+    /// and AD 26.9–26.12 <c>IWSM_Document</c>), falling back to <see cref="IDocument.DM_Compile"/>.
+    /// </summary>
+    internal static bool CompilePcbLogicalDocument(IDocument pcbDoc)
+    {
+        try
+        {
+            Type? helperType = FindLoadedType("Altium.WorkspaceManager.Core", "Altium.WorkspaceManager.Core.DMObjectHelper");
+            if (helperType != null)
+            {
+                MethodInfo? reset = helperType.GetMethod("Reset", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(IDocument) }, null);
+                MethodInfo? compile = helperType.GetMethod("Compile", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(IDocument) }, null);
+                MethodInfo? elaborate = helperType.GetMethod("Elaborate", BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(IDocument) }, null);
+                if (reset != null && compile != null && elaborate != null)
+                {
+                    InvokeUnwrapped(reset, null, new object[] { pcbDoc });
+                    InvokeUnwrapped(compile, null, new object[] { pcbDoc });
+                    InvokeUnwrapped(elaborate, null, new object[] { pcbDoc });
+                    return true;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ModuleLog.Info("CompilePcbLogicalDocument DMObjectHelper fallback: " + ex.Message);
+        }
+
+        return pcbDoc.DM_Compile();
+    }
+
+    /// <summary>
+    /// Probes whether this live Altium Designer host exposes the managed WorkspaceManager
+    /// ECO assemblies (AD 25+); returns <c>false</c> on AD 24.10.
+    /// </summary>
+    internal static bool SupportsHeadlessEco(IClient client)
+    {
+        TryStartWorkspaceManagerServer(client);
+        return TryResolveEcoServices(out _, out _, out _, out _);
+    }
+
+    /// <summary>
+    /// Executes Altium's Schematic-to-PCB ECO headlessly via WorkspaceManager's managed
+    /// comparator, difference, and change services without opening any modal dialog.
+    /// Never calls <c>Action_PerformECOs(true)</c> or <c>IChangeManager.Clear()</c>.
+    /// </summary>
+    internal static HeadlessEcoOutcome RunHeadlessSchToPcbEco(
+        IClient client,
+        IProject project,
+        IDocument flattenedSchDoc,
+        IDocument pcbDoc,
+        bool dryRun,
+        bool includeRooms,
+        IReadOnlySet<string> excludeModificationKinds)
+    {
+        TryStartWorkspaceManagerServer(client);
+        if (!TryResolveEcoServices(
+                out object? comparisonManager,
+                out object? diffService,
+                out object? changeService,
+                out Type? differenceBaseType) ||
+            comparisonManager == null ||
+            diffService == null ||
+            changeService == null ||
+            differenceBaseType == null)
+        {
+            throw new OperationException(
+                501,
+                "unsupported_altium_version",
+                "update_pcb requires Altium Designer 25 or later; use link_components, create_objects, and compare_sch_pcb on AD 24.10.");
+        }
+
+        var warnings = new List<string>();
+        var notes = new List<string>();
+
+        // Defensively bind ChangeService onto DifferenceService on AD 25 / AD 26.1.
+        MethodInfo? getChangeService = FindEcoMethod(diffService, "GetChangeService", Type.EmptyTypes, "IDifferenceService");
+        MethodInfo? setChangeService = FindEcoMethod(diffService, "SetChangeService", null, "IDifferenceService");
+        if (getChangeService != null && setChangeService != null)
+        {
+            object? currentChangeService = InvokeUnwrapped(getChangeService, diffService, null);
+            if (currentChangeService == null)
+            {
+                InvokeUnwrapped(setChangeService, diffService, new[] { changeService });
+            }
+        }
+
+        MethodInfo getSilentCompare = RequireEcoMethod(comparisonManager, "GetSilentCompareMode", Type.EmptyTypes, "IComparisonManager");
+        MethodInfo setSilentCompare = RequireEcoMethod(comparisonManager, "SetSilentCompareMode", new[] { typeof(bool) }, "IComparisonManager");
+        MethodInfo beginComparison = RequireEcoMethod(comparisonManager, "BeginComparison", Type.EmptyTypes, "IComparisonManager");
+        MethodInfo endComparison = RequireEcoMethod(comparisonManager, "EndComparison", Type.EmptyTypes, "IComparisonManager");
+        MethodInfo createSyncComparator = RequireEcoMethod(comparisonManager, "CreateDocumentComparator_Synchronizer", null, "IComparisonManager");
+        MethodInfo createDocDiffMgr = RequireEcoMethod(diffService, "CreateDocumentDifferenceManager", Type.EmptyTypes, "IDifferenceService");
+        MethodInfo createChangeMgr = RequireEcoMethod(changeService, "CreateChangeManager", null, "IChangeService");
+        MethodInfo createEcoMethod = differenceBaseType.GetMethod(
+            "CreateECO",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null,
+            new[] { typeof(IChangeManager) },
+            null) ?? throw new OperationException(500, "eco_unavailable", "Altium Difference.CreateECO(IChangeManager) was not found.");
+
+        bool previousSilentCompare = Convert.ToBoolean(InvokeUnwrapped(getSilentCompare, comparisonManager, null) ?? false, CultureInfo.InvariantCulture);
+        InvokeUnwrapped(setSilentCompare, comparisonManager, new object[] { true });
+        try
+        {
+            InvokeUnwrapped(beginComparison, comparisonManager, null);
+            object? comparator = null;
+            try
+            {
+                object diffMgr = InvokeUnwrapped(createDocDiffMgr, diffService, null)
+                    ?? throw new OperationException(500, "eco_failed", "Altium did not create a document difference manager.");
+
+                InvokeUnwrapped(RequireEcoMethod(diffMgr, "SetProject1", new[] { typeof(IProject) }, "IDifferenceManager"), diffMgr, new object[] { project });
+                InvokeUnwrapped(RequireEcoMethod(diffMgr, "SetProject2", new[] { typeof(IProject) }, "IDifferenceManager"), diffMgr, new object[] { project });
+                InvokeUnwrapped(RequireEcoMethod(diffMgr, "SetConnective1", new[] { typeof(IDMObject) }, "IDifferenceManager"), diffMgr, new object[] { flattenedSchDoc });
+                InvokeUnwrapped(RequireEcoMethod(diffMgr, "SetConnective2", new[] { typeof(IDMObject) }, "IDifferenceManager"), diffMgr, new object[] { pcbDoc });
+
+                comparator = InvokeUnwrapped(createSyncComparator, comparisonManager, new[] { diffMgr })
+                    ?? throw new OperationException(500, "eco_failed", "Altium did not create DocumentComparator_Synchronizer.");
+
+                MethodInfo runExt = RequireEcoMethod(comparator, "RunExt", Type.EmptyTypes, "IDocumentComparator");
+                object? runOkObj = InvokeUnwrapped(runExt, comparator, null);
+                if (runOkObj is bool runOk && !runOk)
+                {
+                    warnings.Add("Altium's ECO comparator returned false while comparing schematic to PCB.");
+                }
+
+                MethodInfo setActionTo = RequireEcoMethod(diffMgr, "SetActionTo", null, "IDifferenceManager");
+                Type decisionEnumType = setActionTo.GetParameters()[0].ParameterType;
+                object updateDoc2 = Enum.Parse(decisionEnumType, "eUpdateDocument2", ignoreCase: false);
+                InvokeUnwrapped(setActionTo, diffMgr, new[] { updateDoc2 });
+
+                MethodInfo getDiffCount = RequireEcoMethod(diffMgr, "GetDifferenceCount", Type.EmptyTypes, "IDifferenceManager");
+                MethodInfo getDifference = RequireEcoMethod(diffMgr, "GetDifference", new[] { typeof(int) }, "IDifferenceManager");
+                int diffCount = Convert.ToInt32(InvokeUnwrapped(getDiffCount, diffMgr, null) ?? 0, CultureInfo.InvariantCulture);
+
+                object cmObj = InvokeUnwrapped(createChangeMgr, changeService, new object?[] { project, project, null, false })
+                    ?? throw new OperationException(500, "eco_failed", "Altium did not create an ECO change manager.");
+
+                MethodInfo? setSilentMode = FindEcoMethod(cmObj, "SetSilentMode", new[] { typeof(bool) }, "IChangeManager2");
+                if (setSilentMode != null)
+                {
+                    InvokeUnwrapped(setSilentMode, cmObj, new object[] { true });
+                }
+
+                for (int i = 0; i < diffCount; i++)
+                {
+                    object? diff = InvokeUnwrapped(getDifference, diffMgr, new object[] { i });
+                    if (diff == null)
+                    {
+                        continue;
+                    }
+
+                    MethodInfo? doEcoAction = FindEcoMethod(diff, "DoEcoAction", new[] { typeof(TECO_Mode) }, "IDifference");
+                    bool supported = doEcoAction == null ||
+                        Convert.ToBoolean(InvokeUnwrapped(doEcoAction, diff, new object[] { TECO_Mode.eECO_CheckSupportForAction }) ?? false, CultureInfo.InvariantCulture);
+                    if (supported)
+                    {
+                        InvokeUnwrapped(createEcoMethod, diff, new[] { cmObj });
+                    }
+                }
+
+                MethodInfo? normalizePinSwaps = FindEcoMethod(cmObj, "NormalizePinSwaps", new[] { typeof(IProject), typeof(IProject) }, "IChangeManager2");
+                if (normalizePinSwaps != null)
+                {
+                    InvokeUnwrapped(normalizePinSwaps, cmObj, new object[] { project, project });
+                }
+
+                MethodInfo getModCount = RequireEcoMethod(cmObj, "GetModificationCount", Type.EmptyTypes, "IChangeManager2");
+                MethodInfo getMod = RequireEcoMethod(cmObj, "GetModification", new[] { typeof(int) }, "IChangeManager2");
+                int modCount = Convert.ToInt32(InvokeUnwrapped(getModCount, cmObj, null) ?? 0, CultureInfo.InvariantCulture);
+
+                var modRecords = new List<(object Mod, string Kind, string RawKind, string Verb, string ObjDesc, string Details)>(modCount);
+                int enabledModCount = 0;
+
+                for (int i = 0; i < modCount; i++)
+                {
+                    object? mod = InvokeUnwrapped(getMod, cmObj, new object[] { i });
+                    if (mod == null)
+                    {
+                        continue;
+                    }
+
+                    string rawKind = ReadEcoModificationRawKind(mod);
+                    string verb = ReadEcoString(mod, "GetVerbString", "IModification2");
+                    string objDesc = ReadEcoString(mod, "GetAffectedObjectDescriptorString", "IModification2");
+                    string details = ReadEcoString(mod, "GetModificationDetails", "IModification2");
+                    string kind = EcoPlanEngine.NormalizeModificationKind(rawKind, verb, details);
+
+                    bool isRoom = kind is "add_room" or "remove_room" or "modify_room";
+                    bool shouldDisable = (!includeRooms && isRoom) ||
+                        (excludeModificationKinds != null && excludeModificationKinds.Contains(kind));
+
+                    bool enabled = ReadEcoBool(mod, "GetEnabled", "IModification2", fallback: true);
+                    if (shouldDisable && enabled)
+                    {
+                        MethodInfo? setEnabled = FindEcoMethod(mod, "SetEnabled", new[] { typeof(bool) }, "IModification2");
+                        if (setEnabled != null)
+                        {
+                            InvokeUnwrapped(setEnabled, mod, new object[] { false });
+                            enabled = false;
+                        }
+                    }
+
+                    if (enabled)
+                    {
+                        enabledModCount++;
+                    }
+
+                    modRecords.Add((mod, kind, rawKind, verb, objDesc, details));
+                }
+
+                bool validatedOk = true;
+                bool executedOk = false;
+
+                if (dryRun)
+                {
+                    if (enabledModCount > 0)
+                    {
+                        MethodInfo validateActions = RequireEcoMethod(cmObj, "ValidateActions", Type.EmptyTypes, "IChangeManager2");
+                        validatedOk = Convert.ToBoolean(InvokeUnwrapped(validateActions, cmObj, null) ?? false, CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        validatedOk = true;
+                    }
+
+                    executedOk = false;
+                }
+                else
+                {
+                    if (enabledModCount > 0)
+                    {
+                        MethodInfo performActions = RequireEcoMethod(cmObj, "PerformActions", Type.EmptyTypes, "IChangeManager2");
+                        executedOk = Convert.ToBoolean(InvokeUnwrapped(performActions, cmObj, null) ?? false, CultureInfo.InvariantCulture);
+                    }
+                    else
+                    {
+                        validatedOk = true;
+                        executedOk = true;
+                        if (modCount > 0)
+                        {
+                            notes.Add("All generated ECO modifications were disabled by filters; PCB was left unchanged.");
+                        }
+                    }
+                }
+
+                var items = new List<EcoPlanEngine.EcoModificationItem>(modRecords.Count);
+                bool anyFailedValidation = false;
+                bool anyFailedExecution = false;
+
+                for (int i = 0; i < modRecords.Count; i++)
+                {
+                    var rec = modRecords[i];
+                    bool enabled = ReadEcoBool(rec.Mod, "GetEnabled", "IModification2", fallback: true);
+                    TModificationStatus rawStatus = ReadEcoStatus(rec.Mod);
+                    string errorMessage = ReadEcoString(rec.Mod, "GetErrorMessage", "IModification2");
+                    string status = MapEcoModificationStatus(enabled, rawStatus);
+
+                    if (enabled)
+                    {
+                        if (rawStatus == TModificationStatus.eStatusFailedVerification)
+                        {
+                            anyFailedValidation = true;
+                        }
+                        else if (rawStatus == TModificationStatus.eStatusFailedExecution)
+                        {
+                            anyFailedExecution = true;
+                        }
+                    }
+
+                    items.Add(new EcoPlanEngine.EcoModificationItem(
+                        i,
+                        rec.Kind,
+                        rec.RawKind.Length > 0 ? rec.RawKind : null,
+                        rec.Verb,
+                        rec.ObjDesc,
+                        rec.Details,
+                        enabled,
+                        status,
+                        errorMessage.Length > 0 ? errorMessage : null));
+                }
+
+                if (dryRun)
+                {
+                    validatedOk = validatedOk && !anyFailedValidation;
+                    executedOk = false;
+                }
+                else
+                {
+                    validatedOk = !anyFailedValidation;
+                    executedOk = executedOk && !anyFailedValidation && !anyFailedExecution;
+                }
+
+                return new HeadlessEcoOutcome(
+                    diffCount,
+                    items.Count,
+                    enabledModCount,
+                    validatedOk,
+                    executedOk,
+                    items,
+                    warnings,
+                    notes);
+            }
+            finally
+            {
+                if (comparator != null)
+                {
+                    try
+                    {
+                        MethodInfo? release = FindEcoMethod(comparator, "ReleaseResources", Type.EmptyTypes, "IDocumentComparator");
+                        if (release != null)
+                        {
+                            InvokeUnwrapped(release, comparator, null);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                try
+                {
+                    InvokeUnwrapped(endComparison, comparisonManager, null);
+                }
+                catch
+                {
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                InvokeUnwrapped(setSilentCompare, comparisonManager, new object[] { previousSilentCompare });
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void TryStartWorkspaceManagerServer(IClient client)
+    {
+        try
+        {
+            client.StartServer("WorkspaceManager");
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool TryResolveEcoServices(
+        out object? comparisonManager,
+        out object? diffService,
+        out object? changeService,
+        out Type? differenceBaseType)
+    {
+        comparisonManager = null;
+        diffService = null;
+        changeService = null;
+        differenceBaseType = null;
+
+        try
+        {
+            Type? compFactory = FindLoadedType("Altium.WorkspaceManager.Comparators", "Altium.WorkspaceManager.Comparators.ComparisonManagerFactory");
+            Type? diffFactory = FindLoadedType("Altium.WorkspaceManager.Differences", "Altium.WorkspaceManager.Differences.DifferenceServiceFactory");
+            Type? changeFactory = FindLoadedType("Altium.WorkspaceManager.Changes", "Altium.WorkspaceManager.Changes.ChangeServiceFactory");
+            differenceBaseType = FindLoadedType("Altium.WorkspaceManager.Differences", "Altium.WorkspaceManager.Differences.Difference");
+
+            if (compFactory == null || diffFactory == null || changeFactory == null || differenceBaseType == null)
+            {
+                return false;
+            }
+
+            comparisonManager = compFactory.GetProperty("ComparisonManager", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            diffService = diffFactory.GetProperty("DifferenceService", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+            changeService = changeFactory.GetProperty("ChangeService", BindingFlags.Public | BindingFlags.Static)?.GetValue(null);
+
+            return comparisonManager != null && diffService != null && changeService != null;
+        }
+        catch (Exception ex)
+        {
+            ModuleLog.Info("TryResolveEcoServices probe notice: " + (ex.InnerException ?? ex).Message);
+            return false;
+        }
+    }
+
+    private static Type? FindLoadedType(string assemblyName, string fullTypeName)
+    {
+        foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+        {
+            if (string.Equals(asm.GetName().Name, assemblyName, StringComparison.OrdinalIgnoreCase))
+            {
+                Type? t = asm.GetType(fullTypeName, throwOnError: false);
+                if (t != null)
+                {
+                    return t;
+                }
+            }
+        }
+
+        // Cold-start Altium Designer 25/26 loads WorkspaceManager ECO assemblies lazily on first
+        // use. Attempt normal Assembly.Load first, then load from Altium's System\ directory beside
+        // IProject so AD 25/26 cold starts work while AD 24.10 (missing those DLLs) still returns null.
+        Assembly? loaded = null;
+        try
+        {
+            loaded = Assembly.Load(new AssemblyName(assemblyName));
+        }
+        catch
+        {
+        }
+
+        if (loaded == null)
+        {
+            try
+            {
+                string? hostDir = Path.GetDirectoryName(typeof(IProject).Assembly.Location);
+                if (!string.IsNullOrEmpty(hostDir))
+                {
+                    string candidate = Path.Combine(hostDir, assemblyName + ".dll");
+                    if (File.Exists(candidate))
+                    {
+                        loaded = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath(candidate);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        return loaded?.GetType(fullTypeName, throwOnError: false);
+    }
+
+    private static MethodInfo? FindEcoMethod(object target, string methodName, Type[]? paramTypes, string? preferredInterface)
+    {
+        Type runtimeType = target.GetType();
+        const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        MethodInfo? found = paramTypes != null
+            ? runtimeType.GetMethod(methodName, Flags, null, paramTypes, null)
+            : runtimeType.GetMethod(methodName, Flags);
+        if (found != null)
+        {
+            return found;
+        }
+
+        if (!string.IsNullOrEmpty(preferredInterface))
+        {
+            foreach (Type iface in runtimeType.GetInterfaces())
+            {
+                if (string.Equals(iface.Name, preferredInterface, StringComparison.Ordinal))
+                {
+                    found = paramTypes != null
+                        ? iface.GetMethod(methodName, Flags, null, paramTypes, null)
+                        : iface.GetMethod(methodName, Flags);
+                    if (found != null)
+                    {
+                        return found;
+                    }
+                }
+            }
+        }
+
+        foreach (Type iface in runtimeType.GetInterfaces())
+        {
+            found = paramTypes != null
+                ? iface.GetMethod(methodName, Flags, null, paramTypes, null)
+                : iface.GetMethod(methodName, Flags);
+            if (found != null)
+            {
+                return found;
+            }
+        }
+
+        return null;
+    }
+
+    private static MethodInfo RequireEcoMethod(object target, string methodName, Type[]? paramTypes, string? preferredInterface) =>
+        FindEcoMethod(target, methodName, paramTypes, preferredInterface)
+        ?? throw new OperationException(
+            500,
+            "eco_unavailable",
+            "Altium ECO service " + target.GetType().Name + " does not expose expected method " + methodName + ".");
+
+    private static string ReadEcoModificationRawKind(object mod)
+    {
+        try
+        {
+            MethodInfo? m = FindEcoMethod(mod, "GetModificationKind", Type.EmptyTypes, "IModification2");
+            if (m != null)
+            {
+                string? kindStr = InvokeUnwrapped(m, mod, null)?.ToString();
+                if (!string.IsNullOrWhiteSpace(kindStr))
+                {
+                    return kindStr.Trim();
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return mod.GetType().Name;
+    }
+
+    private static string ReadEcoString(object mod, string methodName, string preferredInterface)
+    {
+        try
+        {
+            MethodInfo? m = FindEcoMethod(mod, methodName, Type.EmptyTypes, preferredInterface);
+            if (m != null)
+            {
+                return (InvokeUnwrapped(m, mod, null) as string ?? string.Empty).Trim();
+            }
+        }
+        catch
+        {
+        }
+
+        return string.Empty;
+    }
+
+    private static bool ReadEcoBool(object mod, string methodName, string preferredInterface, bool fallback)
+    {
+        try
+        {
+            MethodInfo? m = FindEcoMethod(mod, methodName, Type.EmptyTypes, preferredInterface);
+            if (m != null && InvokeUnwrapped(m, mod, null) is bool b)
+            {
+                return b;
+            }
+        }
+        catch
+        {
+        }
+
+        return fallback;
+    }
+
+    private static TModificationStatus ReadEcoStatus(object mod)
+    {
+        try
+        {
+            MethodInfo? m = FindEcoMethod(mod, "GetStatus", Type.EmptyTypes, "IModification2");
+            if (m != null)
+            {
+                object? raw = InvokeUnwrapped(m, mod, null);
+                if (raw is TModificationStatus status)
+                {
+                    return status;
+                }
+
+                if (raw != null)
+                {
+                    return (TModificationStatus)Convert.ToInt32(raw, CultureInfo.InvariantCulture);
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return TModificationStatus.eStatusNone;
+    }
+
+    private static string MapEcoModificationStatus(bool enabled, TModificationStatus status)
+    {
+        if (!enabled)
+        {
+            return "skipped";
+        }
+
+        return status switch
+        {
+            TModificationStatus.eStatusPassedVerification => "ok",
+            TModificationStatus.eStatusPassedExecution => "ok",
+            TModificationStatus.eStatusFailedVerification => "error",
+            TModificationStatus.eStatusFailedExecution => "error",
+            TModificationStatus.eStatusIsNotSupported => "warning",
+            _ => "pending",
+        };
     }
 
     [System.Runtime.InteropServices.ComVisible(true)]

@@ -407,6 +407,15 @@
         "source_hierarchical_path": {
             "type": "string"
         },
+        "source_component_library": {
+            "type": "string"
+        },
+        "source_lib_reference": {
+            "type": "string"
+        },
+        "source_footprint_library": {
+            "type": "string"
+        },
         "parameters": {
             "$ref": "#/$defs/RecordString",
             "description": "Board components and PcbLib footprints: parameter patch (expect gives current values for those keys, \"\" when absent)."

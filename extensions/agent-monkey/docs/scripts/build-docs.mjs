@@ -505,9 +505,9 @@ const TOOL_GROUPS = [
   },
   {
     id: "compiled",
-    title: "Verification, ECO Diff, Stackup, Impedance, BOM, Rules & Variants",
-    summary: "Compile live projects for ERC/netlists, run non-modal Schematic↔PCB ECO diff, inspect physical layer stack/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (evaluate_impedance), edit layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and cross-section diagrams (manage_layer_stack), inspect live PCB routing context, extract and manage live BOM/ActiveBOM data (get_bom, manage_activebom), inspect A365 release history & readiness (manage_a365_releases), manage PCB design rules, classes/diff pairs, and Online/Batch DRC options, run rule-scoped DRC, and edit project parameters & variants.",
-    names: new Set(["review_live_design", "get_netlist", "compare_sch_pcb", "get_layer_stack", "evaluate_impedance", "manage_layer_stack", "get_routing_context", "get_bom", "manage_activebom", "manage_a365_releases", "manage_design_rules", "manage_pcb_classes", "manage_drc_options", "run_drc", "get_unrouted", "manage_project_parameters", "manage_project_variants"]),
+    title: "Verification, ECO, Stackup, Impedance, BOM, Rules & Variants",
+    summary: "Compile live projects for ERC/netlists, run non-modal Schematic↔PCB ECO diff (compare_sch_pcb), headless Schematic-to-PCB ECO (update_pcb), and component linking (link_components), inspect physical layer stack/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (evaluate_impedance), edit layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and cross-section diagrams (manage_layer_stack), inspect live PCB routing context, extract and manage live BOM/ActiveBOM data (get_bom, manage_activebom), inspect A365 release history & readiness (manage_a365_releases), manage PCB design rules, classes/diff pairs, and Online/Batch DRC options, run rule-scoped DRC, and edit project parameters & variants.",
+    names: new Set(["review_live_design", "get_netlist", "compare_sch_pcb", "update_pcb", "link_components", "get_layer_stack", "evaluate_impedance", "manage_layer_stack", "get_routing_context", "get_bom", "manage_activebom", "manage_a365_releases", "manage_design_rules", "manage_pcb_classes", "manage_drc_options", "run_drc", "get_unrouted", "manage_project_parameters", "manage_project_variants"]),
   },
   {
     id: "outjobs",
@@ -810,9 +810,9 @@ function renderHomePage(identity) {
     },
     {
       href: "guides/verification-and-project.html",
-      title: "Rules, Classes, DRC & Variants",
-      body: "Author PCB design rules, PCB classes and differential pairs, and Online/Batch DRC options, run rule-scoped DRC and schematic ERC without modal popups, check unrouted airwires, and edit variants or Altium preferences.",
-      meta: "manage_design_rules · manage_pcb_classes · run_drc",
+      title: "ECO, Rules, Classes, DRC & Variants",
+      body: "Run headless Schematic-to-PCB ECO (update_pcb), link PCB components (link_components), diff SCH↔PCB sync, author PCB design rules, classes, and DRC options, run rule-scoped DRC and schematic ERC without modal popups, check unrouted airwires, and edit variants or Altium preferences.",
+      meta: "update_pcb · link_components · manage_design_rules · run_drc",
     },
     {
       href: "guides/outjobs.html",
@@ -1320,6 +1320,7 @@ function buildLlmsTxt(version, port, mcpOps) {
     "- **In-place PCB component edits:** Update or delete child `pad`, `track`, `arc`, `text`, `fill`, `region`, and `body_3d` (including `location` and embedded `step_file` replacement) directly on placed board components, or add new children via `create_objects` (`parent: \"<component_id>\"`). Creating component children takes **component-relative** coordinates; `query_objects` and `update_objects` use **board** coordinates from the user origin.",
     "- **In-place schematic & library edits:** Edit placed schematic components (`locked`, `pins_moveable`, `component_kind`, `display_mode`, `part`), child `pin`s (including IEEE symbols), child body graphics, `footprint_link`s, and `text_frame`s directly, or synthesize whole parts on-sheet/in-library in one `@ref`-linked call. Locked objects can be unlocked in the same `update_objects` batch (`set: { locked: false }`).",
     "- **Controlled impedance & Simbeor 2D field solver:** Inspect full stackup/dielectric/roughness/profile data with `get_layer_stack`, run read-only live Simbeor calculations via `evaluate_impedance` (`forward`, `reverse_width`, `reverse_gap`, `stackup_overrides` for fab solder-mask/Dk corners, standalone `custom_stackup`, multi-layer/split-plane `batch_sweeps` up to 64 cross-sections for routed trace Z(x) & true delay/skew profiling, and `.sls` export), and edit stackups, profiles, via spans, or render PNG cross-section diagrams with `manage_layer_stack`.",
+    "- **Headless Schematic-to-PCB ECO & component linking:** Save newly created `.PrjPcb`/`.SchDoc`/`.PcbDoc` documents with `save_documents` before calling `update_pcb` (unsaved new files return `409 unsaved_document`). Preview changes with `update_pcb(dry_run: true)` first (rooms default off via `include_rooms: false`, and `auto_link_by_designator: true` is disallowed with `dry_run: true`), then apply with `update_pcb(dry_run: false)` (Altium Designer 25+; AD 24.10 returns `501 unsupported_altium_version`). If `compare_sch_pcb` reports `unlinked_on_pcb`, run `link_components` (works across AD 24.10–26.12 in one `Ctrl+Z` Undo step) before ECO so existing board parts update in place.",
     "- **After editing:** Call `repour_polygons` after PCB copper edits before `run_drc`; note that `manage_design_rules`, `manage_drc_options`, `manage_layer_stack`, `sync_cloud_components`, `manage_vcs`, `manage_activebom`, union renames, and auto-enabling mechanical layers sit outside Altium's Undo stack.",
     "",
     "## Clickable Live Links (Agent Terminal)",

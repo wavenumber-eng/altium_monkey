@@ -1,0 +1,409 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:update_pcb_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.update_pcb_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "pcb_path": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "document_modified": {
+            "type": "boolean"
+        },
+        "compiled_schematic_ok": {
+            "type": "boolean"
+        },
+        "compiled_pcb_ok": {
+            "type": "boolean"
+        },
+        "auto_linked_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "difference_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "modification_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "enabled_modification_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "validated_ok": {
+            "type": "boolean"
+        },
+        "executed_ok": {
+            "type": "boolean"
+        },
+        "summary": {
+            "$ref": "#/$defs/EcoSummary"
+        },
+        "modifications": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/EcoModification"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "pcb_path",
+        "dry_run",
+        "document_modified",
+        "compiled_schematic_ok",
+        "compiled_pcb_ok",
+        "auto_linked_count",
+        "difference_count",
+        "modification_count",
+        "enabled_modification_count",
+        "validated_ok",
+        "executed_ok",
+        "summary",
+        "modifications",
+        "warnings",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of headless Schematic-to-PCB ECO (update_pcb).",
+    "$defs": {
+        "EcoSummary": {
+            "type": "object",
+            "properties": {
+                "added_components": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "removed_components": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_components": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "added_nets": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "removed_nets": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_pad_nets": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "added_classes": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_classes": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "added_rooms": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_rooms": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "added_rules": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "modified_rules": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "other_modifications": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "disabled_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "failed_count": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                }
+            },
+            "required": [
+                "added_components",
+                "removed_components",
+                "modified_components",
+                "added_nets",
+                "removed_nets",
+                "modified_pad_nets",
+                "added_classes",
+                "modified_classes",
+                "added_rooms",
+                "modified_rooms",
+                "added_rules",
+                "modified_rules",
+                "other_modifications",
+                "disabled_count",
+                "failed_count"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Aggregate counts of enabled, disabled, and failed ECO modifications."
+        },
+        "EcoModification": {
+            "type": "object",
+            "properties": {
+                "index": {
+                    "type": "integer",
+                    "minimum": -2147483648,
+                    "maximum": 2147483647
+                },
+                "kind": {
+                    "$ref": "#/$defs/EcoModificationKind"
+                },
+                "raw_kind": {
+                    "type": "string"
+                },
+                "verb": {
+                    "type": "string"
+                },
+                "object_descriptor": {
+                    "type": "string"
+                },
+                "details": {
+                    "type": "string"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "status": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "pending"
+                        },
+                        {
+                            "type": "string",
+                            "const": "ok"
+                        },
+                        {
+                            "type": "string",
+                            "const": "warning"
+                        },
+                        {
+                            "type": "string",
+                            "const": "error"
+                        },
+                        {
+                            "type": "string",
+                            "const": "skipped"
+                        }
+                    ]
+                },
+                "error_message": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "index",
+                "kind",
+                "verb",
+                "object_descriptor",
+                "details",
+                "enabled",
+                "status"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One generated ECO modification and its validation/execution status."
+        },
+        "EcoModificationKind": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "add_component"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_designator"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_comment"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_footprint"
+                },
+                {
+                    "type": "string",
+                    "const": "change_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_parameter"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net"
+                },
+                {
+                    "type": "string",
+                    "const": "rename_net"
+                },
+                {
+                    "type": "string",
+                    "const": "change_pad_net"
+                },
+                {
+                    "type": "string",
+                    "const": "add_pin_to_net"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_pin_from_net"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_class"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_class"
+                },
+                {
+                    "type": "string",
+                    "const": "add_component_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_component_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net_class"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net_class"
+                },
+                {
+                    "type": "string",
+                    "const": "add_net_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_net_class_member"
+                },
+                {
+                    "type": "string",
+                    "const": "add_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_diff_pair"
+                },
+                {
+                    "type": "string",
+                    "const": "add_room"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_room"
+                },
+                {
+                    "type": "string",
+                    "const": "modify_room"
+                },
+                {
+                    "type": "string",
+                    "const": "add_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "remove_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "modify_rule"
+                },
+                {
+                    "type": "string",
+                    "const": "other"
+                }
+            ],
+            "description": "Canonical ECO modification family token used by update_pcb receipts and filters."
+        }
+    }
+}

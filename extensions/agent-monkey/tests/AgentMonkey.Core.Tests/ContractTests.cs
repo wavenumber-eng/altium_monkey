@@ -360,6 +360,17 @@ public sealed class ContractTests
             (".GetLocalRepoNeedsUpdate( / ?.GetLocalRepoNeedsUpdate(", new System.Text.RegularExpressions.Regex(@"(?:\.|\?\.)\s*GetLocalRepoNeedsUpdate\s*\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
             ("IActiveBomManagerFactory", new System.Text.RegularExpressions.Regex(@"\bIActiveBomManagerFactory\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
             (".LoadDocument( / ?.LoadDocument(", new System.Text.RegularExpressions.Regex(@"(?:\.|\?\.)\s*LoadDocument\s*\(", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IComparisonManager", new System.Text.RegularExpressions.Regex(@"\bIComparisonManager\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IDifferenceService", new System.Text.RegularExpressions.Regex(@"\bIDifferenceService\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IDifferenceManager2", new System.Text.RegularExpressions.Regex(@"\bIDifferenceManager2\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IChangeService", new System.Text.RegularExpressions.Regex(@"\bIChangeService\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IChangeManager2", new System.Text.RegularExpressions.Regex(@"\bIChangeManager2\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IModification2", new System.Text.RegularExpressions.Regex(@"\bIModification2\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("IWSM_Document", new System.Text.RegularExpressions.Regex(@"\bIWSM_Document\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("ContinuousCompilationSuspendGuard", new System.Text.RegularExpressions.Regex(@"\bContinuousCompilationSuspendGuard\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("ComparisonManagerFactory", new System.Text.RegularExpressions.Regex(@"\bComparisonManagerFactory\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("DifferenceServiceFactory", new System.Text.RegularExpressions.Regex(@"\bDifferenceServiceFactory\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
+            ("ChangeServiceFactory", new System.Text.RegularExpressions.Regex(@"\bChangeServiceFactory\b", System.Text.RegularExpressions.RegexOptions.CultureInvariant)),
         };
 
         var offenders = new System.Collections.Generic.List<string>();

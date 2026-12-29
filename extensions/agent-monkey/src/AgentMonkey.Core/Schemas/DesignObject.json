@@ -42,6 +42,18 @@
             "type": "string",
             "description": "Board components: schematic source hierarchical path used by ECO in hierarchical and multi-channel designs."
         },
+        "source_component_library": {
+            "type": "string",
+            "description": "Board components: schematic source component library name recorded by ECO."
+        },
+        "source_lib_reference": {
+            "type": "string",
+            "description": "Board components: schematic source library reference (design item id) recorded by ECO."
+        },
+        "source_footprint_library": {
+            "type": "string",
+            "description": "Board components: source PCB footprint library name recorded by ECO."
+        },
         "parameters": {
             "$ref": "#/$defs/RecordString",
             "description": "Board components and footprint library footprints: key-value parameter map (e.g. PIN1_PAD, INDUCTOR_SYMBOL, MPN)."

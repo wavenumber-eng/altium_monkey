@@ -63,13 +63,44 @@ call. Supply child primitive coordinates **relative to the parent component's
 `location`** (just like in a `.PcbLib` footprint); `query_objects` reads them
 back in board coordinates.
 
+### ECO Metadata, Parameters & Pad Nets on Create (`create_objects`)
+
+When creating a PCB `component` (either library-backed or inline with `@ref`
+child pads), you can populate ECO provenance, user parameters, and pad-to-net
+assignments atomically in the same Undo step:
+
+- **`parameters` (`Record<string>`):** Key-value user parameters attached to
+  the new PCB component (e.g., `MPN`, `Tolerance`, `PIN1_PAD`).
+- **`pad_nets` (`Record<string>`):** Maps pad designators (e.g., `"1"`, `"2"`)
+  to net names (e.g., `"VIN_12V"`, `"GND"`). Applied after all inline child
+  pads are created so both library-backed footprints and `@ref` inline pads
+  work; missing nets are created automatically and board connectivity/ratsnest
+  is refreshed. Unknown pad designators fail the batch cleanly with rollback.
+- **ECO source fields:** `source_unique_id`, `source_hierarchical_path`,
+  `source_component_library`, `source_lib_reference`,
+  `source_footprint_library`, and `description`.
+
+### Headless ECO Sync & Component Linking (`update_pcb`, `link_components`)
+
+Rather than placing every board part manually on schematic-driven projects, run
+`update_pcb` to execute Altium's Schematic-to-PCB ECO headlessly on Altium
+Designer 25+ (save newly created `.PrjPcb`/`.SchDoc`/`.PcbDoc` documents first
+with `save_documents`, preview with `dry_run: true`, then apply with
+`dry_run: false`). When linking existing board parts that were created without
+a `source_unique_id` (flagged in `compare_sch_pcb`'s `unlinked_on_pcb` list),
+run `link_components` (AD 24.10–26.12, single `Ctrl+Z` Undo step) before
+running `update_pcb`. See
+[ECO, Design Rules, PCB Classes, DRC & Variants](verification-and-project.md#headless-schematic-to-pcb-eco-component-linking-update-pcb-link-components-compare-sch-pcb)
+for the full workflow and options.
+
 ### Moving, Rotating, Flipping, Parameters & Locking
 
 Use `update_objects` with `expect` checks on `component` objects to change
 `location`, `rotation`, `side` (`"top"` / `"bottom"`), `locked`,
 `primitives_locked`, `designator_visible`, `comment_visible`, `designator`,
-`comment`, `footprint`, `source_unique_id`, `source_hierarchical_path`,
-`parameters`, `remove_parameters`, or `union`.
+`comment`, `description`, `footprint`, `source_unique_id`,
+`source_hierarchical_path`, `source_component_library`, `source_lib_reference`,
+`source_footprint_library`, `parameters`, `remove_parameters`, or `union`.
 
 - **`parameters` & `remove_parameters`:** `parameters` is a key-value patch
   (`Record<string>`) merged onto the PCB component's user parameters

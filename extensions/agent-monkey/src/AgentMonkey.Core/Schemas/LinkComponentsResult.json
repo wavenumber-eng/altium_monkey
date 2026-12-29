@@ -1,0 +1,221 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:link_components_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.link_components_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "source": {
+            "type": "string",
+            "const": "live"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "pcb_path": {
+            "type": "string"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "document_modified": {
+            "type": "boolean"
+        },
+        "linked": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/LinkedComponentEntry"
+            }
+        },
+        "already_linked_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "ambiguous": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/AmbiguousComponentLink"
+            }
+        },
+        "unmatched_schematic": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/UnmatchedSchematicComponent"
+            }
+        },
+        "unmatched_pcb": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/UnmatchedPcbComponent"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "notes": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "source",
+        "project_path",
+        "pcb_path",
+        "dry_run",
+        "document_modified",
+        "linked",
+        "already_linked_count",
+        "ambiguous",
+        "unmatched_schematic",
+        "unmatched_pcb",
+        "warnings",
+        "notes"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of headless schematic-to-PCB component linking (link_components).",
+    "$defs": {
+        "LinkedComponentEntry": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "sch_unique_id": {
+                    "type": "string"
+                },
+                "pcb_id": {
+                    "type": "string"
+                },
+                "previous_source_unique_id": {
+                    "type": "string"
+                },
+                "source_hierarchical_path": {
+                    "type": "string"
+                },
+                "match_basis": {
+                    "anyOf": [
+                        {
+                            "type": "string",
+                            "const": "explicit"
+                        },
+                        {
+                            "type": "string",
+                            "const": "designator"
+                        }
+                    ]
+                }
+            },
+            "required": [
+                "designator",
+                "sch_unique_id",
+                "pcb_id",
+                "previous_source_unique_id",
+                "source_hierarchical_path",
+                "match_basis"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One schematic-to-PCB component link planned or applied by link_components."
+        },
+        "AmbiguousComponentLink": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "schematic_unique_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "pcb_ids": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "reason": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator",
+                "schematic_unique_ids",
+                "pcb_ids",
+                "reason"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One designator that could not be auto-linked because multiple schematic or PCB components share it."
+        },
+        "UnmatchedSchematicComponent": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "sch_unique_id": {
+                    "type": "string"
+                },
+                "footprint": {
+                    "type": "string"
+                },
+                "schematic_document": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator",
+                "sch_unique_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One compiled schematic component left unmatched by link_components."
+        },
+        "UnmatchedPcbComponent": {
+            "type": "object",
+            "properties": {
+                "designator": {
+                    "type": "string"
+                },
+                "pcb_id": {
+                    "type": "string"
+                },
+                "footprint": {
+                    "type": "string"
+                },
+                "source_unique_id": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "designator",
+                "pcb_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One live PCB component left unmatched by link_components."
+        }
+    }
+}

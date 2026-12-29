@@ -31,7 +31,7 @@ internal static class AnnotateOperation
         IProject project = LiveDesign.RequireOpenProject(projectPath);
         projectPath = project.DM_ProjectFullPath();
 
-        List<string> sheetPaths = LiveDesign.LogicalDocuments(project)
+        List<string> sheetPaths = LiveDesign.ProjectDocuments(client, project)
             .Where(d => string.Equals(d.DM_DocumentKind(), "SCH", StringComparison.OrdinalIgnoreCase))
             .Select(d => d.DM_FullPath())
             .Distinct(StringComparer.OrdinalIgnoreCase)

@@ -170,7 +170,7 @@
     "/api/v1/ops/compare_sch_pcb": {
       "post": {
         "operationId": "compare_sch_pcb",
-        "description": "Performs a non-modal Schematic-to-PCB ECO comparison between the compiled\nschematic and live PCB document: missing/extra components, footprint and\ncomment mismatches, broken UniqueID links, missing/extra nets, and pin-to-pad\nnet mismatches. Never triggers Altium's modal ECO dialog.",
+        "description": "Performs a non-modal Schematic-to-PCB ECO comparison between the compiled\nschematic and live PCB document: missing/extra components, footprint and\ncomment mismatches, broken or blank UniqueID links, missing/extra nets, and\npin-to-pad net mismatches. Never triggers Altium's modal ECO dialog.",
         "parameters": [],
         "responses": {
           "200": {
@@ -1445,6 +1445,46 @@
           }
         },
         "x-agent-monkey-transport-only": true
+      }
+    },
+    "/api/v1/ops/link_components": {
+      "post": {
+        "operationId": "link_components",
+        "description": "Links compiled schematic components to existing PCB components in memory by\nsetting Altium's ECO link metadata (SourceUniqueId, SourceDesignator,\nSourceHierarchicalPath, channel offset, and source library fields) in a\nsingle Undo step without opening the modal Component Links dialog.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkComponentsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LinkComponentsInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "edit"
       }
     },
     "/api/v1/ops/list_cloud_libraries": {
@@ -3007,6 +3047,46 @@
         "x-agent-monkey-effect": "edit"
       }
     },
+    "/api/v1/ops/update_pcb": {
+      "post": {
+        "operationId": "update_pcb",
+        "description": "Runs Altium's Schematic-to-PCB Engineering Change Order (ECO) headlessly\nwithout opening the modal ECO dialog: compiles schematic and PCB, generates\ndifferences and modifications, applies optional filters, validates or\nexecutes enabled changes in memory, and leaves the PCB unsaved.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatePcbResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdatePcbInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "edit"
+      }
+    },
     "/api/v1/ops/update_preferences": {
       "post": {
         "operationId": "update_preferences",
@@ -3597,6 +3677,36 @@
           "safety"
         ],
         "description": "Area topic filter for Agent Monkey co-design tips & gotchas."
+      },
+      "AmbiguousComponentLink": {
+        "type": "object",
+        "required": [
+          "designator",
+          "schematic_unique_ids",
+          "pcb_ids",
+          "reason"
+        ],
+        "properties": {
+          "designator": {
+            "type": "string"
+          },
+          "schematic_unique_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pcb_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "description": "One designator that could not be auto-linked because multiple schematic or PCB components share it."
       },
       "AnnotateSchematicsInput": {
         "type": "object",
@@ -5715,6 +5825,13 @@
               "$ref": "#/components/schemas/SchPcbPinNetDiff"
             }
           },
+          "unlinked_on_pcb": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchPcbUnlinkedComponent"
+            },
+            "description": "PCB components whose designator matches the compiled schematic but whose SourceUniqueId link is blank."
+          },
           "report_url": {
             "type": "string"
           },
@@ -6691,6 +6808,18 @@
           "source_hierarchical_path": {
             "type": "string",
             "description": "Board components: schematic source hierarchical path used by ECO in hierarchical and multi-channel designs."
+          },
+          "source_component_library": {
+            "type": "string",
+            "description": "Board components: schematic source component library name recorded by ECO."
+          },
+          "source_lib_reference": {
+            "type": "string",
+            "description": "Board components: schematic source library reference (design item id) recorded by ECO."
+          },
+          "source_footprint_library": {
+            "type": "string",
+            "description": "Board components: source PCB footprint library name recorded by ECO."
           },
           "parameters": {
             "type": "object",
@@ -8150,6 +8279,176 @@
         },
         "description": "One PCB drill layer pair / via span (through-hole, blind, buried, microvia, or backdrill)."
       },
+      "EcoModification": {
+        "type": "object",
+        "required": [
+          "index",
+          "kind",
+          "verb",
+          "object_descriptor",
+          "details",
+          "enabled",
+          "status"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/EcoModificationKind"
+          },
+          "raw_kind": {
+            "type": "string"
+          },
+          "verb": {
+            "type": "string"
+          },
+          "object_descriptor": {
+            "type": "string"
+          },
+          "details": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "ok",
+              "warning",
+              "error",
+              "skipped"
+            ]
+          },
+          "error_message": {
+            "type": "string"
+          }
+        },
+        "description": "One generated ECO modification and its validation/execution status."
+      },
+      "EcoModificationKind": {
+        "type": "string",
+        "enum": [
+          "add_component",
+          "remove_component",
+          "change_component_designator",
+          "change_component_comment",
+          "change_component_footprint",
+          "change_component_parameter",
+          "add_component_parameter",
+          "remove_component_parameter",
+          "add_net",
+          "remove_net",
+          "rename_net",
+          "change_pad_net",
+          "add_pin_to_net",
+          "remove_pin_from_net",
+          "add_component_class",
+          "remove_component_class",
+          "add_component_class_member",
+          "remove_component_class_member",
+          "add_net_class",
+          "remove_net_class",
+          "add_net_class_member",
+          "remove_net_class_member",
+          "add_diff_pair",
+          "remove_diff_pair",
+          "add_room",
+          "remove_room",
+          "modify_room",
+          "add_rule",
+          "remove_rule",
+          "modify_rule",
+          "other"
+        ],
+        "description": "Canonical ECO modification family token used by update_pcb receipts and filters."
+      },
+      "EcoSummary": {
+        "type": "object",
+        "required": [
+          "added_components",
+          "removed_components",
+          "modified_components",
+          "added_nets",
+          "removed_nets",
+          "modified_pad_nets",
+          "added_classes",
+          "modified_classes",
+          "added_rooms",
+          "modified_rooms",
+          "added_rules",
+          "modified_rules",
+          "other_modifications",
+          "disabled_count",
+          "failed_count"
+        ],
+        "properties": {
+          "added_components": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "removed_components": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modified_components": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "added_nets": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "removed_nets": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modified_pad_nets": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "added_classes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modified_classes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "added_rooms": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modified_rooms": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "added_rules": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modified_rules": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "other_modifications": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "disabled_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed_count": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "description": "Aggregate counts of enabled, disabled, and failed ECO modifications."
+      },
       "EditReceipt": {
         "type": "object",
         "required": [
@@ -8475,6 +8774,31 @@
           }
         },
         "description": "Result of evaluate_impedance."
+      },
+      "ExplicitComponentLink": {
+        "type": "object",
+        "required": [
+          "pcb_id"
+        ],
+        "properties": {
+          "sch_unique_id": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Compiled schematic component UniqueId (flattened DM_UniqueId)."
+          },
+          "designator": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "Compiled schematic component physical designator."
+          },
+          "pcb_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Live PCB component object id (GUID returned by query_objects)."
+          }
+        },
+        "description": "Explicit pairing of one compiled schematic component to one live PCB component."
       },
       "GetBomInput": {
         "type": "object",
@@ -9790,6 +10114,177 @@
           }
         },
         "description": "One component match returned by search_library_components."
+      },
+      "LinkComponentsInput": {
+        "type": "object",
+        "required": [
+          "project_path"
+        ],
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+          },
+          "pcb_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document)."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "True to plan and report component links without mutating the PCB (default false).",
+            "default": false
+          },
+          "match_by_designator": {
+            "type": "boolean",
+            "description": "True to match remaining unlinked components by unambiguous case-insensitive physical designator (default true).",
+            "default": true
+          },
+          "overwrite_existing_links": {
+            "type": "boolean",
+            "description": "True to allow replacing non-empty existing SourceUniqueId links (default false).",
+            "default": false
+          },
+          "explicit_links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExplicitComponentLink"
+            },
+            "maxItems": 2000,
+            "description": "Explicit component link overrides applied before automatic designator matching."
+          }
+        },
+        "description": "Input for headless schematic-to-PCB component linking (link_components)."
+      },
+      "LinkComponentsResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "source",
+          "project_path",
+          "pcb_path",
+          "dry_run",
+          "document_modified",
+          "linked",
+          "already_linked_count",
+          "ambiguous",
+          "unmatched_schematic",
+          "unmatched_pcb",
+          "warnings",
+          "notes"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.link_components_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live"
+            ]
+          },
+          "project_path": {
+            "type": "string"
+          },
+          "pcb_path": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "document_modified": {
+            "type": "boolean"
+          },
+          "linked": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LinkedComponentEntry"
+            }
+          },
+          "already_linked_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "ambiguous": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AmbiguousComponentLink"
+            }
+          },
+          "unmatched_schematic": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedSchematicComponent"
+            }
+          },
+          "unmatched_pcb": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnmatchedPcbComponent"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of headless schematic-to-PCB component linking (link_components)."
+      },
+      "LinkedComponentEntry": {
+        "type": "object",
+        "required": [
+          "designator",
+          "sch_unique_id",
+          "pcb_id",
+          "previous_source_unique_id",
+          "source_hierarchical_path",
+          "match_basis"
+        ],
+        "properties": {
+          "designator": {
+            "type": "string"
+          },
+          "sch_unique_id": {
+            "type": "string"
+          },
+          "pcb_id": {
+            "type": "string"
+          },
+          "previous_source_unique_id": {
+            "type": "string"
+          },
+          "source_hierarchical_path": {
+            "type": "string"
+          },
+          "match_basis": {
+            "type": "string",
+            "enum": [
+              "explicit",
+              "designator"
+            ]
+          }
+        },
+        "description": "One schematic-to-PCB component link planned or applied by link_components."
       },
       "ListInstalledLibrariesInput": {
         "type": "object",
@@ -13441,6 +13936,15 @@
           "source_hierarchical_path": {
             "type": "string"
           },
+          "source_component_library": {
+            "type": "string"
+          },
+          "source_lib_reference": {
+            "type": "string"
+          },
+          "source_footprint_library": {
+            "type": "string"
+          },
           "parameters": {
             "type": "object",
             "unevaluatedProperties": {
@@ -13925,6 +14429,29 @@
           },
           "source_hierarchical_path": {
             "type": "string"
+          },
+          "source_component_library": {
+            "type": "string"
+          },
+          "source_lib_reference": {
+            "type": "string"
+          },
+          "source_footprint_library": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object",
+            "unevaluatedProperties": {
+              "type": "string"
+            },
+            "description": "Board components: key-value parameters to attach when creating the component."
+          },
+          "pad_nets": {
+            "type": "object",
+            "unevaluatedProperties": {
+              "type": "string"
+            },
+            "description": "Board components: pad designator to net name map applied to the component's pads."
           },
           "locked": {
             "type": "boolean"
@@ -18715,6 +19242,33 @@
         },
         "description": "One pin-to-net mismatch between compiled schematic and live PCB pad."
       },
+      "SchPcbUnlinkedComponent": {
+        "type": "object",
+        "required": [
+          "designator",
+          "schematic_unique_id",
+          "pcb_object_id",
+          "details"
+        ],
+        "properties": {
+          "designator": {
+            "type": "string"
+          },
+          "schematic_unique_id": {
+            "type": "string"
+          },
+          "pcb_object_id": {
+            "type": "string"
+          },
+          "schematic_document": {
+            "type": "string"
+          },
+          "details": {
+            "type": "string"
+          }
+        },
+        "description": "One PCB component whose designator matches the compiled schematic but whose ECO SourceUniqueId link is empty."
+      },
       "SearchCloudComponentsInput": {
         "type": "object",
         "required": [
@@ -19778,6 +20332,50 @@
         ],
         "description": "Currently rendered Altium Designer UI theme polarity."
       },
+      "UnmatchedPcbComponent": {
+        "type": "object",
+        "required": [
+          "designator",
+          "pcb_id"
+        ],
+        "properties": {
+          "designator": {
+            "type": "string"
+          },
+          "pcb_id": {
+            "type": "string"
+          },
+          "footprint": {
+            "type": "string"
+          },
+          "source_unique_id": {
+            "type": "string"
+          }
+        },
+        "description": "One live PCB component left unmatched by link_components."
+      },
+      "UnmatchedSchematicComponent": {
+        "type": "object",
+        "required": [
+          "designator",
+          "sch_unique_id"
+        ],
+        "properties": {
+          "designator": {
+            "type": "string"
+          },
+          "sch_unique_id": {
+            "type": "string"
+          },
+          "footprint": {
+            "type": "string"
+          },
+          "schematic_document": {
+            "type": "string"
+          }
+        },
+        "description": "One compiled schematic component left unmatched by link_components."
+      },
       "UnroutedConnection": {
         "type": "object",
         "required": [
@@ -19910,6 +20508,160 @@
           }
         },
         "description": "Changes to objects of one document."
+      },
+      "UpdatePcbInput": {
+        "type": "object",
+        "required": [
+          "project_path"
+        ],
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+          },
+          "pcb_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document)."
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "True to compile, generate, and validate ECO modifications without executing them on the PCB (default false).",
+            "default": false
+          },
+          "include_rooms": {
+            "type": "boolean",
+            "description": "True to keep room ECO modifications enabled; false disables room modifications (default false).",
+            "default": false
+          },
+          "auto_link_by_designator": {
+            "type": "boolean",
+            "description": "True to link unlinked PCB components by unambiguous designator before running ECO; refused when dry_run is true (default false).",
+            "default": false
+          },
+          "allow_unannotated": {
+            "type": "boolean",
+            "description": "True to proceed even when compiled schematic components still have '?' designators (default false).",
+            "default": false
+          },
+          "exclude_modification_kinds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcoModificationKind"
+            },
+            "maxItems": 64,
+            "description": "Canonical modification kinds to disable before validation and execution."
+          }
+        },
+        "description": "Input for headless Schematic-to-PCB ECO (update_pcb)."
+      },
+      "UpdatePcbResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "source",
+          "project_path",
+          "pcb_path",
+          "dry_run",
+          "document_modified",
+          "compiled_schematic_ok",
+          "compiled_pcb_ok",
+          "auto_linked_count",
+          "difference_count",
+          "modification_count",
+          "enabled_modification_count",
+          "validated_ok",
+          "executed_ok",
+          "summary",
+          "modifications",
+          "warnings",
+          "notes"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.update_pcb_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "live"
+            ]
+          },
+          "project_path": {
+            "type": "string"
+          },
+          "pcb_path": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "document_modified": {
+            "type": "boolean"
+          },
+          "compiled_schematic_ok": {
+            "type": "boolean"
+          },
+          "compiled_pcb_ok": {
+            "type": "boolean"
+          },
+          "auto_linked_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "difference_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "modification_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "enabled_modification_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "validated_ok": {
+            "type": "boolean"
+          },
+          "executed_ok": {
+            "type": "boolean"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/EcoSummary"
+          },
+          "modifications": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EcoModification"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of headless Schematic-to-PCB ECO (update_pcb)."
       },
       "UpdatePreferencesInput": {
         "type": "object",

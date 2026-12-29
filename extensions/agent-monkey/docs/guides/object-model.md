@@ -37,6 +37,22 @@ follow the component in order, each naming the component's `id` as `parent`.
 > Altium display names (`Mechanical 13`), underscored spellings (`MECHANICAL_13`),
 > or the board's custom layer name (`Assembly Top`, `GND2`).
 
+### PCB Component ECO, Parameter & Pad-Net Fields
+
+Board `component` objects support full ECO provenance and metadata fields
+across `query_objects`, `create_objects`, and `update_objects`:
+
+| Field | Operations | Purpose |
+| --- | --- | --- |
+| `source_unique_id` | query, create, update | Originating compiled schematic component `UniqueId` (used by `compare_sch_pcb`, `link_components`, and `update_pcb`) |
+| `source_hierarchical_path` | query, create, update | Schematic sheet hierarchy path for multi-channel designs |
+| `source_component_library` | query, create, update | Source schematic component library name recorded by ECO |
+| `source_lib_reference` | query, create, update | Source schematic library reference / design item ID recorded by ECO |
+| `source_footprint_library` | query, create, update | Source PCB footprint library name recorded by ECO |
+| `description` | query, create, update | Component source description string |
+| `parameters` | query, create, update | `Record<string>` map of PCB component user parameters (patch on update; remove keys via `remove_parameters`) |
+| `pad_nets` | create | `Record<string>` mapping pad designators (e.g. `"1"`) to net names on `create_objects` (applied after inline child pads are created; missing nets are created and refreshed automatically) |
+
 ## Units, Origins, and Grid Precision
 
 - **`units`:** Every object tool takes `units`: `"mil"` (default, matching

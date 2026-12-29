@@ -308,6 +308,13 @@ public static class GeneratedOperations
             static utf8 => ContractJson.Validate<RenameNetLabelInput>(utf8),
             static utf8 => ContractJson.Validate<HostTestAck>(utf8)),
         new GeneratedOperation(
+            "link_components",
+            "POST",
+            "/api/v1/ops/link_components",
+            false,
+            static utf8 => ContractJson.Validate<LinkComponentsInput>(utf8),
+            static utf8 => ContractJson.Validate<LinkComponentsResult>(utf8)),
+        new GeneratedOperation(
             "list_cloud_libraries",
             "POST",
             "/api/v1/ops/list_cloud_libraries",
@@ -580,6 +587,13 @@ public static class GeneratedOperations
             false,
             static utf8 => ContractJson.Validate<UpdateObjectsInput>(utf8),
             static utf8 => ContractJson.Validate<EditReceipt>(utf8)),
+        new GeneratedOperation(
+            "update_pcb",
+            "POST",
+            "/api/v1/ops/update_pcb",
+            false,
+            static utf8 => ContractJson.Validate<UpdatePcbInput>(utf8),
+            static utf8 => ContractJson.Validate<UpdatePcbResult>(utf8)),
         new GeneratedOperation(
             "update_preferences",
             "POST",

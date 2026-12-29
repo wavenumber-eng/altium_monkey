@@ -196,10 +196,27 @@ function Select-ExtensionPackage([object[]]$Packages, [string]$RuntimeTfm, [stri
     return $null
 }
 
+function Test-ExtensionSupportedProduct([string]$Product, [object]$Identity = $null) {
+    # True when $Product is listed in identity.json "supported_products" or belongs
+    # to the Altium Designer / Altium Agile edition family (when the extension declares
+    # Altium Designer / Agile family support). Rejects unrelated products (such as
+    # CircuitStudio, Altium Nexus, CircuitMaker), path traversal tokens, and empty strings.
+    if ([string]::IsNullOrWhiteSpace($Product)) { return $false }
+    if ($null -eq $Identity) { $Identity = Read-ExtensionIdentity }
+    $listed = @($Identity.supported_products)
+    if ($Product -in $listed) { return $true }
+    $declaresAltiumFamily = @($listed | Where-Object { $_ -match '^Altium (?:Designer|Agile)(?: |$)' }).Count -gt 0
+    if ($declaresAltiumFamily -and $Product -notmatch '\.\.' -and
+        $Product -match '^Altium (?:Designer|Agile)(?: [A-Za-z0-9][A-Za-z0-9 ._-]*)?$') {
+        return $true
+    }
+    return $false
+}
+
 function Resolve-ExtensionHostPackage([string]$Product, [string]$Version, [string]$RuntimeTfm, [string]$DevExpress, [object]$Identity = $null) {
     # Which package an installation gets, or why it gets none.
     if ($null -eq $Identity) { $Identity = Read-ExtensionIdentity }
-    if ($Product -notin @($Identity.supported_products) -or (ConvertTo-ExtensionReleaseVersion $Version) -eq '') {
+    if (-not (Test-ExtensionSupportedProduct $Product $Identity) -or (ConvertTo-ExtensionReleaseVersion $Version) -eq '') {
         return [pscustomobject]@{ Package = $null; Problem = "unsupported product ($Product $Version)" }
     }
     if ([string]::IsNullOrWhiteSpace($RuntimeTfm)) { return [pscustomobject]@{ Package = $null; Problem = 'no .NET runtime named in X2.runtimeconfig.json' } }
@@ -246,18 +263,22 @@ function Get-ExtensionHostProfile([string]$AltiumRoot) {
     $id = [guid]::Empty
     if (-not [guid]::TryParse([string]$values['UniqueID'], [ref]$id) -or $id -eq [guid]::Empty) { throw "Invalid profile UniqueID in '$prefFile'." }
     $application = [string]$values['Application']
-    if ($application -notmatch '^Altium\\(Altium Designer(?: Develop)? \{[0-9a-fA-F-]+\})$') { throw "Unsupported profile Application in '$prefFile': $application" }
+    if ($application -match '\.\.' -or $application -match '_Security' -or
+        $application -notmatch '^Altium\\((?:Altium (?:Designer|Agile)(?: [A-Za-z0-9][A-Za-z0-9 ._-]*)?) \{[0-9a-fA-F-]+\})$') {
+        throw "Unsupported profile Application in '$prefFile': $application"
+    }
     $name = $Matches[1]
     if ($name -notlike "*{$($id.ToString())}") { throw "Profile Application and UniqueID disagree in '$prefFile'." }
     $profileRoot = Join-Path $env:ProgramData "Altium\$name"
     return [pscustomobject]@{ Name = $name; Guid = $id.ToString().ToUpperInvariant(); Root = $profileRoot; Extensions = (Join-Path $profileRoot 'Extensions') }
 }
 
-function Get-ExtensionHosts([object[]]$Registrations = $null, [string]$ProgramFilesAltium = '') {
-    # Every Altium install, under Program Files\Altium or registered under
-    # HKLM\SOFTWARE\Altium\Builds, with the package that fits it. Supported
-    # means a supported product whose runtime and DevExpress fit a package and
-    # whose profile is known. Folder names are never version evidence.
+function Get-ExtensionHosts([object[]]$Registrations = $null, [string]$ProgramFilesAltium = '', [string[]]$ExtraRoots = @()) {
+    # Every Altium install, under Program Files\Altium, registered under
+    # HKLM\SOFTWARE\Altium\Builds, or explicitly named in $ExtraRoots, with the
+    # package that fits it. Supported means a supported product whose runtime and
+    # DevExpress fit a package and whose profile is known. Folder names are never
+    # version evidence.
     $identity = Read-ExtensionIdentity
     $releases = @(Read-ExtensionReleases)
     if ($null -eq $Registrations) { $Registrations = @(Get-ExtensionBuildRegistrations) }
@@ -270,6 +291,11 @@ function Get-ExtensionHosts([object[]]$Registrations = $null, [string]$ProgramFi
         if ($null -eq $registration -or [string]::IsNullOrWhiteSpace([string]$registration.InstallPath)) { continue }
         try { $registered = [IO.Path]::GetFullPath([string]$registration.InstallPath).TrimEnd('\') } catch { continue }
         if (-not $roots.ContainsKey($registered)) { $roots[$registered] = $registered }
+    }
+    foreach ($extra in @($ExtraRoots)) {
+        if ([string]::IsNullOrWhiteSpace($extra)) { continue }
+        try { $resolved = [IO.Path]::GetFullPath($extra).TrimEnd('\') } catch { continue }
+        if (-not $roots.ContainsKey($resolved)) { $roots[$resolved] = $resolved }
     }
     foreach ($root in $roots.Values) {
         $dir = Get-Item -LiteralPath $root -ErrorAction SilentlyContinue
@@ -346,11 +372,11 @@ function Get-ExtensionInstallTargets([object[]]$Hosts, [switch]$FromSource, [str
 }
 
 function Get-ExtensionBuildHost([object]$Package, [object[]]$Hosts) {
-    # A package is built on exactly its pinned release, plain or Develop
-    # edition, so it calls nothing that release lacks.
+    # A package is built on exactly its pinned release (any supported Altium
+    # Designer edition), so it calls nothing that release lacks.
     $pinned = @($Hosts | Where-Object { (ConvertTo-ExtensionReleaseVersion $_.Version) -eq $Package.build_host })
     if ($pinned.Count -eq 0) {
-        throw "dist/$($Package.name) is built on Altium $($Package.build_host), which is not installed. Install Altium Designer $($Package.build_host) (either edition) beside the others and retry."
+        throw "dist/$($Package.name) is built on Altium $($Package.build_host), which is not installed. Install Altium Designer $($Package.build_host) (any supported Altium Designer edition) beside the others and retry."
     }
     $fitting = @($pinned | Where-Object { $_.Supported -and $_.Package.name -eq $Package.name } | Sort-Object Product, Root)
     if ($fitting.Count -eq 0) {

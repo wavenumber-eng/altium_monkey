@@ -126,6 +126,7 @@ internal sealed class BoardEdit : IObjectEditor
 
         var unionsByRef = new Dictionary<string, int>(StringComparer.Ordinal);
         var componentsByRef = new Dictionary<string, IPCB_Component>(StringComparer.Ordinal);
+        var pendingPadNets = new List<(IPCB_Component Component, string Designator, Dictionary<string, string> PadNets)>();
         var touchedNets = new Dictionary<string, IPCB_Net>(StringComparer.OrdinalIgnoreCase);
         var polygonsToRebuild = new List<IPCB_Polygon>();
         IPCB_BoardOutline? outlineToRebuild = null;
@@ -152,7 +153,7 @@ internal sealed class BoardEdit : IObjectEditor
             // Pass 2: components (library-backed or direct inline synthesis).
             foreach (JsonElement item in objects.Where(o => ObjectEdits.Text(o, "kind") == "component"))
             {
-                IPCB_Component component = CreateComponent(item, index, unionsByRef, reverts);
+                IPCB_Component component = CreateComponent(item, index, unionsByRef, pendingPadNets, reverts);
                 string reference = ObjectEdits.Text(item, "ref") ?? string.Empty;
                 if (reference.Length > 0)
                 {
@@ -193,6 +194,10 @@ internal sealed class BoardEdit : IObjectEditor
 
                 made.Add(BoardObjects.IdOf(primitive));
             }
+
+            // Pass 5: deferred component pad_nets (after Pass 4 so both library-backed
+            // and inline child pads exist before validating and assigning nets).
+            ApplyPendingComponentPadNets(pendingPadNets, touchedNets, reverts);
         });
 
         // IPCB_Polygon.Rebuild() and IPCB_BoardOutline.Rebuild() manage their own internal
@@ -253,7 +258,14 @@ internal sealed class BoardEdit : IObjectEditor
                 kind,
                 given,
                 new[] { "designator", "location" },
-                new[] { "footprint", "library", "comment", "rotation", "side", "source_unique_id", "source_hierarchical_path", "locked", "primitives_locked", "designator_visible", "comment_visible", "union" },
+                new[]
+                {
+                    "footprint", "library", "comment", "description", "rotation", "side",
+                    "source_unique_id", "source_hierarchical_path",
+                    "source_component_library", "source_lib_reference", "source_footprint_library",
+                    "parameters", "pad_nets",
+                    "locked", "primitives_locked", "designator_visible", "comment_visible", "union",
+                },
                 problems);
             if (given.Contains("location"))
             {
@@ -263,6 +275,32 @@ internal sealed class BoardEdit : IObjectEditor
             if (ObjectEdits.Text(item, "side") is string side && side != "top" && side != "bottom")
             {
                 problems.Add(where + ": side must be \"top\" or \"bottom\".");
+            }
+
+            if (item.TryGetProperty("parameters", out JsonElement paramsEl) &&
+                TryReadStringMap(paramsEl, where + ".parameters", problems, out Dictionary<string, string> paramMap))
+            {
+                foreach (string paramKey in paramMap.Keys)
+                {
+                    if (string.IsNullOrWhiteSpace(paramKey))
+                    {
+                        problems.Add(where + ".parameters keys must be non-empty parameter names.");
+                        break;
+                    }
+                }
+            }
+
+            if (item.TryGetProperty("pad_nets", out JsonElement padNetsEl) &&
+                TryReadStringMap(padNetsEl, where + ".pad_nets", problems, out Dictionary<string, string> padNets))
+            {
+                foreach (string padKey in padNets.Keys)
+                {
+                    if (string.IsNullOrWhiteSpace(padKey))
+                    {
+                        problems.Add(where + ".pad_nets keys must be non-empty pad designators.");
+                        break;
+                    }
+                }
             }
 
             string? library = ObjectEdits.Text(item, "library");
@@ -484,6 +522,7 @@ internal sealed class BoardEdit : IObjectEditor
         JsonElement item,
         Dictionary<string, Entry> index,
         Dictionary<string, int> unionsByRef,
+        List<(IPCB_Component Component, string Designator, Dictionary<string, string> PadNets)> pendingPadNets,
         Stack<Action> reverts)
     {
         var comp = (IPCB_Component)Make(live.Server, TObjectId.eComponentObject);
@@ -541,6 +580,11 @@ internal sealed class BoardEdit : IObjectEditor
             comText.SetState_Text(comment);
         }
 
+        if (ObjectEdits.Text(item, "description") is string desc)
+        {
+            comp.SetState_SourceDescription(desc);
+        }
+
         if (ObjectEdits.Text(item, "source_unique_id") is string srcUid)
         {
             comp.SetState_SourceUniqueId(srcUid);
@@ -549,6 +593,22 @@ internal sealed class BoardEdit : IObjectEditor
         if (ObjectEdits.Text(item, "source_hierarchical_path") is string srcHier)
         {
             comp.SetState_SourceHierarchicalPath(srcHier);
+        }
+
+        if (ObjectEdits.Text(item, "source_component_library") is string srcCompLib)
+        {
+            comp.SetState_SourceComponentLibrary(srcCompLib);
+        }
+
+        if (ObjectEdits.Text(item, "source_lib_reference") is string srcLibRef)
+        {
+            comp.SetState_SourceLibReference(srcLibRef);
+            comp.SetState_SourceCompDesignItemID(srcLibRef);
+        }
+
+        if (ObjectEdits.Text(item, "source_footprint_library") is string srcFpLib)
+        {
+            comp.SetState_SourceFootprintLibrary(srcFpLib);
         }
 
         live.Board.AddPCBObject(comp);
@@ -586,7 +646,128 @@ internal sealed class BoardEdit : IObjectEditor
             comp.SetState_UnionIndex(UnionIndex(union, index, unionsByRef));
         }
 
+        if (item.TryGetProperty("parameters", out JsonElement paramsEl) &&
+            TryReadStringMap(paramsEl, "parameters", new List<string>(), out Dictionary<string, string> paramMap) &&
+            paramMap.Count > 0)
+        {
+            var trimmedParams = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (KeyValuePair<string, string> kv in paramMap)
+            {
+                string key = kv.Key.Trim();
+                if (key.Length > 0)
+                {
+                    trimmedParams[key] = kv.Value;
+                }
+            }
+
+            if (trimmedParams.Count > 0)
+            {
+                Modify(comp, () => AltiumSdkCompat.WriteComponentUserParameters(live, comp, trimmedParams));
+            }
+        }
+
+        if (item.TryGetProperty("pad_nets", out JsonElement padNetsEl) &&
+            TryReadStringMap(padNetsEl, "pad_nets", new List<string>(), out Dictionary<string, string> padNets) &&
+            padNets.Count > 0)
+        {
+            pendingPadNets.Add((comp, designator, padNets));
+        }
+
         return comp;
+    }
+
+    private void ApplyPendingComponentPadNets(
+        List<(IPCB_Component Component, string Designator, Dictionary<string, string> PadNets)> pendingPadNets,
+        Dictionary<string, IPCB_Net> touchedNets,
+        Stack<Action> reverts)
+    {
+        if (pendingPadNets.Count == 0)
+        {
+            return;
+        }
+
+        // Validate every pad_nets key against the component's actual pads before mutating or creating nets.
+        var resolvedAssignments = new List<(IPCB_Component Comp, List<IPCB_Pad> Pads, string NetName)>();
+        foreach (var (comp, des, padNets) in pendingPadNets)
+        {
+            var padsByName = new Dictionary<string, List<IPCB_Pad>>(StringComparer.OrdinalIgnoreCase);
+            IPCB_GroupIterator iter = comp.GroupIterator_Create();
+            try
+            {
+                iter.AddFilter_ObjectSet(new TObjectSet(TObjectId.ePadObject));
+                iter.AddFilter_AllLayers();
+                for (IPCB_Primitive? child = iter.FirstPCBObject(); child != null; child = iter.NextPCBObject())
+                {
+                    if (child is IPCB_Pad pad)
+                    {
+                        string padName = (pad.GetState_Name() ?? string.Empty).Trim();
+                        if (padName.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        if (!padsByName.TryGetValue(padName, out List<IPCB_Pad>? list))
+                        {
+                            list = new List<IPCB_Pad>();
+                            padsByName[padName] = list;
+                        }
+
+                        list.Add(pad);
+                    }
+                }
+            }
+            finally
+            {
+                comp.GroupIterator_Destroy(ref iter);
+            }
+
+            foreach (KeyValuePair<string, string> kv in padNets)
+            {
+                string padKey = kv.Key.Trim();
+                if (!padsByName.TryGetValue(padKey, out List<IPCB_Pad>? matchedPads) || matchedPads.Count == 0)
+                {
+                    string available = padsByName.Count == 0
+                        ? "(none)"
+                        : string.Join(", ", padsByName.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase));
+                    throw OperationException.BadInput(
+                        "component " + SchEdit.Quote(des) + ": pad_nets references unknown pad " +
+                        SchEdit.Quote(padKey) + " (available pads: " + available + ").");
+                }
+
+                resolvedAssignments.Add((comp, matchedPads, kv.Value.Trim()));
+            }
+        }
+
+        foreach (var (_, pads, netName) in resolvedAssignments)
+        {
+            if (netName.Length == 0)
+            {
+                foreach (IPCB_Pad pad in pads)
+                {
+                    IPCB_Net? oldNet = pad.GetState_Net();
+                    Modify(pad, () => pad.SetState_Net(null!));
+                    reverts.Push(() => Modify(pad, () => pad.SetState_Net(oldNet!)));
+                }
+
+                continue;
+            }
+
+            IPCB_Net net = live.FindOrCreateNet(netName, out bool createdNet);
+            if (createdNet)
+            {
+                // Push net removal BEFORE pad net revert so LIFO rollback detaches pads first.
+                reverts.Push(() => live.Board.RemovePCBObject(net));
+            }
+
+            foreach (IPCB_Pad pad in pads)
+            {
+                IPCB_Net? oldNet = pad.GetState_Net();
+                Modify(pad, () => pad.SetState_Net(net));
+                reverts.Push(() => Modify(pad, () => pad.SetState_Net(oldNet!)));
+            }
+
+            touchedNets[netName] = net;
+        }
     }
 
     private IPCB_Primitive CreatePrimitive(
@@ -975,7 +1156,7 @@ internal sealed class BoardEdit : IObjectEditor
             : entry.CopperLayer != null
                 ? new[] { "name", "copper_thickness", "dielectric_height", "dielectric_material", "dielectric_constant" }
                 : Array.Empty<string>(),
-        "component" => new[] { "location", "rotation", "side", "locked", "primitives_locked", "designator_visible", "comment_visible", "designator", "comment", "footprint", "source_unique_id", "source_hierarchical_path", "parameters", "remove_parameters", "union" },
+        "component" => new[] { "location", "rotation", "side", "locked", "primitives_locked", "designator_visible", "comment_visible", "designator", "comment", "description", "footprint", "source_unique_id", "source_hierarchical_path", "source_component_library", "source_lib_reference", "source_footprint_library", "parameters", "remove_parameters", "union" },
         "track" => new[] { "union", "layer", "net", "locked", "start", "end", "line_width" },
         "arc" => new[] { "union", "layer", "net", "locked", "center", "radius", "start_angle", "end_angle", "line_width" },
         "via" => new[] { "union", "net", "locked", "location", "diameter", "hole", "from_layer", "to_layer", "tenting_top", "tenting_bottom" },
@@ -1434,7 +1615,7 @@ internal sealed class BoardEdit : IObjectEditor
                 problems.Add(where + ": " + sp);
             }
         }
-        else if (field is "name" or "designator" or "comment" or "footprint" or "source_unique_id" or "source_hierarchical_path" or "identifier" or "net" or "dielectric_material")
+        else if (field is "name" or "designator" or "comment" or "description" or "footprint" or "source_unique_id" or "source_hierarchical_path" or "source_component_library" or "source_lib_reference" or "source_footprint_library" or "identifier" or "net" or "dielectric_material")
         {
             if (value.ValueKind != JsonValueKind.String)
             {
@@ -1616,6 +1797,40 @@ internal sealed class BoardEdit : IObjectEditor
                 string oldSrcHier = comp.GetState_SourceHierarchicalPath() ?? string.Empty;
                 comp.SetState_SourceHierarchicalPath(newSrcHier);
                 reverts.Push(() => Modify(comp, () => comp.SetState_SourceHierarchicalPath(oldSrcHier)));
+            }
+
+            if (ObjectEdits.Text(set, "description") is string newDesc)
+            {
+                string oldDesc = comp.GetState_SourceDescription() ?? string.Empty;
+                comp.SetState_SourceDescription(newDesc);
+                reverts.Push(() => Modify(comp, () => comp.SetState_SourceDescription(oldDesc)));
+            }
+
+            if (ObjectEdits.Text(set, "source_component_library") is string newSrcCompLib)
+            {
+                string oldSrcCompLib = comp.GetState_SourceComponentLibrary() ?? string.Empty;
+                comp.SetState_SourceComponentLibrary(newSrcCompLib);
+                reverts.Push(() => Modify(comp, () => comp.SetState_SourceComponentLibrary(oldSrcCompLib)));
+            }
+
+            if (ObjectEdits.Text(set, "source_lib_reference") is string newSrcLibRef)
+            {
+                string oldSrcLibRef = comp.GetState_SourceLibReference() ?? string.Empty;
+                string oldDesignItemId = comp.GetState_SourceCompDesignItemID() ?? string.Empty;
+                comp.SetState_SourceLibReference(newSrcLibRef);
+                comp.SetState_SourceCompDesignItemID(newSrcLibRef);
+                reverts.Push(() => Modify(comp, () =>
+                {
+                    comp.SetState_SourceLibReference(oldSrcLibRef);
+                    comp.SetState_SourceCompDesignItemID(oldDesignItemId);
+                }));
+            }
+
+            if (ObjectEdits.Text(set, "source_footprint_library") is string newSrcFpLib)
+            {
+                string oldSrcFpLib = comp.GetState_SourceFootprintLibrary() ?? string.Empty;
+                comp.SetState_SourceFootprintLibrary(newSrcFpLib);
+                reverts.Push(() => Modify(comp, () => comp.SetState_SourceFootprintLibrary(oldSrcFpLib)));
             }
 
             if (set.TryGetProperty("parameters", out JsonElement paramsEl) || set.TryGetProperty("remove_parameters", out _))
@@ -2794,9 +3009,13 @@ internal sealed class BoardEdit : IObjectEditor
                 "side" => (long)c.GetState_V7Layer().ID == live.BottomLayerId ? "bottom" : "top",
                 "designator" => LiveBoard.Designator(c),
                 "comment" => c.GetState_Comment()?.GetState_ConvertedString() ?? string.Empty,
+                "description" => c.GetState_SourceDescription() ?? string.Empty,
                 "footprint" => c.GetState_Pattern() ?? string.Empty,
                 "source_unique_id" => c.GetState_SourceUniqueId() ?? string.Empty,
                 "source_hierarchical_path" => c.GetState_SourceHierarchicalPath() ?? string.Empty,
+                "source_component_library" => c.GetState_SourceComponentLibrary() ?? string.Empty,
+                "source_lib_reference" => c.GetState_SourceLibReference() ?? string.Empty,
+                "source_footprint_library" => c.GetState_SourceFootprintLibrary() ?? string.Empty,
                 _ => string.Empty,
             },
             IPCB_Via v => field == "from_layer" ? live.LayerToken(v.GetState_HighLayer()) : live.LayerToken(v.GetState_LowLayer()),

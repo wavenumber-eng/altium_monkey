@@ -1126,6 +1126,15 @@ model DesignObject {
   /** Board components: schematic source hierarchical path used by ECO in hierarchical and multi-channel designs. */
   source_hierarchical_path?: string;
 
+  /** Board components: schematic source component library name recorded by ECO. */
+  source_component_library?: string;
+
+  /** Board components: schematic source library reference (design item id) recorded by ECO. */
+  source_lib_reference?: string;
+
+  /** Board components: source PCB footprint library name recorded by ECO. */
+  source_footprint_library?: string;
+
   /** Board components and footprint library footprints: key-value parameter map (e.g. PIN1_PAD, INDUCTOR_SYMBOL, MPN). */
   parameters?: Record<string>;
 
@@ -1589,6 +1598,13 @@ model ObjectInput {
   footprint?: string;
   source_unique_id?: string;
   source_hierarchical_path?: string;
+  source_component_library?: string;
+  source_lib_reference?: string;
+  source_footprint_library?: string;
+  /** Board components: key-value parameters to attach when creating the component. */
+  parameters?: Record<string>;
+  /** Board components: pad designator to net name map applied to the component's pads. */
+  pad_nets?: Record<string>;
   locked?: boolean;
   primitives_locked?: boolean;
   designator_visible?: boolean;
@@ -1752,6 +1768,9 @@ model ObjectFields {
   footprint?: string;
   source_unique_id?: string;
   source_hierarchical_path?: string;
+  source_component_library?: string;
+  source_lib_reference?: string;
+  source_footprint_library?: string;
   /** Board components and PcbLib footprints: parameter patch (expect gives current values for those keys, "" when absent). */
   parameters?: Record<string>;
   /** Board components and PcbLib footprints: parameter names to remove (expect lists names expected to exist). */
@@ -4576,6 +4595,15 @@ model SchPcbPinNetDiff {
   pcb_pad_id?: string;
 }
 
+/** One PCB component whose designator matches the compiled schematic but whose ECO SourceUniqueId link is empty. */
+model SchPcbUnlinkedComponent {
+  designator: string;
+  schematic_unique_id: string;
+  pcb_object_id: string;
+  schematic_document?: string;
+  details: string;
+}
+
 /** Input for compare_sch_pcb. */
 @jsonSchema
 @id("urn:agent-monkey:schema:compare_sch_pcb_input:a0")
@@ -4622,6 +4650,8 @@ model CompareSchPcbResult {
   missing_nets_on_pcb: string[];
   extra_nets_on_pcb: string[];
   pin_net_diffs: SchPcbPinNetDiff[];
+  /** PCB components whose designator matches the compiled schematic but whose SourceUniqueId link is blank. */
+  unlinked_on_pcb?: SchPcbUnlinkedComponent[];
   report_url?: string;
   report_file_path?: string;
   warnings: string[];
@@ -4630,13 +4660,258 @@ model CompareSchPcbResult {
 /**
  * Performs a non-modal Schematic-to-PCB ECO comparison between the compiled
  * schematic and live PCB document: missing/extra components, footprint and
- * comment mismatches, broken UniqueID links, missing/extra nets, and pin-to-pad
- * net mismatches. Never triggers Altium's modal ECO dialog.
+ * comment mismatches, broken or blank UniqueID links, missing/extra nets, and
+ * pin-to-pad net mismatches. Never triggers Altium's modal ECO dialog.
  */
 @route("/api/v1/ops/compare_sch_pcb")
 @post
 @TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "read")
 op compare_sch_pcb(@body input: CompareSchPcbInput): CompareSchPcbResult | ErrorResult;
+
+// ===========================================================================
+// Headless Schematic-to-PCB ECO & Component Linking (update_pcb, link_components)
+// ===========================================================================
+
+/** Canonical ECO modification family token used by update_pcb receipts and filters. */
+union EcoModificationKind {
+  "add_component",
+  "remove_component",
+  "change_component_designator",
+  "change_component_comment",
+  "change_component_footprint",
+  "change_component_parameter",
+  "add_component_parameter",
+  "remove_component_parameter",
+  "add_net",
+  "remove_net",
+  "rename_net",
+  "change_pad_net",
+  "add_pin_to_net",
+  "remove_pin_from_net",
+  "add_component_class",
+  "remove_component_class",
+  "add_component_class_member",
+  "remove_component_class_member",
+  "add_net_class",
+  "remove_net_class",
+  "add_net_class_member",
+  "remove_net_class_member",
+  "add_diff_pair",
+  "remove_diff_pair",
+  "add_room",
+  "remove_room",
+  "modify_room",
+  "add_rule",
+  "remove_rule",
+  "modify_rule",
+  "other",
+}
+
+/** Input for headless Schematic-to-PCB ECO (update_pcb). */
+@jsonSchema
+@id("urn:agent-monkey:schema:update_pcb_input:a0")
+model UpdatePcbInput {
+  /** Absolute path of an open .PrjPcb project. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path: string;
+
+  /** Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document). */
+  @maxLength(1024)
+  pcb_path?: string;
+
+  /** True to compile, generate, and validate ECO modifications without executing them on the PCB (default false). */
+  dry_run?: boolean = false;
+
+  /** True to keep room ECO modifications enabled; false disables room modifications (default false). */
+  include_rooms?: boolean = false;
+
+  /** True to link unlinked PCB components by unambiguous designator before running ECO; refused when dry_run is true (default false). */
+  auto_link_by_designator?: boolean = false;
+
+  /** True to proceed even when compiled schematic components still have '?' designators (default false). */
+  allow_unannotated?: boolean = false;
+
+  /** Canonical modification kinds to disable before validation and execution. */
+  @maxItems(64)
+  exclude_modification_kinds?: EcoModificationKind[];
+}
+
+/** Aggregate counts of enabled, disabled, and failed ECO modifications. */
+model EcoSummary {
+  added_components: int32;
+  removed_components: int32;
+  modified_components: int32;
+  added_nets: int32;
+  removed_nets: int32;
+  modified_pad_nets: int32;
+  added_classes: int32;
+  modified_classes: int32;
+  added_rooms: int32;
+  modified_rooms: int32;
+  added_rules: int32;
+  modified_rules: int32;
+  other_modifications: int32;
+  disabled_count: int32;
+  failed_count: int32;
+}
+
+/** One generated ECO modification and its validation/execution status. */
+model EcoModification {
+  index: int32;
+  kind: EcoModificationKind;
+  raw_kind?: string;
+  verb: string;
+  object_descriptor: string;
+  details: string;
+  enabled: boolean;
+  status: "pending" | "ok" | "warning" | "error" | "skipped";
+  error_message?: string;
+}
+
+/** Result of headless Schematic-to-PCB ECO (update_pcb). */
+@jsonSchema
+@id("urn:agent-monkey:schema:update_pcb_result:a0")
+model UpdatePcbResult {
+  type: "agent_monkey.update_pcb_result";
+  version: "a0";
+  source: LiveSource;
+  project_path: string;
+  pcb_path: string;
+  dry_run: boolean;
+  document_modified: boolean;
+  compiled_schematic_ok: boolean;
+  compiled_pcb_ok: boolean;
+  auto_linked_count: int32;
+  difference_count: int32;
+  modification_count: int32;
+  enabled_modification_count: int32;
+  validated_ok: boolean;
+  executed_ok: boolean;
+  summary: EcoSummary;
+  modifications: EcoModification[];
+  warnings: string[];
+  notes: string[];
+}
+
+/**
+ * Runs Altium's Schematic-to-PCB Engineering Change Order (ECO) headlessly
+ * without opening the modal ECO dialog: compiles schematic and PCB, generates
+ * differences and modifications, applies optional filters, validates or
+ * executes enabled changes in memory, and leaves the PCB unsaved.
+ */
+@route("/api/v1/ops/update_pcb")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
+op update_pcb(@body input: UpdatePcbInput): UpdatePcbResult | ErrorResult;
+
+/** Explicit pairing of one compiled schematic component to one live PCB component. */
+model ExplicitComponentLink {
+  /** Compiled schematic component UniqueId (flattened DM_UniqueId). */
+  @maxLength(128)
+  sch_unique_id?: string;
+
+  /** Compiled schematic component physical designator. */
+  @maxLength(128)
+  designator?: string;
+
+  /** Live PCB component object id (GUID returned by query_objects). */
+  @minLength(1)
+  @maxLength(128)
+  pcb_id: string;
+}
+
+/** Input for headless schematic-to-PCB component linking (link_components). */
+@jsonSchema
+@id("urn:agent-monkey:schema:link_components_input:a0")
+model LinkComponentsInput {
+  /** Absolute path of an open .PrjPcb project. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path: string;
+
+  /** Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document). */
+  @maxLength(1024)
+  pcb_path?: string;
+
+  /** True to plan and report component links without mutating the PCB (default false). */
+  dry_run?: boolean = false;
+
+  /** True to match remaining unlinked components by unambiguous case-insensitive physical designator (default true). */
+  match_by_designator?: boolean = true;
+
+  /** True to allow replacing non-empty existing SourceUniqueId links (default false). */
+  overwrite_existing_links?: boolean = false;
+
+  /** Explicit component link overrides applied before automatic designator matching. */
+  @maxItems(2000)
+  explicit_links?: ExplicitComponentLink[];
+}
+
+/** One schematic-to-PCB component link planned or applied by link_components. */
+model LinkedComponentEntry {
+  designator: string;
+  sch_unique_id: string;
+  pcb_id: string;
+  previous_source_unique_id: string;
+  source_hierarchical_path: string;
+  match_basis: "explicit" | "designator";
+}
+
+/** One designator that could not be auto-linked because multiple schematic or PCB components share it. */
+model AmbiguousComponentLink {
+  designator: string;
+  schematic_unique_ids: string[];
+  pcb_ids: string[];
+  reason: string;
+}
+
+/** One compiled schematic component left unmatched by link_components. */
+model UnmatchedSchematicComponent {
+  designator: string;
+  sch_unique_id: string;
+  footprint?: string;
+  schematic_document?: string;
+}
+
+/** One live PCB component left unmatched by link_components. */
+model UnmatchedPcbComponent {
+  designator: string;
+  pcb_id: string;
+  footprint?: string;
+  source_unique_id?: string;
+}
+
+/** Result of headless schematic-to-PCB component linking (link_components). */
+@jsonSchema
+@id("urn:agent-monkey:schema:link_components_result:a0")
+model LinkComponentsResult {
+  type: "agent_monkey.link_components_result";
+  version: "a0";
+  source: LiveSource;
+  project_path: string;
+  pcb_path: string;
+  dry_run: boolean;
+  document_modified: boolean;
+  linked: LinkedComponentEntry[];
+  already_linked_count: int32;
+  ambiguous: AmbiguousComponentLink[];
+  unmatched_schematic: UnmatchedSchematicComponent[];
+  unmatched_pcb: UnmatchedPcbComponent[];
+  warnings: string[];
+  notes: string[];
+}
+
+/**
+ * Links compiled schematic components to existing PCB components in memory by
+ * setting Altium's ECO link metadata (SourceUniqueId, SourceDesignator,
+ * SourceHierarchicalPath, channel offset, and source library fields) in a
+ * single Undo step without opening the modal Component Links dialog.
+ */
+@route("/api/v1/ops/link_components")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
+op link_components(@body input: LinkComponentsInput): LinkComponentsResult | ErrorResult;
 
 // ===========================================================================
 // Layer Stack, Controlled Impedance, Simbeor & LSM (get_layer_stack,

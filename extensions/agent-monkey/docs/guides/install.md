@@ -7,9 +7,10 @@ file export for normal use.
 ## Requirements
 
 - **OS:** Windows x64
-- **Altium:** Altium Designer or Altium Designer Develop **24.10.1 or later**
-  (`.NET 6`, `.NET 8`, or `.NET 10`). Altium Designer `24.0`–`24.7` and `23.x`
-  run `.NET Framework 4.8` and are automatically skipped by `install.ps1`;
+- **Altium:** Altium Designer, Altium Designer Develop, Altium Designer Agile,
+  or other `.NET 6`, `.NET 8`, or `.NET 10` Altium Designer tier editions
+  **24.10.1 or later**. Altium Designer `24.0`–`24.7` and `23.x` run
+  `.NET Framework 4.8` and are automatically skipped by `install.ps1`;
   **`24.10.1+`** is the minimum supported `.NET 6` floor. Close Altium before
   running `install.ps1`.
 - **Prebuilt GitHub Release zips need no separate `.NET` or Python runtime:**
@@ -107,9 +108,9 @@ or folder name:
 
 | Altium Release Family | Products | Host `.NET` Runtime | Package Directory | Pinned Build Host | Notes |
 | --- | --- | --- | --- | --- | --- |
-| **Altium Designer 24 & 25** (`24.10.1` – `25.x`) | Altium Designer, Altium Designer Develop | `.NET 6` (`net6.0-windows`) | `dist/net6.0/` | `24.10.1` | Full tool set (including live Simbeor `evaluate_impedance`, `manage_layer_stack`, and A365 cloud workspace/VCS/tasks/lifecycle/sync/authoring/releases tools); width rules use per-layer limits, `COMPONENT_CLEARANCE` omits `horizontal_gap`, `RETURN_PATH` omits `reference_net*`, drill-pair substacks fall back to `Substacks_ToString()` and omit Altium 26.12+ drill `via_type`, harness wire colors fall back to `#RRGGBB` hex, and `get_routing_context` omits Altium 26+ `target_length` and connectivity-graph paths. On AD24 (`24.10.1`), `Z_AXIS_CLEARANCE` rules and `manage_activebom` catalog writes are unavailable (`activebom_unavailable`), union enumeration uses `IPCB_BoardUnionManager.GetState_Unions`, live rule scope expression pre-checks are skipped, `vault_hrid` is empty, and Git `needs_update` defaults to `false`. |
-| **Altium Designer 26** (`26.1.1` – `26.11.x`) | Altium Designer, Altium Designer Develop | `.NET 8` (`net8.0-windows`) | `dist/net8.0/` | `26.1.1` | Full tool set; adds structured drill-pair substack lists, scalar width-rule limits, `COMPONENT_CLEARANCE` `horizontal_gap`, multi-primitive DRC involvement, named harness wire colors, net `target_length`, and live connectivity-graph paths (`RETURN_PATH` omits Altium 26.12+ `reference_net*` and drill pairs omit Altium 26.12+ `via_type`). |
-| **Altium Designer 26.12+** (`26.12.2+`) | Altium Designer, Altium Designer Develop | `.NET 10` (`net10.0-windows`) | `dist/net10.0/` | `26.12.2` | Full tool set; adds drill `via_type`, `RETURN_PATH` `reference_net*`, multi-board System ERC, ActiveBOM part-choice lifecycle, and harness drawn length. |
+| **Altium Designer 24 & 25** (`24.10.1` – `25.x`) | Altium Designer, Develop, Agile, and other `.NET 6` tier editions | `.NET 6` (`net6.0-windows`) | `dist/net6.0/` | `24.10.1` | Full tool set (including live Simbeor `evaluate_impedance`, `manage_layer_stack`, and A365 cloud workspace/VCS/tasks/lifecycle/sync/authoring/releases tools); width rules use per-layer limits, `COMPONENT_CLEARANCE` omits `horizontal_gap`, `RETURN_PATH` omits `reference_net*`, drill-pair substacks fall back to `Substacks_ToString()` and omit Altium 26.12+ drill `via_type`, harness wire colors fall back to `#RRGGBB` hex, and `get_routing_context` omits Altium 26+ `target_length` and connectivity-graph paths. On AD24 (`24.10.1`), `Z_AXIS_CLEARANCE` rules and `manage_activebom` catalog writes are unavailable (`activebom_unavailable`), union enumeration uses `IPCB_BoardUnionManager.GetState_Unions`, live rule scope expression pre-checks are skipped, `vault_hrid` is empty, and Git `needs_update` defaults to `false`. |
+| **Altium Designer 26** (`26.1.1` – `26.11.x`) | Altium Designer, Develop, Agile, and other `.NET 8` tier editions | `.NET 8` (`net8.0-windows`) | `dist/net8.0/` | `26.1.1` | Full tool set; adds structured drill-pair substack lists, scalar width-rule limits, `COMPONENT_CLEARANCE` `horizontal_gap`, multi-primitive DRC involvement, named harness wire colors, net `target_length`, and live connectivity-graph paths (`RETURN_PATH` omits Altium 26.12+ `reference_net*` and drill pairs omit Altium 26.12+ `via_type`). |
+| **Altium Designer 26.12+** (`26.12.2+`) | Altium Designer, Develop, Agile, and other `.NET 10` tier editions | `.NET 10` (`net10.0-windows`) | `dist/net10.0/` | `26.12.2` | Full tool set; adds drill `via_type`, `RETURN_PATH` `reference_net*`, multi-board System ERC, ActiveBOM part-choice lifecycle, and harness drawn length. |
 
 Each package is compiled against the **oldest** Altium build in its runtime
 family so no binary can call an SDK member missing from that host. When a newer
@@ -120,6 +121,35 @@ Each profile installation runs all-or-nothing (profile paths come from
 `System\PrefFolder.ini`) and rolls back automatically if any step fails. An
 Altium that has never been started is skipped with a message: start it once,
 close it, then run `install.ps1` again.
+
+### Altium Agile, Custom Paths & Agent-Assisted Troubleshooting
+
+If your Altium installation lives outside `C:\Program Files\Altium` (or uses a
+newer Altium Designer / Agile tier name), preview detection first or target the
+installation directory directly:
+
+```powershell
+# Preview every detected Altium installation and why any host would be skipped
+.\install.ps1 -DryRun
+
+# Target a custom installation folder directly (even outside Program Files or HKLM)
+.\install.ps1 -AltiumRoot 'C:\Path\To\Altium'
+.\status.ps1 -AltiumRoot 'C:\Path\To\Altium'
+```
+
+If an installation is skipped or unrecognized, run this read-only diagnostic
+one-liner against your Altium folder (replace `<install-folder>` with the
+folder containing `X2.exe`):
+
+```powershell
+$r = 'C:\Program Files\Altium\<install-folder>'; [Diagnostics.FileVersionInfo]::GetVersionInfo("$r\X2.exe") | Select-Object ProductName, FileVersion; Get-Content "$r\X2.runtimeconfig.json" -ErrorAction SilentlyContinue; Get-Content "$r\System\PrefFolder.ini" -ErrorAction SilentlyContinue
+```
+
+You can hand the output of `.\install.ps1 -DryRun`, `.\status.ps1`, and the
+one-liner above directly to your AI coding agent (Claude Code, Codex,
+Antigravity, or Gemini CLI) — or paste it into a GitHub issue — to quickly
+diagnose skipped installations, custom install paths, or brand-new Altium tier
+names.
 
 On first install, a per-user random bearer token is created at
 `%LOCALAPPDATA%\AgentMonkey\token` (locked to your Windows user account) and

@@ -281,6 +281,16 @@ public readonly struct LayerStackResult : IContractSchema
     public string SchemaFile => "LayerStackResult.json";
 }
 
+public readonly struct LinkComponentsInput : IContractSchema
+{
+    public string SchemaFile => "LinkComponentsInput.json";
+}
+
+public readonly struct LinkComponentsResult : IContractSchema
+{
+    public string SchemaFile => "LinkComponentsResult.json";
+}
+
 public readonly struct ListInstalledLibrariesInput : IContractSchema
 {
     public string SchemaFile => "ListInstalledLibrariesInput.json";
@@ -694,6 +704,16 @@ public readonly struct UnroutedResult : IContractSchema
 public readonly struct UpdateObjectsInput : IContractSchema
 {
     public string SchemaFile => "UpdateObjectsInput.json";
+}
+
+public readonly struct UpdatePcbInput : IContractSchema
+{
+    public string SchemaFile => "UpdatePcbInput.json";
+}
+
+public readonly struct UpdatePcbResult : IContractSchema
+{
+    public string SchemaFile => "UpdatePcbResult.json";
 }
 
 public readonly struct UpdatePreferencesInput : IContractSchema

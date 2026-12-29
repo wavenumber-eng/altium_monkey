@@ -17,7 +17,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'scripts\AltiumExtension.psm1') -Force
 
-$hosts = @(Select-ExtensionHosts @(Get-ExtensionHosts) $AltiumRoot | Where-Object { $null -ne $_.Profile })
+$extraRoots = if ([string]::IsNullOrWhiteSpace($AltiumRoot)) { @() } else { @($AltiumRoot) }
+$hosts = @(Select-ExtensionHosts @(Get-ExtensionHosts -ExtraRoots $extraRoots) $AltiumRoot | Where-Object { $null -ne $_.Profile })
 foreach ($hostInfo in $hosts) {
     $result = Uninstall-Extension $hostInfo
     if ($result.Registry -or $result.Files) { Write-Host "Removed from $($hostInfo.Profile.Extensions)" }

@@ -51,6 +51,13 @@ public static class SchPcbDiffEngine
         string PcbNet,
         string? PcbPadId);
 
+    public sealed record UnlinkedComponent(
+        string Designator,
+        string SchematicUniqueId,
+        string PcbObjectId,
+        string? SchematicDocument,
+        string Details);
+
     public sealed record DiffResult(
         bool IsInSync,
         int SchematicComponentCount,
@@ -60,7 +67,8 @@ public static class SchPcbDiffEngine
         IReadOnlyList<ComponentDiff> ComponentDiffs,
         IReadOnlyList<string> MissingNetsOnPcb,
         IReadOnlyList<string> ExtraNetsOnPcb,
-        IReadOnlyList<PinNetDiff> PinNetDiffs);
+        IReadOnlyList<PinNetDiff> PinNetDiffs,
+        IReadOnlyList<UnlinkedComponent> UnlinkedOnPcb);
 
     public static DiffResult Compare(
         IReadOnlyList<SchComponentSnapshot> schematicComponents,
@@ -83,6 +91,7 @@ public static class SchPcbDiffEngine
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
         var componentDiffs = new List<ComponentDiff>();
+        var unlinkedOnPcb = new List<UnlinkedComponent>();
 
         foreach (SchComponentSnapshot sch in schActive.Values.OrderBy(c => c.Designator, StringComparer.OrdinalIgnoreCase))
         {
@@ -123,18 +132,28 @@ public static class SchPcbDiffEngine
                     "Comment differs: schematic=" + QuoteOrNone(sch.Comment) + ", PCB=" + QuoteOrNone(pcb.Comment) + "."));
             }
 
-            if (!string.IsNullOrWhiteSpace(sch.UniqueId) &&
-                !string.IsNullOrWhiteSpace(pcb.SourceUniqueId) &&
-                !string.Equals(sch.UniqueId.Trim(), pcb.SourceUniqueId.Trim(), StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(sch.UniqueId))
             {
-                componentDiffs.Add(new ComponentDiff(
-                    "unique_id_mismatch",
-                    sch.Designator,
-                    sch.UniqueId,
-                    pcb.SourceUniqueId,
-                    sch.DocumentPath,
-                    pcb.ObjectId,
-                    "ECO UniqueID link differs (schematic=" + sch.UniqueId + ", PCB=" + pcb.SourceUniqueId + "); run Component Links before ECO."));
+                if (string.IsNullOrWhiteSpace(pcb.SourceUniqueId))
+                {
+                    unlinkedOnPcb.Add(new UnlinkedComponent(
+                        sch.Designator,
+                        sch.UniqueId.Trim(),
+                        pcb.ObjectId,
+                        sch.DocumentPath,
+                        "PCB component matches schematic designator " + sch.Designator + " (UniqueID " + sch.UniqueId.Trim() + ") but has a blank SourceUniqueId; run link_components before ECO."));
+                }
+                else if (!string.Equals(sch.UniqueId.Trim(), pcb.SourceUniqueId.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    componentDiffs.Add(new ComponentDiff(
+                        "unique_id_mismatch",
+                        sch.Designator,
+                        sch.UniqueId,
+                        pcb.SourceUniqueId,
+                        sch.DocumentPath,
+                        pcb.ObjectId,
+                        "ECO UniqueID link differs (schematic=" + sch.UniqueId + ", PCB=" + pcb.SourceUniqueId + "); run Component Links before ECO."));
+                }
             }
         }
 
@@ -225,7 +244,11 @@ public static class SchPcbDiffEngine
             }
         }
 
-        bool inSync = componentDiffs.Count == 0 && missingNets.Count == 0 && extraNets.Count == 0 && pinNetDiffs.Count == 0;
+        bool inSync = componentDiffs.Count == 0 &&
+                      unlinkedOnPcb.Count == 0 &&
+                      missingNets.Count == 0 &&
+                      extraNets.Count == 0 &&
+                      pinNetDiffs.Count == 0;
         return new DiffResult(
             inSync,
             schActive.Count,
@@ -235,7 +258,8 @@ public static class SchPcbDiffEngine
             componentDiffs,
             missingNets,
             extraNets,
-            pinNetDiffs);
+            pinNetDiffs,
+            unlinkedOnPcb);
     }
 
     public static string BuildReportPayloadJson(
@@ -252,12 +276,13 @@ public static class SchPcbDiffEngine
             w.WriteString("title", "Schematic ↔ PCB ECO Diff — " + Path.GetFileName(projectPath));
             w.WriteString("subtitle", "PCB: " + Path.GetFileName(pcbPath) + (string.IsNullOrWhiteSpace(variant) ? string.Empty : " · Variant: " + variant));
             w.WriteString("summary", diff.IsInSync
-                ? "Compiled schematic and live PCB are synchronized across components, footprints, nets, and pins."
-                : "Detected " + diff.ComponentDiffs.Count + " component diff(s), " + (diff.MissingNetsOnPcb.Count + diff.ExtraNetsOnPcb.Count) + " net diff(s), and " + diff.PinNetDiffs.Count + " pin-to-net mismatch(es).");
+                ? "Compiled schematic and live PCB are synchronized across components, footprints, ECO links, nets, and pins."
+                : "Detected " + diff.ComponentDiffs.Count + " component diff(s), " + diff.UnlinkedOnPcb.Count + " unlinked PCB component(s), " + (diff.MissingNetsOnPcb.Count + diff.ExtraNetsOnPcb.Count) + " net diff(s), and " + diff.PinNetDiffs.Count + " pin-to-net mismatch(es).");
 
             w.WriteStartArray("kpis");
             WriteKpi(w, "Sync Status", diff.IsInSync ? "IN SYNC" : "OUT OF SYNC", diff.IsInSync ? "ok" : "error");
-            WriteKpi(w, "SCH / PCB Parts", diff.SchematicComponentCount.ToString(CultureInfo.InvariantCulture) + " / " + diff.PcbComponentCount.ToString(CultureInfo.InvariantCulture), diff.ComponentDiffs.Count == 0 ? "ok" : "warn");
+            WriteKpi(w, "SCH / PCB Parts", diff.SchematicComponentCount.ToString(CultureInfo.InvariantCulture) + " / " + diff.PcbComponentCount.ToString(CultureInfo.InvariantCulture), (diff.ComponentDiffs.Count == 0 && diff.UnlinkedOnPcb.Count == 0) ? "ok" : "warn");
+            WriteKpi(w, "Unlinked PCB Parts", diff.UnlinkedOnPcb.Count.ToString(CultureInfo.InvariantCulture), diff.UnlinkedOnPcb.Count == 0 ? "ok" : "warn");
             WriteKpi(w, "SCH / PCB Nets", diff.SchematicNetCount.ToString(CultureInfo.InvariantCulture) + " / " + diff.PcbNetCount.ToString(CultureInfo.InvariantCulture), (diff.MissingNetsOnPcb.Count + diff.ExtraNetsOnPcb.Count) == 0 ? "ok" : "warn");
             WriteKpi(w, "Pin-Net Mismatches", diff.PinNetDiffs.Count.ToString(CultureInfo.InvariantCulture), diff.PinNetDiffs.Count == 0 ? "ok" : "error");
             w.WriteEndArray();
@@ -283,6 +308,29 @@ public static class SchPcbDiffEngine
                 else if (!string.IsNullOrWhiteSpace(d.SchematicDocument))
                 {
                     w.WriteString("document_path", d.SchematicDocument);
+                }
+
+                w.WriteEndObject();
+            }
+
+            foreach (UnlinkedComponent u in diff.UnlinkedOnPcb)
+            {
+                w.WriteStartObject();
+                w.WriteString("id", "ECO-" + idx++);
+                w.WriteString("severity", "warning");
+                w.WriteString("category", "unlinked_on_pcb");
+                w.WriteString("title", u.Designator + " — unlinked on PCB");
+                w.WriteString("notes", u.Details);
+                if (!string.IsNullOrWhiteSpace(u.PcbObjectId))
+                {
+                    w.WriteString("document_path", pcbPath);
+                    w.WriteStartArray("object_ids");
+                    w.WriteStringValue(u.PcbObjectId);
+                    w.WriteEndArray();
+                }
+                else if (!string.IsNullOrWhiteSpace(u.SchematicDocument))
+                {
+                    w.WriteString("document_path", u.SchematicDocument);
                 }
 
                 w.WriteEndObject();

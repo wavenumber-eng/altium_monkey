@@ -85,7 +85,7 @@ function New-FixtureReleaseRepo {
         port = 17865
         local_appdata_directory = 'AgentMonkeyTest'
         log_filename = 'agent-monkey.log'
-        supported_products = @('Altium Designer', 'Altium Designer Develop')
+        supported_products = @('Altium Designer', 'Altium Designer Develop', 'Altium Designer Agile', 'Altium Agile')
         legacy_names = @()
         vendor_assemblies = @()
         source_paths = @('identity.json')
@@ -515,6 +515,30 @@ elseif ($Mode -eq 'status') {
 
         $outStatusNoGeo = @(& $powershell -NoProfile -ExecutionPolicy Bypass -File $harness -FakeRoot $fakeRoot -FakeData $fakeData -Mode 'status' 2>&1 | ForEach-Object { "$_" }) -join "`n"
         Assert-True ($outStatusNoGeo -match 'Geometer: not found alongside x3\.exe') "status did not report missing Geometer: $outStatusNoGeo"
+    }
+
+    # --- 9. -UnifiedOnly emits only unified zip and 1-entry SHA256SUMS.txt ------
+    Test-Case '-UnifiedOnly emits only the unified release zip and a matching 1-entry SHA256SUMS.txt' {
+        $repo = New-FixtureReleaseRepo
+        $x3Dir = New-ValidX3Payload
+        $outDir = Join-Path $scratch 'out-unified-only'
+
+        $res = Invoke-PackageRelease $repo @('-OutputDirectory', $outDir, '-X3Dir', $x3Dir, '-UnifiedOnly')
+        Assert-True ($res.ExitCode -eq 0) "package-release -UnifiedOnly failed ($($res.ExitCode)): $($res.Output)"
+
+        $zips = @(Get-ChildItem -LiteralPath $outDir -Filter '*.zip' -File | ForEach-Object { $_.Name })
+        Assert-True ($zips.Count -eq 1) "expected exactly 1 zip, found $($zips.Count): $($zips -join ', ')"
+        Assert-True ($zips[0] -ceq 'agent-monkey-2026.12.25.0.zip') "unexpected zip name: $($zips[0])"
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'agent-monkey-2026.12.25.0-net8.0.zip'))) 'per-runtime net8.0 zip should not exist'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $outDir 'agent-monkey-2026.12.25.0-net10.0.zip'))) 'per-runtime net10.0 zip should not exist'
+
+        $sumsPath = Join-Path $outDir 'SHA256SUMS.txt'
+        Assert-True (Test-Path -LiteralPath $sumsPath -PathType Leaf) 'missing SHA256SUMS.txt'
+        $sumLines = @((Get-Content -LiteralPath $sumsPath -Encoding UTF8) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        Assert-True ($sumLines.Count -eq 1) "expected 1 line in SHA256SUMS.txt, found $($sumLines.Count)"
+
+        $expectedHash = (Get-FileHash -LiteralPath (Join-Path $outDir $zips[0]) -Algorithm SHA256).Hash.ToLowerInvariant()
+        Assert-True ($sumLines[0] -ceq "$expectedHash  agent-monkey-2026.12.25.0.zip") "SHA256SUMS.txt entry mismatch: '$($sumLines[0])'"
     }
 }
 finally {

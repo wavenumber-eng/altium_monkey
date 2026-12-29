@@ -29,7 +29,7 @@ Import-Module (Join-Path $scripts 'AltiumExtension.psm1') -Force
 $root = Get-ExtensionRoot
 $identity = Read-ExtensionIdentity
 $module = [string]$identity.module_name
-$hostInfo = @(Select-ExtensionHosts @(Get-ExtensionHosts) $AltiumRoot -SupportedOnly)[0]
+$hostInfo = @(Select-ExtensionHosts @(Get-ExtensionHosts -ExtraRoots @($AltiumRoot)) $AltiumRoot -SupportedOnly)[0]
 $package = $hostInfo.Package
 
 $version = [string]$identity.version

@@ -183,6 +183,165 @@ internal sealed class LiveDesign
         }
     }
 
+    /// <summary>
+    /// Yields all logical documents of <paramref name="project"/> plus any open
+    /// <see cref="IServerDocument"/>s attached as source documents via
+    /// <c>DM_AddSourceDocument</c> that have not yet appeared in <c>DM_LogicalDocuments</c>
+    /// (for example, brand-new documents created before the first compile).
+    /// Safe on unsaved in-memory documents and <c>.PrjMbd</c> projects (never compiles
+    /// and never auto-opens closed documents).
+    /// </summary>
+    internal static IEnumerable<IDocument> ProjectDocuments(IClient client, IProject project)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (IDocument document in LogicalDocuments(project))
+        {
+            string docPath = document.DM_FullPath() ?? string.Empty;
+            string key = NormalizePathKey(docPath);
+            if (key.Length == 0 || seen.Add(key))
+            {
+                yield return document;
+            }
+        }
+
+        foreach (IServerDocument serverDoc in EnumerateOpenServerDocuments(client))
+        {
+            string docPath;
+            try
+            {
+                docPath = serverDoc.GetFileName() ?? string.Empty;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
+            {
+                continue;
+            }
+
+            string key = NormalizePathKey(docPath);
+            if (seen.Contains(key))
+            {
+                continue;
+            }
+
+            int srcIndex;
+            try
+            {
+                srcIndex = project.DM_IndexOfSourceDocument(docPath);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (srcIndex < 0)
+            {
+                continue;
+            }
+
+            IDocument? dmDoc = null;
+            try
+            {
+                dmDoc = project.DM_GetDocumentFromPath(docPath);
+            }
+            catch
+            {
+            }
+
+            if (dmDoc != null)
+            {
+                string dmKey = NormalizePathKey(dmDoc.DM_FullPath() ?? docPath);
+                if (seen.Add(dmKey))
+                {
+                    seen.Add(key);
+                    yield return dmDoc;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Enumerates all currently open <see cref="IServerDocument"/> instances across
+    /// every loaded Altium server module without opening any closed files.
+    /// </summary>
+    internal static IEnumerable<IServerDocument> EnumerateOpenServerDocuments(IClient client)
+    {
+        int serverCount;
+        try
+        {
+            serverCount = client.GetServerRecordCount();
+        }
+        catch
+        {
+            yield break;
+        }
+
+        for (int s = 0; s < serverCount; s++)
+        {
+            IServerModule? mod = null;
+            try
+            {
+                mod = client.GetServerModule(s);
+            }
+            catch
+            {
+            }
+
+            if (mod == null)
+            {
+                continue;
+            }
+
+            int docCount;
+            try
+            {
+                docCount = mod.GetDocumentCount();
+            }
+            catch
+            {
+                continue;
+            }
+
+            for (int d = 0; d < docCount; d++)
+            {
+                IServerDocument? serverDoc = null;
+                try
+                {
+                    serverDoc = mod.GetDocuments(d);
+                }
+                catch
+                {
+                }
+
+                if (serverDoc != null)
+                {
+                    yield return serverDoc;
+                }
+            }
+        }
+    }
+
+    internal static string NormalizePathKey(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            return Path.GetFullPath(ReadOperations.LongPath(path));
+        }
+        catch
+        {
+            return path.Trim();
+        }
+    }
+
     /// <summary>The open project that has <paramref name="documentPath"/> as a source document, or null.</summary>
     internal static IDocument? FindProjectDocument(string documentPath)
     {

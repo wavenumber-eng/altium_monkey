@@ -518,7 +518,7 @@ internal static class DocumentCreate
                     throw OperationException.BadInput("Each document_paths entry must be an absolute path: " + raw);
                 }
 
-                if (seen.Add(full))
+                if (seen.Add(LiveDesign.NormalizePathKey(full)))
                 {
                     IServerDocument? doc = client.GetDocumentByPath(full);
                     if (doc == null && LiveDesign.FindOpenProject(full) is IProject prj)
@@ -541,12 +541,11 @@ internal static class DocumentCreate
             string projPath = ReadOperations.RequireAbsolutePath(input, "project_path");
             IProject project = LiveDesign.RequireOpenProject(projPath);
             string fullProjPath = project.DM_ProjectFullPath();
-            int count = project.DM_LogicalDocumentCount();
-            for (int i = 0; i < count; i++)
+            foreach (IDocument projectDoc in LiveDesign.ProjectDocuments(client, project))
             {
-                IDocument? logical = project.DM_LogicalDocuments(i);
-                string docPath = logical?.DM_FullPath() ?? string.Empty;
-                if (docPath.Length == 0 || !seen.Add(docPath))
+                string docPath = projectDoc.DM_FullPath() ?? string.Empty;
+                string key = LiveDesign.NormalizePathKey(docPath);
+                if (key.Length == 0 || !seen.Add(key))
                 {
                     continue;
                 }
@@ -558,7 +557,43 @@ internal static class DocumentCreate
                 }
             }
 
-            if (includeProject && seen.Add(fullProjPath))
+            // Also include any open in-memory source document whose DM_GetDocumentFromPath has not populated yet.
+            foreach (IServerDocument openDoc in LiveDesign.EnumerateOpenServerDocuments(client))
+            {
+                string docPath;
+                try
+                {
+                    docPath = openDoc.GetFileName() ?? string.Empty;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
+                {
+                    continue;
+                }
+
+                int srcIdx;
+                try
+                {
+                    srcIdx = project.DM_IndexOfSourceDocument(docPath);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                string key = LiveDesign.NormalizePathKey(docPath);
+                if (srcIdx >= 0 && key.Length > 0 && seen.Add(key))
+                {
+                    targets.Add((docPath, openDoc));
+                }
+            }
+
+            string projKey = LiveDesign.NormalizePathKey(fullProjPath);
+            if (includeProject && projKey.Length > 0 && seen.Add(projKey))
             {
                 IServerDocument? projDoc = project.DM_ServerDocument() ?? client.GetDocumentByPath(fullProjPath);
                 if (projDoc != null)

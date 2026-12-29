@@ -88,13 +88,23 @@ function buildStandaloneSchema(rootRefOrSchema) {
 
 // The JSON Schemas are sealed (seal-object-schemas), so the server refuses
 // unknown properties. Say so in the tool schemas, which come from the OpenAPI.
+// Pure Record<T> maps emit `unevaluatedProperties` without `properties`; rewrite
+// those to `additionalProperties` so both Draft-07 and Draft-2020-12 MCP clients
+// validate open string-keyed maps cleanly instead of seeing `additionalProperties: false`.
 function seal(node) {
   if (Array.isArray(node)) return node.map(seal);
   if (node === null || typeof node !== "object") return node;
   const result = {};
   for (const [key, value] of Object.entries(node)) result[key] = seal(value);
-  if (result.type === "object" && !("additionalProperties" in result) && !("$defs" in result && !("properties" in result))) {
-    result.additionalProperties = false;
+  if (result.type === "object" && !("additionalProperties" in result)) {
+    if ("unevaluatedProperties" in result) {
+      if (!("properties" in result)) {
+        result.additionalProperties = result.unevaluatedProperties;
+        delete result.unevaluatedProperties;
+      }
+    } else if (!("$defs" in result && !("properties" in result))) {
+      result.additionalProperties = false;
+    }
   }
   return result;
 }

@@ -439,3 +439,93 @@ Then configure the `TOP` layer trace (`action: "update_trace_impedance"`,
 bind the returned `profile.id` in `manage_design_rules`
 (`settings: { "impedance_driven": true, "impedance_profile_id": "<id>" }`), and
 run `run_drc`.
+
+## 13. Brand-New Project Headless Schematic-to-PCB ECO (`update_pcb`)
+
+Create a fresh `.PrjPcb` + `.SchDoc` + `.PcbDoc`, synthesize components and
+wires on the schematic, save the newly created files once so WorkspaceManager
+can resolve them on disk, preview and apply the headless ECO (Altium Designer
+25+), and verify full sync with `compare_sch_pcb`:
+
+1. Create the project and documents (`create_project`, then `create_document`
+   with `kind: "sheet"` and `kind: "board"`), and populate schematic components
+   (with valid `footprint_link`s) and wires via `create_objects` (running
+   `annotate_schematics` if any `?` designators exist).
+2. Save the new documents to disk once:
+
+**`POST /api/v1/ops/save_documents`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb"
+}
+```
+
+3. Preview and validate ECO modifications without mutating the PCB:
+
+**`POST /api/v1/ops/update_pcb`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb",
+  "dry_run": true,
+  "include_rooms": false
+}
+```
+
+4. Execute the validated ECO headlessly (zero modal dialogs; PCB remains
+   unsaved in memory):
+
+**`POST /api/v1/ops/update_pcb`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb",
+  "dry_run": false,
+  "include_rooms": false
+}
+```
+
+5. Confirm full schematic-to-PCB sync (`is_in_sync: true`, empty
+   `unlinked_on_pcb`):
+
+**`POST /api/v1/ops/compare_sch_pcb`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb"
+}
+```
+
+## 14. Link Unlinked PCB Components Headlessly (`link_components`)
+
+When `compare_sch_pcb` reports entries in `unlinked_on_pcb` (PCB components
+with blank `SourceUniqueId`), preview and apply component links in one `Ctrl+Z`
+Undo step (works on AD 24.10–26.12) before running `update_pcb`:
+
+**`POST /api/v1/ops/link_components`** *(preview)*
+
+```json
+{
+  "project_path": "C:\\work\\board\\power_board.PrjPcb",
+  "dry_run": true,
+  "match_by_designator": true,
+  "overwrite_existing_links": false
+}
+```
+
+**`POST /api/v1/ops/link_components`** *(apply, with an optional explicit pairing)*
+
+```json
+{
+  "project_path": "C:\\work\\board\\power_board.PrjPcb",
+  "dry_run": false,
+  "match_by_designator": true,
+  "explicit_links": [
+    {
+      "designator": "U1",
+      "pcb_id": "{A1B2C3D4-0001-0002-0003-000000000001}"
+    }
+  ]
+}
+```

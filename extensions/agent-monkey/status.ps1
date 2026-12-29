@@ -2,6 +2,10 @@
 .SYNOPSIS
 Reports the extension's packages, which Altium releases each fits, and where it is installed.
 #>
+param(
+    [string]$AltiumRoot = ''
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'scripts\AltiumExtension.psm1') -Force
@@ -20,7 +24,8 @@ foreach ($coverage in Get-ExtensionCoverage) {
     Write-Host "  $($package.name): for $facts; fits $fits"
 }
 
-$hosts = @(Get-ExtensionHosts)
+$extraRoots = if ([string]::IsNullOrWhiteSpace($AltiumRoot)) { @() } else { @($AltiumRoot) }
+$hosts = @(Select-ExtensionHosts @(Get-ExtensionHosts -ExtraRoots $extraRoots) $AltiumRoot)
 Write-Host 'Altium installations:'
 foreach ($target in Get-ExtensionInstallTargets $hosts) {
     $hostInfo = $target.Host

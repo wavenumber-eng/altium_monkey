@@ -1,0 +1,78 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:link_components_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Absolute path of an open .PrjPcb project."
+        },
+        "pcb_path": {
+            "type": "string",
+            "maxLength": 1024,
+            "description": "Optional absolute path of a specific .PcbDoc in the project (defaults to the project's first PCB document)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to plan and report component links without mutating the PCB (default false)."
+        },
+        "match_by_designator": {
+            "type": "boolean",
+            "default": true,
+            "description": "True to match remaining unlinked components by unambiguous case-insensitive physical designator (default true)."
+        },
+        "overwrite_existing_links": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to allow replacing non-empty existing SourceUniqueId links (default false)."
+        },
+        "explicit_links": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/ExplicitComponentLink"
+            },
+            "maxItems": 2000,
+            "description": "Explicit component link overrides applied before automatic designator matching."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input for headless schematic-to-PCB component linking (link_components).",
+    "$defs": {
+        "ExplicitComponentLink": {
+            "type": "object",
+            "properties": {
+                "sch_unique_id": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Compiled schematic component UniqueId (flattened DM_UniqueId)."
+                },
+                "designator": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "description": "Compiled schematic component physical designator."
+                },
+                "pcb_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "Live PCB component object id (GUID returned by query_objects)."
+                }
+            },
+            "required": [
+                "pcb_id"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "Explicit pairing of one compiled schematic component to one live PCB component."
+        }
+    }
+}

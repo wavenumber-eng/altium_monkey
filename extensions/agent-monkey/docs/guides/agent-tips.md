@@ -200,6 +200,18 @@ MCP with **`get_agent_guide`** (`topic`: `"all"`, `"schematic"`, `"pcb"`,
 
 ## Design Rules, DRC, Project Parameters & Variants
 
+- **Headless Schematic-to-PCB ECO (`update_pcb`) & Component Linking (`link_components`):**
+  - Save brand-new `.PrjPcb`/`.SchDoc`/`.PcbDoc` documents with
+    `save_documents` before calling `update_pcb` — new in-memory documents that
+    have never been written to disk are refused with `409 unsaved_document`.
+  - Always preview first with `update_pcb(dry_run: true)` (rooms default off
+    via `include_rooms: false`, and `auto_link_by_designator: true` cannot be
+    combined with `dry_run: true`). `update_pcb` requires Altium Designer 25+
+    (AD 24.10 returns `501 unsupported_altium_version`).
+  - Whenever `compare_sch_pcb` reports `unlinked_on_pcb` (blank
+    `SourceUniqueId` on existing board parts), run `link_components` (works on
+    AD 24.10–26.12 in one `Ctrl+Z` Undo step) before `update_pcb` so ECO
+    updates those parts in place instead of removing/re-adding them.
 - Use **`manage_design_rules`** (`list`, `create`, `update`, `delete`,
   `reorder`, `export_rul`, `import_rul`) to inspect or edit all 69 PCB rule
   kinds without modal dialogs — including priorities, per-layer `WIDTH` /
@@ -358,7 +370,7 @@ public **`altium-monkey`** Python package (`uvx` / `uv run --with altium-monkey
 - **Query before editing:** Always read current values with `query_objects` so
   `update_objects` `expect` checks match live state.
 - **Dry-run complex batches:** Pass `dry_run: true` to validate everything
-  before changing Altium memory.
+  before changing Altium memory (including `update_pcb` and `link_components`).
 - **No silent saves & Undo exceptions:** Agent Monkey marks documents modified
   in memory and leaves saving to you. Most object edits group into one `Ctrl+Z`
   Undo step; actions outside Altium's Undo stack (`manage_design_rules`,
