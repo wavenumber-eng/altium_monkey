@@ -17,10 +17,15 @@
             "maxLength": 1024,
             "description": "Optional open project path: saves all modified documents in that project."
         },
+        "all_open": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to save all modified open projects (and their child documents) plus all modified Free Documents. Cannot be combined with document_paths or project_path."
+        },
         "include_project": {
             "type": "boolean",
             "default": true,
-            "description": "When project_path is given, also save the project file itself (default true)."
+            "description": "When project_path or all_open is given, also save the project file(s) themselves (default true)."
         },
         "dry_run": {
             "type": "boolean",

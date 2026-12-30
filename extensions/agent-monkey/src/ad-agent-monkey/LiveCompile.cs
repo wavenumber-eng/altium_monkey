@@ -32,6 +32,8 @@ internal static class LiveCompile
                     "IProject.DM_CompileEx(all)");
             case "main_compile_smart":
                 return warnings.Try(() => project.DM_MainCompile(TCompileMode.eCompile_Smart, null, false, true), false, "IProject.DM_MainCompile(smart)");
+            case "compile_smart_quiet":
+                return warnings.Try(() => project.DM_MainCompile(TCompileMode.eCompile_Smart, null, false, false), false, "IProject.DM_MainCompile(smart_quiet)");
             case "main_compile_all":
                 return warnings.Try(() => project.DM_MainCompile(TCompileMode.eCompile_All, null, false, true), false, "IProject.DM_MainCompile(all)");
             case "force_compile_all":

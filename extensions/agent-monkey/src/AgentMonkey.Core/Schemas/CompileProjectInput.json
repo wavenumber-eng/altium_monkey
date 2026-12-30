@@ -1,0 +1,37 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compile_project_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the open project (.PrjPcb)."
+        },
+        "force": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) for a full forced recompile without popping the Messages panel; false for smart incremental compile."
+        },
+        "include_violations": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to include compile violations in the response."
+        },
+        "max_violations": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2000,
+            "default": 200,
+            "description": "Maximum number of violations to return (default 200)."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to compile an open project headlessly without popping the Messages panel."
+}

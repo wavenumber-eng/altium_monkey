@@ -5,7 +5,10 @@ Codex, Google Antigravity, Gemini CLI) and scripts work directly with the Altium
 session you already have open. It runs inside `X2.exe` and serves your live,
 in-memory design over a loopback MCP endpoint and JSON API.
 
-It ships with **71 MCP tools** covering schematic, PCB, and library editing,
+It ships with **76 MCP tools** covering full non-modal project and document
+lifecycle management (`open_project`, `close_project`, `open_document`,
+`close_documents`, `remove_document`, `compile_project`, `save_documents`),
+schematic, PCB, and library editing,
 Altium 365 cloud workspace search/inspection/download/placement/sync/component creation/releases/ActiveBOM/managed projects/VCS/tasks/lifecycle/comments,
 PCB routing context and non-modal routing assist, DRC/ERC, headless
 Schematic-to-PCB ECO (`update_pcb`), component linking (`link_components`), and
@@ -231,7 +234,7 @@ The HTTP MCP endpoint (`POST /mcp`) speaks MCP `2026-07-28` (`server/discover`,
 - Problems the agent can act on (such as `altium_busy` or a closed document)
   return `isError: true` with an `agent_monkey.error` payload.
 
-## 71 MCP Tools & JSON API
+## 76 MCP Tools & JSON API
 
 Every MCP tool is also callable directly as `POST /api/v1/ops/<name>` with a
 JSON object body (an empty body means `{}`). Results come straight from Altium's
@@ -241,10 +244,10 @@ Docs** in the Altium panel) list every argument and response field.
 
 | Area | Count | Tools |
 | --- | --- | --- |
-| Session, Projects, Preferences & Collaboration | 13 | `get_session`, `get_preferences`, `update_preferences`, `get_project_summary`, `list_projects`, `open_project`, `focus_project`, `list_project_documents`, `create_project`, `create_document`, `add_document`, `save_documents`, `manage_comments` |
+| Session, Projects, Preferences & Collaboration | 17 | `get_session`, `get_preferences`, `update_preferences`, `get_project_summary`, `list_projects`, `open_project`, `focus_project`, `close_project`, `list_project_documents`, `create_project`, `create_document`, `add_document`, `remove_document`, `open_document`, `close_documents`, `save_documents`, `manage_comments` |
 | Unified Design Objects | 9 | `query_objects`, `create_objects`, `update_objects`, `delete_objects`, `get_selection`, `show_objects`, `annotate_schematics`, `repour_polygons`, `route_assist` |
 | Libraries, A365 Cloud & Source Lookup | 18 | `list_installed_libraries`, `manage_installed_libraries`, `search_library_components`, `list_cloud_libraries`, `search_cloud_components`, `get_cloud_item`, `download_cloud_item`, `browse_cloud_workspace`, `list_managed_projects`, `manage_managed_project`, `get_vcs_status`, `manage_a365_tasks`, `manage_cloud_lifecycle`, `sync_cloud_components`, `manage_vcs`, `create_cloud_component`, `resolve_component_source`, `open_component_source` |
-| Verification, ECO, Stackup, Impedance, BOM, Rules & Variants | 19 | `review_live_design`, `get_netlist`, `compare_sch_pcb`, `update_pcb`, `link_components`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` |
+| Verification, ECO, Stackup, Impedance, BOM, Rules & Variants | 20 | `compile_project`, `review_live_design`, `get_netlist`, `compare_sch_pcb`, `update_pcb`, `link_components`, `get_layer_stack`, `evaluate_impedance`, `manage_layer_stack`, `get_routing_context`, `get_bom`, `manage_activebom`, `manage_a365_releases`, `manage_design_rules`, `manage_pcb_classes`, `manage_drc_options`, `run_drc`, `get_unrouted`, `manage_project_parameters`, `manage_project_variants` |
 | OutJobs & Manufacturing Outputs | 2 | `create_outjob`, `run_outjob` |
 | Multi-Board Systems, Harness & Net Refactoring | 4 | `get_multiboard_system`, `refactor_net`, `manage_multiboard_assembly`, `get_harness` |
 | Visual Capture, Interactive WebView Reports & Panel | 6 | `capture_view`, `open_report`, `open_webview`, `get_webview_responses`, `post_message`, `get_agent_guide` |
@@ -387,6 +390,10 @@ Host tests start Altium on a hidden desktop and drive it over HTTP:
   `post_message`.
 - `multiboard` exercises `.PrjMbd`/`.MbsDoc` netlists, `refactor_net`, and
   `.MbaDoc` / harness inspection.
+- `project-lifecycle` exercises empty-project `focus_project`, dirty/compile
+  counts, `close_project` (`refuse` / `discard` / `save`), `save_documents`
+  (`all_open`), headless `compile_project`, `open_document`, `close_documents`,
+  and `remove_document` without Free Document leaks.
 
 Host tests refuse to start while any Altium is running and always end the Altium
 they start. Each run keeps its results, responses, and log under

@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:focus_project_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the project file, for example C:\\work\\board\\board.PrjPcb."
+        },
+        "open_document": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to show a safe document tab when available; false to only switch workspace focus."
+        }
+    },
+    "required": [
+        "project_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Names an open project to focus."
+}

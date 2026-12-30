@@ -1,0 +1,136 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:compile_project_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.compile_project_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "project_path": {
+            "type": "string"
+        },
+        "compiled": {
+            "type": "boolean"
+        },
+        "forced": {
+            "type": "boolean"
+        },
+        "seconds": {
+            "type": "number"
+        },
+        "hierarchy_mode": {
+            "type": "string"
+        },
+        "logical_document_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "physical_document_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "flattened_available": {
+            "type": "boolean"
+        },
+        "flattened_component_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "flattened_net_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "violation_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "error_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "warning_count": {
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
+        },
+        "violations": {
+            "type": "array",
+            "items": {
+                "$ref": "#/$defs/CompileViolationItem"
+            }
+        },
+        "violations_truncated": {
+            "type": "boolean"
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "project_path",
+        "compiled",
+        "forced",
+        "seconds",
+        "hierarchy_mode",
+        "logical_document_count",
+        "physical_document_count",
+        "flattened_available",
+        "flattened_component_count",
+        "flattened_net_count",
+        "violation_count",
+        "error_count",
+        "warning_count",
+        "violations",
+        "violations_truncated",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of compile_project.",
+    "$defs": {
+        "CompileViolationItem": {
+            "type": "object",
+            "properties": {
+                "level": {
+                    "type": "string"
+                },
+                "code": {
+                    "type": "string"
+                },
+                "description": {
+                    "type": "string"
+                },
+                "document_path": {
+                    "type": "string"
+                }
+            },
+            "required": [
+                "level",
+                "code",
+                "description",
+                "document_path"
+            ],
+            "unevaluatedProperties": {
+                "not": {}
+            },
+            "description": "One compilation violation returned by compile_project."
+        }
+    }
+}

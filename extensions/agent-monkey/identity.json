@@ -1,7 +1,7 @@
 {
   "schema": "altium_extension.identity.a0",
   "product": "Agent Monkey",
-  "version": "2026.12.29.0",
+  "version": "2026.12.30.0",
   "module_name": "ad-agent-monkey",
   "local_appdata_directory": "AgentMonkey",
   "registry": {

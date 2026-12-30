@@ -167,6 +167,86 @@
         "x-agent-monkey-effect": "read"
       }
     },
+    "/api/v1/ops/close_documents": {
+      "post": {
+        "operationId": "close_documents",
+        "description": "Closes open document tabs non-modally by document_paths, project_path, and/or\nall_free_documents. Refuses dirty documents by default (409 unsaved_documents)\nunless unsaved_changes is \"save\" or \"discard\". Supports dry_run: true.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseDocumentsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseDocumentsInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "edit"
+      }
+    },
+    "/api/v1/ops/close_project": {
+      "post": {
+        "operationId": "close_project",
+        "description": "Closes one open project (or all open projects) and its open child documents\nnon-modally. Pre-checks compilation state, closability, and unsaved edits\nbefore mutating anything; defaults to unsaved_changes: \"refuse\" (409 listing\ndirty paths). Supports dry_run: true.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseProjectResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseProjectInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "edit"
+      }
+    },
     "/api/v1/ops/compare_sch_pcb": {
       "post": {
         "operationId": "compare_sch_pcb",
@@ -205,6 +285,46 @@
           }
         },
         "x-agent-monkey-effect": "read"
+      }
+    },
+    "/api/v1/ops/compile_project": {
+      "post": {
+        "operationId": "compile_project",
+        "description": "Compiles an open single-board project (.PrjPcb) headlessly without modal\ndialogs or stealing focus to the Messages panel, returning hierarchy counts\nand optional compile violations.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompileProjectResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompileProjectInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "session"
       }
     },
     "/api/v1/ops/create_cloud_component": {
@@ -530,7 +650,7 @@
     "/api/v1/ops/focus_project": {
       "post": {
         "operationId": "focus_project",
-        "description": "Makes an open project Altium's focused project by showing a safe logical\ndocument (.MbsDoc, .SchDoc, .PcbDoc, etc.). Never auto-opens .MbaDoc 3D\nassemblies or .IntLib files (returns 409 mba_not_open if a .PrjMbd only\ncontains a .MbaDoc). Every other tool takes explicit paths, so this is only\nneeded to direct the user's attention.",
+        "description": "Makes an open project Altium's focused project. When open_document is true\n(default), shows a safe logical document (.MbsDoc, .SchDoc, .PcbDoc, etc.);\nwhen open_document is false, or the project has no safe openable document\n(empty project, or only .IntLib / closed .MbaDoc), falls back cleanly to\nsetting the workspace's current project without opening a document tab.",
         "parameters": [],
         "responses": {
           "200": {
@@ -559,7 +679,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ProjectPathInput"
+                "$ref": "#/components/schemas/FocusProjectInput"
               }
             }
           }
@@ -2327,6 +2447,46 @@
         "x-agent-monkey-effect": "session"
       }
     },
+    "/api/v1/ops/open_document": {
+      "post": {
+        "operationId": "open_document",
+        "description": "Opens a design document in an Altium editor tab (or shows it if already open)\nwithout modal prompts. Refuses .IntLib unconditionally and refuses closed\n.MbaDoc assemblies unless allow_multiboard_assembly is true.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenDocumentResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenDocumentInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "session"
+      }
+    },
     "/api/v1/ops/open_project": {
       "post": {
         "operationId": "open_project",
@@ -2560,6 +2720,46 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RefactorNetInput"
+              }
+            }
+          }
+        },
+        "x-agent-monkey-effect": "edit"
+      }
+    },
+    "/api/v1/ops/remove_document": {
+      "post": {
+        "operationId": "remove_document",
+        "description": "Removes a source document from an open project without deleting the file on\ndisk. Closes the editor tab first when close_if_open is true (default) so the\ndocument does not leak into Free Documents. Leaves the project modified until\nsaved. Supports dry_run: true.",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The request has succeeded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoveDocumentResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResult"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveDocumentInput"
               }
             }
           }
@@ -2810,7 +3010,7 @@
     "/api/v1/ops/save_documents": {
       "post": {
         "operationId": "save_documents",
-        "description": "Explicitly saves open, modified Altium design documents (and optionally their\nproject file) to disk without modal dialogs. Agent Monkey never auto-saves on\nedits; call this tool only when the user wants changes persisted to disk.",
+        "description": "Explicitly saves open, modified Altium design documents (and optionally their\nproject files) to disk without modal dialogs. Pass document_paths,\nproject_path, or all_open: true. Agent Monkey never auto-saves on edits.",
         "parameters": [],
         "responses": {
           "200": {
@@ -4328,6 +4528,195 @@
           }
         },
         "description": "One object-pair cell in a CLEARANCE or BOARD_OUTLINE_CLEARANCE matrix."
+      },
+      "CloseDocumentsInput": {
+        "type": "object",
+        "properties": {
+          "document_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "description": "Specific open document paths to close. Project files (.PrjPcb/.PrjMbd) must be closed via close_project."
+          },
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Close all open child documents of this open project while keeping the project open."
+          },
+          "all_free_documents": {
+            "type": "boolean",
+            "description": "True to close all open standalone Free Documents.",
+            "default": false
+          },
+          "unsaved_changes": {
+            "$ref": "#/components/schemas/UnsavedChangesPolicy",
+            "description": "Dirty-state policy: refuse (default), save, or discard.",
+            "default": "refuse"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "True to validate and report planned actions without closing, saving, or discarding anything.",
+            "default": false
+          }
+        },
+        "description": "Input to close one or more open document tabs without closing their owning project."
+      },
+      "CloseDocumentsResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "dry_run",
+          "closed_documents",
+          "already_closed",
+          "saved_documents",
+          "discarded_documents",
+          "warnings"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.close_documents_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "closed_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "already_closed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "saved_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discarded_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of close_documents."
+      },
+      "CloseProjectInput": {
+        "type": "object",
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project to close. Required unless all is true; cannot be combined with all: true."
+          },
+          "all": {
+            "type": "boolean",
+            "description": "True to close every open project in the workspace (excluding Free Documents).",
+            "default": false
+          },
+          "unsaved_changes": {
+            "$ref": "#/components/schemas/UnsavedChangesPolicy",
+            "description": "Dirty-state policy: refuse (default, returns 409 listing dirty paths), save (saves before closing), or discard (clears modified flags and closes without saving).",
+            "default": "refuse"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "True to validate and return the planned closures without saving, discarding, or closing anything.",
+            "default": false
+          }
+        },
+        "description": "Input to close one open project or all open projects without modal prompts."
+      },
+      "CloseProjectResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "dry_run",
+          "closed_projects",
+          "closed_documents",
+          "saved_documents",
+          "discarded_documents",
+          "focused_project_path",
+          "warnings"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.close_project_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "closed_projects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "closed_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "saved_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "discarded_documents": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "focused_project_path": {
+            "type": "string",
+            "description": "Focused project path remaining after closing, or empty string if none remain open."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of close_project."
       },
       "CloudBomNodeInfo": {
         "type": "object",
@@ -5974,6 +6363,139 @@
         },
         "description": "What one compile strategy produced and changed."
       },
+      "CompileProjectInput": {
+        "type": "object",
+        "required": [
+          "project_path"
+        ],
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the open project (.PrjPcb)."
+          },
+          "force": {
+            "type": "boolean",
+            "description": "True (default) for a full forced recompile without popping the Messages panel; false for smart incremental compile.",
+            "default": true
+          },
+          "include_violations": {
+            "type": "boolean",
+            "description": "True (default) to include compile violations in the response.",
+            "default": true
+          },
+          "max_violations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "maximum": 2000,
+            "description": "Maximum number of violations to return (default 200).",
+            "default": 200
+          }
+        },
+        "description": "Input to compile an open project headlessly without popping the Messages panel."
+      },
+      "CompileProjectResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "project_path",
+          "compiled",
+          "forced",
+          "seconds",
+          "hierarchy_mode",
+          "logical_document_count",
+          "physical_document_count",
+          "flattened_available",
+          "flattened_component_count",
+          "flattened_net_count",
+          "violation_count",
+          "error_count",
+          "warning_count",
+          "violations",
+          "violations_truncated",
+          "warnings"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.compile_project_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "project_path": {
+            "type": "string"
+          },
+          "compiled": {
+            "type": "boolean"
+          },
+          "forced": {
+            "type": "boolean"
+          },
+          "seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "hierarchy_mode": {
+            "type": "string"
+          },
+          "logical_document_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "physical_document_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "flattened_available": {
+            "type": "boolean"
+          },
+          "flattened_component_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "flattened_net_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "violation_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "error_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "warning_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "violations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompileViolationItem"
+            }
+          },
+          "violations_truncated": {
+            "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of compile_project."
+      },
       "CompileStrategy": {
         "type": "string",
         "enum": [
@@ -5990,6 +6512,30 @@
           "workspace_compile"
         ],
         "description": "Compile strategies the host-test compile probe can try:\n- dm_compile: IProject.DM_Compile.\n- compile_ex_all: IProject.DM_CompileEx(all).\n- main_compile_smart, main_compile_all: IProject.DM_MainCompile.\n- project_or_document: IProject.DM_CompileProjectOrDocument.\n- load_all_dm_compile: DM_LoadAllLogicalDocuments, then DM_Compile.\n- load_scrap_project_or_document: load, compile and scrap-compile each\nschematic, then DM_CompileProjectOrDocument.\n- crossrefs_project_or_document and load_scrap_crossrefs: the same, after\nDM_AddMissingAutoCrossRefs, to show whether that changes documents.\n- scrap_true_dm_compile: DM_ScrapCompile(true) on each schematic, then\nDM_Compile.\n- workspace_compile: Altium's own compile command, WorkspaceManager:Compile\non the focused project."
+      },
+      "CompileViolationItem": {
+        "type": "object",
+        "required": [
+          "level",
+          "code",
+          "description",
+          "document_path"
+        ],
+        "properties": {
+          "level": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "document_path": {
+            "type": "string"
+          }
+        },
+        "description": "One compilation violation returned by compile_project."
       },
       "ComponentSourceResult": {
         "type": "object",
@@ -7884,6 +8430,15 @@
         },
         "description": "The receipt of create_document and add_document."
       },
+      "DocumentState": {
+        "type": "string",
+        "enum": [
+          "saved",
+          "modified",
+          "unknown"
+        ],
+        "description": "Save state of a document in Altium."
+      },
       "DownloadCloudItemInput": {
         "type": "object",
         "required": [
@@ -8799,6 +9354,26 @@
           }
         },
         "description": "Explicit pairing of one compiled schematic component to one live PCB component."
+      },
+      "FocusProjectInput": {
+        "type": "object",
+        "required": [
+          "project_path"
+        ],
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the project file, for example C:\\work\\board\\board.PrjPcb."
+          },
+          "open_document": {
+            "type": "boolean",
+            "description": "True (default) to show a safe document tab when available; false to only switch workspace focus.",
+            "default": true
+          }
+        },
+        "description": "Names an open project to focus."
       },
       "GetBomInput": {
         "type": "object",
@@ -14667,6 +15242,78 @@
         },
         "description": "Input for open_component_source."
       },
+      "OpenDocumentInput": {
+        "type": "object",
+        "required": [
+          "document_path"
+        ],
+        "properties": {
+          "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an existing document on disk or already open in Altium."
+          },
+          "focus": {
+            "type": "boolean",
+            "description": "True (default) to focus the editor tab; false to open in the background without stealing focus.",
+            "default": true
+          },
+          "allow_multiboard_assembly": {
+            "type": "boolean",
+            "description": "Allow opening a closed 3D .MbaDoc assembly (default false to avoid heavy 3D STEP tessellation stalls). .IntLib is always refused.",
+            "default": false
+          }
+        },
+        "description": "Input to open a design document in an Altium editor tab."
+      },
+      "OpenDocumentResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "document_path",
+          "kind",
+          "was_already_open",
+          "focused",
+          "state",
+          "project_path"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.open_document_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "document_path": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "was_already_open": {
+            "type": "boolean"
+          },
+          "focused": {
+            "type": "boolean"
+          },
+          "state": {
+            "$ref": "#/components/schemas/DocumentState"
+          },
+          "project_path": {
+            "type": "string",
+            "description": "Owning open project path, or empty string if opened as a Free Document."
+          }
+        },
+        "description": "Result of open_document."
+      },
       "OpenReportInput": {
         "type": "object",
         "required": [
@@ -16186,12 +16833,7 @@
             "description": "True when the document is open in Altium."
           },
           "state": {
-            "type": "string",
-            "enum": [
-              "saved",
-              "modified",
-              "unknown"
-            ],
+            "$ref": "#/components/schemas/DocumentState",
             "description": "saved: memory matches the file, or the document is not open; modified: it\nhas unsaved edits; unknown: Altium did not report its state."
           }
         },
@@ -16227,6 +16869,10 @@
           },
           "project_path": {
             "type": "string"
+          },
+          "project_modified": {
+            "type": "boolean",
+            "description": "True when the project file itself has unsaved edits."
           },
           "documents": {
             "type": "array",
@@ -16377,6 +17023,10 @@
             "type": "boolean",
             "description": "open_project: true when the project was already open. focus_project: always true."
           },
+          "focused_document_path": {
+            "type": "string",
+            "description": "focus_project: path of the document shown, or empty when focused without opening a document."
+          },
           "warnings": {
             "type": "array",
             "items": {
@@ -16432,6 +17082,26 @@
           "vcs_active": {
             "type": "boolean",
             "description": "True when version control is active for this project."
+          },
+          "is_modified": {
+            "type": "boolean",
+            "description": "True when the project file itself has unsaved edits."
+          },
+          "needs_compile": {
+            "type": "boolean",
+            "description": "True when Altium reports the project needs compilation."
+          },
+          "open_document_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Number of project documents currently open in editor tabs."
+          },
+          "modified_document_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Number of open project documents with unsaved edits."
           }
         },
         "description": "A project open in this Altium session."
@@ -16838,6 +17508,109 @@
           }
         },
         "description": "Result of refactor_net."
+      },
+      "RemoveDocumentInput": {
+        "type": "object",
+        "required": [
+          "project_path",
+          "document_path"
+        ],
+        "properties": {
+          "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the open project."
+          },
+          "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the source document to detach from the project."
+          },
+          "close_if_open": {
+            "type": "boolean",
+            "description": "True (default) to close the editor tab before detaching so the document does not leak into Free Documents.",
+            "default": true
+          },
+          "unsaved_changes": {
+            "$ref": "#/components/schemas/UnsavedChangesPolicy",
+            "description": "Dirty-state policy when the document is open and close_if_open is true: refuse (default), save, or discard.",
+            "default": "refuse"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "description": "True to validate and return the planned receipt without mutating the project or closing tabs.",
+            "default": false
+          }
+        },
+        "description": "Input to remove a source document from an open project without deleting the file on disk."
+      },
+      "RemoveDocumentResult": {
+        "type": "object",
+        "required": [
+          "type",
+          "version",
+          "dry_run",
+          "project_path",
+          "document_path",
+          "was_open",
+          "closed_document",
+          "saved_document",
+          "discarded_changes",
+          "project_modified",
+          "file_deleted_on_disk",
+          "warnings"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "agent_monkey.remove_document_result"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "enum": [
+              "a0"
+            ]
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "project_path": {
+            "type": "string"
+          },
+          "document_path": {
+            "type": "string"
+          },
+          "was_open": {
+            "type": "boolean"
+          },
+          "closed_document": {
+            "type": "boolean"
+          },
+          "saved_document": {
+            "type": "boolean"
+          },
+          "discarded_changes": {
+            "type": "boolean"
+          },
+          "project_modified": {
+            "type": "boolean"
+          },
+          "file_deleted_on_disk": {
+            "type": "boolean",
+            "description": "Always false: remove_document detaches the document from the project without deleting files on disk."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Result of remove_document."
       },
       "RenameNetLabelInput": {
         "type": "object",
@@ -19116,9 +19889,14 @@
             "maxLength": 1024,
             "description": "Optional open project path: saves all modified documents in that project."
           },
+          "all_open": {
+            "type": "boolean",
+            "description": "True to save all modified open projects (and their child documents) plus all modified Free Documents. Cannot be combined with document_paths or project_path.",
+            "default": false
+          },
           "include_project": {
             "type": "boolean",
-            "description": "When project_path is given, also save the project file itself (default true).",
+            "description": "When project_path or all_open is given, also save the project file(s) themselves (default true).",
             "default": true
           },
           "dry_run": {
@@ -19771,6 +20549,23 @@
           "companion_tools": {
             "$ref": "#/components/schemas/CompanionTools",
             "description": "Cached off-UI discovery snapshot of optional companion CLI tools (such as `x3`)."
+          },
+          "workspace_path": {
+            "type": "string",
+            "description": "Full path of the open Altium workspace (.DsnWrk), or empty when none."
+          },
+          "free_document_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Number of open standalone Free Documents not owned by any open project."
+          },
+          "free_document_paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Full paths of open standalone Free Documents."
           }
         },
         "description": "The Altium session Agent Monkey runs in."
@@ -20475,6 +21270,15 @@
           }
         },
         "description": "Result of get_unrouted."
+      },
+      "UnsavedChangesPolicy": {
+        "type": "string",
+        "enum": [
+          "refuse",
+          "save",
+          "discard"
+        ],
+        "description": "How to handle open documents or projects with unsaved edits."
       },
       "UpdateObjectsInput": {
         "type": "object",

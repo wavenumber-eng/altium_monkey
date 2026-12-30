@@ -18,6 +18,10 @@
             "type": "boolean",
             "description": "open_project: true when the project was already open. focus_project: always true."
         },
+        "focused_document_path": {
+            "type": "string",
+            "description": "focus_project: path of the document shown, or empty when focused without opening a document."
+        },
         "warnings": {
             "type": "array",
             "items": {

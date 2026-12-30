@@ -1,0 +1,59 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:close_documents_input:a0",
+    "type": "object",
+    "properties": {
+        "document_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "maxItems": 256,
+            "description": "Specific open document paths to close. Project files (.PrjPcb/.PrjMbd) must be closed via close_project."
+        },
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Close all open child documents of this open project while keeping the project open."
+        },
+        "all_free_documents": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to close all open standalone Free Documents."
+        },
+        "unsaved_changes": {
+            "$ref": "#/$defs/UnsavedChangesPolicy",
+            "default": "refuse",
+            "description": "Dirty-state policy: refuse (default), save, or discard."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and report planned actions without closing, saving, or discarding anything."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to close one or more open document tabs without closing their owning project.",
+    "$defs": {
+        "UnsavedChangesPolicy": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "refuse"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                },
+                {
+                    "type": "string",
+                    "const": "discard"
+                }
+            ],
+            "description": "How to handle open documents or projects with unsaved edits."
+        }
+    }
+}

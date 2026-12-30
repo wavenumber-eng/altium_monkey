@@ -1,0 +1,62 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:close_documents_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.close_documents_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "closed_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "already_closed": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "saved_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "discarded_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "dry_run",
+        "closed_documents",
+        "already_closed",
+        "saved_documents",
+        "discarded_documents",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of close_documents."
+}

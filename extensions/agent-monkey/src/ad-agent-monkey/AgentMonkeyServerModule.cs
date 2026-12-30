@@ -1630,6 +1630,7 @@ public sealed class AgentMonkeyServerModule : ServerModule, INotificationHandler
             var identity = new ServerIdentity(ExtensionVersion(), HostVersion(), Environment.ProcessId, startedAtUtc);
             var operations = new Dictionary<string, HostOperation>(StringComparer.Ordinal);
             new ReadOperations(client, identity, () => server).Register(operations);
+            ProjectLifecycleOperations.Register(operations, client);
             PreferencesOperations.Register(operations, client);
             ObjectEdits.Register(operations, client);
             AnnotateOperation.Register(operations, client);
@@ -1656,7 +1657,7 @@ public sealed class AgentMonkeyServerModule : ServerModule, INotificationHandler
             new HostTestOperations(dispatcher, client, panel).Register(operations);
             var queue = new UiWorkQueue(new DispatcherUiInvoker(dispatcher), () => AltiumModalState.MainWindowIsDisabled(client));
             var offUiOperations = new Dictionary<string, AsyncOffUiOperation>(StringComparer.Ordinal);
-            ReadOperations.RegisterOffUi(offUiOperations, queue, () => server);
+            ReadOperations.RegisterOffUi(offUiOperations, client, queue, () => server);
             CaptureViewOperation.RegisterOffUi(offUiOperations, client, queue);
             AgentMonkeyServer created;
             try

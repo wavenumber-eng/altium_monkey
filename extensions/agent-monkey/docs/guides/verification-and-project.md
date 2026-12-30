@@ -11,6 +11,69 @@ preferences.
 
 ---
 
+## Project & Document Lifecycle (`open_document`, `close_documents`, `remove_document`, `close_project`, `compile_project`, `save_documents`, `focus_project`)
+
+Agent Monkey covers the full non-modal project and document lifecycle without
+ever triggering Altium's *"Save changes?"* modal popups:
+
+- **Session & dirty-state visibility:**
+  - `get_session` reports `workspace_path`, `free_document_count`, and
+    `free_document_paths` (open standalone Free Documents not owned by any open
+    project).
+  - `list_projects` reports `is_modified`, `needs_compile`,
+    `open_document_count`, and `modified_document_count` on every open project.
+  - `list_project_documents` reports `project_modified` alongside each
+    document's `is_open` and `state` (`"saved" | "modified" | "unknown"`).
+- **Safe project focusing (`focus_project`):** Pass `open_document: false` to
+  switch Altium's active project without opening any editor tab. Even with
+  `open_document: true` (the default), empty 0-document projects or projects
+  containing only `.IntLib` / closed `.MbaDoc` files fall back cleanly to
+  setting the current workspace project (`focused_document_path: ""`) instead of
+  failing.
+- **Opening documents (`open_document`):** Opens an existing design document on
+  disk (or activates an already-open tab) with `focus: true` (default) or in the
+  background (`focus: false`). Always refuses `.IntLib` (`400
+  unsupported_document_kind`) and refuses closed `.MbaDoc` 3D assemblies (`409
+  mba_not_open`) unless `allow_multiboard_assembly: true`.
+- **Closing documents (`close_documents`):** Closes open tabs by
+  `document_paths`, all open child documents of `project_path` (keeping the
+  project open), and/or `all_free_documents: true`. Project files (`.PrjPcb`,
+  `.PrjMbd`) must be closed with `close_project`.
+- **Closing projects (`close_project`):** Closes one open project
+  (`project_path`) or every open project (`all: true`) along with owned
+  sub-projects and non-shared open child tabs. Pre-checks compilation state,
+  closability, and unsaved edits before mutating anything.
+- **Explicit dirty-state policy (`unsaved_changes`):** `close_project`,
+  `close_documents`, and `remove_document` all default to
+  `unsaved_changes: "refuse"` (returning `409 unsaved_documents` listing every
+  modified path). Pass `unsaved_changes: "save"` to save dirty files first
+  (aborting before closing if any save fails) or `unsaved_changes: "discard"`
+  to clear modified flags and close without saving or popping prompts. All three
+  support `dry_run: true`.
+- **Detaching documents (`remove_document`):** Detaches a source document from
+  an open project without deleting the file on disk (`file_deleted_on_disk` is
+  always `false`). By default (`close_if_open: true`), closes the open editor
+  tab **before** detaching so the document never leaks into Free Documents.
+- **Bulk saving (`save_documents`):** Save explicit `document_paths`, an entire
+  `project_path`, or pass `all_open: true` to save every modified open project,
+  child document, and Free Document in one call (supports `dry_run: true`).
+- **Headless compilation (`compile_project`):** Compiles an open single-board
+  `.PrjPcb` headlessly without popping the Messages panel (`force: true` by
+  default for a full recompile; `force: false` for smart incremental compile),
+  returning hierarchy/component/net counts and capped `violations[]`.
+
+Example `close_project` input saving any modified files before closing:
+
+```json
+{
+  "project_path": "C:\\Designs\\PowerStage\\PowerStage.PrjPcb",
+  "unsaved_changes": "save",
+  "dry_run": false
+}
+```
+
+---
+
 ## Headless Schematic-to-PCB ECO & Component Linking (`update_pcb`, `link_components`, `compare_sch_pcb`)
 
 ### Non-Modal Schematic-to-PCB ECO Diff (`compare_sch_pcb`)

@@ -61,6 +61,26 @@ public readonly struct CaptureViewResult : IContractSchema
     public string SchemaFile => "CaptureViewResult.json";
 }
 
+public readonly struct CloseDocumentsInput : IContractSchema
+{
+    public string SchemaFile => "CloseDocumentsInput.json";
+}
+
+public readonly struct CloseDocumentsResult : IContractSchema
+{
+    public string SchemaFile => "CloseDocumentsResult.json";
+}
+
+public readonly struct CloseProjectInput : IContractSchema
+{
+    public string SchemaFile => "CloseProjectInput.json";
+}
+
+public readonly struct CloseProjectResult : IContractSchema
+{
+    public string SchemaFile => "CloseProjectResult.json";
+}
+
 public readonly struct CloudItemResult : IContractSchema
 {
     public string SchemaFile => "CloudItemResult.json";
@@ -94,6 +114,16 @@ public readonly struct CompileProbeInput : IContractSchema
 public readonly struct CompileProbeResult : IContractSchema
 {
     public string SchemaFile => "CompileProbeResult.json";
+}
+
+public readonly struct CompileProjectInput : IContractSchema
+{
+    public string SchemaFile => "CompileProjectInput.json";
+}
+
+public readonly struct CompileProjectResult : IContractSchema
+{
+    public string SchemaFile => "CompileProjectResult.json";
 }
 
 public readonly struct ComponentSourceResult : IContractSchema
@@ -199,6 +229,11 @@ public readonly struct EvaluateImpedanceInput : IContractSchema
 public readonly struct EvaluateImpedanceResult : IContractSchema
 {
     public string SchemaFile => "EvaluateImpedanceResult.json";
+}
+
+public readonly struct FocusProjectInput : IContractSchema
+{
+    public string SchemaFile => "FocusProjectInput.json";
 }
 
 public readonly struct GetBomInput : IContractSchema
@@ -466,6 +501,16 @@ public readonly struct OpenComponentSourceInput : IContractSchema
     public string SchemaFile => "OpenComponentSourceInput.json";
 }
 
+public readonly struct OpenDocumentInput : IContractSchema
+{
+    public string SchemaFile => "OpenDocumentInput.json";
+}
+
+public readonly struct OpenDocumentResult : IContractSchema
+{
+    public string SchemaFile => "OpenDocumentResult.json";
+}
+
 public readonly struct OpenReportInput : IContractSchema
 {
     public string SchemaFile => "OpenReportInput.json";
@@ -569,6 +614,16 @@ public readonly struct RefactorNetInput : IContractSchema
 public readonly struct RefactorNetResult : IContractSchema
 {
     public string SchemaFile => "RefactorNetResult.json";
+}
+
+public readonly struct RemoveDocumentInput : IContractSchema
+{
+    public string SchemaFile => "RemoveDocumentInput.json";
+}
+
+public readonly struct RemoveDocumentResult : IContractSchema
+{
+    public string SchemaFile => "RemoveDocumentResult.json";
 }
 
 public readonly struct RenameNetLabelInput : IContractSchema

@@ -18,6 +18,10 @@
         "project_path": {
             "type": "string"
         },
+        "project_modified": {
+            "type": "boolean",
+            "description": "True when the project file itself has unsaved edits."
+        },
         "documents": {
             "type": "array",
             "items": {
@@ -56,20 +60,7 @@
                     "description": "True when the document is open in Altium."
                 },
                 "state": {
-                    "anyOf": [
-                        {
-                            "type": "string",
-                            "const": "saved"
-                        },
-                        {
-                            "type": "string",
-                            "const": "modified"
-                        },
-                        {
-                            "type": "string",
-                            "const": "unknown"
-                        }
-                    ],
+                    "$ref": "#/$defs/DocumentState",
                     "description": "saved: memory matches the file, or the document is not open; modified: it\nhas unsaved edits; unknown: Altium did not report its state."
                 }
             },
@@ -84,6 +75,23 @@
                 "not": {}
             },
             "description": "A source document of a project."
+        },
+        "DocumentState": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "saved"
+                },
+                {
+                    "type": "string",
+                    "const": "modified"
+                },
+                {
+                    "type": "string",
+                    "const": "unknown"
+                }
+            ],
+            "description": "Save state of a document in Altium."
         }
     }
 }

@@ -3919,6 +3919,355 @@ def run_layer_stack(args: argparse.Namespace) -> int:
     return reopen.finish()
 
 
+def run_project_lifecycle(args: argparse.Namespace) -> int:
+    session = HostSession(args, "project-lifecycle")
+    token = read_token()
+    try:
+        if session.launch(host_test=True):
+            proj_dir = session.out / "project" / "lifecycle_demo"
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            proj_name = "LifecycleDemo.PrjPcb"
+            proj_path = str(proj_dir / proj_name)
+            main_sch = str(proj_dir / "Main.SchDoc")
+            scratch_sch = str(proj_dir / "Scratch.SchDoc")
+            main_pcb = str(proj_dir / "Main.PcbDoc")
+
+            # 1. Create empty project & focus_project on 0-doc project via DM_SetAsCurrentProject().
+            st, created = session.call(
+                "create_project",
+                {"folder_path": str(proj_dir), "file_name": proj_name, "kind": "pcb_project"},
+                token,
+                timeout=60.0,
+            )
+            if not session.check("create_empty_project", st == 200 and Path(proj_path).is_file(), created):
+                return session.finish()
+
+            st, focused = session.call("focus_project", {"project_path": proj_path}, token, timeout=30.0)
+            session.check(
+                "focus_empty_project",
+                st == 200
+                and focused.get("project", {}).get("is_focused") is True
+                and focused.get("focused_document_path") == "",
+                focused,
+            )
+
+            # 2. Create documents & verify dirty/open counts in list_projects and list_project_documents.
+            st1, d1 = session.call("create_document", {"project_path": proj_path, "file_name": "Main.SchDoc", "kind": "sheet"}, token, timeout=60.0)
+            st2, d2 = session.call("create_document", {"project_path": proj_path, "file_name": "Scratch.SchDoc", "kind": "sheet"}, token, timeout=60.0)
+            st3, d3 = session.call("create_document", {"project_path": proj_path, "file_name": "Main.PcbDoc", "kind": "board"}, token, timeout=60.0)
+            if not session.check("create_documents", st1 == 200 and st2 == 200 and st3 == 200, {"d1": d1, "d2": d2, "d3": d3}):
+                return session.finish()
+
+            st, plist = session.call("list_projects", {}, token)
+            proj_entry = next((p for p in plist.get("projects", []) if p.get("path", "").lower() == proj_path.lower()), None)
+            session.check(
+                "list_projects_dirty_counts",
+                st == 200
+                and proj_entry is not None
+                and proj_entry.get("is_modified") is True
+                and proj_entry.get("open_document_count", 0) >= 3
+                and proj_entry.get("modified_document_count", 0) >= 3,
+                proj_entry or plist,
+            )
+
+            st, pdocs = session.call("list_project_documents", {"project_path": proj_path}, token)
+            session.check(
+                "list_project_documents_project_modified",
+                st == 200 and pdocs.get("project_modified") is True and len(pdocs.get("documents", [])) >= 3,
+                pdocs,
+            )
+
+            # 3. close_project default unsaved_changes: "refuse" returns 409 unsaved_documents and keeps project open.
+            st, refused = session.call("close_project", {"project_path": proj_path}, token)
+            msg = str(refused.get("message", "")) if isinstance(refused, dict) else str(refused)
+            session.check(
+                "close_project_refuses_dirty_409",
+                st == 409
+                and isinstance(refused, dict)
+                and refused.get("code") == "unsaved_documents"
+                and "Main.SchDoc" in msg
+                and "LifecycleDemo.PrjPcb" in msg,
+                {"status": st, "body": refused},
+            )
+            st, plist_after_refuse = session.call("list_projects", {}, token)
+            session.check(
+                "project_still_open_after_refuse",
+                st == 200 and any(p.get("path", "").lower() == proj_path.lower() for p in plist_after_refuse.get("projects", [])),
+                plist_after_refuse,
+            )
+
+            # 4. save_documents(all_open: true) saves all dirty project + docs cleanly.
+            st, saved_all = session.call("save_documents", {"all_open": True}, token, timeout=60.0)
+            session.check(
+                "save_documents_all_open",
+                st == 200 and len(saved_all.get("saved", [])) >= 4 and len(saved_all.get("warnings", [])) == 0,
+                saved_all,
+            )
+            st, plist_clean = session.call("list_projects", {}, token)
+            proj_clean = next((p for p in plist_clean.get("projects", []) if p.get("path", "").lower() == proj_path.lower()), None)
+            session.check(
+                "list_projects_clean_after_save_all",
+                st == 200
+                and proj_clean is not None
+                and proj_clean.get("is_modified") is False
+                and proj_clean.get("modified_document_count") == 0,
+                proj_clean or plist_clean,
+            )
+
+            # 5. compile_project compiles headlessly without modals and returns counts/violations (both force and smart quiet).
+            st, compiled = session.call(
+                "compile_project",
+                {"project_path": proj_path, "force": True, "include_violations": True, "max_violations": 50},
+                token,
+                timeout=60.0,
+            )
+            session.check(
+                "compile_project_headless",
+                st == 200
+                and compiled.get("compiled") is True
+                and compiled.get("forced") is True
+                and compiled.get("logical_document_count", 0) >= 3
+                and isinstance(compiled.get("violations"), list),
+                compiled,
+            )
+            st, compiled_smart = session.call(
+                "compile_project",
+                {"project_path": proj_path, "force": False, "include_violations": True, "max_violations": 50},
+                token,
+                timeout=60.0,
+            )
+            session.check(
+                "compile_project_smart_quiet",
+                st == 200
+                and compiled_smart.get("compiled") is True
+                and compiled_smart.get("forced") is False
+                and isinstance(compiled_smart.get("violations"), list),
+                compiled_smart,
+            )
+
+            # 6. close_documents (specific + project_path mode) & open_document.
+            st, closed_one = session.call("close_documents", {"document_paths": [main_pcb]}, token, timeout=30.0)
+            session.check(
+                "close_documents_specific",
+                st == 200 and any(p.lower() == main_pcb.lower() for p in closed_one.get("closed_documents", [])),
+                closed_one,
+            )
+            st, closed_again = session.call("close_documents", {"document_paths": [main_pcb]}, token, timeout=30.0)
+            session.check(
+                "close_documents_already_closed",
+                st == 200 and any(p.lower() == main_pcb.lower() for p in closed_again.get("already_closed", [])),
+                closed_again,
+            )
+            st, opened_bg = session.call("open_document", {"document_path": main_pcb, "focus": False}, token, timeout=60.0)
+            session.check(
+                "open_document_background",
+                st == 200
+                and opened_bg.get("was_already_open") is False
+                and opened_bg.get("focused") is False
+                and opened_bg.get("project_path", "").lower() == proj_path.lower(),
+                opened_bg,
+            )
+            st, closed_proj_docs = session.call("close_documents", {"project_path": proj_path}, token, timeout=30.0)
+            session.check(
+                "close_documents_project_mode",
+                st == 200 and len(closed_proj_docs.get("closed_documents", [])) >= 3,
+                closed_proj_docs,
+            )
+            st, plist_tabs_closed = session.call("list_projects", {}, token)
+            proj_tabs_closed = next((p for p in plist_tabs_closed.get("projects", []) if p.get("path", "").lower() == proj_path.lower()), None)
+            session.check(
+                "project_still_open_with_zero_open_docs",
+                st == 200 and proj_tabs_closed is not None and proj_tabs_closed.get("open_document_count") == 0,
+                proj_tabs_closed or plist_tabs_closed,
+            )
+
+            # 7. open_document(Scratch.SchDoc) -> remove_document(close_if_open: true) -> 0 Free Documents, file intact on disk.
+            st, opened_scratch = session.call("open_document", {"document_path": scratch_sch, "focus": True}, token, timeout=30.0)
+            session.check("open_scratch_before_remove", st == 200 and opened_scratch.get("focused") is True, opened_scratch)
+
+            st, removed = session.call(
+                "remove_document",
+                {"project_path": proj_path, "document_path": scratch_sch, "close_if_open": True, "unsaved_changes": "refuse"},
+                token,
+                timeout=30.0,
+            )
+            session.check(
+                "remove_document_closes_and_detaches",
+                st == 200
+                and removed.get("was_open") is True
+                and removed.get("closed_document") is True
+                and removed.get("file_deleted_on_disk") is False
+                and Path(scratch_sch).is_file(),
+                removed,
+            )
+            st, sess_after_remove = session.call("get_session", {}, token)
+            session.check(
+                "zero_leaked_free_documents_after_remove",
+                st == 200 and sess_after_remove.get("free_document_count") == 0,
+                sess_after_remove,
+            )
+            session.call("save_documents", {"project_path": proj_path}, token, timeout=30.0)
+
+            # 7b. Open detached Scratch.SchDoc as a standalone Free Document, verify get_session reports it,
+            #     and close it via close_documents(all_free_documents: true) -> free_document_count == 0.
+            st, opened_free = session.call("open_document", {"document_path": scratch_sch, "focus": True}, token, timeout=30.0)
+            session.check(
+                "open_standalone_free_document",
+                st == 200 and opened_free.get("project_path", "") == "",
+                opened_free,
+            )
+            st, sess_with_free = session.call("get_session", {}, token)
+            free_paths = [p.lower() for p in sess_with_free.get("free_document_paths", [])] if isinstance(sess_with_free, dict) else []
+            session.check(
+                "session_reports_free_document",
+                st == 200
+                and sess_with_free.get("free_document_count", 0) >= 1
+                and scratch_sch.lower() in free_paths,
+                sess_with_free,
+            )
+            st, closed_free = session.call("close_documents", {"all_free_documents": True}, token, timeout=30.0)
+            session.check(
+                "close_all_free_documents",
+                st == 200 and any(p.lower() == scratch_sch.lower() for p in closed_free.get("closed_documents", [])),
+                closed_free,
+            )
+            st, sess_free_cleared = session.call("get_session", {}, token)
+            session.check(
+                "free_document_count_zero_after_close_all_free",
+                st == 200 and sess_free_cleared.get("free_document_count") == 0,
+                sess_free_cleared,
+            )
+
+            # 7c. Create a brand-new never-saved document (!File.Exists(path)) and discard it cleanly
+            #     via close_documents(unsaved_changes: "discard") with zero modal dialogs.
+            never_saved_sch = str(proj_dir / "NeverSaved.SchDoc")
+            st_ns, created_ns = session.call(
+                "create_document",
+                {"project_path": proj_path, "file_name": "NeverSaved.SchDoc", "kind": "sheet"},
+                token,
+                timeout=60.0,
+            )
+            session.check(
+                "create_never_saved_document",
+                st_ns == 200 and not Path(never_saved_sch).exists(),
+                created_ns,
+            )
+            st_cd, closed_ns = session.call(
+                "close_documents",
+                {"document_paths": [never_saved_sch], "unsaved_changes": "discard"},
+                token,
+                timeout=30.0,
+            )
+            session.check(
+                "discard_never_saved_document_no_modal",
+                st_cd == 200
+                and any(p.lower() == never_saved_sch.lower() for p in closed_ns.get("closed_documents", []))
+                and any(p.lower() == never_saved_sch.lower() for p in closed_ns.get("discarded_documents", []))
+                and not Path(never_saved_sch).exists(),
+                closed_ns,
+            )
+            # Detach the never-saved source entry so the project stays clean for subsequent steps.
+            session.call(
+                "remove_document",
+                {"project_path": proj_path, "document_path": never_saved_sch, "close_if_open": True},
+                token,
+                timeout=30.0,
+            )
+            session.call("save_documents", {"project_path": proj_path}, token, timeout=30.0)
+
+            # 8. Edit Main.SchDoc (make dirty) -> close_project(unsaved_changes: "discard") -> reopen confirms discard.
+            st, _ = session.call("open_document", {"document_path": main_sch, "focus": True}, token, timeout=30.0)
+            st_add, added_discard = session.call(
+                "create_objects",
+                {
+                    "document_path": main_sch,
+                    "units": "mil",
+                    "objects": [
+                        {"kind": "note", "corner1": {"x": 200, "y": 200}, "corner2": {"x": 900, "y": 500}, "text": "DISCARD_ME_NOTE"}
+                    ],
+                },
+                token,
+                timeout=30.0,
+            )
+            session.check("dirty_doc_for_discard_test", st_add == 200, added_discard)
+
+            st, closed_discard = session.call(
+                "close_project",
+                {"project_path": proj_path, "unsaved_changes": "discard"},
+                token,
+                timeout=60.0,
+            )
+            session.check(
+                "close_project_discard_no_modal",
+                st == 200
+                and any(p.lower() == proj_path.lower() for p in closed_discard.get("closed_projects", []))
+                and any(p.lower() == main_sch.lower() for p in closed_discard.get("discarded_documents", [])),
+                closed_discard,
+            )
+            st, sess_after_discard = session.call("get_session", {}, token)
+            session.check(
+                "open_project_count_zero_after_discard_close",
+                st == 200 and sess_after_discard.get("open_project_count") == 0,
+                sess_after_discard,
+            )
+
+            # Reopen and verify DISCARD_ME_NOTE did NOT persist.
+            st, reopened1 = session.call("open_project", {"project_path": proj_path}, token, timeout=60.0)
+            session.check("reopen_after_discard", st == 200, reopened1)
+            st, q1 = session.call("query_objects", {"document_path": main_sch, "filter": {"kinds": ["note"]}}, token, timeout=30.0)
+            notes1 = [o.get("text", "") for o in q1.get("objects", [])] if isinstance(q1, dict) else []
+            session.check("discarded_edit_not_persisted", st == 200 and "DISCARD_ME_NOTE" not in notes1, notes1)
+
+            # 9. Edit Main.SchDoc -> close_project(unsaved_changes: "save") -> reopen confirms saved edit persisted!
+            st_add2, added_save = session.call(
+                "create_objects",
+                {
+                    "document_path": main_sch,
+                    "units": "mil",
+                    "objects": [
+                        {"kind": "note", "corner1": {"x": 200, "y": 600}, "corner2": {"x": 900, "y": 900}, "text": "PERSIST_ME_NOTE"}
+                    ],
+                },
+                token,
+                timeout=30.0,
+            )
+            session.check("dirty_doc_for_save_close_test", st_add2 == 200, added_save)
+
+            st, closed_save = session.call(
+                "close_project",
+                {"project_path": proj_path, "unsaved_changes": "save"},
+                token,
+                timeout=60.0,
+            )
+            session.check(
+                "close_project_save_no_modal",
+                st == 200
+                and any(p.lower() == proj_path.lower() for p in closed_save.get("closed_projects", []))
+                and any(p.lower() == main_sch.lower() for p in closed_save.get("saved_documents", [])),
+                closed_save,
+            )
+            st, sess_after_save_close = session.call("get_session", {}, token)
+            session.check(
+                "open_project_count_zero_after_save_close",
+                st == 200 and sess_after_save_close.get("open_project_count") == 0,
+                sess_after_save_close,
+            )
+
+            # Reopen and verify PERSIST_ME_NOTE persisted cleanly!
+            st, reopened2 = session.call("open_project", {"project_path": proj_path}, token, timeout=60.0)
+            session.check("reopen_after_save_close", st == 200, reopened2)
+            st, q2 = session.call("query_objects", {"document_path": main_sch, "filter": {"kinds": ["note"]}}, token, timeout=30.0)
+            notes2 = [o.get("text", "") for o in q2.get("objects", [])] if isinstance(q2, dict) else []
+            session.check("saved_edit_persisted_across_close_reopen", st == 200 and "PERSIST_ME_NOTE" in notes2, notes2)
+
+            # Cleanly close all open projects at the end.
+            st, closed_all = session.call("close_project", {"all": True, "unsaved_changes": "discard"}, token, timeout=60.0)
+            session.check("close_project_all_cleanup", st == 200, closed_all)
+    finally:
+        session.end(quit_cleanly=True)
+    return session.finish()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent_monkey_host")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -3945,6 +4294,7 @@ def main(argv: list[str] | None = None) -> int:
         "layer-stack": run_layer_stack,
         "visual": run_visual,
         "multiboard": run_multiboard,
+        "project-lifecycle": run_project_lifecycle,
     }
     for name, help_text in (
         ("smoke", "start Altium hidden, check the server answers, end Altium"),
@@ -3969,6 +4319,7 @@ def main(argv: list[str] | None = None) -> int:
         ("layer-stack", "comprehensive get_layer_stack enrichment, Simbeor evaluate_impedance (forward/reverse/sweeps/custom/.sls), manage_layer_stack (profiles/traces/compute/exports/PNG diagrams/roughness), and save/reopen persistence"),
         ("visual", "capture_view on a fixture's schematic and board with PNG verification"),
         ("multiboard", "open synthetic .PrjMbd, create and query .MbsDoc and .MbaDoc documents"),
+        ("project-lifecycle", "full non-modal project and document lifecycle: focus empty project, dirty counts, close refuse/discard/save, save_documents all_open, compile_project, open_document, close_documents, remove_document without Free Document leaks"),
     ):
         command = sub.add_parser(name, help=help_text)
         command.add_argument("--altium-root", required=True)

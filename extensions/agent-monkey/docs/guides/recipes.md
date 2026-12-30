@@ -529,3 +529,62 @@ Undo step (works on AD 24.10–26.12) before running `update_pcb`:
   ]
 }
 ```
+
+## 15. Clean Project & Document Lifecycle (Create → Compile → Save → Close)
+
+Drive a project cleanly from creation through compilation, saving, detaching a
+temporary sheet, and non-modal closing without leaving leaked Free Documents or
+unsaved-changes popups:
+
+1. Create and focus the empty project (`create_project`, then `focus_project`
+   with `open_document: false` if needed) and add sheets/boards with
+   `create_document`.
+2. Compile headlessly and inspect errors/warnings without stealing focus to the
+   Messages panel:
+
+**`POST /api/v1/ops/compile_project`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb",
+  "force": true,
+  "include_violations": true,
+  "max_violations": 100
+}
+```
+
+3. Save all modified open projects, child documents, and Free Documents at once:
+
+**`POST /api/v1/ops/save_documents`**
+
+```json
+{
+  "all_open": true
+}
+```
+
+4. Detach an obsolete sheet cleanly (closes its tab first so it does not leak
+   into Free Documents, and leaves the file intact on disk):
+
+**`POST /api/v1/ops/remove_document`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb",
+  "document_path": "C:\\work\\new_board\\Scratch.SchDoc",
+  "close_if_open": true,
+  "unsaved_changes": "refuse"
+}
+```
+
+5. Close the project cleanly (defaults to `unsaved_changes: "refuse"`, or pass
+   `"save"` / `"discard"`):
+
+**`POST /api/v1/ops/close_project`**
+
+```json
+{
+  "project_path": "C:\\work\\new_board\\NewBoard.PrjPcb",
+  "unsaved_changes": "save"
+}
+```

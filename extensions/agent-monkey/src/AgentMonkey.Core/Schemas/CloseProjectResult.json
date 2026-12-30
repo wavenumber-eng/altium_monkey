@@ -1,0 +1,67 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:close_project_result:a0",
+    "type": "object",
+    "properties": {
+        "type": {
+            "type": "string",
+            "const": "agent_monkey.close_project_result"
+        },
+        "version": {
+            "type": "string",
+            "const": "a0"
+        },
+        "dry_run": {
+            "type": "boolean"
+        },
+        "closed_projects": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "closed_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "saved_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "discarded_documents": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        },
+        "focused_project_path": {
+            "type": "string",
+            "description": "Focused project path remaining after closing, or empty string if none remain open."
+        },
+        "warnings": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            }
+        }
+    },
+    "required": [
+        "type",
+        "version",
+        "dry_run",
+        "closed_projects",
+        "closed_documents",
+        "saved_documents",
+        "discarded_documents",
+        "focused_project_path",
+        "warnings"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Result of close_project."
+}

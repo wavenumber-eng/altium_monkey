@@ -493,19 +493,158 @@ internal static class DocumentCreate
         json.WriteEndObject();
     }
 
+    internal static bool TrySaveServerDocument(IServerDocument doc, string path, out string? error)
+    {
+        error = null;
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
+            {
+                error = "Refused to save untitled or unrooted document \"" + path + "\" because saving it would trigger Altium's modal Save As dialog.";
+                return false;
+            }
+
+            string docFileName = doc.GetFileName() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(docFileName) || !Path.IsPathFullyQualified(docFileName))
+            {
+                error = "Refused to save document \"" + path + "\" because Altium reports an untitled or unrooted file name (\"" + docFileName + "\"), which would trigger a modal Save As dialog.";
+                return false;
+            }
+
+            string ext = Path.GetExtension(path);
+            string saveKind = ext.Equals(".PcbDoc", StringComparison.OrdinalIgnoreCase) || ext.Equals(".PcbLib", StringComparison.OrdinalIgnoreCase)
+                ? "Binary"
+                : string.Empty;
+            bool ok = doc.DoSafeFileSave(saveKind) || doc.DoFileSave(saveKind);
+            if (!ok)
+            {
+                error = "Altium did not save " + path + ".";
+                return false;
+            }
+
+            if (doc.GetModified())
+            {
+                error = "Altium reported saving " + path + " but the document is still marked modified.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "Failed to save " + path + ": " + ex.Message;
+            return false;
+        }
+    }
+
+    private static void CollectProjectSaveTargets(
+        IClient client,
+        IProject project,
+        bool includeProject,
+        HashSet<string> seen,
+        List<(string Path, IServerDocument? ServerDoc)> targets)
+    {
+        string fullProjPath = project.DM_ProjectFullPath();
+        foreach (IDocument projectDoc in LiveDesign.ProjectDocuments(client, project))
+        {
+            string docPath = projectDoc.DM_FullPath() ?? string.Empty;
+            string key = LiveDesign.NormalizePathKey(docPath);
+            if (key.Length == 0 || !seen.Add(key))
+            {
+                continue;
+            }
+
+            IServerDocument? doc = client.GetDocumentByPath(docPath);
+            if (doc != null)
+            {
+                targets.Add((docPath, doc));
+            }
+        }
+
+        // Also include any open in-memory source document whose DM_GetDocumentFromPath has not populated yet.
+        foreach (IServerDocument openDoc in LiveDesign.EnumerateOpenServerDocuments(client))
+        {
+            string docPath;
+            try
+            {
+                docPath = openDoc.GetFileName() ?? string.Empty;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
+            {
+                continue;
+            }
+
+            int srcIdx;
+            try
+            {
+                srcIdx = project.DM_IndexOfSourceDocument(docPath);
+            }
+            catch
+            {
+                continue;
+            }
+
+            string key = LiveDesign.NormalizePathKey(docPath);
+            if (srcIdx >= 0 && key.Length > 0 && seen.Add(key))
+            {
+                targets.Add((docPath, openDoc));
+            }
+        }
+
+        string projKey = LiveDesign.NormalizePathKey(fullProjPath);
+        if (includeProject && projKey.Length > 0 && seen.Add(projKey))
+        {
+            IServerDocument? projDoc = LiveDesign.ProjectServerDocument(client, project);
+            if (projDoc != null)
+            {
+                targets.Add((fullProjPath, projDoc));
+            }
+        }
+    }
+
     private static void SaveDocuments(IClient client, JsonElement input, Utf8JsonWriter json)
     {
         bool dryRun = input.TryGetProperty("dry_run", out JsonElement dryEl) && dryEl.GetBoolean();
         bool includeProject = !input.TryGetProperty("include_project", out JsonElement incEl) || incEl.GetBoolean();
+        bool allOpen = input.TryGetProperty("all_open", out JsonElement allEl) && allEl.GetBoolean();
         var targets = new List<(string Path, IServerDocument? ServerDoc)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var warnings = new List<string>();
 
         bool hasPaths = input.TryGetProperty("document_paths", out JsonElement pathsEl) && pathsEl.ValueKind == JsonValueKind.Array && pathsEl.GetArrayLength() > 0;
         bool hasProject = input.TryGetProperty("project_path", out JsonElement projEl) && projEl.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(projEl.GetString());
-        if (!hasPaths && !hasProject)
+        ProjectLifecycleHelpers.ValidateSaveDocumentsSelectors(hasPaths, hasProject, allOpen);
+
+        if (allOpen)
         {
-            throw OperationException.BadInput("Provide document_paths and/or project_path to save.");
+            foreach (IProject project in LiveDesign.OpenProjects().OrderBy(p => p.DM_ProjectFullPath(), StringComparer.OrdinalIgnoreCase))
+            {
+                CollectProjectSaveTargets(client, project, includeProject, seen, targets);
+            }
+
+            foreach (IServerDocument freeDoc in LiveDesign.EnumerateOpenFreeDocuments(client))
+            {
+                string docPath;
+                try
+                {
+                    docPath = freeDoc.GetFileName() ?? string.Empty;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                string key = LiveDesign.NormalizePathKey(docPath);
+                if (key.Length > 0 && seen.Add(key))
+                {
+                    targets.Add((docPath, freeDoc));
+                }
+            }
         }
 
         if (hasPaths)
@@ -540,67 +679,7 @@ internal static class DocumentCreate
         {
             string projPath = ReadOperations.RequireAbsolutePath(input, "project_path");
             IProject project = LiveDesign.RequireOpenProject(projPath);
-            string fullProjPath = project.DM_ProjectFullPath();
-            foreach (IDocument projectDoc in LiveDesign.ProjectDocuments(client, project))
-            {
-                string docPath = projectDoc.DM_FullPath() ?? string.Empty;
-                string key = LiveDesign.NormalizePathKey(docPath);
-                if (key.Length == 0 || !seen.Add(key))
-                {
-                    continue;
-                }
-
-                IServerDocument? doc = client.GetDocumentByPath(docPath);
-                if (doc != null)
-                {
-                    targets.Add((docPath, doc));
-                }
-            }
-
-            // Also include any open in-memory source document whose DM_GetDocumentFromPath has not populated yet.
-            foreach (IServerDocument openDoc in LiveDesign.EnumerateOpenServerDocuments(client))
-            {
-                string docPath;
-                try
-                {
-                    docPath = openDoc.GetFileName() ?? string.Empty;
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
-                {
-                    continue;
-                }
-
-                int srcIdx;
-                try
-                {
-                    srcIdx = project.DM_IndexOfSourceDocument(docPath);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                string key = LiveDesign.NormalizePathKey(docPath);
-                if (srcIdx >= 0 && key.Length > 0 && seen.Add(key))
-                {
-                    targets.Add((docPath, openDoc));
-                }
-            }
-
-            string projKey = LiveDesign.NormalizePathKey(fullProjPath);
-            if (includeProject && projKey.Length > 0 && seen.Add(projKey))
-            {
-                IServerDocument? projDoc = project.DM_ServerDocument() ?? client.GetDocumentByPath(fullProjPath);
-                if (projDoc != null)
-                {
-                    targets.Add((fullProjPath, projDoc));
-                }
-            }
+            CollectProjectSaveTargets(client, project, includeProject, seen, targets);
         }
 
         var saved = new List<string>();
@@ -626,14 +705,9 @@ internal static class DocumentCreate
                 continue;
             }
 
-            string ext = Path.GetExtension(path);
-            string saveKind = ext.Equals(".PcbDoc", StringComparison.OrdinalIgnoreCase) || ext.Equals(".PcbLib", StringComparison.OrdinalIgnoreCase)
-                ? "Binary"
-                : string.Empty;
-            bool ok = doc.DoSafeFileSave(saveKind) || doc.DoFileSave(saveKind);
-            if (!ok)
+            if (!TrySaveServerDocument(doc, path, out string? saveError))
             {
-                warnings.Add("Altium did not save " + path + ".");
+                warnings.Add(saveError ?? ("Altium did not save " + path + "."));
             }
             else
             {

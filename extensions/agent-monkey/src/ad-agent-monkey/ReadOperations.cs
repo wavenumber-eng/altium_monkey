@@ -51,11 +51,12 @@ internal sealed class ReadOperations
 
     internal static void RegisterOffUi(
         IDictionary<string, AsyncOffUiOperation> offUiOperations,
+        IClient client,
         UiWorkQueue queue,
         Func<AgentMonkeyServer?> getServer)
     {
         offUiOperations["open_project"] = (input, writer, cancellation) =>
-            OpenProjectOffUiAsync(queue, getServer, input, writer, cancellation);
+            OpenProjectOffUiAsync(client, queue, getServer, input, writer, cancellation);
     }
 
     private void GetSession(JsonElement input, Utf8JsonWriter writer)
@@ -133,6 +134,26 @@ internal sealed class ReadOperations
             writer.WriteEndObject();
         }
 
+        writer.WriteString("workspace_path", LiveDesign.WorkspacePath());
+        List<string> freePaths = LiveDesign.EnumerateOpenFreeDocuments(live.Client)
+            .Select(d =>
+            {
+                try { return d.GetFileName() ?? string.Empty; }
+                catch { return string.Empty; }
+            })
+            .Where(p => p.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        writer.WriteNumber("free_document_count", freePaths.Count);
+        writer.WriteStartArray("free_document_paths");
+        foreach (string fp in freePaths)
+        {
+            writer.WriteStringValue(fp);
+        }
+
+        writer.WriteEndArray();
+
         writer.WriteEndObject();
     }
 
@@ -144,7 +165,7 @@ internal sealed class ReadOperations
         writer.WriteStartArray("projects");
         foreach (IProject project in LiveDesign.OpenProjects().OrderBy(project => project.DM_ProjectFullPath(), StringComparer.OrdinalIgnoreCase))
         {
-            WriteProject(writer, project, focused);
+            WriteProject(writer, live.Client, project, focused);
         }
 
         writer.WriteEndArray();
@@ -161,9 +182,15 @@ internal sealed class ReadOperations
         string VaultGuid,
         string VaultHrid,
         bool VcsActive,
-        bool WasOpen);
+        bool IsModified,
+        bool NeedsCompile,
+        int OpenDocumentCount,
+        int ModifiedDocumentCount,
+        bool WasOpen,
+        string? FocusedDocumentPath = null);
 
     private static async Task OpenProjectOffUiAsync(
+        IClient client,
         UiWorkQueue queue,
         Func<AgentMonkeyServer?> getServer,
         JsonElement input,
@@ -175,14 +202,14 @@ internal sealed class ReadOperations
         MultiBoardPreflightResult preflight = MultiBoardPreflight.InspectProject(path, x3Available);
 
         UiWorkOutcome<ProjectSnapshot> work = await queue.RunWithTimingAsync(
-            () => OpenProjectOnUi(path),
+            () => OpenProjectOnUi(client, path),
             cancellation).ConfigureAwait(false);
         OperationTimingContext.RecordUiTiming(work.QueueWaitMs, work.UiExecMs);
 
         WriteProjectResult(writer, work.Value, preflight.Warnings);
     }
 
-    private static ProjectSnapshot OpenProjectOnUi(string path)
+    private static ProjectSnapshot OpenProjectOnUi(IClient client, string path)
     {
         IProject? project = LiveDesign.FindOpenProject(path);
         bool wasOpen = project != null;
@@ -203,75 +230,121 @@ internal sealed class ReadOperations
                 throw new OperationException(500, "open_failed", "Altium did not open " + path + ".");
         }
 
-        return CaptureProjectSnapshot(project, wasOpen);
+        return CaptureProjectSnapshot(client, project, wasOpen);
     }
 
     private void FocusProject(JsonElement input, Utf8JsonWriter writer)
     {
         string path = RequireAbsolutePath(input, "project_path");
+        bool openDocument = !input.TryGetProperty("open_document", out JsonElement openDocEl) || openDocEl.GetBoolean();
         IProject project = LiveDesign.RequireOpenProject(path);
-        if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+        var warnings = new List<string>();
+        string focusedDocumentPath = string.Empty;
+
+        if (!openDocument)
         {
-            List<IDocument> logicalDocs = LiveDesign.LogicalDocuments(project).ToList();
-            IDocument? document = project.DM_TopLevelLogicalDocument();
-            if (document == null || Selection.IsHeavyOrModalDocument(document))
+            if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
             {
-                document = logicalDocs.FirstOrDefault(d => MultiBoardObjects.IsMbsKind(d.DM_DocumentKind(), d.DM_FullPath() ?? string.Empty))
-                    ?? logicalDocs.FirstOrDefault(d => string.Equals(d.DM_DocumentKind(), "SCH", StringComparison.OrdinalIgnoreCase))
-                    ?? logicalDocs.FirstOrDefault(d => string.Equals(d.DM_DocumentKind(), "PCB", StringComparison.OrdinalIgnoreCase))
-                    ?? logicalDocs.FirstOrDefault(d => !Selection.IsHeavyOrModalDocument(d));
-            }
-
-            if (document == null)
-            {
-                List<IDocument> mbaDocs = logicalDocs
-                    .Where(d => MultiBoardObjects.IsMbaKind(d.DM_DocumentKind(), d.DM_FullPath() ?? string.Empty))
-                    .ToList();
-                if (mbaDocs.Count > 0 && path.EndsWith(".PrjMbd", StringComparison.OrdinalIgnoreCase))
+                project.DM_SetAsCurrentProject();
+                if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
                 {
-                    IServerDocument? openMba = mbaDocs
-                        .Select(d => d.DM_FullPath() ?? string.Empty)
-                        .Where(p => p.Length > 0)
-                        .Select(p => live.Client.GetDocumentByPath(p))
-                        .FirstOrDefault(s => s != null);
-                    if (openMba != null)
-                    {
-                        live.Client.ShowDocument(openMba);
-                        if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
-                        {
-                            throw new OperationException(500, "focus_failed", "Altium showed " + (openMba.GetFileName() ?? path) + " but kept another project focused.");
-                        }
-
-                        WriteProjectResult(writer, CaptureProjectSnapshot(project, wasOpen: true), warnings: null);
-                        return;
-                    }
-
-                    string mbaPath = mbaDocs[0].DM_FullPath() ?? string.Empty;
-                    string mbaName = mbaPath.Length > 0 ? Path.GetFileName(mbaPath) : ".MbaDoc";
-                    throw new OperationException(
-                        409,
-                        "mba_not_open",
-                        "Cannot focus " + Path.GetFileName(path) + " because its only document is closed 3D Multi-Board Assembly '" + mbaName +
-                        "'. Auto-opening a .MbaDoc triggers heavy 3D STEP tessellation on Altium's UI thread. " +
-                        "Open it manually in Altium if 3D mechanical checks are needed; for headless offline inspection without stalling Altium, run `x3 inspect mba \"" +
-                        (mbaPath.Length > 0 ? mbaPath : path) + "\" --json`, `x3 compile \"" + path + "\"`, or `x3 inspect system-nets \"" + path + "\" --json`.");
+                    throw new OperationException(500, "focus_failed", "Altium did not set " + path + " as the current project.");
                 }
-
-                throw new OperationException(500, "focus_failed", "Altium could not find a safe document to focus for " + path + " (.MbaDoc and .IntLib documents are never auto-opened).");
             }
 
-            if (!document.DM_OpenAndFocusDocument())
+            WriteProjectResult(writer, CaptureProjectSnapshot(live.Client, project, wasOpen: true, focusedDocumentPath: string.Empty), warnings: null);
+            return;
+        }
+
+        if (LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+        {
+            (string currentDoc, _) = live.CurrentDocument();
+            if (currentDoc.Length > 0 && LiveDesign.SamePath(LiveDesign.FindOwningOpenProjectPath(currentDoc), path))
             {
-                throw new OperationException(500, "focus_failed", "Altium could not show a document of " + path + ".");
+                focusedDocumentPath = currentDoc;
+            }
+
+            WriteProjectResult(writer, CaptureProjectSnapshot(live.Client, project, wasOpen: true, focusedDocumentPath: focusedDocumentPath), warnings: null);
+            return;
+        }
+
+        List<IDocument> logicalDocs = LiveDesign.LogicalDocuments(project).ToList();
+        IDocument? document = project.DM_TopLevelLogicalDocument();
+        if (document == null || Selection.IsHeavyOrModalDocument(document))
+        {
+            document = logicalDocs.FirstOrDefault(d => MultiBoardObjects.IsMbsKind(d.DM_DocumentKind(), d.DM_FullPath() ?? string.Empty))
+                ?? logicalDocs.FirstOrDefault(d => string.Equals(d.DM_DocumentKind(), "SCH", StringComparison.OrdinalIgnoreCase))
+                ?? logicalDocs.FirstOrDefault(d => string.Equals(d.DM_DocumentKind(), "PCB", StringComparison.OrdinalIgnoreCase))
+                ?? logicalDocs.FirstOrDefault(d => !Selection.IsHeavyOrModalDocument(d));
+        }
+
+        if (document != null)
+        {
+            if (document.DM_OpenAndFocusDocument())
+            {
+                focusedDocumentPath = document.DM_FullPath() ?? string.Empty;
             }
 
             if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
             {
-                throw new OperationException(500, "focus_failed", "Altium showed " + document.DM_FullPath() + " but kept another project focused.");
+                project.DM_SetAsCurrentProject();
             }
+
+            if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+            {
+                throw new OperationException(500, "focus_failed", "Altium showed " + (document.DM_FullPath() ?? path) + " but kept another project focused.");
+            }
+
+            WriteProjectResult(writer, CaptureProjectSnapshot(live.Client, project, wasOpen: true, focusedDocumentPath: focusedDocumentPath), warnings: null);
+            return;
         }
 
-        WriteProjectResult(writer, CaptureProjectSnapshot(project, wasOpen: true), warnings: null);
+        // Check if an .MbaDoc is already open so we can focus it without triggering 3D tessellation.
+        List<IDocument> mbaDocs = logicalDocs
+            .Where(d => MultiBoardObjects.IsMbaKind(d.DM_DocumentKind(), d.DM_FullPath() ?? string.Empty))
+            .ToList();
+        IServerDocument? openMba = mbaDocs
+            .Select(d => d.DM_FullPath() ?? string.Empty)
+            .Where(p => p.Length > 0)
+            .Select(p => live.Client.GetDocumentByPath(p))
+            .FirstOrDefault(s => s != null);
+        if (openMba != null)
+        {
+            live.Client.ShowDocument(openMba);
+            if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+            {
+                project.DM_SetAsCurrentProject();
+            }
+
+            if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+            {
+                throw new OperationException(500, "focus_failed", "Altium showed " + (openMba.GetFileName() ?? path) + " but kept another project focused.");
+            }
+
+            WriteProjectResult(writer, CaptureProjectSnapshot(live.Client, project, wasOpen: true, focusedDocumentPath: openMba.GetFileName() ?? string.Empty), warnings: null);
+            return;
+        }
+
+        // Fallback cleanly to DM_SetAsCurrentProject() for empty projects or projects containing only .IntLib / closed .MbaDoc.
+        project.DM_SetAsCurrentProject();
+        if (!LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+        {
+            throw new OperationException(500, "focus_failed", "Altium could not set " + path + " as the current project.");
+        }
+
+        if (mbaDocs.Count > 0)
+        {
+            warnings.Add("Focused project without auto-opening closed .MbaDoc 3D assembly to avoid STEP tessellation stalls.");
+        }
+        else if (logicalDocs.Count > 0)
+        {
+            warnings.Add("Focused project without auto-opening .IntLib or unsupported documents.");
+        }
+
+        WriteProjectResult(
+            writer,
+            CaptureProjectSnapshot(live.Client, project, wasOpen: true, focusedDocumentPath: string.Empty),
+            warnings: warnings.Count > 0 ? warnings : null);
     }
 
     private void ListProjectDocuments(JsonElement input, Utf8JsonWriter writer)
@@ -281,6 +354,7 @@ internal sealed class ReadOperations
         writer.WriteStartObject();
         Header(writer, "agent_monkey.project_documents", live: true);
         writer.WriteString("project_path", project.DM_ProjectFullPath());
+        writer.WriteBoolean("project_modified", LiveDesign.IsProjectModified(live.Client, project));
         writer.WriteStartArray("documents");
         foreach (IDocument document in LiveDesign.ProjectDocuments(live.Client, project))
         {
@@ -319,10 +393,105 @@ internal sealed class ReadOperations
         }
     }
 
-    private static void WriteProject(Utf8JsonWriter writer, IProject project, string focusedPath)
+    private static (int OpenCount, int ModifiedCount) CountOpenAndModifiedDocuments(IClient client, IProject project)
+    {
+        int openCount = 0;
+        int modifiedCount = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string projKey = LiveDesign.NormalizePathKey(project.DM_ProjectFullPath() ?? string.Empty);
+
+        foreach (IDocument document in LiveDesign.ProjectDocuments(client, project))
+        {
+            string docPath = document.DM_FullPath() ?? string.Empty;
+            string key = LiveDesign.NormalizePathKey(docPath);
+            if (key.Length == 0 || key.Equals(projKey, StringComparison.OrdinalIgnoreCase) || !seen.Add(key))
+            {
+                continue;
+            }
+
+            IServerDocument? open = null;
+            try
+            {
+                open = client.GetDocumentByPath(docPath);
+            }
+            catch
+            {
+            }
+
+            if (open != null)
+            {
+                openCount++;
+                try
+                {
+                    if (open.GetModified())
+                    {
+                        modifiedCount++;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        // Also scan open in-memory source documents whose DM_GetDocumentFromPath has not populated yet
+        // (matching CollectOpenProjectChildDocuments and CollectProjectSaveTargets).
+        foreach (IServerDocument openDoc in LiveDesign.EnumerateOpenServerDocuments(client))
+        {
+            string docPath;
+            try
+            {
+                docPath = openDoc.GetFileName() ?? string.Empty;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
+            {
+                continue;
+            }
+
+            string key = LiveDesign.NormalizePathKey(docPath);
+            if (key.Length == 0 || key.Equals(projKey, StringComparison.OrdinalIgnoreCase) || seen.Contains(key))
+            {
+                continue;
+            }
+
+            int srcIdx = -1;
+            try
+            {
+                srcIdx = project.DM_IndexOfSourceDocument(docPath);
+            }
+            catch
+            {
+            }
+
+            if (srcIdx >= 0 && seen.Add(key))
+            {
+                openCount++;
+                try
+                {
+                    if (openDoc.GetModified())
+                    {
+                        modifiedCount++;
+                    }
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        return (openCount, modifiedCount);
+    }
+
+    private static void WriteProject(Utf8JsonWriter writer, IClient client, IProject project, string focusedPath)
     {
         string path = project.DM_ProjectFullPath();
         AltiumSdkCompat.ProjectCloudInfo cloud = AltiumSdkCompat.ReadProjectCloudInfo(project);
+        (int openDocs, int modifiedDocs) = CountOpenAndModifiedDocuments(client, project);
         writer.WriteStartObject();
         writer.WriteString("path", path);
         writer.WriteString("name", Path.GetFileName(path));
@@ -333,13 +502,18 @@ internal sealed class ReadOperations
         writer.WriteString("vault_guid", cloud.VaultGuid);
         writer.WriteString("vault_hrid", cloud.VaultHrid);
         writer.WriteBoolean("vcs_active", cloud.VcsActive);
+        writer.WriteBoolean("is_modified", LiveDesign.IsProjectModified(client, project));
+        writer.WriteBoolean("needs_compile", LiveDesign.ProjectNeedsCompile(project));
+        writer.WriteNumber("open_document_count", openDocs);
+        writer.WriteNumber("modified_document_count", modifiedDocs);
         writer.WriteEndObject();
     }
 
-    private static ProjectSnapshot CaptureProjectSnapshot(IProject project, bool wasOpen)
+    private static ProjectSnapshot CaptureProjectSnapshot(IClient client, IProject project, bool wasOpen, string? focusedDocumentPath = null)
     {
         string path = project.DM_ProjectFullPath();
         AltiumSdkCompat.ProjectCloudInfo cloud = AltiumSdkCompat.ReadProjectCloudInfo(project);
+        (int openDocs, int modifiedDocs) = CountOpenAndModifiedDocuments(client, project);
         return new ProjectSnapshot(
             path,
             Path.GetFileName(path),
@@ -350,7 +524,12 @@ internal sealed class ReadOperations
             cloud.VaultGuid,
             cloud.VaultHrid,
             cloud.VcsActive,
-            wasOpen);
+            LiveDesign.IsProjectModified(client, project),
+            LiveDesign.ProjectNeedsCompile(project),
+            openDocs,
+            modifiedDocs,
+            wasOpen,
+            focusedDocumentPath);
     }
 
     private static void WriteProjectResult(Utf8JsonWriter writer, ProjectSnapshot project, IReadOnlyList<string>? warnings)
@@ -368,8 +547,17 @@ internal sealed class ReadOperations
         writer.WriteString("vault_guid", project.VaultGuid);
         writer.WriteString("vault_hrid", project.VaultHrid);
         writer.WriteBoolean("vcs_active", project.VcsActive);
+        writer.WriteBoolean("is_modified", project.IsModified);
+        writer.WriteBoolean("needs_compile", project.NeedsCompile);
+        writer.WriteNumber("open_document_count", project.OpenDocumentCount);
+        writer.WriteNumber("modified_document_count", project.ModifiedDocumentCount);
         writer.WriteEndObject();
         writer.WriteBoolean("was_open", project.WasOpen);
+        if (project.FocusedDocumentPath != null)
+        {
+            writer.WriteString("focused_document_path", project.FocusedDocumentPath);
+        }
+
         if (warnings is { Count: > 0 })
         {
             writer.WriteStartArray("warnings");

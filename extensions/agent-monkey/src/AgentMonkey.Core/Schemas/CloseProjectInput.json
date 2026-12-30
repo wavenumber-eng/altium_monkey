@@ -1,0 +1,51 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:close_project_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an open project to close. Required unless all is true; cannot be combined with all: true."
+        },
+        "all": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to close every open project in the workspace (excluding Free Documents)."
+        },
+        "unsaved_changes": {
+            "$ref": "#/$defs/UnsavedChangesPolicy",
+            "default": "refuse",
+            "description": "Dirty-state policy: refuse (default, returns 409 listing dirty paths), save (saves before closing), or discard (clears modified flags and closes without saving)."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and return the planned closures without saving, discarding, or closing anything."
+        }
+    },
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to close one open project or all open projects without modal prompts.",
+    "$defs": {
+        "UnsavedChangesPolicy": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "refuse"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                },
+                {
+                    "type": "string",
+                    "const": "discard"
+                }
+            ],
+            "description": "How to handle open documents or projects with unsaved edits."
+        }
+    }
+}

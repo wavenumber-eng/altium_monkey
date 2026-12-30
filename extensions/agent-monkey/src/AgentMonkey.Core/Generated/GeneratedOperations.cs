@@ -77,12 +77,33 @@ public static class GeneratedOperations
             static utf8 => ContractJson.Validate<CaptureViewInput>(utf8),
             static utf8 => ContractJson.Validate<CaptureViewResult>(utf8)),
         new GeneratedOperation(
+            "close_documents",
+            "POST",
+            "/api/v1/ops/close_documents",
+            false,
+            static utf8 => ContractJson.Validate<CloseDocumentsInput>(utf8),
+            static utf8 => ContractJson.Validate<CloseDocumentsResult>(utf8)),
+        new GeneratedOperation(
+            "close_project",
+            "POST",
+            "/api/v1/ops/close_project",
+            false,
+            static utf8 => ContractJson.Validate<CloseProjectInput>(utf8),
+            static utf8 => ContractJson.Validate<CloseProjectResult>(utf8)),
+        new GeneratedOperation(
             "compare_sch_pcb",
             "POST",
             "/api/v1/ops/compare_sch_pcb",
             false,
             static utf8 => ContractJson.Validate<CompareSchPcbInput>(utf8),
             static utf8 => ContractJson.Validate<CompareSchPcbResult>(utf8)),
+        new GeneratedOperation(
+            "compile_project",
+            "POST",
+            "/api/v1/ops/compile_project",
+            false,
+            static utf8 => ContractJson.Validate<CompileProjectInput>(utf8),
+            static utf8 => ContractJson.Validate<CompileProjectResult>(utf8)),
         new GeneratedOperation(
             "create_cloud_component",
             "POST",
@@ -144,7 +165,7 @@ public static class GeneratedOperations
             "POST",
             "/api/v1/ops/focus_project",
             false,
-            static utf8 => ContractJson.Validate<ProjectPathInput>(utf8),
+            static utf8 => ContractJson.Validate<FocusProjectInput>(utf8),
             static utf8 => ContractJson.Validate<ProjectResult>(utf8)),
         new GeneratedOperation(
             "get_agent_guide",
@@ -462,6 +483,13 @@ public static class GeneratedOperations
             static utf8 => ContractJson.Validate<OpenComponentSourceInput>(utf8),
             static utf8 => ContractJson.Validate<ComponentSourceResult>(utf8)),
         new GeneratedOperation(
+            "open_document",
+            "POST",
+            "/api/v1/ops/open_document",
+            false,
+            static utf8 => ContractJson.Validate<OpenDocumentInput>(utf8),
+            static utf8 => ContractJson.Validate<OpenDocumentResult>(utf8)),
+        new GeneratedOperation(
             "open_project",
             "POST",
             "/api/v1/ops/open_project",
@@ -503,6 +531,13 @@ public static class GeneratedOperations
             false,
             static utf8 => ContractJson.Validate<RefactorNetInput>(utf8),
             static utf8 => ContractJson.Validate<RefactorNetResult>(utf8)),
+        new GeneratedOperation(
+            "remove_document",
+            "POST",
+            "/api/v1/ops/remove_document",
+            false,
+            static utf8 => ContractJson.Validate<RemoveDocumentInput>(utf8),
+            static utf8 => ContractJson.Validate<RemoveDocumentResult>(utf8)),
         new GeneratedOperation(
             "repour_polygons",
             "POST",

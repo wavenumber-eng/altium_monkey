@@ -170,6 +170,255 @@ internal sealed class LiveDesign
             "project_not_open",
             "No open project has the path " + projectPath + ". Call list_projects, or open_project first.");
 
+    internal static IServerDocument? ProjectServerDocument(IClient client, IProject project)
+    {
+        try
+        {
+            IServerDocument? serverDoc = project.DM_ServerDocument();
+            if (serverDoc != null)
+            {
+                return serverDoc;
+            }
+        }
+        catch
+        {
+        }
+
+        string path = project.DM_ProjectFullPath() ?? string.Empty;
+        if (path.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            return client.GetDocumentByPath(path);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsProjectModified(IClient client, IProject project)
+    {
+        try
+        {
+            return ProjectServerDocument(client, project)?.GetModified() ?? false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static bool ProjectNeedsCompile(IProject project)
+    {
+        try
+        {
+            return project.DM_NeedsCompile();
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string WorkspacePath()
+    {
+        try
+        {
+            string path = Workspace.DM_WorkspaceFullPath() ?? string.Empty;
+            return Path.IsPathRooted(path) ? path : string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    internal static string FindOwningOpenProjectPath(string documentPath)
+    {
+        if (string.IsNullOrWhiteSpace(documentPath))
+        {
+            return string.Empty;
+        }
+
+        foreach (IProject project in OpenProjects())
+        {
+            try
+            {
+                if (Path.IsPathRooted(documentPath) && project.DM_IndexOfSourceDocument(documentPath) >= 0)
+                {
+                    return project.DM_ProjectFullPath() ?? string.Empty;
+                }
+            }
+            catch
+            {
+            }
+
+            foreach (IDocument doc in LogicalDocuments(project))
+            {
+                if (SamePath(doc.DM_FullPath(), documentPath))
+                {
+                    return project.DM_ProjectFullPath() ?? string.Empty;
+                }
+            }
+        }
+
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// Enumerates currently open standalone Free Documents (not owned by any open project).
+    /// Excludes project files, workspace files, and internal non-file views.
+    /// </summary>
+    internal static List<IServerDocument> EnumerateOpenFreeDocuments(IClient client)
+    {
+        var result = new List<IServerDocument>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var ownedProjectPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var openProjects = OpenProjects();
+        foreach (IProject project in openProjects)
+        {
+            string pKey = NormalizePathKey(project.DM_ProjectFullPath() ?? string.Empty);
+            if (pKey.Length > 0)
+            {
+                ownedProjectPaths.Add(pKey);
+            }
+        }
+
+        string wsPath = NormalizePathKey(WorkspacePath());
+        if (wsPath.Length > 0)
+        {
+            ownedProjectPaths.Add(wsPath);
+        }
+
+        bool IsOwnedByAnyProject(string docPath)
+        {
+            string key = NormalizePathKey(docPath);
+            if (key.Length == 0 || ownedProjectPaths.Contains(key))
+            {
+                return true;
+            }
+
+            if (ProjectLifecycleHelpers.IsProjectFilePath(docPath))
+            {
+                return true;
+            }
+
+            foreach (IProject project in openProjects)
+            {
+                try
+                {
+                    if (Path.IsPathRooted(docPath) && project.DM_IndexOfSourceDocument(docPath) >= 0)
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+
+                foreach (IDocument doc in LogicalDocuments(project))
+                {
+                    if (SamePath(doc.DM_FullPath(), docPath))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        // First inspect Altium's Free Documents pseudo-project.
+        try
+        {
+            IProject? freeProj = Workspace.DM_FreeDocumentsProject();
+            if (freeProj != null)
+            {
+                foreach (IDocument doc in LogicalDocuments(freeProj))
+                {
+                    string docPath = doc.DM_FullPath() ?? string.Empty;
+                    if (docPath.Length == 0 || !Path.IsPathRooted(docPath) || IsOwnedByAnyProject(docPath))
+                    {
+                        continue;
+                    }
+
+                    IServerDocument? serverDoc = null;
+                    try
+                    {
+                        serverDoc = client.GetDocumentByPath(docPath);
+                    }
+                    catch
+                    {
+                    }
+
+                    if (serverDoc != null)
+                    {
+                        string serverDocPath;
+                        try
+                        {
+                            serverDocPath = serverDoc.GetFileName() ?? string.Empty;
+                        }
+                        catch
+                        {
+                            continue;
+                        }
+
+                        if (serverDocPath.Length == 0 || !Path.IsPathRooted(serverDocPath))
+                        {
+                            continue;
+                        }
+
+                        string key = NormalizePathKey(serverDocPath);
+                        if (key.Length > 0 && seen.Add(key))
+                        {
+                            result.Add(serverDoc);
+                        }
+                    }
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        // Also catch any open file-backed server document not owned by any open project.
+        foreach (IServerDocument serverDoc in EnumerateOpenServerDocuments(client))
+        {
+            string docPath;
+            try
+            {
+                docPath = serverDoc.GetFileName() ?? string.Empty;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (docPath.Length == 0 || !Path.IsPathRooted(docPath))
+            {
+                continue;
+            }
+
+            if (IsOwnedByAnyProject(docPath))
+            {
+                continue;
+            }
+
+            string key = NormalizePathKey(docPath);
+            if (key.Length > 0 && seen.Add(key))
+            {
+                result.Add(serverDoc);
+            }
+        }
+
+        return result;
+    }
+
     internal static IEnumerable<IDocument> LogicalDocuments(IProject project)
     {
         int count = project.DM_LogicalDocumentCount();

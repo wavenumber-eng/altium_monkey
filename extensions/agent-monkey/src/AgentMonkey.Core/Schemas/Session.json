@@ -118,6 +118,23 @@
         "companion_tools": {
             "$ref": "#/$defs/CompanionTools",
             "description": "Cached off-UI discovery snapshot of optional companion CLI tools (such as `x3`)."
+        },
+        "workspace_path": {
+            "type": "string",
+            "description": "Full path of the open Altium workspace (.DsnWrk), or empty when none."
+        },
+        "free_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of open standalone Free Documents not owned by any open project."
+        },
+        "free_document_paths": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Full paths of open standalone Free Documents."
         }
     },
     "required": [

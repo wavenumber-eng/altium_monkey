@@ -39,6 +39,26 @@
         "vcs_active": {
             "type": "boolean",
             "description": "True when version control is active for this project."
+        },
+        "is_modified": {
+            "type": "boolean",
+            "description": "True when the project file itself has unsaved edits."
+        },
+        "needs_compile": {
+            "type": "boolean",
+            "description": "True when Altium reports the project needs compilation."
+        },
+        "open_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of project documents currently open in editor tabs."
+        },
+        "modified_document_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "Number of open project documents with unsaved edits."
         }
     },
     "required": [

@@ -304,11 +304,23 @@ internal static class Selection
 
         if (document == null)
         {
-            return (false, "Project " + name + " has no safe document to focus.", path);
+            project.DM_SetAsCurrentProject();
+            if (LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+            {
+                return (true, "Focused project " + name, path);
+            }
+
+            return (false, "Altium could not focus " + name + ".", path);
         }
 
         if (!document.DM_OpenAndFocusDocument())
         {
+            project.DM_SetAsCurrentProject();
+            if (LiveDesign.SamePath(LiveDesign.FocusedProjectPath(), path))
+            {
+                return (true, "Focused project " + name, path);
+            }
+
             return (false, "Altium could not focus " + name + ".", path);
         }
 

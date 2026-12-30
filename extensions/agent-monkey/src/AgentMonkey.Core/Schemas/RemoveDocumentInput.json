@@ -1,0 +1,61 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:remove_document_input:a0",
+    "type": "object",
+    "properties": {
+        "project_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the open project."
+        },
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of the source document to detach from the project."
+        },
+        "close_if_open": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to close the editor tab before detaching so the document does not leak into Free Documents."
+        },
+        "unsaved_changes": {
+            "$ref": "#/$defs/UnsavedChangesPolicy",
+            "default": "refuse",
+            "description": "Dirty-state policy when the document is open and close_if_open is true: refuse (default), save, or discard."
+        },
+        "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "True to validate and return the planned receipt without mutating the project or closing tabs."
+        }
+    },
+    "required": [
+        "project_path",
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to remove a source document from an open project without deleting the file on disk.",
+    "$defs": {
+        "UnsavedChangesPolicy": {
+            "anyOf": [
+                {
+                    "type": "string",
+                    "const": "refuse"
+                },
+                {
+                    "type": "string",
+                    "const": "save"
+                },
+                {
+                    "type": "string",
+                    "const": "discard"
+                }
+            ],
+            "description": "How to handle open documents or projects with unsaved edits."
+        }
+    }
+}

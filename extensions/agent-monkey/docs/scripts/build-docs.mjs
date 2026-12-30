@@ -488,8 +488,8 @@ const TOOL_GROUPS = [
   {
     id: "session",
     title: "Session, Projects, Preferences & Collaboration",
-    summary: "Inspect the live Altium session (license, A365 status, UI theme, instance_id/port), read and safely update Altium preferences & Advanced Settings, orient quickly on large projects, create/open/focus projects, manage documents, save explicitly, and manage A365 comments.",
-    names: new Set(["get_session", "get_preferences", "update_preferences", "get_project_summary", "list_projects", "open_project", "focus_project", "list_project_documents", "create_project", "create_document", "add_document", "save_documents", "manage_comments"]),
+    summary: "Inspect the live Altium session (license, A365 status, UI theme, instance_id/port, workspace & Free Documents), read and safely update Altium preferences & Advanced Settings, orient quickly on large projects, create/open/focus/close projects, open/create/add/remove/close/save documents non-modally, and manage A365 comments.",
+    names: new Set(["get_session", "get_preferences", "update_preferences", "get_project_summary", "list_projects", "open_project", "focus_project", "close_project", "list_project_documents", "create_project", "create_document", "add_document", "remove_document", "open_document", "close_documents", "save_documents", "manage_comments"]),
   },
   {
     id: "objects",
@@ -506,8 +506,8 @@ const TOOL_GROUPS = [
   {
     id: "compiled",
     title: "Verification, ECO, Stackup, Impedance, BOM, Rules & Variants",
-    summary: "Compile live projects for ERC/netlists, run non-modal Schematic↔PCB ECO diff (compare_sch_pcb), headless Schematic-to-PCB ECO (update_pcb), and component linking (link_components), inspect physical layer stack/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (evaluate_impedance), edit layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and cross-section diagrams (manage_layer_stack), inspect live PCB routing context, extract and manage live BOM/ActiveBOM data (get_bom, manage_activebom), inspect A365 release history & readiness (manage_a365_releases), manage PCB design rules, classes/diff pairs, and Online/Batch DRC options, run rule-scoped DRC, and edit project parameters & variants.",
-    names: new Set(["review_live_design", "get_netlist", "compare_sch_pcb", "update_pcb", "link_components", "get_layer_stack", "evaluate_impedance", "manage_layer_stack", "get_routing_context", "get_bom", "manage_activebom", "manage_a365_releases", "manage_design_rules", "manage_pcb_classes", "manage_drc_options", "run_drc", "get_unrouted", "manage_project_parameters", "manage_project_variants"]),
+    summary: "Compile live projects headlessly (compile_project, review_live_design, get_netlist), run non-modal Schematic↔PCB ECO diff (compare_sch_pcb), headless Schematic-to-PCB ECO (update_pcb), and component linking (link_components), inspect physical layer stack/impedance/drill pairs/xSignals, run Altium's live Simbeor 2D field solver (evaluate_impedance), edit layer stacks (including A365 cloud stackup templates), impedance profiles, via spans, exports, and cross-section diagrams (manage_layer_stack), inspect live PCB routing context, extract and manage live BOM/ActiveBOM data (get_bom, manage_activebom), inspect A365 release history & readiness (manage_a365_releases), manage PCB design rules, classes/diff pairs, and Online/Batch DRC options, run rule-scoped DRC, and edit project parameters & variants.",
+    names: new Set(["compile_project", "review_live_design", "get_netlist", "compare_sch_pcb", "update_pcb", "link_components", "get_layer_stack", "evaluate_impedance", "manage_layer_stack", "get_routing_context", "get_bom", "manage_activebom", "manage_a365_releases", "manage_design_rules", "manage_pcb_classes", "manage_drc_options", "run_drc", "get_unrouted", "manage_project_parameters", "manage_project_variants"]),
   },
   {
     id: "outjobs",

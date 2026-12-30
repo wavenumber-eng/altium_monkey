@@ -360,6 +360,17 @@ public **`altium-monkey`** Python package (`uvx` / `uv run --with altium-monkey
 
 ## Safety, Concurrency & Error Handling
 
+- **Clean project & document lifecycle:** Use `list_projects` (`is_modified`,
+  `needs_compile`, `open_document_count`, `modified_document_count`),
+  `list_project_documents` (`project_modified`), and `get_session`
+  (`workspace_path`, `free_document_count`, `free_document_paths`) to track
+  dirty state. Use `compile_project` to compile headlessly without popping the
+  Messages panel, `open_document` to open/focus documents safely (never opens
+  `.IntLib`, guards closed `.MbaDoc`), `save_documents(all_open: true)` to save
+  all modified open projects and Free Documents, `remove_document` to detach a
+  document without leaking Free Documents or deleting files on disk, and
+  `close_documents` / `close_project` (`unsaved_changes: "refuse" | "save" |
+  "discard"`, `dry_run: true`) to close tabs or projects without modal prompts.
 - **Multi-instance awareness:** When running multiple Altium Designer installs
   on different ports, call `get_session` to confirm `instance_id`,
   `host_version`, `process_id`, `port`, and detected `ui_theme`.

@@ -497,6 +497,20 @@ op host_test_panel_state(@body input: PanelStateInput): PanelState | ErrorResult
 /** Results read from Altium's memory, including unsaved edits. */
 alias LiveSource = "live";
 
+/** How to handle open documents or projects with unsaved edits. */
+union UnsavedChangesPolicy {
+  "refuse",
+  "save",
+  "discard",
+}
+
+/** Save state of a document in Altium. */
+union DocumentState {
+  "saved",
+  "modified",
+  "unknown",
+}
+
 /** A project open in this Altium session. */
 @jsonSchema
 @id("urn:agent-monkey:schema:project_summary:a0")
@@ -527,6 +541,20 @@ model ProjectSummary {
 
   /** True when version control is active for this project. */
   vcs_active?: boolean;
+
+  /** True when the project file itself has unsaved edits. */
+  is_modified?: boolean;
+
+  /** True when Altium reports the project needs compilation. */
+  needs_compile?: boolean;
+
+  /** Number of project documents currently open in editor tabs. */
+  @minValue(0)
+  open_document_count?: int32;
+
+  /** Number of open project documents with unsaved edits. */
+  @minValue(0)
+  modified_document_count?: int32;
 }
 
 /** A source document of a project. */
@@ -544,7 +572,7 @@ model ProjectDocument {
    * saved: memory matches the file, or the document is not open; modified: it
    * has unsaved edits; unknown: Altium did not report its state.
    */
-  state: "saved" | "modified" | "unknown";
+  state: DocumentState;
 }
 
 // ---------------------------------------------------------------------------
@@ -651,6 +679,16 @@ model Session {
 
   /** Cached off-UI discovery snapshot of optional companion CLI tools (such as `x3`). */
   companion_tools?: CompanionTools;
+
+  /** Full path of the open Altium workspace (.DsnWrk), or empty when none. */
+  workspace_path?: string;
+
+  /** Number of open standalone Free Documents not owned by any open project. */
+  @minValue(0)
+  free_document_count?: int32;
+
+  /** Full paths of open standalone Free Documents. */
+  free_document_paths?: string[];
 }
 
 /**
@@ -690,6 +728,19 @@ model ProjectPathInput {
   project_path: string;
 }
 
+/** Names an open project to focus. */
+@jsonSchema
+@id("urn:agent-monkey:schema:focus_project_input:a0")
+model FocusProjectInput {
+  /** Full path of the project file, for example C:\work\board\board.PrjPcb. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path: string;
+
+  /** True (default) to show a safe document tab when available; false to only switch workspace focus. */
+  open_document?: boolean = true;
+}
+
 /** A project after open_project or focus_project. */
 @jsonSchema
 @id("urn:agent-monkey:schema:project_result:a0")
@@ -700,6 +751,9 @@ model ProjectResult {
 
   /** open_project: true when the project was already open. focus_project: always true. */
   was_open: boolean;
+
+  /** focus_project: path of the document shown, or empty when focused without opening a document. */
+  focused_document_path?: string;
 
   /** Optional advisory warnings (for example Multi-Board .MbaDoc 3D pre-flight stall-risk notices). */
   warnings?: string[];
@@ -722,16 +776,16 @@ model ProjectResult {
 op open_project(@body input: ProjectPathInput): ProjectResult | ErrorResult;
 
 /**
- * Makes an open project Altium's focused project by showing a safe logical
- * document (.MbsDoc, .SchDoc, .PcbDoc, etc.). Never auto-opens .MbaDoc 3D
- * assemblies or .IntLib files (returns 409 mba_not_open if a .PrjMbd only
- * contains a .MbaDoc). Every other tool takes explicit paths, so this is only
- * needed to direct the user's attention.
+ * Makes an open project Altium's focused project. When open_document is true
+ * (default), shows a safe logical document (.MbsDoc, .SchDoc, .PcbDoc, etc.);
+ * when open_document is false, or the project has no safe openable document
+ * (empty project, or only .IntLib / closed .MbaDoc), falls back cleanly to
+ * setting the workspace's current project without opening a document tab.
  */
 @route("/api/v1/ops/focus_project")
 @post
 @TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "session")
-op focus_project(@body input: ProjectPathInput): ProjectResult | ErrorResult;
+op focus_project(@body input: FocusProjectInput): ProjectResult | ErrorResult;
 
 /** The source documents of one open project. */
 @jsonSchema
@@ -741,6 +795,9 @@ model ProjectDocuments {
   version: "a0";
   source: LiveSource;
   project_path: string;
+
+  /** True when the project file itself has unsaved edits. */
+  project_modified?: boolean;
 
   /** In project order. */
   documents: ProjectDocument[];
@@ -3728,7 +3785,10 @@ model SaveDocumentsInput {
   @maxLength(1024)
   project_path?: string;
 
-  /** When project_path is given, also save the project file itself (default true). */
+  /** True to save all modified open projects (and their child documents) plus all modified Free Documents. Cannot be combined with document_paths or project_path. */
+  all_open?: boolean = false;
+
+  /** When project_path or all_open is given, also save the project file(s) themselves (default true). */
   include_project?: boolean = true;
 
   /** True to report which documents would be saved without writing anything to disk. */
@@ -3750,13 +3810,269 @@ model SaveDocumentsResult {
 
 /**
  * Explicitly saves open, modified Altium design documents (and optionally their
- * project file) to disk without modal dialogs. Agent Monkey never auto-saves on
- * edits; call this tool only when the user wants changes persisted to disk.
+ * project files) to disk without modal dialogs. Pass document_paths,
+ * project_path, or all_open: true. Agent Monkey never auto-saves on edits.
  */
 @route("/api/v1/ops/save_documents")
 @post
 @TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
 op save_documents(@body input: SaveDocumentsInput): SaveDocumentsResult | ErrorResult;
+
+/** Input to close one open project or all open projects without modal prompts. */
+@jsonSchema
+@id("urn:agent-monkey:schema:close_project_input:a0")
+model CloseProjectInput {
+  /** Full path of an open project to close. Required unless all is true; cannot be combined with all: true. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path?: string;
+
+  /** True to close every open project in the workspace (excluding Free Documents). */
+  all?: boolean = false;
+
+  /** Dirty-state policy: refuse (default, returns 409 listing dirty paths), save (saves before closing), or discard (clears modified flags and closes without saving). */
+  unsaved_changes?: UnsavedChangesPolicy = "refuse";
+
+  /** True to validate and return the planned closures without saving, discarding, or closing anything. */
+  dry_run?: boolean = false;
+}
+
+/** Result of close_project. */
+@jsonSchema
+@id("urn:agent-monkey:schema:close_project_result:a0")
+model CloseProjectResult {
+  type: "agent_monkey.close_project_result";
+  version: "a0";
+  dry_run: boolean;
+  closed_projects: string[];
+  closed_documents: string[];
+  saved_documents: string[];
+  discarded_documents: string[];
+
+  /** Focused project path remaining after closing, or empty string if none remain open. */
+  focused_project_path: string;
+
+  warnings: string[];
+}
+
+/**
+ * Closes one open project (or all open projects) and its open child documents
+ * non-modally. Pre-checks compilation state, closability, and unsaved edits
+ * before mutating anything; defaults to unsaved_changes: "refuse" (409 listing
+ * dirty paths). Supports dry_run: true.
+ */
+@route("/api/v1/ops/close_project")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
+op close_project(@body input: CloseProjectInput): CloseProjectResult | ErrorResult;
+
+/** Input to close one or more open document tabs without closing their owning project. */
+@jsonSchema
+@id("urn:agent-monkey:schema:close_documents_input:a0")
+model CloseDocumentsInput {
+  /** Specific open document paths to close. Project files (.PrjPcb/.PrjMbd) must be closed via close_project. */
+  @maxItems(256)
+  document_paths?: string[];
+
+  /** Close all open child documents of this open project while keeping the project open. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path?: string;
+
+  /** True to close all open standalone Free Documents. */
+  all_free_documents?: boolean = false;
+
+  /** Dirty-state policy: refuse (default), save, or discard. */
+  unsaved_changes?: UnsavedChangesPolicy = "refuse";
+
+  /** True to validate and report planned actions without closing, saving, or discarding anything. */
+  dry_run?: boolean = false;
+}
+
+/** Result of close_documents. */
+@jsonSchema
+@id("urn:agent-monkey:schema:close_documents_result:a0")
+model CloseDocumentsResult {
+  type: "agent_monkey.close_documents_result";
+  version: "a0";
+  dry_run: boolean;
+  closed_documents: string[];
+  already_closed: string[];
+  saved_documents: string[];
+  discarded_documents: string[];
+  warnings: string[];
+}
+
+/**
+ * Closes open document tabs non-modally by document_paths, project_path, and/or
+ * all_free_documents. Refuses dirty documents by default (409 unsaved_documents)
+ * unless unsaved_changes is "save" or "discard". Supports dry_run: true.
+ */
+@route("/api/v1/ops/close_documents")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
+op close_documents(@body input: CloseDocumentsInput): CloseDocumentsResult | ErrorResult;
+
+/** Input to remove a source document from an open project without deleting the file on disk. */
+@jsonSchema
+@id("urn:agent-monkey:schema:remove_document_input:a0")
+model RemoveDocumentInput {
+  /** Full path of the open project. */
+  @minLength(1)
+  @maxLength(1024)
+  project_path: string;
+
+  /** Full path of the source document to detach from the project. */
+  @minLength(1)
+  @maxLength(1024)
+  document_path: string;
+
+  /** True (default) to close the editor tab before detaching so the document does not leak into Free Documents. */
+  close_if_open?: boolean = true;
+
+  /** Dirty-state policy when the document is open and close_if_open is true: refuse (default), save, or discard. */
+  unsaved_changes?: UnsavedChangesPolicy = "refuse";
+
+  /** True to validate and return the planned receipt without mutating the project or closing tabs. */
+  dry_run?: boolean = false;
+}
+
+/** Result of remove_document. */
+@jsonSchema
+@id("urn:agent-monkey:schema:remove_document_result:a0")
+model RemoveDocumentResult {
+  type: "agent_monkey.remove_document_result";
+  version: "a0";
+  dry_run: boolean;
+  project_path: string;
+  document_path: string;
+  was_open: boolean;
+  closed_document: boolean;
+  saved_document: boolean;
+  discarded_changes: boolean;
+  project_modified: boolean;
+
+  /** Always false: remove_document detaches the document from the project without deleting files on disk. */
+  file_deleted_on_disk: boolean;
+
+  warnings: string[];
+}
+
+/**
+ * Removes a source document from an open project without deleting the file on
+ * disk. Closes the editor tab first when close_if_open is true (default) so the
+ * document does not leak into Free Documents. Leaves the project modified until
+ * saved. Supports dry_run: true.
+ */
+@route("/api/v1/ops/remove_document")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "edit")
+op remove_document(@body input: RemoveDocumentInput): RemoveDocumentResult | ErrorResult;
+
+/** Input to open a design document in an Altium editor tab. */
+@jsonSchema
+@id("urn:agent-monkey:schema:open_document_input:a0")
+model OpenDocumentInput {
+  /** Full path of an existing document on disk or already open in Altium. */
+  @minLength(1)
+  @maxLength(1024)
+  document_path: string;
+
+  /** True (default) to focus the editor tab; false to open in the background without stealing focus. */
+  focus?: boolean = true;
+
+  /** Allow opening a closed 3D .MbaDoc assembly (default false to avoid heavy 3D STEP tessellation stalls). .IntLib is always refused. */
+  allow_multiboard_assembly?: boolean = false;
+}
+
+/** Result of open_document. */
+@jsonSchema
+@id("urn:agent-monkey:schema:open_document_result:a0")
+model OpenDocumentResult {
+  type: "agent_monkey.open_document_result";
+  version: "a0";
+  document_path: string;
+  kind: string;
+  was_already_open: boolean;
+  focused: boolean;
+  state: DocumentState;
+
+  /** Owning open project path, or empty string if opened as a Free Document. */
+  project_path: string;
+}
+
+/**
+ * Opens a design document in an Altium editor tab (or shows it if already open)
+ * without modal prompts. Refuses .IntLib unconditionally and refuses closed
+ * .MbaDoc assemblies unless allow_multiboard_assembly is true.
+ */
+@route("/api/v1/ops/open_document")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "session")
+op open_document(@body input: OpenDocumentInput): OpenDocumentResult | ErrorResult;
+
+/** One compilation violation returned by compile_project. */
+model CompileViolationItem {
+  level: string;
+  code: string;
+  description: string;
+  document_path: string;
+}
+
+/** Input to compile an open project headlessly without popping the Messages panel. */
+@jsonSchema
+@id("urn:agent-monkey:schema:compile_project_input:a0")
+model CompileProjectInput {
+  /** Full path of the open project (.PrjPcb). */
+  @minLength(1)
+  @maxLength(1024)
+  project_path: string;
+
+  /** True (default) for a full forced recompile without popping the Messages panel; false for smart incremental compile. */
+  force?: boolean = true;
+
+  /** True (default) to include compile violations in the response. */
+  include_violations?: boolean = true;
+
+  /** Maximum number of violations to return (default 200). */
+  @minValue(0)
+  @maxValue(2000)
+  max_violations?: int32 = 200;
+}
+
+/** Result of compile_project. */
+@jsonSchema
+@id("urn:agent-monkey:schema:compile_project_result:a0")
+model CompileProjectResult {
+  type: "agent_monkey.compile_project_result";
+  version: "a0";
+  project_path: string;
+  compiled: boolean;
+  forced: boolean;
+  seconds: float64;
+  hierarchy_mode: string;
+  logical_document_count: int32;
+  physical_document_count: int32;
+  flattened_available: boolean;
+  flattened_component_count: int32;
+  flattened_net_count: int32;
+  violation_count: int32;
+  error_count: int32;
+  warning_count: int32;
+  violations: CompileViolationItem[];
+  violations_truncated: boolean;
+  warnings: string[];
+}
+
+/**
+ * Compiles an open single-board project (.PrjPcb) headlessly without modal
+ * dialogs or stealing focus to the Messages panel, returning hierarchy counts
+ * and optional compile violations.
+ */
+@route("/api/v1/ops/compile_project")
+@post
+@TypeSpec.OpenAPI.extension("x-agent-monkey-effect", "session")
+op compile_project(@body input: CompileProjectInput): CompileProjectResult | ErrorResult;
 
 // ---------------------------------------------------------------------------
 // Stock Installed Libraries, Read-Only A365 Cloud Libraries & Source Lookup

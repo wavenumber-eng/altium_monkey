@@ -113,7 +113,7 @@ public sealed class McpTests
         Assert.Equal(200, status);
         JsonElement tools = Result(body).GetProperty("tools");
         Assert.Equal(
-            new[] { "add_document", "annotate_schematics", "browse_cloud_workspace", "capture_view", "compare_sch_pcb", "create_cloud_component", "create_document", "create_objects", "create_outjob", "create_project", "delete_objects", "download_cloud_item", "evaluate_impedance", "focus_project", "get_agent_guide", "get_bom", "get_cloud_item", "get_harness", "get_layer_stack", "get_multiboard_system", "get_netlist", "get_preferences", "get_project_summary", "get_routing_context", "get_selection", "get_session", "get_unrouted", "get_vcs_status", "get_webview_responses", "link_components", "list_cloud_libraries", "list_installed_libraries", "list_managed_projects", "list_project_documents", "list_projects", "manage_a365_releases", "manage_a365_tasks", "manage_activebom", "manage_cloud_lifecycle", "manage_comments", "manage_design_rules", "manage_drc_options", "manage_installed_libraries", "manage_layer_stack", "manage_managed_project", "manage_multiboard_assembly", "manage_pcb_classes", "manage_project_parameters", "manage_project_variants", "manage_vcs", "open_component_source", "open_project", "open_report", "open_webview", "post_message", "query_objects", "refactor_net", "repour_polygons", "resolve_component_source", "review_live_design", "route_assist", "run_drc", "run_outjob", "save_documents", "search_cloud_components", "search_library_components", "show_objects", "sync_cloud_components", "update_objects", "update_pcb", "update_preferences" },
+            new[] { "add_document", "annotate_schematics", "browse_cloud_workspace", "capture_view", "close_documents", "close_project", "compare_sch_pcb", "compile_project", "create_cloud_component", "create_document", "create_objects", "create_outjob", "create_project", "delete_objects", "download_cloud_item", "evaluate_impedance", "focus_project", "get_agent_guide", "get_bom", "get_cloud_item", "get_harness", "get_layer_stack", "get_multiboard_system", "get_netlist", "get_preferences", "get_project_summary", "get_routing_context", "get_selection", "get_session", "get_unrouted", "get_vcs_status", "get_webview_responses", "link_components", "list_cloud_libraries", "list_installed_libraries", "list_managed_projects", "list_project_documents", "list_projects", "manage_a365_releases", "manage_a365_tasks", "manage_activebom", "manage_cloud_lifecycle", "manage_comments", "manage_design_rules", "manage_drc_options", "manage_installed_libraries", "manage_layer_stack", "manage_managed_project", "manage_multiboard_assembly", "manage_pcb_classes", "manage_project_parameters", "manage_project_variants", "manage_vcs", "open_component_source", "open_document", "open_project", "open_report", "open_webview", "post_message", "query_objects", "refactor_net", "remove_document", "repour_polygons", "resolve_component_source", "review_live_design", "route_assist", "run_drc", "run_outjob", "save_documents", "search_cloud_components", "search_library_components", "show_objects", "sync_cloud_components", "update_objects", "update_pcb", "update_preferences" },
             tools.EnumerateArray().Select(tool => tool.GetProperty("name").GetString()));
         foreach (JsonElement tool in tools.EnumerateArray())
         {
@@ -122,7 +122,7 @@ public sealed class McpTests
             Assert.False(annotations.GetProperty("openWorldHint").GetBoolean());
             bool readOnly = annotations.GetProperty("readOnlyHint").GetBoolean();
             string? name = tool.GetProperty("name").GetString();
-            bool overwrites = name is "update_objects" or "update_pcb" or "link_components" or "delete_objects" or "annotate_schematics" or "repour_polygons" or "route_assist" or "create_cloud_component" or "manage_a365_tasks" or "manage_activebom" or "manage_cloud_lifecycle" or "manage_comments" or "manage_design_rules" or "manage_drc_options" or "manage_installed_libraries" or "manage_layer_stack" or "manage_managed_project" or "manage_multiboard_assembly" or "manage_pcb_classes" or "manage_project_parameters" or "manage_project_variants" or "manage_vcs" or "refactor_net" or "save_documents" or "sync_cloud_components";
+            bool overwrites = name is "update_objects" or "update_pcb" or "link_components" or "delete_objects" or "annotate_schematics" or "repour_polygons" or "route_assist" or "create_cloud_component" or "manage_a365_tasks" or "manage_activebom" or "manage_cloud_lifecycle" or "manage_comments" or "manage_design_rules" or "manage_drc_options" or "manage_installed_libraries" or "manage_layer_stack" or "manage_managed_project" or "manage_multiboard_assembly" or "manage_pcb_classes" or "manage_project_parameters" or "manage_project_variants" or "manage_vcs" or "refactor_net" or "save_documents" or "sync_cloud_components" or "close_project" or "close_documents" or "remove_document";
             Assert.Equal(readOnly, !annotations.TryGetProperty("destructiveHint", out JsonElement destructive));
             Assert.Equal(overwrites, !readOnly && destructive.GetBoolean());
             Assert.Equal(name == "create_objects", !readOnly && !annotations.GetProperty("idempotentHint").GetBoolean());
@@ -308,7 +308,7 @@ public sealed class McpTests
         (int listed, string list) = await SendLegacy(host, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}");
         Assert.Equal(200, listed);
         JsonElement tools = LegacyResult(list).GetProperty("tools");
-        Assert.Equal(71, tools.GetArrayLength());
+        Assert.Equal(76, tools.GetArrayLength());
 
         (int called, string call) = await SendLegacy(host, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_session\",\"arguments\":{}}}");
         Assert.Equal(200, called);
@@ -352,7 +352,7 @@ public sealed class McpTests
             "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:" + host.Port + "\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\n" +
             "Authorization: Bearer " + TestServer.Token + "\r\nContent-Length: " + Encoding.UTF8.GetByteCount(listBody) + "\r\n\r\n" + listBody);
         Assert.Equal(200, listed);
-        Assert.Equal(71, LegacyResult(list).GetProperty("tools").GetArrayLength());
+        Assert.Equal(76, LegacyResult(list).GetProperty("tools").GetArrayLength());
 
         string callBody = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"get_session\",\"arguments\":{}}}";
         (int called, string call) = await host.SendAsync(

@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "urn:agent-monkey:schema:open_document_input:a0",
+    "type": "object",
+    "properties": {
+        "document_path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "Full path of an existing document on disk or already open in Altium."
+        },
+        "focus": {
+            "type": "boolean",
+            "default": true,
+            "description": "True (default) to focus the editor tab; false to open in the background without stealing focus."
+        },
+        "allow_multiboard_assembly": {
+            "type": "boolean",
+            "default": false,
+            "description": "Allow opening a closed 3D .MbaDoc assembly (default false to avoid heavy 3D STEP tessellation stalls). .IntLib is always refused."
+        }
+    },
+    "required": [
+        "document_path"
+    ],
+    "unevaluatedProperties": {
+        "not": {}
+    },
+    "description": "Input to open a design document in an Altium editor tab."
+}
